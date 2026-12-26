@@ -544,6 +544,39 @@ bound; any third answer still fails
 (`agent::split_decision_tests::a_relayed_commit_names_its_signer_where_verified_and_a_copier_elsewhere`, failed once in
 CI on #1142, a docs-only change). A test of what a record *does* on arrival needs none of this.
 
+## Lag is modelled at the reader, not by emptying the store (2026-12-26, #1113)
+
+"This node has not seen the record" was written as removing the key from the node's store and caches. A copy still on its
+way then puts it back: the poll before it waited for the record at three nodes and removed it from two others, which it
+had not waited for. The state is only true while nothing arrives, so hold it where records arrive: a frame filter
+(`test-frame-filter`) on the node, set before the record exists, dropping every key that carries it, by gossip and by
+state pull, and lifted once the step that needs the lag is done. Assert the setup where it is used, so that a filter that
+misses a key fails there and not three steps later
+(`a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`).
+
+## A bound shorter than the period it waits on (2026-12-26, #1132)
+
+A record written before a node joined reaches it by a state pull, and under SWIM the node pulls on its health tick: 10 s
+by default, and from one peer once in three ticks. A test that allowed 10 s allowed one pull. With the first tick before
+the peer was known, or that pull unanswered, it read the empty store and named the wrong fault. Lengthening the bound
+hides it; shorten the period instead (`health_check_interval_secs = 1`), so that a missed pull is made again well inside
+the bound. And assert that the record arrived before asserting what the node made of it.
+
+## A test that needs one clock reading takes it, not races for it (2026-12-26, #1185, #1189)
+
+Setting a clock and then calling the code that reads it leaves room for another reader. A test pushed a node's HLC to one
+tick before the one it wanted and asked over HTTP; a background write took the tick. The door now asks
+`SpentDecisions::mint_tick`, which a test can answer. The other form is real time: a script's self-test gave stubs 5 s of
+wall clock, and a loaded machine spent it starting them. It now runs the script on a clock that only the script's own
+sleeps move, so its cases count polls exactly, and the stub ends a loop that forgot to sleep.
+
+## `… | grep -q` under `pipefail` can miss what it found (2026-12-26)
+
+`grep -q` leaves at its first match. A producer that is still writing is then killed by SIGPIPE, the pipe's status is the
+producer's, and the match reads as a miss: 5 in 18 000 for 3.5 kB from `printf` on a loaded machine, and every time once
+the text is larger than the pipe holds (64 kB). Where a match means failure, the check then passes. Under `pipefail`, read
+a value with `grep -q … <<<"$out"`, and capture a command's output before reading it.
+
 ## A held hook models the fault, not more than it
 
 A test hook that holds a path must hold what the fault it stands for would hold, and no more (2026-12-17). The M4
@@ -623,7 +656,10 @@ is in the receiving node's seen-set (`ShardedSeen::contains`, test-support): the
 it checks the signature, then checks and applies the frame without yielding, so on a current-thread runtime (which the
 helper asserts) the verdict on that copy is in the store and counters when the receipt reads true, and no settle sleep
 follows. Where the forgery is signed by a revoked key, the test also reads `kv_revoked_key_refused` after the receipt.
-The live tests of the same shape not yet converted are #1117. A control sent once behind the forgery, on the same shard, is not a
+Tests with no restart in them have the
+same hole without the flake: a forgery lost on the way passes them. `unsigned_forgery_reaches` is the receipt for an
+unsigned frame, `poison_identity` asserts that B's store holds the record it plants, and `mycelium test --faults`' revoke
+class sends its forgery again until the peer counts a refusal (#1117). A control sent once behind the forgery, on the same shard, is not a
 receipt: it can be lost on its own, and a frame keyed for one peer is routed by different rules from a frame for all.
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
@@ -1219,12 +1255,19 @@ within `ACK_TIMEOUT` (5 s) is `DeliveryUnknown`. Under `EvidenceProfile::Strict`
 (`src/agent/http/authz.rs`) then refuses the decision as `evidence_not_recorded`. This applies on every rung, the
 shadow rung included, as `docs/features/exposure-policy.md` states.
 
-**Which runtimes.** Under a **multi-thread** runtime, the journal's writer (a `tokio::spawn` task) blocks one worker in
-`sync_data` while the caller's `tokio::time::timeout` fires on another. A disk that stalls for 5 s therefore refuses
-the decision. Under a **current-thread** runtime the blocking sync runs on the only thread. The writer sends its ack
-before the caller is polled again, and `Timeout::poll` polls the inner future before the deadline (tokio 1.53.3,
-`src/time/timeout.rs`), so the ack wins however long the sync took. That is why `tests/causal_closure.rs` (a
+**Which runtimes.** The writer syncs on the blocking pool (#1160), so the caller's timeout fires under either runtime, and a
+disk that stalls for 5 s refuses the decision. **In a test build on a current-thread runtime the bound is a minute instead**
+(`mycelium_core::local_wait::bound_outside_one_thread_tests`, for the journals and for the KV log's default
+`wal_ack_timeout_ms`): that is what makes such a test independent of the disk. It used to follow from the writer blocking
+the one thread the timeout needed. A test **about** the bound runs on two workers, or sets its own. That is why `tests/causal_closure.rs` (a
 `#[tokio::test]`) and `the_shadow_profile_counts_and_holds_nothing` in `src/agent/exposure_tests.rs` are not exposed.
+
+**An example has no test build's minute.** `cargo run --example composed_commit` was refused in CI 5.02 s after its first call
+(2026-12-26, #1160). The process then took 4.6 s more to exit after its panic: the runtime was joining a thread still in a
+blocking call, and on that path the journal's write and sync are the only one. So the disk is the likely holder; a starved
+timer or writer would have let it exit at once. Every example and template that opens a `Strict` journal now names a longer
+`evidence_ack_timeout_ms`, and `every_strict_journal_an_example_opens_names_a_bound_a_slow_disk_does_not_reach`
+(`src/init.rs`) finds a new one that does not. The slow-append line says `held by the disk` or `held by the process`.
 
 **The failure.** A CI job hit a general I/O stall: `declaration_schema` took 1.50 s (0.02 s when passing),
 `causal_closure` 6.11 s (2.03 s in a passing main run), and `exposure_doors` 23.5 s (about 7.2 s). In that job, both
@@ -1266,9 +1309,8 @@ them). The sooner answer exposed one ordering race in a test:
 `a_forged_time_in_a_live_members_entry_…` forged before the owner's entry had reached the forger, so the forgery
 could lose LWW to it at both nodes — both ended holding the owner's entry, never the forgery (1 of 4 module runs; the
 inferred mechanism: a forger that has not yet observed the owner's stamp can stamp its write no later than it); it now waits for the owner's entry at the forger, a state only the forgery replaces. Current-thread tests (`a2a.rs`'s, the C7 matrix and the profile tests in
-`lib_tests.rs`) were never exposed, and passed under the plant below unchanged — **they rely on the writer running its
-blocking `sync_data` on an async worker** (`tokio::spawn` in `Journal::open_inner`): moving the sync to `spawn_blocking`
-or a thread of its own would expose every one of them, and answer (2) with it. A scratch journal no test appends to
+`lib_tests.rs`) were never exposed, and passed under the plant below unchanged: **they rely on the one-thread bound above**,
+and answer (2) with them. A scratch journal no test appends to
 (`a_claim_waiting_on_a_quorum_…`) is empty and may stay `Strict`.
 
 **The plant** (temporary, never committed): in `journal.rs`'s writer, `std::thread::sleep` for 6 s before a stream's
@@ -1297,8 +1339,8 @@ The rest of #926 (that test, `call_admission_tests`, `llm_door_tests`, `fleet_hi
 compaction count as failed (`anchor_append_failed`, `compaction.failed`), and `change_roots` answers `Ok` with a kept
 anchor not journaled. `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (`src/agent/succession_tests.rs`)
 failed that way in the same job. **Fixed by a current-thread runtime**, which is open to it: the fold is synchronous
-on the caller (`refresh_answers` runs it through `fold.run_for`), so it needs no second worker. On one thread the
-writer's blocking rewrite runs on the only thread and acks before `await_ack`'s timeout is polled. It passes under a
+on the caller (`refresh_answers` runs it through `fold.run_for`), so it needs no second worker. On one thread a test
+build's bound is a minute. It passes under a
 planted 6 s stall in the writer's rewrite (5 of 5), which failed it on two workers, and still fails with the
 compaction skipped in `change_roots`. Four siblings in the file that wait on the anchor journal and whose subject is not
 concurrency moved to one thread too. Under a planted 6 s stall before the identity journal's first append, three of

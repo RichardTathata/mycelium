@@ -6,7 +6,7 @@
 //! `${CA}`, `${OUT}` and `${GATEWAY}` inside a string are replaced by this run's CA directory, output directory and
 //! gateway URL before the string is compared exactly; `"<sha256>"` is 64 lowercase hex characters (a fingerprint of a
 //! freshly generated key, cross-checked against `tls pin` by the test); `"<contains:TEXT>"` is a string holding `TEXT`;
-//! `"<days>"` is a whole number of days above 0.
+//! `"<days>"` is a whole number of days above 0, and `"<ms>"` a time in the last hour, ms since 1970.
 //! Every other value, and every object's set of keys and every array's length, must be equal: a key added, dropped or
 //! renamed fails here before it surprises a reader.
 #![cfg(feature = "cli")]
@@ -44,6 +44,13 @@ fn matches(want: &Value, got: &Value, at: &str, vars: Vars<'_>) -> Result<(), St
             Some(1..) => Ok(()),
             _ => Err(format!("{at}: {got} is not a number of days to come")),
         },
+        (Value::String(w), _) if w == "<ms>" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            match got.as_u64() {
+                Some(at) if at <= now && now - at < 3_600_000 => Ok(()),
+                _ => Err(format!("{at}: {got} is not a time in the last hour")),
+            }
+        }
         (Value::String(w), _) if w.starts_with('<') && w.ends_with('>') => {
             let g = got.as_str().ok_or_else(|| format!("{at}: want a string for {w}, got {got}"))?;
             let ok = match w.as_str() {
@@ -316,7 +323,7 @@ mod tls {
         assert_golden("tls-show.json", &doc, &[("CA", &dir_s)]);
         let fleet = doc["files"][2]["fleet_id"].as_str().unwrap();
         let named = format!("Mycelium fleet {} CA generation 0", &fleet[..16]);
-        assert_no_secrets(&doc, &raw, &[dir.as_path()], &["show", "key", "client_key", "127.0.0.1:7973", "token:fleet/svc", &named]);
+        assert_no_secrets(&doc, &raw, &[dir.as_path()], &["show", "key", "client_key", "issue_list", "valid", "127.0.0.1:7973", "token:fleet/svc", &named]);
 
         // A directory that holds nothing, and one that holds two fleets', is no fleet's. Seen failing first: exit 0 for both.
         let other = scratch("show-other");

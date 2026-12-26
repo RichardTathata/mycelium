@@ -24,3 +24,6 @@ examples/llm_agent.rs:port:56005:R8 x1  # the browser demo's spare 2, as above
 examples/coordination_viz.rs:port:57600:R8 x1  # the browser demo's in-process node base, run by hand; its page is a documented URL
 examples/conway.rs:port:40000:R8 x1  # the browser demo's 256 in-process agents, 40000.., run by hand; its page is a documented URL
 examples/conway-gpu/src/main.rs:port:52100:R8 x1  # the GPU browser demo's in-process agents, run by hand; its page is a documented URL
+tests/confined-fleet/calico-v3.28.2/calico.yaml:port:29999:R6 x1  # a default in Calico's own field descriptions, its manifest kept unchanged (its digest is checked); nothing here binds it
+tests/confined-fleet/calico-v3.28.2/calico.yaml:port:20000:R6 x1  # as above
+tests/confined-fleet/calico-v3.28.2/calico.yaml:port:30000:R6 x1  # as above

@@ -233,6 +233,8 @@ mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
 mod fleet_profile_tests;
 #[cfg(all(test, feature = "tls"))]
+mod endorsement_tests;
+#[cfg(all(test, feature = "tls"))]
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
@@ -643,6 +645,13 @@ pub struct SystemStats {
     /// stopped — the last also in [`frames_dropped_on_evict`](Self::frames_dropped_on_evict). A batch whose write
     /// failed is not here: [`frames_fate_unknown`](Self::frames_fate_unknown).
     pub dropped_frames: u64,
+    /// This node's own writes that waited longer than a second for their log or for room in a gossip shard, and were
+    /// answered (#1152): a slow disk, or a process without CPU. By wait: `gossip_local_write_slow_waits_total{wait}`.
+    pub local_write_slow_waits: u64,
+    /// This node's own writes that **stopped waiting** for their log (`wal_ack_timeout_ms`) or for room in a gossip shard
+    /// (`gossip_room_timeout_ms`): each answered `unknown`, or not queued, and never held its caller longer (#1152). Any
+    /// value above 0 names a disk or a shard to look at. By wait: `gossip_local_write_wait_timeouts_total{wait}`.
+    pub local_write_wait_timeouts: u64,
     /// Cumulative frames of a peer data writer's batch whose write failed (an I/O error, the write stall) or was
     /// interrupted by an eviction or shutdown (#867). Some of a batch may have reached the peer, so these are
     /// **neither delivered nor dropped** — not in [`dropped_frames`](Self::dropped_frames). Rising beside
@@ -1985,7 +1994,8 @@ impl GossipAgent {
         ];
         let kv_state      = KvState::with_scoped_prefixes(config.max_store_entries, scoped);
         let default_ttl   = config.default_ttl;
-        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default());
+        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default())
+            .with_room_timeout_ms(config.gossip_room_timeout_ms);
         // Last time each peer was heard from, in monotonic nanoseconds from the clock seam.
         let peers_arc: Arc<papaya::HashMap<NodeId, std::time::Instant>> = Arc::new(papaya::HashMap::new());
         // The data writers, shared with the control lanes (B1), which read them for their rules.
@@ -2513,6 +2523,8 @@ impl GossipAgent {
     /// Without a journal an attached evaluator still enforces, and records nothing —
     /// [`with_action_evaluator`](Self::with_action_evaluator) warns about that, because an operator
     /// should not have to infer it from an empty evidence stream.
+    ///
+    /// The journal waits for its disk as long as this node's `evidence_ack_timeout_ms` says, from here on.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn with_evidence_journal(&self, journal: Arc<evidence_journal::EvidenceJournal>) {
         self.note_attachment("with_evidence_journal");
@@ -2523,10 +2535,12 @@ impl GossipAgent {
         // The actor histories an evaluator may decide on (post-360 row K): read from what the journal already
         // holds — so a restart keeps them — in the background, and only once an evaluator asks for history.
         let index = Arc::new(evidence_journal::HistoryIndex::new(&journal));
+        let bounded = Arc::clone(&journal);
         if self.task_ctx.evidence_journal.set(journal).is_err() {
             tracing::warn!("with_evidence_journal: a journal is already attached; ignoring");
             return;
         }
+        bounded.set_ack_timeout_ms(self.config.evidence_ack_timeout_ms);
         let _ = self.task_ctx.history_index.set(index);
         self.load_history_if_wanted();
     }
@@ -3179,7 +3193,7 @@ impl GossipAgent {
     }
 
     /// **A change of roots** (identity-and-lifecycle I2): this node changes **its own** trust to `roots` and presents
-    /// `node_cert_der`, a certificate for its **current** key — the reload path PR 1 built, now run as one act under the
+    /// the certificate in `node_record`, a record for its **current** key — the reload path PR 1 built, now run as one act under the
     /// identity's one owner (#796's review, must-address 8), with everything that judged a certificate under the old
     /// roots judged again:
     /// - the rustls configs and the chain checks are swapped and the roots generation bumped
@@ -3198,15 +3212,15 @@ impl GossipAgent {
     /// [`NodeTls::reroot_material`](crate::tls::NodeTls::reroot_material) refuses.
     #[cfg(feature = "tls")]
     #[cfg_attr(not(test), allow(dead_code))] // `pub(crate)` until PR 2b's phases call it (#805's review F9)
-    pub(crate) async fn change_roots(&self, node_cert_der: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<(), crate::error::GossipError> {
+    pub(crate) async fn change_roots(&self, node_record: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<(), crate::error::GossipError> {
         let tls = self.task_ctx.tls.get().ok_or(crate::error::GossipError::InvalidField {
             field: "tls", reason: "a change of roots requires the tls identity (set GossipConfig::tls)".into(),
         })?;
         let _owner = self.task_ctx.identity_ledger.identity_owner.lock().await;
-        let presented_before = tls.node_cert_der();
-        tls.activate(tls.reroot_material(node_cert_der, roots)?)?;
+        let presented_before = tls.node_record();
+        tls.activate(tls.reroot_material(node_record, roots)?)?;
         self.task_ctx.peer_anchor_keys.pin().clear();
-        let presented = tls.node_cert_der();
+        let presented = tls.node_record();
         if presented != presented_before {
             // Written and registered as one step against `republish_own` (2026-12-16): the path is the same key's, so a
             // republish between the write and the registration wrote the old certificate back over this one.
@@ -3300,7 +3314,7 @@ impl GossipAgent {
         // standing, issued after every earlier key's, so it may revoke them.
         {
             let path = revocation::cert_record_key(&self.node_id, &new_vk);
-            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, material.node_cert_der.clone());
+            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, material.node_record.clone());
         }
 
         // 2. Publish new ‖ (every previously-published key) — the full rotation

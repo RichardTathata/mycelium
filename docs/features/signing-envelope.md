@@ -6,8 +6,9 @@ One form for a signature. The signed bytes say what kind of record it is, which 
 so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
 identity key in this form, under a name of its own.
 
-A gateway's statement of who is calling is signed in it ([gateway caller identity](gateway-caller-identity.md)). **Not built
-yet:** every other record of the substrate moves over in a change of its own.
+**Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)); the
+[federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor; and an
+application's own data. **Not built yet:** every other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not
 

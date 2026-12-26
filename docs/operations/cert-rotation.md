@@ -52,6 +52,50 @@ the CA's certificate and nowhere in the configuration. A successor CA has new ke
 left. It exits 1 when 3.0 refuses a file (each is marked), when the directory holds no certificate and no key, and when it holds
 two fleets' certificates. A successor's id is that CA's claim, and it says so: the commitment of the CA before it confirms it.
 
+### The endorsement, and what it costs
+
+A node's certificate is signed by the CA's Ed25519 key alone, as TLS needs. Beside it the CA signs an **endorsement**, with both its
+keys, over that certificate and the node's ML-DSA-65 key. `tls issue --node` writes it as a second block of `<node>.cert.pem`, so
+**copy the whole file**; a node given the certificate without it refuses to start. In the fleet a certificate without a valid
+endorsement gives its key no trust at all (`identity_cert_refused` on `GET /stats`).
+
+A certificate with its endorsement is 5.7 KB, where the certificate alone is about 0.35 KB. It is the first frame on every
+connection a node opens, and each node holds one for every key of every node twice, in the shared store and among the keys it trusts:
+about 1.1 MB in a fleet of 100 nodes with one key each. Under `[persistence]` the identity journal holds them too, 65,536 at the
+most, which is about 370 MB. Checking one takes about 0.1 ms, 0.03 ms of it for the certificate. A node checks each twice, once at
+the connection and once where it judges the node's keys; a copy it has already checked costs a hash. (Release build on an Apple M-series laptop that was also doing other work; measure with
+`cargo test --release -p mycelium-core --lib --features tls what_a_record_costs -- --ignored --nocapture`.)
+
+### The issue list
+
+`issued.jsonl`, beside `ca-key.pem`, has a line for each key the CA has certified: the name, the key's id, when it was **first**
+certified, and when that certificate ends. The first date is in each certificate too, and ranks a name's keys: a later one replaces an
+earlier one, and only a later one can revoke an earlier one, however often a certificate is made again.
+
+- **Back it up with the CA's key.** Without it a consent key that was replaced can be certified again as if it were new.
+- It refuses to be guessed at: a line that cannot be read refuses every issue. Put a whole copy back.
+- **An entry dated more than five minutes ahead of this host's clock** refuses the next issue for that name, and for no other. Look at
+  the clock first:
+  - **This host's clock is behind.** Set it right, and issue again.
+  - **It is right, and the entry was made while it ran ahead.** No peer believes that certificate before its date. But on that date
+    it ranks above whatever you issue now, so have its key destroyed. Then take the entry's line out of `issued.jsonl` (the
+    refusal names the key id; keep a copy of the file), and issue again.
+  - **If that key may have been stolen, destroying your copy does not help.** Revoking it has no effect either, before its date or
+    after it: the key you issue now ranks below it. Whoever has it is believed under that name from that date on. Only a new CA
+    for the whole fleet closes that ([Whose CA, and which fleet](#whose-ca-and-which-fleet)): have it in place before the date.
+- **Five minutes is fixed here.** The CA's host does not know a fleet's `max_clock_drift_ms` (300 s by default). In a fleet that
+  allows less, a certificate dated up to five minutes ahead is issued, and is believed once its date is within that fleet's bound.
+- **A node refuses a certificate dated ahead** at its start, and names the date. The same two cases apply. A node that signs for itself
+  goes by its clock and dates its key again: restart it once the clock is right.
+- `tls commit` copies the list to the successor CA. If you issue under the old CA after that, copy it again before the successor's
+  first issue.
+- **One process at a time holds the list**, by a lock on `issued.lock` beside it. A command waits 30 s for another one, says so, and
+  is then refused. A node that signs for itself waits 5 s at its start, and not at all at a rotation; it then goes on, with a
+  warning, and puts its key on the list at its next start. The lock ends with the process that holds it: leave the file where it is.
+- `mycelium tls show` marks a certificate whose name has a newer key on the list beside it.
+
+### Whose CA, and which fleet
+
 - **A CA or a key a 2.x release made is refused** at every start and by every command, and never converted
   ([the upgrade steps](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
 - **Your company's CA cannot be the fleet's.** The mesh takes only a CA `mycelium tls ca` made. What people and services see on
@@ -89,8 +133,8 @@ verify path — KV writes, identity records, role claims, the audit chain, calle
 records **and consensus** — so the old key stops verifying there. **Who may revoke** (post-360 plan
 row Q, [`docs/design/revocation-authority.md`](../design/revocation-authority.md)): a revocation
 counts only when signed by a key of the node that a **certificate record** anchors
-(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued naming the node by
-`mycelium://<node>`) and that was **issued after** the revoked key's certificate — authority flows only
+(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued and endorsed naming the node by
+`mycelium://<node>`) and that was **first certified after** the revoked key's certificate — authority flows only
 to the past, so a thief holding an old key cannot revoke the new one. A node with such a record trusts
 exactly its anchored, unrevoked keys. Two ways:
 
@@ -344,7 +388,7 @@ certificate the fleet CA issued that names the node. No key is trusted because a
 included, whatever the setting below says. A node sends its record first on each connection it makes, and the peer checks
 it before it reads what the node signed. A peer to which the record is new passes it on to its own peers, ahead of the node's
 writes, so the first writes of a node that joins are taken as they arrive. A write that overtakes the record all the same, on
-another path, is refused, logged as `identity not yet received`, and comes with the next state pull: within
+another path, or whose record was lost on a connection that had just failed, is refused, logged as `identity not yet received`, and comes with the next state pull: within
 `health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
 
 **What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's

@@ -388,3 +388,160 @@ async fn a_rewrite_that_fails_before_its_rename_leaves_the_journal_and_its_write
     assert_eq!(j.rewrite(keep_all_but(b"one")).await.unwrap(), RewriteOutcome::Done(Rewritten { kept: 2, dropped: 1 }));
     assert_eq!(read_journal(&path).unwrap(), vec![b"two".to_vec(), b"three".to_vec()]);
 }
+
+/// **A slow disk does not take the runtime with it** (#1160): while a sync waits, the runtime's one worker still runs
+/// the node's other tasks, and the append is not answered. On the worker, the sync stopped everything on it, the
+/// caller's own timer included.
+#[tokio::test]
+async fn a_sync_that_waits_leaves_the_worker_free_and_the_append_unanswered() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let d = dir("held");
+    let path = d.join("evidence.log");
+    let hold = Arc::new(HeldSync::new(HELD));
+    let j = Journal::open_with_held_sync(&path, "test/held", Arc::clone(&hold)).unwrap();
+    let append = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"permit".to_vec()).await } });
+    // This task and the append share the one worker: it gets here with the sync still held only if the sync is elsewhere.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hold.load(SeqCst) != REACHED {
+        assert!(std::time::Instant::now() < deadline, "the sync held the runtime's worker");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    assert!(!append.is_finished(), "answered before its record was synced");
+    hold.store(0, SeqCst);
+    assert_eq!(append.await.unwrap().expect("synced").durability, LocalDurability::OnDisk);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A journal whose last write is still at the disk stays owned** when its handle goes: a second owner would scan and
+/// truncate a file the first is still writing. It is free once that write is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_still_at_the_disk_keeps_the_journal_owned_after_its_handle_is_gone() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let d = dir("held");
+    let path = d.join("evidence.log");
+    let hold = Arc::new(HeldSync::new(HELD));
+    let j = Journal::open_with_held_sync(&path, "test/owned", Arc::clone(&hold)).unwrap();
+    let append = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"late".to_vec()).await } });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hold.load(SeqCst) != REACHED {
+        assert!(std::time::Instant::now() < deadline, "the append never reached its sync");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    // The caller gives up and the handle goes, as at a shutdown past its bound.
+    append.abort();
+    let _ = append.await;
+    drop(j);
+    let refused = Journal::open(&path, "test/second").err().map(|e| e.kind());
+    assert_eq!(refused, Some(std::io::ErrorKind::WouldBlock), "a second owner while the first still writes");
+    hold.store(0, SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let again = loop {
+        match Journal::open(&path, "test/second") {
+            Ok(j) => break j,
+            Err(e) => assert!(std::time::Instant::now() < deadline, "never released: {e}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    };
+    assert_eq!(again.append(b"next".to_vec()).await.expect("appended").seq, 1, "the late record is on the file");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **An append that waits long is counted, answered or not** (#1160): one held past the threshold and then
+/// acknowledged is slow; one never acknowledged ran out at [`ACK_TIMEOUT`] (two workers: a test build waits longer on one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_append_and_a_lost_one_are_counted_apart() {
+    let d = dir("slow");
+    let path = d.join("evidence.log");
+    let hold = Arc::new(HeldSync::new(HELD));
+    let j = Journal::open_with_held_sync(&path, "test/slow", Arc::clone(&hold)).unwrap();
+    let counted = || (j.waits().slow(LocalWait::JournalAppend), j.waits().timed_out(LocalWait::JournalAppend));
+    let started = std::time::Instant::now();
+    let append = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"slow".to_vec()).await } });
+    // The planted delay is the subject: just past the threshold, by the clock that measures it.
+    while started.elapsed() < mycelium_core::local_wait::SLOW_WAIT + std::time::Duration::from_millis(200) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    hold.store(0, std::sync::atomic::Ordering::SeqCst);
+    append.await.unwrap().expect("acknowledged");
+    assert_eq!(counted(), (1, 0), "a slow append that was answered");
+    j.append(b"prompt".to_vec()).await.expect("acknowledged");
+    let slow = counted().0;
+    // The disk stops answering for good, as far as this caller can tell.
+    hold.store(HELD, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(j.append(b"lost".to_vec()).await, Err(JournalError::DeliveryUnknown));
+    assert_eq!(counted(), (slow, 1), "one that ran out is not also a slow one");
+    assert_eq!(j.waits().unlogged(LocalWait::JournalAppend), slow - 1, "each kind's first line was logged");
+    hold.store(0, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A shutdown waits for a journal's last write, inside its bound** (#1069's wait, with the write on another thread): no
+/// handle is left and the write is still at the disk, so the file is not yet anyone else's to open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_waits_for_the_write_and_not_only_for_the_handles() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let d = dir("released");
+    let hold = Arc::new(HeldSync::new(HELD));
+    let j = Journal::open_with_held_sync(d.join("evidence.log"), "test/released", Arc::clone(&hold)).unwrap();
+    let append = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"last".to_vec()).await } });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while hold.load(SeqCst) != REACHED {
+        assert!(std::time::Instant::now() < deadline, "the append never reached its sync");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    append.abort();
+    let _ = append.await;
+    // `j` is the last handle, so only the write at the disk is left to wait for.
+    let released = |j| crate::agent::lifecycle::released_within(None, vec![j], "test/released", std::time::Duration::from_millis(50));
+    assert!(!released(j).await, "released with a write at the disk");
+    hold.store(0, SeqCst);
+    // The write done and its share let go, a journal on the same file opens, and an idle one is released at once.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let idle = loop {
+        match Journal::open(d.join("evidence.log"), "test/released") {
+            Ok(j) => break j,
+            Err(e) => assert!(std::time::Instant::now() < deadline, "never released: {e}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    };
+    assert!(released(idle).await, "an idle journal holds nothing");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A slow append says what held it** (#1160): a sync the disk does not answer is the disk's; a writer that finds no
+/// thread to run on is this process's, though the append waited as long. The one blocking thread is what stands in for a
+/// process with none to spare.
+#[test]
+fn a_slow_append_tells_the_disk_from_a_process_with_no_thread_for_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    const PAST: std::time::Duration = std::time::Duration::from_millis(1_300);
+    let d = dir("held-by");
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(1).enable_all().build().unwrap();
+    rt.block_on(async {
+        let hold = Arc::new(HeldSync::new(0));
+        let j = Journal::open_with_held_sync(d.join("evidence.log"), "test/held-by", Arc::clone(&hold)).unwrap();
+        j.append(b"prompt".to_vec()).await.expect("acknowledged");
+        let before = (j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk());
+
+        // The disk: held inside the sync.
+        hold.store(HELD, SeqCst);
+        let release = { let hold = Arc::clone(&hold); std::thread::spawn(move || { std::thread::sleep(PAST); hold.store(0, SeqCst); }) };
+        j.append(b"slow disk".to_vec()).await.expect("acknowledged");
+        release.join().unwrap();
+        assert_eq!((j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk()), (before.0 + 1, before.1), "the disk held it");
+
+        // The process: the one blocking thread is taken, and the disk is prompt.
+        let taken = tokio::task::spawn_blocking(|| std::thread::sleep(PAST));
+        j.append(b"no thread".to_vec()).await.expect("acknowledged");
+        taken.await.unwrap();
+        assert_eq!((j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk()), (before.0 + 2, before.1 + 1), "the disk did not hold it");
+
+        // One that runs out is told apart the same way.
+        j.set_ack_timeout_ms(60);
+        hold.store(HELD, SeqCst);
+        assert_eq!(j.append(b"lost".to_vec()).await, Err(JournalError::DeliveryUnknown));
+        assert_eq!((j.waits().timed_out(LocalWait::JournalAppend), j.waits_not_the_disk()), (1, before.1 + 1), "the disk held it");
+        hold.store(0, SeqCst);
+    });
+    let _ = std::fs::remove_dir_all(&d);
+}

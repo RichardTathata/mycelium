@@ -2481,13 +2481,30 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
     (a, b, c, nb, nc, cert_dir)
 }
 
-/// A frame A forges in C's name: unsigned, `sender` = C.
+/// A frame A forges in C's name: unsigned, `sender` = C. Returns the frame's nonce, which
+/// `unsigned_forgery_reaches` reads the receipt by.
 #[cfg(feature = "tls")]
-fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) {
+fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) -> u64 {
     let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from(key.as_str()), value, tomb, &a.task_ctx.hlc);
     u.sender = victim.id_hash();
+    let nonce = u.nonce;
     crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, crate::framing::WireMessage::Data(u), a.node_id.id_hash(),
         crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+    nonce
+}
+
+/// Re-send [`forge_unsigned_as`] until `b`'s reader has read a copy, as [`forgery_reaches`] does for a signed forgery:
+/// the reader marks a `Data` frame's nonce as it comes off the wire and judges the frame without yielding, so once this
+/// returns `true` the verdict is in `b`'s store and counters.
+#[cfg(feature = "tls")]
+async fn unsigned_forgery_reaches(a: &GossipAgent, b: &GossipAgent, victim: &NodeId, key: &str, value: Bytes, tomb: bool) -> bool {
+    assert_eq!(tokio::runtime::Handle::current().runtime_flavor(), tokio::runtime::RuntimeFlavor::CurrentThread,
+        "the receipt is read on a current-thread runtime only");
+    for _ in 0..20 {
+        let nonce = forge_unsigned_as(a, victim, key.to_string(), value.clone(), tomb);
+        if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
+    }
+    false
 }
 
 /// **The reviewer's impersonation, lifted** (#611's second review). With proofs off, A garbled C's
@@ -2499,21 +2516,25 @@ fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes
 async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("forge-imp", false).await;
     let a_vk = a.task_ctx.tls.get().unwrap().signing_key().verifying_key().to_bytes();
-    forge_unsigned_as(&a, &nc, format!("sys/identity-signed/{nc}"), Bytes::from_static(b"x"), false);
-    forge_unsigned_as(&a, &nc, format!("sys/identity-proof/{nc}"), Bytes::from_static(b"x"), false);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::copy_from_slice(&a_vk), false);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
+    // Each forgery has B's receipt and is in B's count of refused unsigned frames: a lost one would pass every check below.
+    let refused = |b: &GossipAgent| b.task_ctx.transport_bounds.kv_unsigned_refused.load(Ordering::Relaxed);
+    let refused0 = refused(&b);
+    for (key, value) in [("sys/identity-signed", Bytes::from_static(b"x")), ("sys/identity-proof", Bytes::from_static(b"x")), ("sys/identity", Bytes::copy_from_slice(&a_vk))] {
+        let was = refused(&b);
+        assert!(unsigned_forgery_reaches(&a, &b, &nc, &format!("{key}/{nc}"), value.clone(), false).await, "a copy of the forged {key} reached B (A's losses: {})", a_loss_counts(&a));
+        let landed = b.kv().get(&format!("{key}/{nc}")) == Some(value);
+        assert!(!landed && refused(&b) > was, "IMPERSONATION: B took an unsigned {key} in C's name (landed {landed})");
+    }
+    assert!(refused(&b) >= refused0 + 3);
+    tokio::time::sleep(Duration::from_millis(500)).await; // B's identity watcher would merge a key it was given
     assert!(!b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&a_vk)), "A's key did not enter C's set at B");
-    let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from("forged/as-c"), Bytes::from_static(b"by-A"), false, &a.task_ctx.hlc);
-    u.sender = nc.id_hash();
-    let msg = crate::framing::make_kv_wire_msg(u, nc.id_hash(), a.task_ctx.tls.get().map(Arc::as_ref));
-    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(),
-        crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "forged/as-c", b"by-A").await;
     let landed = b.kv().get("forged/as-c").is_some();
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the signed forgery reached B's reader (A's losses: {a_losses})");
     assert!(!landed, "IMPERSONATION: A wrote as C at a node requiring signed frames");
 }
 
@@ -2533,9 +2554,11 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(node.to_socket_addr().ip())];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let cert = p.signed_by(&kp, &ca).unwrap();
+    p.serial_number = Some(rcgen::SerialNumber::from(1_700_000_000_000));
+    p.custom_extensions = vec![crate::test_util::first_issue(1_700_000_000_000)];
+    let record = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let (cert_path, key_path) = (dir.join("legacy-node.crt"), dir.join("legacy-node.key.pem"));
-    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&cert_path, mycelium_core::tls::node_record::to_pem(&record).unwrap()).unwrap();
     std::fs::write(&key_path, crate::test_util::node_key_file(&sk)).unwrap();
     let t = cfg.tls.as_mut().unwrap();
     t.cert_pem = Some(cert_path);
@@ -2546,7 +2569,8 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
 
 /// Row S: A garbles C's sealed record and proof and writes C's bare identity as `ka ‖ k0` — each its
 /// own signed write, signer = sender = A, a valid frame. Returns A's signing key and whether B came
-/// to hold `ka` for C within the bound.
+/// to hold `ka` for C within the bound. B's store holding the bare record is asserted: `held` is
+/// read as `false` by the tests, and a record that never came would say the same.
 #[cfg(feature = "tls")]
 async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: &NodeId) -> (Arc<ed25519_dalek::SigningKey>, bool) {
     let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
@@ -2554,7 +2578,14 @@ async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: 
     let k0 = c.identity_public_key().unwrap();
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
-    let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
+    let bare = [ka, k0].concat();
+    let mut stored = false;
+    for _ in 0..20 {
+        let _ = a.kv().set(format!("sys/identity/{nc}"), bare.clone());
+        stored = within_3s(|| b.kv().get(&format!("sys/identity/{nc}")).is_some_and(|v| v.as_ref() == bare.as_slice())).await;
+        if stored { break; }
+    }
+    assert!(stored, "A's bare identity record for C never reached B's store (A's losses: {})", a_loss_counts(a));
     let held = within_3s(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
     (a_sk, held)
 }
@@ -2615,7 +2646,7 @@ async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
         use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
         let r1 = AuditRecord { node_id: nc.clone(), seq: 1, hlc: 9, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
         let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, &a_sk).encode());
-        let _ = within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await;
+        assert!(within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await, "A's forged audit record reached B");
         tokio::time::sleep(Duration::from_millis(300)).await;
         b.audit_verify(&nc).is_ok()
     };
@@ -2736,9 +2767,11 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
 async fn an_identity_tombstone_does_not_erase_a_members_keys() {
     for proofs in [false, true] {
         let (a, b, c, _nb, nc, dir) = three_signed_nodes(if proofs { "forge-tomb-p" } else { "forge-tomb" }, proofs).await;
-        forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::new(), true);
-        // And the same tombstone signed by A as itself — a member's own write, signer == sender.
-        assert!(a.kv().delete(format!("sys/identity/{nc}")));
+        let bare = format!("sys/identity/{nc}");
+        let received = unsigned_forgery_reaches(&a, &b, &nc, &bare, Bytes::new(), true).await;
+        // And the same tombstone signed by A as itself — a member's own write, signer == sender. B holds it.
+        assert!(a.kv().delete(bare.clone()));
+        let tombstoned = within_3s(|| b.task_ctx.kv_state.store.pin().get(bare.as_str()).is_some_and(|e| e.data.is_none())).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let forgotten = b.task_ctx.peer_keys.pin().get(&nc).is_none_or(|k| k.is_empty());
         let _ = c.kv().set("after/c", b"v".to_vec());
@@ -2749,6 +2782,7 @@ async fn an_identity_tombstone_does_not_erase_a_members_keys() {
         }
         a.shutdown().await; b.shutdown().await; c.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(received && tombstoned, "proofs={proofs}: both tombstones reached B (unsigned {received}, A's own {tombstoned})");
         assert!(!forgotten, "proofs={proofs} DOS: an identity tombstone erased C's key at B");
         assert!(arrived, "proofs={proofs}: and C's later signed write reached B by gossip");
     }
@@ -2776,12 +2810,12 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
-    forge_unsigned_as(&a, &nc, sealed_key.clone(), old.clone(), false);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
     let stale = b.task_ctx.transport_bounds.kv_identity_stale_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the replay reached B's reader");
     assert!(!b_holds_old, "REPLAY: a genuine pre-rotation sealed record, replayed unsigned with a fresh timestamp, replaced C's current one");
     assert!(stale >= 1, "and the refusal is counted");
 }
@@ -3155,7 +3189,7 @@ async fn revoking_the_key_a_node_signs_with_is_refused() {
 
 // ── Row Q rev 3 (`docs/design/revocation-authority.md`): who may revoke, judged by certificates ──
 
-/// A certificate the fleet CA in `cert_dir` issues for `key` as `node`, naming it by URI and dated
+/// The record of a certificate the fleet CA in `cert_dir` issues and endorses for `key` as `node`, naming it by URI and dated
 /// `issued_ms` in its serial — what `generate_node_cert` makes, minted here so a test can be a CA
 /// holder (the development posture puts `ca-key.pem` on every node).
 #[cfg(feature = "tls")]
@@ -3170,9 +3204,10 @@ fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dal
         rcgen::SanType::URI(rcgen::string::Ia5String::try_from(format!("mycelium://{node}")).unwrap()),
     ];
     p.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
+    p.custom_extensions = vec![crate::test_util::first_issue(issued_ms)];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    p.signed_by(&kp, &ca).unwrap().der().to_vec()
+    crate::test_util::endorsed(cert_dir, p.signed_by(&kp, &ca).unwrap().der())
 }
 
 #[cfg(feature = "tls")]
@@ -3184,7 +3219,7 @@ fn hex_key(k: &[u8; 32]) -> String {
 /// `docs/design/revocation-authority.md` §2.3 fixes (the v1 bytes, a marker, the trailer), built here
 /// from the layout alone so the test does not lean on the module it tests. Returns `(path, bytes)`.
 #[cfg(feature = "tls")]
-fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
+pub(crate) fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
     use sha2::{Digest, Sha256};
     #[derive(serde::Serialize)]
     struct Event { node_id: NodeId, hlc: u64, revoked_key: [u8; 32], reason: Option<String> }
@@ -3287,19 +3322,20 @@ async fn a_poisoned_identity_key_neither_revokes_nor_signs_for_an_anchored_membe
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
-    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k0), revocation_signed_by(&nc, k0, &a_sk));
+    let poisoned = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
+    let p1 = crate::agent::revocation::revocation_key(&nc, &k0);
+    let _ = a.kv().set(p1.clone(), revocation_signed_by(&nc, k0, &a_sk));
     let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
     let _ = a.kv().set(p2.clone(), v2);
-    let _ = within_3s(|| b.kv().get(&p2).is_some()).await;
+    let revocations = within_3s(|| b.kv().get(&p1).is_some() && b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    send_signed_as(&a, &nc, &a_sk, "poison/as-c", b"by-ka");
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/as-c", b"by-ka").await;
     let plant = plant_lands(&c, &b, "poison/plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let landed = b.kv().get("poison/as-c").is_some();
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(poisoned && revocations && received, "the setup: B holds ka for C ({poisoned}), A's revocations ({revocations}) and has read A's write as C ({received})");
     assert!(k0_trusted, "POISON: a key A wrote into C's identity revoked C's key at B");
     assert!(plant, "C's writes still arrive at B");
     assert!(!landed, "POISON: a key A wrote into C's identity signs as C at B");
@@ -3553,8 +3589,10 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     let kp = rcgen::KeyPair::try_from(kx.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(nc.to_socket_addr().ip())];
-    p.serial_number = Some(rcgen::SerialNumber::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64));
-    let legacy = p.signed_by(&kp, &ca).unwrap().der().to_vec();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    p.serial_number = Some(rcgen::SerialNumber::from(now));
+    p.custom_extensions = vec![crate::test_util::first_issue(now)];
+    let legacy = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), legacy.clone());
     let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![legacy]);
     let _ = a.kv().set(path.clone(), bytes);
@@ -3750,8 +3788,10 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
 /// **Junk revocation records keep a fold bounded** (the final review's finding 3). Five records for C,
 /// each carrying 2,000 copies of C's own certificate, made one fold CA-check 10,000 certificates
 /// (3.3 s in the review). A record may carry at most two certificates, judged certificates are cached
-/// by hash, and the caps apply before any check. The bound stated: one fold under 250 ms. Seen failing
-/// first on 38da0472: "FOLD COST: one fold took".
+/// by hash, and the caps apply before any check. The bound is on the certificates a fold asks about, cached ones
+/// included: the junk is one certificate many times over, so its chain is checked once with or without the cap, and the
+/// hash of each copy is the cost. It was 250 ms of wall clock, which a loaded machine spends on its own. Seen failing
+/// first on 38da0472, and with the cap planted away: 10,002 asked, against 2.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn junk_revocation_records_keep_a_fold_bounded() {
@@ -3769,13 +3809,16 @@ async fn junk_revocation_records_keep_a_fold_bounded() {
         let _ = b.kv().set(path, bytes);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let t = std::time::Instant::now();
+    let asked = || b.task_ctx.identity_ledger.certs_asked.load(Ordering::Relaxed);
+    let before = asked();
     crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let took = t.elapsed();
+    let asked = asked() - before;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(took < Duration::from_millis(250), "FOLD COST: one fold took {took:?}");
+    println!("FOLD asked about {asked} certificates");
+    assert!(asked > 0, "the fold asked about no certificate: the junk was not there to be judged");
+    assert!(asked <= 24, "FOLD COST: one fold asked about {asked} certificates, of 5 records allowed 2 each");
     assert!(k0_trusted, "and the junk revoked nothing");
 }
 
@@ -9547,7 +9590,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
 
         #[cfg(feature = "tls")]
         {
-            let call_seed = br#"{"origin":"partner.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+            let call_seed = br#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
             let reply_seed = serde_json::to_vec(&crate::federation::edge::CatalogReply {
                 domain: crate::federation::DomainId::new("depot.example").expect("valid"),
                 for_partner: crate::federation::DomainId::new("kitchen.example").expect("valid"),
@@ -9612,7 +9655,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
     // re-parse. Kept here as a literal because it is the shape, not the bytes, that matters.
     #[cfg(feature = "tls")]
     {
-        let valid_call = br#"{"origin":"partner.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+        let valid_call = br#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
         assert!(
             crate::fuzz_internals::presented_call_parse(valid_call),
             "the seed must parse, or the round-trip assertion is never reached",
@@ -14258,12 +14301,14 @@ mod federation_transport {
         wall.max(last + 1)
     }
 
-    fn cred(beta: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey) -> PresentedCall {
+    /// Beta's credential for alpha, binding `body` as `RequestBuilder::json` sends it.
+    fn cred(beta: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey, body: &serde_json::Value) -> PresentedCall {
         let now = fresh_issued_ms();
         PresentedCall::sign(
             &FederatedCaller {
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(body).unwrap())),
                 origin_domain: beta.clone(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/billing".into(),
                 export: export.into(),
                 issued_at_ms: now,
@@ -14286,10 +14331,11 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(17);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
-            CallPolicy { require_body_binding: true, ..CallPolicy::default() },
+            CallPolicy::default(),
         ));
         let http_port = alloc_port();
         let mut a = mesh(1, Some((http_port, Arc::clone(&edge)))).await;
@@ -14307,6 +14353,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14338,10 +14385,10 @@ mod federation_transport {
 
         // The client's identical call, twice and at once, is two credentials and two calls.
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1),
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             4, Duration::from_secs(30),
-        );
+        ).unwrap();
         client.connect().await.expect("catalogue fetch");
         let (r1, r2) = tokio::join!(
             client.call("demo/whoami", "?", Repeatability::AtMostOnce),
@@ -14372,10 +14419,11 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(18);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
-            CallPolicy { require_body_binding: true, max_in_flight_per_partner: 1, ..CallPolicy::default() },
+            CallPolicy { max_in_flight_per_partner: 1, ..CallPolicy::default() },
         ));
         let http_port = alloc_port();
         let mut a = mesh(1, Some((http_port, Arc::clone(&edge)))).await;
@@ -14392,6 +14440,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14427,6 +14476,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14452,8 +14502,8 @@ mod federation_transport {
 
         // Two gateways' clients of one domain, one principal, the identical call at once.
         let endpoint = || vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }];
-        let one = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 4, Duration::from_secs(30));
-        let two = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 4, Duration::from_secs(30));
+        let one = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1), endpoint(), 4, Duration::from_secs(30)).unwrap();
+        let two = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1), endpoint(), 4, Duration::from_secs(30)).unwrap();
         one.connect().await.expect("catalogue");
         two.connect().await.expect("catalogue");
         for _ in 0..5 {
@@ -14473,6 +14523,408 @@ mod federation_transport {
         a0.shutdown().await;
     }
 
+    /// **A credential is made for one partner.** Kitchen calls beta, and gamma trusts kitchen too and exports a skill of
+    /// the same name. Beta sends what it received on to gamma: the call, with the body it binds, and the catalogue
+    /// request. Gamma refuses both by name, reaches no provider, and counts them. Kitchen's own call to gamma is
+    /// served. Seen failing first: gamma served beta's copy of the call, and answered its catalogue request.
+    #[tokio::test]
+    async fn a_credential_made_for_one_partner_is_refused_at_another() {
+        use axum::{extract::State, http::HeaderMap, routing::{get, post}, Json, Router};
+        type Seen = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+        let kitchen = DomainId::new("kitchen.example").unwrap();
+        let beta = DomainId::new("beta.example").unwrap();
+        let gamma = DomainId::new("gamma.example").unwrap();
+        let (kitchen_sk, kitchen_vk) = keypair(61);
+        let edge_of = |domain: &DomainId| Arc::new(FederationEdge::new(
+            domain.clone(),
+            keypair(90).0,
+            ["demo/whoami"],
+            DomainPolicy { domain: domain.clone(), revision: 1, grants: vec![(kitchen.clone(), "demo/whoami".into())] },
+            TrustBundle::trusting([(kitchen.clone(), kitchen_vk)]),
+            CallPolicy::default(),
+        ));
+
+        // Beta: a gateway that answers kitchen properly and keeps what it was sent.
+        let seen: Seen = Arc::default();
+        let beta_edge = edge_of(&beta);
+        let relay = Router::new()
+            .route("/federation/catalog", get(|State((edge, seen)): State<(Arc<FederationEdge>, Seen)>, headers: HeaderMap| async move {
+                let header = headers[HEADER_FEDERATED_CALL].to_str().unwrap().to_string();
+                let presented = PresentedCall::from_header_value(Some(&header)).unwrap().unwrap();
+                seen.lock().unwrap().push((header, Vec::new()));
+                Json(edge.catalog_for(&presented, now_ms()).expect("beta answers its own partner"))
+            }))
+            .route("/a2a", post(|State((_, seen)): State<(Arc<FederationEdge>, Seen)>, headers: HeaderMap, body: axum::body::Bytes| async move {
+                seen.lock().unwrap().push((headers[HEADER_FEDERATED_CALL].to_str().unwrap().to_string(), body.to_vec()));
+                Json(serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"artifacts": [{"parts": [{"text": "beta"}]}]}}))
+            }))
+            .with_state((beta_edge, Arc::clone(&seen)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let beta_url = format!("http://{}", listener.local_addr().unwrap());
+        let relay = tokio::spawn(async move { axum::serve(listener, relay).await });
+
+        // Gamma: a real gateway and provider.
+        let gamma_edge = edge_of(&gamma);
+        let http_port = alloc_port();
+        let mut g = mesh(1, Some((http_port, Arc::clone(&gamma_edge)))).await;
+        let g0 = Arc::new(g.remove(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _reg = g0.capabilities().advertise_capability(whoami(), Duration::from_secs(5));
+        whoami_provider(Arc::clone(&g0), Arc::clone(&calls));
+        let cap_key = format!("cap/{}/demo/whoami", g0.node_id());
+        poll_until(|| g0.kv().get(&cap_key).is_some(), 5_000).await;
+        let gamma_url = format!("http://127.0.0.1:{http_port}");
+
+        let client = |partner: &DomainId, base_url: &str| FederationClient::new(
+            kitchen.clone(), "svc/billing", kitchen_sk.clone(), crate::federation::PartnerTrust::new(partner.clone(), keypair(90).1),
+            vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }],
+            1, Duration::from_secs(30),
+        ).unwrap();
+        let to_beta = client(&beta, &beta_url);
+        to_beta.connect().await.expect("beta's catalogue");
+        assert_eq!(to_beta.call("demo/whoami", "?", Repeatability::AtMostOnce).await.expect("beta's answer"), "beta");
+        let captured = std::mem::take(&mut *seen.lock().unwrap());
+        let [(catalogue, _), (call, body)] = captured.as_slice() else { panic!("two requests, got {}", captured.len()) };
+
+        let raw = reqwest::Client::new();
+        let r = raw.post(format!("{gamma_url}/a2a")).header(HEADER_FEDERATED_CALL, call)
+            .header(reqwest::header::CONTENT_TYPE, "application/json").body(body.clone()).send().await.unwrap();
+        let (status, answer) = (r.status(), r.text().await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "beta's copy reached gamma's provider: {answer}");
+        assert_eq!(status, 401, "{answer}");
+        assert!(answer.contains("beta.example") && answer.contains("gamma.example"), "names both domains: {answer}");
+        let r = raw.get(format!("{gamma_url}/federation/catalog")).header(HEADER_FEDERATED_CALL, catalogue).send().await.unwrap();
+        assert_eq!(r.status(), 401, "beta's copy of the catalogue request: {}", r.text().await.unwrap());
+
+        assert_eq!(gamma_edge.wrong_destination_refused(), 2);
+        let stats: serde_json::Value = raw.get(format!("{gamma_url}/stats")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(stats["federation_wrong_destination_refused"], 2, "{stats}");
+
+        // The control: the same domain, key, principal and export, made for gamma.
+        let to_gamma = client(&gamma, &gamma_url);
+        to_gamma.connect().await.expect("gamma's catalogue");
+        to_gamma.call("demo/whoami", "?", Repeatability::AtMostOnce).await.expect("gamma's own call");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        relay.abort();
+        g0.shutdown().await;
+    }
+
+    /// A partner's `/federation/catalog` that answers each request with whatever `reply` holds.
+    async fn catalogue_stub() -> (String, Arc<std::sync::Mutex<Option<crate::federation::edge::CatalogReply>>>, tokio::task::JoinHandle<()>) {
+        use axum::{routing::get, Json, Router};
+        let reply = Arc::new(std::sync::Mutex::new(None));
+        let served = Arc::clone(&reply);
+        let app = Router::new().route("/federation/catalog", get(move || async move { Json(served.lock().unwrap().clone()) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        (base_url, reply, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    fn catalogue_for_kitchen(revision: u64, issued_at_ms: u64) -> crate::federation::edge::CatalogReply {
+        crate::federation::edge::CatalogReply {
+            domain: DomainId::new("beta.example").unwrap(),
+            for_partner: DomainId::new("kitchen.example").unwrap(),
+            policy_revision: revision,
+            issued_at_ms,
+            exports: vec!["demo/whoami".into()],
+            signature: None,
+        }
+    }
+
+    fn kitchen_client(base_url: &str) -> FederationClient {
+        FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, crate::federation::PartnerTrust::new(DomainId::new("beta.example").unwrap(), keypair(63).1),
+            vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }], 1, Duration::from_secs(30),
+        ).unwrap()
+    }
+
+    /// **A client relies on a catalogue its partner signed for it, and on no other.** One with no signature, one another
+    /// key signed, and the partner's own for another domain are each refused by name and counted, and the link stays down. None leaves anything behind: each carries the
+    /// highest policy revision there is, and the partner's own catalogue is accepted after them. Seen failing first: the
+    /// unsigned one was relied on, and so was the one another key signed.
+    #[tokio::test]
+    async fn a_catalogue_the_partner_did_not_sign_is_refused_and_changes_nothing() {
+        use crate::federation::edge::CatalogRefusal;
+        let (url, reply, server) = catalogue_stub().await;
+        let (beta_sk, _) = keypair(63);
+        let client = Arc::new(kitchen_client(&url));
+        let stranger = catalogue_for_kitchen(u64::MAX, now_ms());
+        let gamma = DomainId::new("gamma.example").unwrap();
+        let for_gamma = crate::federation::edge::CatalogReply { for_partner: gamma.clone(), ..stranger.clone() }.signed(&beta_sk);
+        let mut accepted = Vec::new();
+        for (what, answer, why) in [
+            ("unsigned", stranger.clone(), CatalogRefusal::Unsigned),
+            ("signed by another key", stranger.signed(&keypair(64).0), CatalogRefusal::BadSignature),
+            ("for another domain", for_gamma, CatalogRefusal::NotForUs { expected: DomainId::new("kitchen.example").unwrap(), got: gamma }),
+        ] {
+            *reply.lock().unwrap() = Some(answer);
+            let answer = client.connect().await;
+            if answer != Err(ClientError::Catalogue(why)) || client.link_state() != LinkState::Down {
+                accepted.push(format!("{what}: {answer:?}"));
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
+        assert_eq!(client.catalogues_refused(), 3);
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(7, now_ms()).signed(&beta_sk));
+        assert_eq!(client.connect().await, Ok(vec!["demo/whoami".to_string()]), "a stranger's revision locked the client out");
+
+        // The node that holds the client says how many it refused.
+        let http_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = alloc_port();
+        cfg.http_port = Some(http_port);
+        let node = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_federation_clients([client]);
+        node.start().await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stats: serde_json::Value = loop {
+            match reqwest::get(format!("http://127.0.0.1:{http_port}/stats")).await {
+                Ok(r) => break r.json().await.unwrap(),
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(stats["federation_catalogues_refused"], 3, "{stats}");
+        node.shutdown().await;
+        server.abort();
+    }
+
+    /// **No usable entry, no client.** The refusal names the partner and says what to ask it for. A key that cannot be read
+    /// may be the private half, and the refusal says so without repeating it; our own public key is no partner's; and a
+    /// revoked entry makes no client.
+    #[test]
+    fn a_client_without_a_usable_partner_key_is_not_made() {
+        use crate::federation::{client::PartnerRefused, PartnerTrust};
+        let beta = DomainId::new("beta.example").unwrap();
+        let made = |entry| FederationClient::new(DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, entry, vec![], 1, Duration::from_secs(30));
+        let mut pinned = PartnerTrust::new(beta.clone(), keypair(63).1);
+        assert!(!made(pinned.clone()).unwrap().tls_pinned());
+        pinned.tls_spki_sha256 = vec![[7; 32]];
+        assert!(made(pinned).unwrap().tls_pinned(), "the entry's pins are the client's");
+        let mut own_retiring = PartnerTrust::new(beta.clone(), keypair(63).1);
+        own_retiring.retiring = Some((keypair(62).1, u64::MAX));
+        let mut revoked = PartnerTrust::new(beta.clone(), keypair(63).1);
+        revoked.revoked = true;
+        for (entry, says) in [
+            (PartnerTrust::new(beta.clone(), [0; 32]), "may be the private half"),
+            (PartnerTrust::new(beta.clone(), [7; 32]), "may be the private half"),
+            (PartnerTrust::new(beta.clone(), keypair(62).1), "this domain's own public key"),
+            (own_retiring, "this domain's own public key"),
+            (revoked, "revoked"),
+        ] {
+            let Err(refusal) = made(entry.clone()) else { panic!("a client was made: {says}") };
+            let said = refusal.to_string();
+            assert!(said.contains("\"beta.example\"") && said.contains(says), "{said}");
+            assert!(!said.contains(&crate::federation::pinning::hex32(&entry.key)), "{said}");
+            assert!(match refusal {
+                PartnerRefused::KeyUnusable { .. } => says.contains("private"),
+                PartnerRefused::OwnKey { .. } => says.contains("own"),
+                PartnerRefused::Revoked { .. } => says == "revoked",
+            }, "{says}");
+        }
+    }
+
+    /// **A signed catalogue is an answer to this request.** A genuine one issued long before the client asked, or dated
+    /// ahead of its clock, by more than it allows, is refused and leaves the link down. A client that allows more relies on
+    /// it. Seen failing first: a catalogue signed in 1970 was relied on.
+    #[tokio::test]
+    async fn a_signed_catalogue_from_another_time_is_refused() {
+        let (url, reply, server) = catalogue_stub().await;
+        let (beta_sk, _) = keypair(63);
+        let (client, lenient) = (kitchen_client(&url), kitchen_client(&url).with_clock_tolerance(Duration::from_secs(120)));
+        for (when, issued) in [("1970", 1_000), ("a minute old", now_ms() - 60_000), ("a minute ahead", now_ms() + 60_000)] {
+            *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, issued).signed(&beta_sk));
+            let answer = client.connect().await;
+            let Err(ClientError::Catalogue(refusal)) = &answer else { panic!("{when}: {answer:?}") };
+            assert!(refusal.to_string().contains(&issued.to_string()), "{when}: {refusal}");
+            assert_eq!(client.link_state(), LinkState::Down, "{when}");
+            assert_eq!(lenient.connect().await.is_ok(), when != "1970", "{when}, with 120 s allowed");
+        }
+        for (when, issued) in [("now", now_ms()), ("ten seconds behind", now_ms() - 10_000), ("ten seconds ahead", now_ms() + 10_000)] {
+            *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, issued).signed(&beta_sk));
+            assert!(client.connect().await.is_ok(), "{when}");
+        }
+        server.abort();
+    }
+
+    /// **A slow answer is no stale one.** The gateway dates its catalogue half a second after it was asked, and a client
+    /// that allows a tenth relies on it: the date is held to the answer's arrival, not to the asking.
+    #[tokio::test]
+    async fn a_slow_catalogue_is_judged_by_when_it_arrived() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new().route("/federation/catalog", get(|| async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Json(catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let answer = kitchen_client(&url).with_clock_tolerance(Duration::from_millis(100)).connect().await;
+        assert!(answer.is_ok(), "{answer:?}");
+        server.abort();
+    }
+
+    /// **A refused refresh takes a ready link down.** What was granted before is not called on: the next call is refused
+    /// here, until a catalogue the partner signed is fetched.
+    #[tokio::test]
+    async fn a_refused_catalogue_takes_a_ready_link_down() {
+        let (url, reply, server) = catalogue_stub().await;
+        let client = kitchen_client(&url);
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0));
+        client.connect().await.unwrap();
+        assert_eq!(client.link_state(), LinkState::Ready);
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()));
+        assert!(matches!(client.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::Unsigned))));
+        assert_eq!((client.link_state(), client.catalogues_refused()), (LinkState::Down, 1));
+        assert!(matches!(client.call("demo/whoami", "?", Repeatability::AtMostOnce).await, Err(ClientError::Link(LinkRefusal::Down { .. }))));
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0));
+        client.connect().await.unwrap();
+        assert_eq!(client.link_state(), LinkState::Ready);
+        server.abort();
+    }
+
+    /// **One gateway's bad catalogue is not the partner's.** It is counted and logged, and the next gateway is asked. When
+    /// none is good the answer is the refusal, not the silence of the last.
+    #[tokio::test]
+    async fn a_refused_catalogue_sends_the_client_to_the_next_gateway() {
+        use crate::federation::edge::CatalogRefusal;
+        let log = crate::test_util::Warnings::capture();
+        let (bad, bad_reply, bad_server) = catalogue_stub().await;
+        let (good, good_reply, good_server) = catalogue_stub().await;
+        *bad_reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()).signed(&keypair(64).0));
+        *good_reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0));
+        let client = |second: String| FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0,
+            crate::federation::PartnerTrust::new(DomainId::new("beta.example").unwrap(), keypair(63).1),
+            vec![GatewayEndpoint { id: "gw-bad".into(), base_url: bad.clone() }, GatewayEndpoint { id: "gw-2".into(), base_url: second }],
+            1, Duration::from_secs(30),
+        ).unwrap();
+        let both = client(good);
+        assert_eq!(both.connect().await, Ok(vec!["demo/whoami".to_string()]));
+        assert_eq!((both.link_state(), both.catalogues_refused()), (LinkState::Ready, 1));
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("gw-bad") && w.contains("beta.example")), "{said:?}");
+
+        let silent = client(format!("http://127.0.0.1:{}", alloc_port()));
+        assert_eq!(silent.connect().await, Err(ClientError::Catalogue(CatalogRefusal::BadSignature)));
+        assert_eq!(silent.link_state(), LinkState::Down);
+        // The second gateway's catalogue is refused for a reason of its own: the first refusal is the answer.
+        *good_reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()));
+        assert_eq!(both.connect().await, Err(ClientError::Catalogue(CatalogRefusal::BadSignature)));
+        assert_eq!((both.link_state(), both.catalogues_refused()), (LinkState::Down, 3));
+        // A gateway still serving an older revision is passed over the same way.
+        *good_reply.lock().unwrap() = Some(catalogue_for_kitchen(5, now_ms()).signed(&keypair(63).0));
+        both.connect().await.unwrap();
+        *bad_reply.lock().unwrap() = Some(catalogue_for_kitchen(4, now_ms()).signed(&keypair(63).0));
+        assert!(both.connect().await.is_ok());
+        assert_eq!((both.link_state(), both.catalogues_refused()), (LinkState::Ready, 5));
+        bad_server.abort();
+        good_server.abort();
+    }
+
+    /// A gateway that answers the catalogue request with whatever the returned slot holds: a status and a body.
+    async fn answering_stub() -> (String, Arc<std::sync::Mutex<(u16, String)>>, tokio::task::JoinHandle<()>) {
+        use axum::{http::StatusCode, routing::get, Router};
+        let slot = Arc::new(std::sync::Mutex::new((200, String::new())));
+        let served = Arc::clone(&slot);
+        let app = Router::new().route("/federation/catalog", get(move || {
+            let (status, body) = served.lock().unwrap().clone();
+            async move { (StatusCode::from_u16(status).unwrap(), body) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        (url, slot, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    /// **A connect that fails takes a ready link down, whatever the last gateway said; and an answer that is no
+    /// catalogue sends the client to the next gateway too.** The answer returned is the most telling one: a refused
+    /// catalogue, then a gateway's refusal, then a reply that is no catalogue, then silence.
+    #[tokio::test]
+    async fn a_failed_connect_leaves_no_ready_link_and_ends_at_no_bad_answer() {
+        use crate::federation::edge::CatalogRefusal;
+        let (one, first, s1) = answering_stub().await;
+        let (two, second, s2) = answering_stub().await;
+        let good = || (200, serde_json::to_string(&catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0)).unwrap());
+        let unsigned = || (200, serde_json::to_string(&catalogue_for_kitchen(1, now_ms())).unwrap());
+        let (html, refusal) = ((200, "<html>sign in</html>".to_string()), (401, r#"{"error":"not trusted"}"#.to_string()));
+        let client = FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0,
+            crate::federation::PartnerTrust::new(DomainId::new("beta.example").unwrap(), keypair(63).1),
+            vec![GatewayEndpoint { id: "gw-1".into(), base_url: one }, GatewayEndpoint { id: "gw-2".into(), base_url: two }],
+            1, Duration::from_secs(30),
+        ).unwrap();
+        let mut wrong = Vec::new();
+        for (what, a, b, says) in [
+            ("unsigned, then html", unsigned(), html.clone(), "catalogue"),
+            ("html, then unsigned", html.clone(), unsigned(), "catalogue"),
+            ("unsigned, then a refusal", unsigned(), refusal.clone(), "catalogue"),
+            ("html, then a refusal", html.clone(), refusal.clone(), "refused"),
+            ("a refusal, then html", refusal.clone(), html.clone(), "refused"),
+            ("html twice", html.clone(), html.clone(), "transport"),
+        ] {
+            *first.lock().unwrap() = good();
+            client.connect().await.unwrap();
+            (*first.lock().unwrap(), *second.lock().unwrap()) = (a, b);
+            let answer = client.connect().await;
+            let as_expected = match &answer {
+                Err(ClientError::Catalogue(CatalogRefusal::Unsigned)) => says == "catalogue",
+                Err(ClientError::Refused { status: 401, message, .. }) => says == "refused" && message == "not trusted",
+                Err(ClientError::Transport(_)) => says == "transport",
+                _ => false,
+            };
+            if !as_expected || client.link_state() != LinkState::Down {
+                wrong.push(format!("{what}: {answer:?}, link {:?}", client.link_state()));
+            }
+        }
+        for (what, bad) in [("html", html), ("a refusal", refusal)] {
+            (*first.lock().unwrap(), *second.lock().unwrap()) = (bad, good());
+            let answer = client.connect().await;
+            if answer.is_err() || client.link_state() != LinkState::Ready {
+                wrong.push(format!("{what}, then a good one: {answer:?}, link {:?}", client.link_state()));
+            }
+        }
+        s1.abort();
+        s2.abort();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// **A provider changes its signing key and no consumer refuses a catalogue.** The consumer's entry is rotated first, as
+    /// `TrustBundle::rotate` does it: the provider's gateways may then sign with either key, in any order, until the
+    /// deadline; after it, only with the new one. An entry that names the new key as the retiring one works as well. Seen
+    /// failing first with the client accepting the current key alone.
+    #[tokio::test]
+    async fn a_provider_changes_its_signing_key_with_no_refused_catalogue() {
+        use crate::federation::PartnerTrust;
+        let (url, reply, server) = catalogue_stub().await;
+        let beta = DomainId::new("beta.example").unwrap();
+        let (old, new) = (keypair(63), keypair(65));
+        let entry = |from: [u8; 32], to, until| -> PartnerTrust {
+            let mut bundle = TrustBundle::trusting([(beta.clone(), from)]);
+            bundle.rotate(&beta, to, until);
+            bundle.partners.remove(0)
+        };
+        let client = |entry| FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, entry,
+            vec![GatewayEndpoint { id: "gw".into(), base_url: url.clone() }], 1, Duration::from_secs(30),
+        ).unwrap();
+        let answer_with = |key: &ed25519_dalek::SigningKey| *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, now_ms()).signed(key));
+        for (from, to) in [(old.1, new.1), (new.1, old.1)] {
+            let consumer = client(entry(from, to, now_ms() + 600_000));
+            for signer in [&old.0, &new.0, &old.0, &new.0] {
+                answer_with(signer);
+                assert!(consumer.connect().await.is_ok());
+            }
+            assert_eq!(consumer.catalogues_refused(), 0);
+        }
+        let past = client(entry(old.1, new.1, now_ms() - 1));
+        answer_with(&new.0);
+        assert!(past.connect().await.is_ok());
+        answer_with(&old.0);
+        assert_eq!(past.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::BadSignature)));
+        server.abort();
+    }
+
     /// **The release gate's first leg.** Domain B discovers domain A's catalogue and invokes an
     /// export over HTTP, with the provider told `federation:beta.example/svc/billing`; the export
     /// B was not granted is refused before any byte is sent; a forged, an ungranted and a
@@ -14487,11 +14939,12 @@ mod federation_transport {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            alpha_sk,
             ["demo/whoami", "demo/secret"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
             CallPolicy::default(),
-        ).with_signing_key(alpha_sk));
+        ));
         let http_port = alloc_port();
         let mut a = mesh(2, Some((http_port, Arc::clone(&edge)))).await;
         let a0 = Arc::new(a.remove(0));
@@ -14513,19 +14966,19 @@ mod federation_transport {
         poll_until(|| a0.kv().get(&cap_key).is_some(), 5_000).await;
 
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             1, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
 
         // 0. A signed catalogue under the wrong key is refused before it is relied on, and the
         //    link stays Down (item 2 PR 10a). The same edge, a client holding the wrong key.
         let (_, wrong_vk) = keypair(9);
         let misled = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), wrong_vk),
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             1, Duration::from_secs(30),
-        ).with_partner_key(wrong_vk);
+        ).unwrap();
         assert!(matches!(misled.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::BadSignature))));
         assert_eq!(misled.link_state(), LinkState::Down);
 
@@ -14558,7 +15011,7 @@ mod federation_transport {
         let a2a = format!("http://127.0.0.1:{http_port}/a2a");
         let catalog = format!("http://127.0.0.1:{http_port}/federation/catalog");
         // 5a. Granted export, but a credential minted for a different one: WrongExport, -32003.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = r.json().await.unwrap();
@@ -14575,7 +15028,7 @@ mod federation_transport {
                 "jsonrpc": "2.0", "id": 1, "method": method, "params": {"id": "some-other-callers-task"},
             });
             let r = raw.post(&a2a)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &body).to_header_value())
                 .json(&body).send().await.unwrap();
             assert_eq!(r.status(), 200);
             let v: serde_json::Value = r.json().await.unwrap();
@@ -14587,18 +15040,18 @@ mod federation_transport {
         }
 
         // 5b. Named and signed, but not granted: NotPermitted, -32003.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk, &task_body("demo/secret")).to_header_value())
             .json(&task_body("demo/secret")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
         assert!(v["error"]["message"].as_str().unwrap().contains("policy does not grant"), "{v}");
         // 5c. Forged: signed by a key alpha does not trust — refused at the auth layer, 401.
         let (forger, _) = keypair(9);
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &forger).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &forger, &task_body("demo/whoami")).to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 401);
         // 5d. Tampered in transit: a field changed after signing.
-        let mut tampered = cred(&beta, "demo/whoami", &beta_sk);
+        let mut tampered = cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami"));
         tampered.principal = "svc/admin".into();
         let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, tampered.to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
@@ -14607,8 +15060,24 @@ mod federation_transport {
         let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, "{not a credential")
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 400);
+        // 5e-bis. What a 2.x partner sends names no destination: refused, and told to upgrade.
+        let mut old: serde_json::Value = serde_json::from_str(&cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value()).unwrap();
+        old.as_object_mut().unwrap().remove("destination");
+        for request in [raw.post(&a2a).json(&task_body("demo/whoami")), raw.get(&catalog)] {
+            let r = request.header(HEADER_FEDERATED_CALL, old.to_string()).send().await.unwrap();
+            assert_eq!(r.status(), 400);
+            let said = r.text().await.unwrap();
+            assert!(said.contains("upgrade the calling domain to 3.0"), "{said}");
+        }
+        // 5e-ter. A credential that binds no body makes no call, right as it is in everything else.
+        let unbound = FederatedCaller { body_sha256: None, ..cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).credential() };
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, PresentedCall::sign(&unbound, &beta_sk).to_header_value())
+            .json(&task_body("demo/whoami")).send().await.unwrap();
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["code"], -32003, "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("does not bind the request body"), "{v}");
         // 5f. Two identities on one request.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .header(axum::http::header::AUTHORIZATION, "Bearer anything")
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 400);
@@ -14621,17 +15090,21 @@ mod federation_transport {
             } else {
                 message_body(method, "demo/whoami")
             };
-            let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+            let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &subscribe).to_header_value())
                 .json(&subscribe).send().await.unwrap();
             let v: serde_json::Value = r.json().await.unwrap();
             assert_eq!(v["error"]["code"], -32003, "{method}: {v}");
         }
         // 5h. The catalogue needs its reserved export: a call credential cannot fetch it.
-        let r = raw.get(&catalog).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.get(&catalog).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .send().await.unwrap();
         assert_eq!(r.status(), 403);
         let r = raw.get(&catalog).send().await.unwrap();
         assert_eq!(r.status(), 401, "no credential, no catalogue");
+        let mut asks = cred(&beta, "federation.catalog", &beta_sk, &serde_json::Value::Null).credential();
+        asks.body_sha256 = None;
+        let r = raw.get(&catalog).header(HEADER_FEDERATED_CALL, PresentedCall::sign(&asks, &beta_sk).to_header_value()).send().await.unwrap();
+        assert_eq!((r.status().as_u16(), r.headers().get("cache-control").map(|v| v.to_str().unwrap())), (200, Some("no-store")));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "no plant reached the provider");
 
         // 6. Anonymous A2A is unchanged: no credential, no bearer → dispatched as `anonymous`.
@@ -14643,7 +15116,7 @@ mod federation_transport {
         // 6b. A2A 1.0's `SendMessage` crosses the edge as `tasks/send` does (plan row N): the export
         //     is authorised against the skill `metadata.skillId` names, and the provider is told the
         //     partner — and an export the credential does not name is refused with no dispatch.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &message_body("SendMessage", "demo/whoami")).to_header_value())
             .json(&message_body("SendMessage", "demo/whoami")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(
@@ -14652,7 +15125,7 @@ mod federation_transport {
             "{v}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &message_body("SendMessage", "demo/secret")).to_header_value())
             .json(&message_body("SendMessage", "demo/secret")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
@@ -14695,6 +15168,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(11);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -14715,18 +15189,9 @@ mod federation_transport {
             GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") },
         ];
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoints, 1, Duration::from_secs(30),
-        );
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1), endpoints, 1, Duration::from_secs(30),
+        ).unwrap();
 
-        // This edge has no signing key: a client that requires a signed catalogue refuses the
-        // unsigned one (item 2 PR 10a); the client below does not require one and proceeds.
-        let (_, some_vk) = keypair(12);
-        let requiring = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
-            vec![GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
-            1, Duration::from_secs(30),
-        ).with_partner_key(some_vk);
-        assert!(matches!(requiring.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::Unsigned))));
 
         // connect tries the dead gateway, then the live one.
         assert_eq!(client.connect().await.unwrap(), vec!["demo/whoami".to_string()]);
@@ -14787,7 +15252,7 @@ mod federation_transport {
         let r = loop {
             let sent = http
                 .post(&bare_url)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
                 .json(&task_body("demo/whoami"))
                 .send()
                 .await;
@@ -14820,6 +15285,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(17);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -14836,13 +15302,13 @@ mod federation_transport {
 
         // The blackhole is listed first, so it is the one the pool admits.
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk, alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk, crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1),
             vec![
                 GatewayEndpoint { id: "gw-blackhole".into(), base_url: "http://192.0.2.1:8300".into() },
                 GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") },
             ],
             1, Duration::from_secs(30),
-        )
+        ).unwrap()
         .with_timeouts(Duration::from_millis(300), Duration::from_secs(1));
 
         // `connect` walks past the blackhole to the live gateway, bounded.
@@ -14879,6 +15345,7 @@ mod federation_transport {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -14912,7 +15379,7 @@ mod federation_transport {
         let call = |sk: ed25519_dalek::SigningKey, url: String, beta: DomainId| async move {
             reqwest::Client::new()
                 .post(&url)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &sk, &task_body("demo/whoami")).to_header_value())
                 .json(&task_body("demo/whoami"))
                 .send()
                 .await
@@ -15019,8 +15486,10 @@ mod federation_transport {
         let alpha = DomainId::new("alpha.example").unwrap();
         let beta = DomainId::new("beta.example").unwrap();
         let (beta_sk, beta_vk) = keypair(13);
+        let (alpha_sk, alpha_vk) = keypair(14);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            alpha_sk,
             ["demo/whoami", "demo/secret"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -15086,13 +15555,13 @@ mod federation_transport {
         assert!(gateway_ready(&gw1), "the gateway learned the provider's capabilities and caller-context marker through its own mesh");
 
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![
                 GatewayEndpoint { id: "gw-1".into(), base_url: format!("http://127.0.0.1:{http1}") },
                 GatewayEndpoint { id: "gw-2".into(), base_url: format!("http://127.0.0.1:{http2}") },
             ],
             2, Duration::from_secs(30),
-        );
+        ).unwrap();
 
         // ── 1. Discover, invoke. ──────────────────────────────────────────────────────────────
         assert_eq!(client.connect().await.unwrap(), vec!["demo/whoami".to_string()]);
@@ -15146,7 +15615,7 @@ mod federation_transport {
             revision: 2,
             grants: vec![(beta.clone(), "demo/whoami".into()), (beta.clone(), "demo/secret".into())],
         });
-        let issued_before_reconnect = cred(&beta, "demo/whoami", &beta_sk);
+        let issued_before_reconnect = cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami"));
 
         // ── 7. Reconnect: the replacement gateway comes up in domain A. ──────────────────────
         let gw2 = enforced_node(pg2, &ca_a, vec![a1.node_id().clone(), a2.node_id().clone()], Some((http2, Arc::clone(&edge)))).await;
@@ -15208,7 +15677,7 @@ mod federation_transport {
         assert!(v.get("error").is_none(), "a credential issued before the partition, still inside its lifetime, is accepted: {v}");
         let now = now_ms();
         let expired = PresentedCall::sign(
-            &FederatedCaller { body_sha256: None, origin_domain: beta.clone(), principal: "svc/billing".into(), export: "demo/whoami".into(), issued_at_ms: now - 120_000, expires_at_ms: now - 60_000 },
+            &FederatedCaller { body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(&task_body("demo/whoami")).unwrap())), origin_domain: beta.clone(), destination_domain: alpha.clone(), principal: "svc/billing".into(), export: "demo/whoami".into(), issued_at_ms: now - 120_000, expires_at_ms: now - 60_000 },
             &beta_sk,
         );
         let r = raw.post(&a2a2).header(HEADER_FEDERATED_CALL, expired.to_header_value()).json(&task_body("demo/whoami")).send().await.unwrap();
@@ -15292,6 +15761,7 @@ mod federation_transport {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -15303,8 +15773,7 @@ mod federation_transport {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
 
         let http = alloc_port();
@@ -15335,13 +15804,11 @@ mod federation_transport {
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http}") }]
         };
         let beta_client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk), endpoint(), 2, Duration::from_secs(30),
+        ).unwrap();
         let gamma_client = FederationClient::new(
-            gamma.clone(), "svc/audit", gamma_sk.clone(), alpha.clone(), endpoint(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+            gamma.clone(), "svc/audit", gamma_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk), endpoint(), 2, Duration::from_secs(30),
+        ).unwrap();
 
         // ── 1. Each partner's catalogue is its own grants. ────────────────────────────────────
         assert_eq!(beta_client.connect().await.expect("beta discovers"), vec!["demo/whoami".to_string()]);
@@ -15377,8 +15844,9 @@ mod federation_transport {
         let now = now_ms();
         let forged = PresentedCall::sign(
             &FederatedCaller {
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(&task_body("demo/secret")).unwrap())),
                 origin_domain: gamma.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/audit".into(),
                 export: "demo/secret".into(),
                 issued_at_ms: now,
@@ -15471,8 +15939,7 @@ mod federation_transport {
     ///    whole reason the variant exists: `DeliveryUnknown` says *it may have run*, which bars a
     ///    non-repeatable caller from ever retrying, and a failed handshake sent nothing.
     /// 4. Pins plus an `http://` endpoint is a refusal, not a quiet plaintext call.
-    /// 5. The two builder setters both rebuild the HTTP client, so the order they are called in
-    ///    must not decide whether TLS is pinned.
+    /// 5. Setting the timeouts builds the HTTP client anew, and keeps the pins.
     ///
     /// What this does **not** prove: nothing here says anything about an attacker who holds the
     /// partner's private key, and nothing exercises certificate expiry — which this verifier
@@ -15487,6 +15954,7 @@ mod federation_transport {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -15495,8 +15963,7 @@ mod federation_transport {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
 
         let (gw1, http1, dir1) = https_gateway("one", Arc::clone(&edge)).await;
@@ -15523,12 +15990,10 @@ mod federation_transport {
             GatewayEndpoint { id: "gw-1".into(), base_url: format!("https://127.0.0.1:{http1}") },
             GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") },
         ];
+        let entry = bundle.partners[0].clone();
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
-            endpoints.clone(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk)
-        .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec());
+            beta.clone(), "svc/billing", beta_sk.clone(), entry.clone(), endpoints.clone(), 2, Duration::from_secs(30),
+        ).unwrap();
 
         // ── 1. The pinned link works, over real TLS. ──────────────────────────────────────────
         assert_eq!(client.connect().await.expect("catalogue over pinned TLS"), vec!["demo/whoami".to_string()]);
@@ -15559,12 +16024,10 @@ mod federation_transport {
 
         // ── 4. Pins plus a plaintext endpoint: refused with nothing attempted. ────────────────
         let plaintext = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk.clone(), entry.clone(),
             vec![GatewayEndpoint { id: "gw-1".into(), base_url: format!("http://127.0.0.1:{http1}") }],
             2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk)
-        .with_tls_pins(vec![pin1]);
+        ).unwrap();
         match plaintext.connect().await {
             Err(ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway, base_url })) => {
                 assert_eq!(gateway, "gw-1");
@@ -15574,40 +16037,30 @@ mod federation_transport {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // ── 5. The builder order does not decide whether TLS is pinned. ───────────────────────
-        // Both clients point *only* at gw-2 and pin gw-1's key, so both must fail — the question is
+        // ── 5. Setting the timeouts builds the HTTP client anew, and keeps the pins. ───────────
+        // The client points *only* at gw-2 and pins gw-1's key, so it must fail — the question is
         // *how*. A live pin fails as `Tls(PinMismatch)`, from our verifier. A dropped pin falls
         // back to the default Web-PKI verifier, which also rejects this self-signed endpoint, but
         // as an ordinary transport error: `Outcome(DeliveryUnknown)`. The variant is therefore the
         // whole gate here, and the control below pins that the two are actually distinguishable
         // rather than both arriving as the same thing.
         let only_gw2 = vec![GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") }];
-        let pins_then_timeouts = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), only_gw2.clone(), 2, Duration::from_secs(30),
-        )
-        .with_tls_pins(vec![pin1])
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(5));
-        let timeouts_then_pins = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), only_gw2, 2, Duration::from_secs(30),
-        )
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(5))
-        .with_tls_pins(vec![pin1]);
-        for (order, c) in [("pins then timeouts", &pins_then_timeouts), ("timeouts then pins", &timeouts_then_pins)] {
-            match c.connect().await {
-                Err(ClientError::Tls(TlsRefusal::PinMismatch { .. })) => {}
-                other => panic!("{order}: the pinning was dropped by the builder, got {other:?}"),
-            }
+        let timed = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), entry, only_gw2, 2, Duration::from_secs(30))
+            .unwrap()
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(5));
+        match timed.connect().await {
+            Err(ClientError::Tls(TlsRefusal::PinMismatch { .. })) => {}
+            other => panic!("setting the timeouts dropped the pins, got {other:?}"),
         }
 
         // The control for step 5: the same endpoint with **no** pins configured fails as a
         // transport error, not as a pin mismatch. Without this, step 5 would pass even if every
         // failure in this test were being labelled `PinMismatch` by accident.
         let unpinned = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk, alpha.clone(),
+            beta.clone(), "svc/billing", beta_sk, crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") }],
             2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+        ).unwrap();
         match unpinned.connect().await {
             Err(ClientError::Outcome(CallOutcome::DeliveryUnknown { .. })) => {}
             other => panic!("an unpinned client has no anchor and must fail as transport, got {other:?}"),
@@ -16081,16 +16534,17 @@ mod federation_gateway_verbs {
     use std::sync::atomic::AtomicUsize;
 
     /// A credential minted by hand, for planting a call the client would refuse to make.
-    fn cred_for(origin: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey) -> PresentedCall {
+    fn cred_for(origin: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey, body: &serde_json::Value) -> PresentedCall {
         let now = super::federation_transport::fresh_issued_ms();
         PresentedCall::sign(
             &FederatedCaller {
                 origin_domain: origin.clone(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/hub".into(),
                 export: export.into(),
                 issued_at_ms: now,
                 expires_at_ms: now + 60_000,
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(body).unwrap())),
             },
             sk,
         )
@@ -16221,6 +16675,7 @@ mod federation_gateway_verbs {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -16229,8 +16684,7 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
         let (a, alpha_http, calls, _regs) = serving_domain(Arc::clone(&edge), &["demo/whoami"]).await;
 
@@ -16241,12 +16695,11 @@ mod federation_gateway_verbs {
                 beta.clone(),
                 "svc/billing",
                 beta_sk,
-                alpha.clone(),
+                crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
                 vec![GatewayEndpoint { id: "gw-a".into(), base_url: format!("http://127.0.0.1:{alpha_http}") }],
                 2,
                 Duration::from_secs(30),
-            )
-            .with_partner_key(alpha_vk),
+            ).unwrap(),
         );
         let (b, beta_http) = beta_domain(Arc::clone(&client), "s3cret").await;
         let base = format!("http://127.0.0.1:{beta_http}/gateway/federation");
@@ -16376,6 +16829,7 @@ mod federation_gateway_verbs {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy {
                 domain: alpha.clone(),
@@ -16419,6 +16873,7 @@ mod federation_gateway_verbs {
         // 5. The default is unlimited, so no deployment acquires a cap by upgrading.
         let unmetered = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -16461,6 +16916,7 @@ mod federation_gateway_verbs {
         let alpha_edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -16469,13 +16925,13 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
         // beta exports its own service to gamma. It does **not** re-export what alpha granted it.
         let beta_edge = Arc::new(
             FederationEdge::new(
                 beta.clone(),
+                beta_sk.clone(),
                 ["demo/relay"],
                 DomainPolicy {
                     domain: beta.clone(),
@@ -16484,8 +16940,7 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(gamma.clone(), gamma_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(beta_sk.clone()),
+            ),
         );
 
         let (a, alpha_http, alpha_calls, _ra) =
@@ -16495,6 +16950,7 @@ mod federation_gateway_verbs {
         let (g, _gamma_http, _gamma_calls, _rg) = serving_domain(
             Arc::new(FederationEdge::new(
                 gamma.clone(),
+                keypair(90).0,
                 [] as [&str; 0],
                 DomainPolicy { domain: gamma.clone(), revision: 1, grants: vec![] },
                 TrustBundle::trusting([]),
@@ -16506,19 +16962,19 @@ mod federation_gateway_verbs {
 
         let endpoint = |port: u16, id: &str| GatewayEndpoint { id: id.into(), base_url: format!("http://127.0.0.1:{port}") };
         let beta_to_alpha = FederationClient::new(
-            beta.clone(), "svc/hub", beta_sk.clone(), alpha.clone(),
+            beta.clone(), "svc/hub", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![endpoint(alpha_http, "gw-alpha")], 2, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
         let gamma_to_beta = FederationClient::new(
-            gamma.clone(), "svc/edge", gamma_sk.clone(), beta.clone(),
+            gamma.clone(), "svc/edge", gamma_sk.clone(), crate::federation::PartnerTrust::new(beta.clone(), beta_vk),
             vec![endpoint(beta_http, "gw-beta")], 2, Duration::from_secs(30),
-        ).with_partner_key(beta_vk);
+        ).unwrap();
         // gamma's operator configures a link to alpha too. Nothing stops them *configuring* it —
         // what matters is what alpha does with it.
         let gamma_to_alpha = FederationClient::new(
-            gamma.clone(), "svc/edge", gamma_sk.clone(), alpha.clone(),
+            gamma.clone(), "svc/edge", gamma_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![endpoint(alpha_http, "gw-alpha")], 2, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
 
         // ── 1. Each link works on its own terms. ─────────────────────────────────────────────
         assert_eq!(beta_to_alpha.connect().await.expect("beta discovers alpha"), vec!["demo/whoami".to_string()]);
@@ -16559,14 +17015,15 @@ mod federation_gateway_verbs {
         // edge — planted directly, because beta's own resolver would refuse it first and we are
         // testing alpha's decision, not beta's.
         let raw = reqwest::Client::new();
-        let planted = cred_for(&beta, "demo/secret", &beta_sk);
+        let planted_body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tasks/send",
+            "params": {"skillId": "demo/secret", "message": {"role": "user", "parts": [{"type": "text", "text": "?"}]}},
+        });
+        let planted = cred_for(&beta, "demo/secret", &beta_sk, &planted_body);
         let r = raw
             .post(format!("http://127.0.0.1:{alpha_http}/a2a"))
             .header(HEADER_FEDERATED_CALL, planted.to_header_value())
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-                "params": {"skillId": "demo/secret", "message": {"role": "user", "parts": [{"type": "text", "text": "?"}]}},
-            }))
+            .json(&planted_body)
             .send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
@@ -16609,11 +17066,11 @@ mod federation_gateway_verbs {
             beta.clone(),
             "svc/billing",
             beta_sk,
-            alpha.clone(),
+            crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
             vec![GatewayEndpoint { id: "gw-a".into(), base_url: "http://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),
-        ).with_partner_key(alpha_vk));
+        ).unwrap());
 
         let port = alloc_port();
         let http_port = alloc_port();
@@ -17304,8 +17761,9 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
 /// 1. No grant presented: authority not established, and the skill is **never reached**.
 /// 2. A valid grant, possessed for this call, with a fresh revocation checkpoint: the mandate is
 ///    **established**, the policy permits, and the skill answers.
-/// 3. The authority revokes the appointment: the same call is refused, and the skill is not reached
-///    again.
+/// 3. The authority revokes the appointment: the same call is refused **by the gateway**, before anything is sent, and
+///    the skill is not reached again. Read from the node's evidence journal: the provider enforces too by then and
+///    gives the same words, so the answer alone does not say who refused (#925).
 ///
 /// Closure plan C2 adds two things. The provider receives, in the caller envelope, **exactly the
 /// mandate the client presented**, for it to verify for itself; and the streaming door
@@ -17351,6 +17809,14 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
 
+    // The evidence journal says which enforcement point decided each call. `Lenient`, and read behind a barrier
+    // (`settled_for_test`): whether the disk keeps up is not this test's question.
+    std::fs::create_dir_all(&cert_dir).unwrap();
+    let evidence = cert_dir.join("evidence.log");
+    let journal = crate::agent::evidence_journal::EvidenceJournal::open(&evidence, crate::agent::evidence_journal::EvidenceProfile::Lenient).unwrap();
+    agent.with_evidence_journal(Arc::clone(&journal));
+    let decided = || async { journal.settled_for_test().await; decided_in(&evidence) };
+    let since = |was: (usize, usize, usize), now: (usize, usize, usize)| (now.0 - was.0, now.1 - was.1, now.2 - was.2);
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-a1")
             .with_catalogue("cat-a1", "1")
@@ -17486,15 +17952,19 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     // C3: with provider enforcement on as well, the same call passes **both** doors: the gateway
     // carried enough (the mandate and the resource claim) for the provider to verify it for itself.
     agent.with_provider_enforcement();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_none(), "established at the gateway and at the provider: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (1, 1, 0), "one decision at the provider, one gateway permit: the journal sees both doors");
 
     // 3. The authority revokes the appointment: refused, and the skill is not reached again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_some(), "a revoked appointment is not established: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (0, 0, 1), "GATEWAY: the gateway did not refuse the revoked mandate itself (provider decisions, gateway permits, gateway refusals)");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -17749,11 +18219,11 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         DomainId::new("a.example").unwrap(),
         "node:x",
         SigningKey::from_bytes(&[67u8; 32]),
-        DomainId::new("b.example").unwrap(),
+        crate::federation::PartnerTrust::new(DomainId::new("b.example").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
         vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
         1,
         Duration::from_secs(60),
-    ));
+    ).unwrap());
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_federation_clients([client]));
     let resource = "export:demo/x@b.example";
     agent.with_action_evaluator(Arc::new(
@@ -18750,6 +19220,25 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
     c7_bypass_matrix_arm(C7Arm::Revoked).await;
 }
 
+/// The evidence records of the journal at `path`: `(decisions at the provider, permits at a gateway door, refusals at a
+/// gateway door)` — which enforcement point decided a call, read from the journal, not from the answer. A test's barrier
+/// is passed over; any other record must decode, or "the provider decided nothing" could be a record nobody could read.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+fn decided_in(path: &std::path::Path) -> (usize, usize, usize) {
+    use crate::agent::action_evaluator::{DecisionKind, RecordKind};
+    let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(path)
+        .unwrap()
+        .iter()
+        .filter(|b| b.as_slice() != crate::agent::evidence_journal::BARRIER)
+        .map(|b| serde_json::from_slice(b).expect("an evidence record decodes"))
+        .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
+        .collect();
+    let at_gateway = |permit: bool| {
+        records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
+    };
+    (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+}
+
 /// What checkpoint seq 2 says in a [C7 arm](test_c7_the_bypass_matrix_no_door_runs_revoked_work).
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18777,20 +19266,9 @@ struct C7Node {
 
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
-    /// This node's evidence records: `(decisions at the provider, permits at a gateway door, refusals at a gateway
-    /// door)` — which enforcement point decided a call, read from the journal, not from the answer.
+    /// This node's evidence records, as [`decided_in`] reads them.
     fn decided(&self) -> (usize, usize, usize) {
-        use crate::agent::action_evaluator::{DecisionKind, RecordKind};
-        let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(&self.cert_dir.join("evidence.log"))
-            .unwrap()
-            .iter()
-            .map(|b| serde_json::from_slice(b).unwrap())
-            .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
-            .collect();
-        let at_gateway = |permit: bool| {
-            records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
-        };
-        (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+        decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
         use std::sync::atomic::Ordering::SeqCst;
@@ -18858,11 +19336,11 @@ async fn c7_node(federation: bool) -> C7Node {
             DomainId::new("a.example").unwrap(),
             "node:x",
             SigningKey::from_bytes(&[67u8; 32]),
-            DomainId::new("b.example").unwrap(),
+            crate::federation::PartnerTrust::new(DomainId::new("b.example").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
             vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(60),
-        ))]);
+        ).unwrap())]);
     }
     let agent = Arc::new(agent);
     // The evidence journal: which enforcement point decided each call is read from it.
@@ -20223,19 +20701,18 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
         let beta = DomainId::new("beta.example").unwrap();
         let key = |b: u8| SigningKey::from_bytes(&[b; 32]);
         let edge = FederationEdge::new(
-            alpha.clone(), ["demo/whoami"],
+            alpha.clone(), key(1), ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
-            CallPolicy { require_body_binding: true, max_in_flight_per_partner: 4, ..CallPolicy::default() },
-        )
-        .with_signing_key(key(1));
+            CallPolicy { max_in_flight_per_partner: 4, ..CallPolicy::default() },
+        );
+        let mut entry = crate::federation::PartnerTrust::new(beta, key(2).verifying_key().to_bytes());
+        entry.tls_spki_sha256 = vec![[7; 32]];
         let client = FederationClient::new(
-            alpha, "alpha-gw", key(1), beta,
+            alpha, "alpha-gw", key(1), entry,
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
-        )
-        .with_tls_pins(vec![[7; 32]])
-        .with_partner_key(key(2).verifying_key().to_bytes());
+        ).unwrap();
         a = a.with_federation_edge(Arc::new(edge)).with_federation_clients([Arc::new(client)]);
     }
     (a, http_port, root)
@@ -20281,12 +20758,12 @@ async fn a_federation_attachment_after_start_is_inert_under_the_multi_domain_pro
     let alpha = DomainId::new("alpha.example").unwrap();
     let beta = DomainId::new("beta.example").unwrap();
     let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
-    let edge = FederationEdge::new(alpha.clone(), ["demo/whoami"],
+    let edge = FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["demo/whoami"],
         DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
         TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
         CallPolicy::default());
-    let client = FederationClient::new(alpha, "alpha-gw", key(1), beta,
-        vec![GatewayEndpoint { id: "b1".into(), base_url: "http://evil.example:80".into() }], 4, Duration::from_secs(30));
+    let client = FederationClient::new(alpha, "alpha-gw", key(1), crate::federation::PartnerTrust::new(beta, ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
+        vec![GatewayEndpoint { id: "b1".into(), base_url: "http://evil.example:80".into() }], 4, Duration::from_secs(30)).unwrap();
     let a = a.with_federation_edge(Arc::new(edge)).with_federation_clients([Arc::new(client)]);
     assert_eq!(a.late_attachments(), 2, "both counted, each under its own name");
     assert!(a.task_ctx.federation_edge.get().is_none(), "no edge: `/a2a` admits no federated credential");
@@ -20331,7 +20808,7 @@ async fn a_federation_attachment_after_start_takes_effect_under_the_single_domai
     let (a, _http, root) = secure_node_under("secure-single-domain", "late-single", false).await;
     a.start().await.expect("the single-domain profile admits the node");
     let alpha = DomainId::new("alpha.example").unwrap();
-    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ["x"],
+    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["x"],
         DomainPolicy { domain: alpha, revision: 1, grants: vec![] }, TrustBundle::default(), CallPolicy::default())));
     assert_eq!(a.late_attachments(), 1, "counted");
     assert!(a.task_ctx.federation_edge.get().is_some(), "and applied: this profile requires nothing of an edge");
@@ -20351,7 +20828,7 @@ async fn a_federation_attachment_after_start_takes_effect_under_dev() {
     let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     a.start().await.expect("start");
     let alpha = DomainId::new("alpha.example").unwrap();
-    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ["x"],
+    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["x"],
         DomainPolicy { domain: alpha, revision: 1, grants: vec![] }, TrustBundle::default(), CallPolicy::default())));
     assert_eq!(a.late_attachments(), 1);
     assert!(a.task_ctx.federation_edge.get().is_some(), "dev: the attachment applies");
@@ -20420,11 +20897,11 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
         });
     }
     let client = FederationClient::new(
-        DomainId::new("beta").unwrap(), "svc/billing", sk, DomainId::new("alpha").unwrap(),
+        DomainId::new("beta").unwrap(), "svc/billing", sk, crate::federation::PartnerTrust::new(DomainId::new("alpha").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
         vec![GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") }],
         1, Duration::from_secs(30),
     // By reference, as `agent.egress_policy()` hands it (doc-coverage run 20, code gap 5).
-    ).with_egress(&{ let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["partner.example".into()]; egress });
+    ).unwrap().with_egress(&{ let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["partner.example".into()]; egress });
     let r = client.connect().await;
     assert!(matches!(r, Err(ClientError::Egress { .. })), "{r:?}");
     assert_eq!(client.link_state(), LinkState::Down);
@@ -20437,10 +20914,10 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
     cfg.bind_port = port2;
     cfg.egress.allow_hosts = vec!["partner.example".into()];
     let bare = Arc::new(FederationClient::new(
-        DomainId::new("beta").unwrap(), "svc/billing", ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]), DomainId::new("alpha").unwrap(),
+        DomainId::new("beta").unwrap(), "svc/billing", ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]), crate::federation::PartnerTrust::new(DomainId::new("alpha").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
         vec![GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") }],
         1, Duration::from_secs(30),
-    ));
+    ).unwrap());
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port2).unwrap(), cfg).with_federation_clients([Arc::clone(&bare)]);
     assert!(matches!(bare.connect().await, Err(ClientError::Egress { .. })), "the node's policy applies to a client handed to it");
     drop(agent);
@@ -22303,11 +22780,12 @@ async fn two_defaults_are_merged_into_one_successor() {
 /// races a retirement is a detected conflict** (#606's review, round 2, A). `p` = {A,B} chose `work/s = v`, never
 /// committed; `g2` = {D,E,F} names `p`. (i) A drop of `p` is refused at D's door and at E's acceptor — no retirement of
 /// `p` elsewhere is visible, so `p` may still retire. Forced — the operator's assertion that `p`'s majority is gone —
-/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (taken out of their
-/// stores, as lag would). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
+/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (their readers drop
+/// every record of it until `p` has retired: taken out of their stores instead, a copy still on its way put it back and
+/// the retirement was refused, #1113). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
 /// the completion's carry finds `w` above `v` — a conflict: counted on the commit-conflict tripwire, the slot
 /// reported `conflict` and never `carried`, `w` standing, the completion decided with it on record.
-#[cfg(feature = "consensus")]
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict() {
     let (agents, _l, _serial) = electorate_mesh(5, |_| {}).await;
@@ -22330,21 +22808,25 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     assert!(admits(&crate::agent::electorate::engine(&e.task_ctx), &SignalScope::Group(Arc::from("g2")), &drop_slot,
         Some((g2.epoch, g2.digest())), d.node_id(), Some(&unforced.encode())).is_err(), "E refuses the unforced drop too");
     assert!(agents.iter().all(|n| n.electorate_drop("g2", "p").is_none()));
-    // Forced: the operator's assertion, decided by g2's majority.
+    // Forced: the operator's assertion, decided by g2's majority. No record of it reaches A or B (lag): not the committed
+    // key, its certificate, nor the slot's own records, by gossip or by a state pull.
+    let encoded = drop_slot.replace('/', "%2F");
+    let cert_key = crate::agent::electorate::drop_cert_key("g2", "p");
+    for n in [a, b] {
+        let (slot, encoded, cert) = (drop_slot.clone(), encoded.clone(), cert_key.clone());
+        n.task_ctx.kv_state.frame_filter.pin().insert(1113, Arc::new(move |v: &crate::store::FrameView<'_>|
+            matches!(v, crate::store::FrameView::Kv { key, .. } if key.contains(&slot) || key.contains(&encoded) || *key == cert)));
+    }
     let dr = d.drop_predecessor("g2", "p", true).await.expect("a forced drop is admitted");
     assert!(dr.force);
     poll_until(|| [d, e, f].iter().all(|n| n.electorate_drop("g2", "p").is_some()), 20_000).await;
-    // (ii) The assertion was false and the drop has not reached p (lag): F decides freely, then p retires into g2.
-    let drop_keys = [format!("consensus/committed/{drop_slot}"), crate::agent::electorate::drop_cert_key("g2", "p")];
-    for n in [a, b] {
-        for k in &drop_keys { n.task_ctx.kv_state.store.pin().remove(k.as_str()); }
-        n.task_ctx.electorate_drops.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-        n.task_ctx.electorate_dropped_known.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-    }
+    // (ii) The assertion was false and the drop has not reached p: F decides freely, then p retires into g2.
     assert!(matches!(f.consensus().group_propose("g2", &slot, Bytes::from_static(b"w"), commit_cfg()).await, ConsensusResult::Committed { .. }),
         "g2 decides freely once p is dropped");
+    assert!([a, b].iter().all(|n| n.electorate_drop("g2", "p").is_none()), "the setup: the drop is not visible in p");
     a.retire_electorate("p", "g2").await.expect("p retires into g2 where the drop is not visible");
     retirement_converges(&agents, "p").await;
+    for n in [a, b] { n.task_ctx.kv_state.frame_filter.pin().remove(&1113); }
     assert!(d.electorate_drop("g2", "p").is_none(), "the drop is void once the retirement is visible");
     let before = d.task_ctx.commit_conflicts.load(std::sync::atomic::Ordering::Relaxed);
     let states = complete(&agents, d, "g2").await;
@@ -22362,6 +22844,43 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
         assert_eq!(n.task_ctx.split_decisions.confirmed_total(), 0, "{}: {:?}", n.node_id(), n.task_ctx.split_decisions.evidence());
     }
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **Members that elect a leader at the same moment run out of ballots** (#877; #882's second shape). Three members call
+/// `elect_leader` together, 60 rounds. Each has three ballots, pre-empts the others' and is pre-empted, and answers
+/// `Timeout` in a fraction of a second, long before any phase's 5 s. 2026-12-26: in 59 of 60 rounds at least one member
+/// did, in 18 of them all three, so nobody led; the median `Timeout` took 0.16 s and no consensus message was lost. The
+/// gateway answers it `504`, which is what S12 saw. A reproduction, not a gate: the engine change that ends it is decided
+/// on #877 and not built.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reproduces #877: cargo test --lib members_that_elect_at_once_run_out_of_ballots -- --ignored --nocapture"]
+async fn members_that_elect_at_once_run_out_of_ballots() {
+    const ROUNDS: usize = 60;
+    let (agents, _l, _serial) = electorate_mesh(3, |_| {}).await;
+    let (mut rounds_with_a_timeout, mut rounds_with_no_leader, mut slowest) = (0, 0, Duration::ZERO);
+    for round in 0..ROUNDS {
+        let group = format!("elect-{round}");
+        for n in &agents { n.mesh().join_group(group.as_str()); }
+        roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
+        let calls: Vec<_> = agents.iter().map(|a| {
+            let (consensus, group) = (a.consensus(), group.clone());
+            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
+        }).collect();
+        let mut timeouts = 0;
+        for call in calls {
+            match call.await.unwrap() {
+                (Err(crate::ConsistencyError::Timeout { .. }), took) => { timeouts += 1; slowest = slowest.max(took); }
+                (other, _) => assert!(other.is_ok(), "round {round}: {other:?}"),
+            }
+        }
+        rounds_with_a_timeout += usize::from(timeouts > 0);
+        rounds_with_no_leader += usize::from(timeouts == agents.len());
+    }
+    let drops: Vec<_> = agents.iter().map(|a| a.system_stats().consensus_signal_drops).collect();
+    println!("{rounds_with_a_timeout} of {ROUNDS} rounds had a Timeout, {rounds_with_no_leader} no leader; slowest Timeout {slowest:?}; consensus messages lost: {drops:?}");
+    for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+    assert_eq!(rounds_with_a_timeout, 0, "members that contend for one slot are told Timeout");
 }
 
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's

@@ -12,8 +12,9 @@
 //! 2]` = 2–6 s here), fails the test. What it does not cover: the waits before A notices C is gone (C's own shutdown,
 //! A's detection), which a separate assertion bounds the same way over the whole run.
 //!
-//! **The bound, [`SLOWEST_WRITE`] = 1.5 s:** the slowest write measured is 10–100 ms, and 52–71 ms with six copies
-//! running under a busy-looping CPU (#1155's review). 1.5 s is about 20 times that and under the shortest jittered
+//! **The bound, [`SLOWEST_WRITE`] = 1.5 s:** the slowest write measured is 10–100 ms on a lightly loaded machine, and
+//! 52–71 ms with six copies running under a busy-looping CPU (#1155's review). At that load 1.5 s is about 20 times the
+//! slowest; at a load average of 77 on 12 cores it was about 2.3 times. It is under the shortest jittered
 //! backoff here (2 s, from `reconnect_backoff_secs = 4`). Seen failing with three planted waits in `gw_kv_set`:
 //! - held while any peer's writer was backing off;
 //! - held while A's peer table lacked C (#1155's review, plant A);
@@ -167,14 +168,14 @@ async fn gateway_kv_writes_stay_prompt_across_a_peer_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **A receipt write's slow WAL ack is logged, naming the wait** (#1149's diagnostics; `ops::note_write_wait`). A node
-/// with no persistence is handed a stand-in WAL writer that holds this write's acknowledgement past
-/// [`SLOW_WRITE_WAIT`](mycelium_core::ops::SLOW_WRITE_WAIT) — the planted slow ack — and answers every other record
-/// at once. The warn fires for `wal_ack` and this key, and not for `shard_room` (that queue had room).
-/// Seen failing with the comparison planted ten times higher (the warn never fired).
+/// **A receipt write's slow WAL ack is counted and logged, naming the wait** (#1149's diagnostics; `local_wait::WaitLog`).
+/// A node with no persistence is handed a stand-in WAL writer that holds this write's acknowledgement past
+/// [`SLOW_WAIT`](mycelium_core::local_wait::SLOW_WAIT) — the planted slow ack — and answers every other record at once.
+/// Counted for `wal_ack`, and not for `shard_room` (that queue had room), nor as a wait that ran out.
+/// Seen failing with the comparison planted ten times higher (nothing was counted).
 #[tokio::test]
 async fn a_slow_wal_ack_on_the_receipt_path_is_logged_by_name() {
-    use mycelium_core::ops::{SLOW_WRITE_WAIT, SLOW_WRITE_WAITS_SEEN};
+    use mycelium_core::local_wait::{LocalWait, SLOW_WAIT};
     use mycelium_core::persistence::{WalHandle, WalMsg};
     const KEY: &str = "s1149/slow-ack";
     let a = GossipAgent::new(id(alloc_port()), GossipConfig::default());
@@ -185,7 +186,7 @@ async fn a_slow_wal_ack_on_the_receipt_path_is_logged_by_name() {
             if let WalMsg::Append { entry, ack: Some(ack), .. } = m {
                 if &*entry.key == KEY {
                     // The planted slow ack: held past the threshold, then answered.
-                    tokio::time::sleep(SLOW_WRITE_WAIT + Duration::from_millis(200)).await;
+                    tokio::time::sleep(SLOW_WAIT + Duration::from_millis(200)).await;
                 }
                 let _ = ack.send(Ok(()));
             }
@@ -194,9 +195,9 @@ async fn a_slow_wal_ack_on_the_receipt_path_is_logged_by_name() {
     let op = mycelium_core::receipt::OperationId::generate(a.node_id());
     let r = a.kv().set_with_receipt(&op, KEY, "v").await.expect("the write is answered");
     assert_eq!(r.local_durability.tag(), "buffered", "the receipt is unchanged by the warn");
-    let seen = SLOW_WRITE_WAITS_SEEN.pin();
-    assert!(seen.contains(&format!("wal_ack|{KEY}")), "the slow ack was not logged");
-    assert!(!seen.contains(&format!("shard_room|{KEY}")), "a wait that was not slow was logged");
-    drop(seen);
+    let wal = a.task_ctx.wal.get().unwrap();
+    assert_eq!((wal.waits().slow(LocalWait::WalAck), wal.waits().unlogged(LocalWait::WalAck)), (1, 0), "the slow ack is counted and logged");
+    assert_eq!(a.task_ctx.gossip_txs.waits().slow(LocalWait::ShardRoom), 0, "a wait that was not slow was counted");
+    assert_eq!((a.system_stats().local_write_slow_waits, a.system_stats().local_write_wait_timeouts), (1, 0));
     stand_in.abort();
 }

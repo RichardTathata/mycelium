@@ -25,6 +25,10 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
   recorded; `Lenient` lets it proceed without an acknowledged record, and under `compliance` the chain's reference
   says which: `Unknown` when the journal did not acknowledge in time (the record may exist), `NotEstablished` when
   it reported a failure or its queue was full.
+- [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms) (5 s): how long a record is waited for;
+  the profile decides what happens past it. **A caller's timeout must be longer**, under either profile: a decision is
+  answered once its record is on disk or that bound has passed
+  ([guide 20](../guide/20-authorising-actions.md#the-two-evidence-profiles)).
 - [`with_evidence_journal`](../../src/agent/mod.rs): attach it before `start()`; a second journal is ignored with a
   warning.
 - [`read_evidence_journal_from`](../../src/agent/evidence_journal.rs): a bounded page from a cursor, the exporter's
@@ -54,6 +58,12 @@ gateway call. Reading one record back by its hash is
   chain's reference proves a record matches its hash, not that every decision was exported — a gap is visible to
   the consumer, as [audit § 10](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer)
   describes.
+- **A slow disk is seen**: an append that waited over a second is counted and logged (`/stats` `evidence_slow_appends`,
+  `mycelium_journal_slow_appends_total{journal}`), and so is one the journal stopped waiting for (`evidence_append_timeouts`,
+  `mycelium_journal_append_timeouts_total{journal}`), each with what held it: the disk, or a process with no thread or CPU for
+  the journal (`held_by`, `evidence_waits_not_the_disk`; "disk" is the time inside the write and sync calls). The write and its sync run on a thread of the blocking pool, so a disk
+  that does not answer holds no worker of the runtime, and a permit is still never answered before its record is on disk
+  (`a_sync_that_waits_leaves_the_worker_free_and_the_append_unanswered`, `src/agent/journal_repair_tests.rs`).
 - **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. Every decision an
   enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
   the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the

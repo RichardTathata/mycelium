@@ -132,12 +132,15 @@ self_test() {
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\npub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = true;\n' >"$dir/blocked-shown.rs"
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\n' >"$dir/missing.rs"
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n' >"$dir/missing-shown.rs"
-  local ok=1
+  local ok=1 out
+  # Captured, then read: `run … | grep -q` can end the run at the first match, and `pipefail` then reads it as a miss.
   # A provisional OID alone is a warning naming its constant, not a blocker (the maintainer's decision of 2026-12-04):
   # with the real release builds, which enable no provisional path, --release passes.
-  if ! run --release "$dir/blocked.rs" 2>&1 | grep -q 'warning.*CONSENT_GRADE_OID_IS_PROVISIONAL'; then echo "self-test: a provisional grade OID was not named as a warning"; ok=0; fi
+  out=$(run --release "$dir/blocked.rs" 2>&1) || true
+  if ! grep -q 'warning.*CONSENT_GRADE_OID_IS_PROVISIONAL' <<<"$out"; then echo "self-test: a provisional grade OID was not named as a warning"; ok=0; fi
   if ! run --release "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional grade OID with no release build enabling it failed --release"; ok=0; fi
-  if ! run --release "$dir/blocked-gen.rs" 2>&1 | grep -q 'warning.*CA_GENERATION_OID_IS_PROVISIONAL'; then echo "self-test: a provisional generation OID was not named as a warning"; ok=0; fi
+  out=$(run --release "$dir/blocked-gen.rs" 2>&1) || true
+  if ! grep -q 'warning.*CA_GENERATION_OID_IS_PROVISIONAL' <<<"$out"; then echo "self-test: a provisional generation OID was not named as a warning"; ok=0; fi
   if ! run --release "$dir/blocked-gen.rs" >/dev/null 2>&1; then echo "self-test: a provisional generation OID with no release build enabling it failed --release"; ok=0; fi
   if run --release "$dir/blocked-shown.rs" >/dev/null 2>&1; then echo "self-test: a consent decision that does not name what was shown passed --release"; ok=0; fi
   if ! run "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional OID failed without --release"; ok=0; fi

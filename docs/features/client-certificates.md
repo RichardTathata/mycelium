@@ -77,7 +77,8 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   binary on the [ledger](../operations/what-is-proven.md#client-certificate-refused-at-mesh).
 - **Which key is current:** a record counts only if the fleet CA issued it, it names exactly the principal and key its
   path names, and it was not issued later than the wall clock plus the skew bound. A record's KV write time never
-  counts. Per principal the node keeps the newest issuance it has read, and only that key is current. A later
+  counts. Per principal the node keeps the key the CA **first** certified last, of those it has read, and only that key is
+  current; a certificate made again for an older key does not bring it back. A later
   overwrite or tombstone of the newer record cannot bring the older key back.
 - **Across a restart:** under `[persistence]` the newest issuance is journaled, within a budget of 64 journal records
   per principal and 65,536 in all. A node that only reads records spends one record per supersession, so about 64.
@@ -178,10 +179,12 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   arguments: the gateway sees only the proof. The digest it binds is RFC 8785 in every language since
   identity-and-lifecycle I3, so a float in exponent form no longer makes an honest proof fail.
 - **Reserved name:** no client certificate may be named `legacy`, the legacy token's principal.
-- **Ordering is the issuing host's clock.** The issuance is the serial, in ms, from the clock of the host that ran
-  `mycelium tls issue`. A host whose clock runs behind can issue a certificate that orders below the one it
-  replaces, and the door refuses it as superseded. A certificate without a readable issuance (a serial longer than
-  8 bytes, as other PKI tooling writes) is refused by name.
+- **Ordering is the issuing host's.** Each certificate says when its key was first certified, from the clock of the host that ran
+  `mycelium tls issue` and its [issue list](../operations/cert-rotation.md#the-issue-list): a new key is always dated after the
+  ones the list has for the name, and an issue is refused when the clock is more than five minutes behind the list. With the list
+  lost and the clock behind, a certificate can order below the one it replaces, and the door refuses it as superseded. A
+  certificate that does not say when it was issued or its key first certified, as other PKI tooling's do not, is refused by
+  name.
 - **Republished by its publisher.** The gateway that published a record writes it again when it is missing or
   overwritten, so a node that joins later, or restarts without `[persistence]`, still reads the newer certificate.
   Under `[persistence]` the publisher keeps its records across its own restart. A record whose publishing gateway

@@ -19,7 +19,8 @@
 3 mycelium-core/src/stall.rs
 2 mycelium-core/src/swim_membership.rs
 4 mycelium-core/src/swim.rs
-43 mycelium-core/src/tls.rs
+44 mycelium-core/src/tls.rs
+8 mycelium-core/src/tls/issue_list.rs
 2 mycelium-core/src/tls/key_file.rs
 5 mycelium-core/src/writer.rs
 1 mycelium-wasm-host/src/activation_egress.rs
@@ -76,6 +77,8 @@
 1 src/faults/recovery.rs
 1 src/federation/catalog.rs
 4 src/init.rs
+4 src/item_ledger/disk.rs
+2 src/item_ledger/log.rs
 10 src/main.rs
 1 src/mesh_manifest.rs
-2 src/tls_show.rs
+3 src/tls_show.rs

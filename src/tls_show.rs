@@ -4,11 +4,11 @@
 //! `mycelium tls` refuses for the same reason. Nothing is written, and no private byte is returned: a key file is shown by
 //! its public half's id.
 //!
-//! **Not checked:** that a certificate was signed by the CA beside it, that a key file is a certificate's, revocation and
-//! removal. A node judges those.
+//! A node's endorsement is checked when the CA's certificate is in the same directory. **Not checked:** that a certificate
+//! was signed by the CA beside it, that a key file is a certificate's, revocation and removal. A node judges those.
 
 use mycelium_core::sig::{PublicKey, Suite};
-use mycelium_core::tls::{self, key_file::{KeyFileError, PairKey}};
+use mycelium_core::tls::{self, issue_list::{self, Issued, ISSUE_LIST_FILE}, key_file::{KeyFileError, PairKey}, FleetProfile, NodeRecord};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Serialize;
 use std::path::Path;
@@ -19,7 +19,8 @@ use std::path::Path;
 pub struct Shown {
     /// The file's path.
     pub path: String,
-    /// `ca`, `node`, `client`, `consent`, `certificate` (none of those), `commitment`, `key`, `client_key` or `other`.
+    /// `ca`, `node`, `client`, `consent`, `certificate` (none of those), `commitment`, `key`, `client_key`,
+    /// `issue_list` or `other`.
     pub kind: &'static str,
     /// Why Mycelium 3.0 refuses it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,10 +38,22 @@ pub struct Shown {
     /// The CA's generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
-    /// The key's id, as a signature's hint begins (`docs/reference/signatures.md`): the pair's for a CA and a key file, the
-    /// one key's for a node, client or consent certificate.
+    /// The key's id, as a signature's hint begins (`docs/reference/signatures.md`): the pair's for a CA, a node and a key
+    /// file, the one key's for a client or consent certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// A node's certificate: `valid` when the CA in the same directory endorsed its key, `unchecked` when that CA is not here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endorsement: Option<&'static str>,
+    /// When the CA first certified this key for this name, ms since the epoch: what ranks a name's keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_issued_ms: Option<u64>,
+    /// `true` when the issue list in the same directory holds a newer key for the name.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
+    /// An issue list's length: how many keys the CA has certified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issued_keys: Option<usize>,
     /// The commonName of the CA that issued it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issued_by: Option<String>,
@@ -68,6 +81,7 @@ impl Shown {
             "commitment" => "a CA's commitment to its successor",
             "key" => "a CA's or a node's private key",
             "client_key" => "a client's private key",
+            "issue_list" => "the list of keys this CA has certified",
             _ => "neither a certificate nor a key this reads",
         };
         let mut out = format!("{}: {what}\n", self.path);
@@ -85,20 +99,42 @@ impl Shown {
         }));
         line("generation", self.generation.map(|g| g.to_string()));
         line("key id", self.key_id.clone());
+        line("certified", self.first_issued_ms.map(|ms| format!("first {}", tls::utc(ms))));
+        line("endorsed", self.endorsement.map(|e| if e == "valid" { "by the CA here".into() } else { "yes; not checked, its CA is not here".into() }));
+        line("replaced", self.replaced.then(|| "the issue list here holds a newer key for this name".into()));
+        line("keys", self.issued_keys.map(|n| n.to_string()));
         line("issued by", self.issued_by.clone());
         line("ends", self.days_left.map(|d| if d < 0 { format!("ENDED {} days ago", -d) } else { format!("in {d} days") }));
         out
     }
 }
 
-/// Every certificate and key file at `path`: the file, or a directory's `.pem` and `.key` files by name, not the
-/// directories in it.
+/// What the other files in a certificate's directory say of it.
+#[derive(Default)]
+struct Beside {
+    cas: Vec<FleetProfile>,
+    list: Vec<Issued>,
+}
+
+impl Beside {
+    fn at(dir: &Path) -> Self {
+        let ca = std::fs::read(dir.join("ca-cert.pem")).ok().and_then(|b| CertificateDer::from_pem_slice(&b).ok());
+        Self { cas: ca.and_then(|der| tls::fleet_profile(&der).ok()).into_iter().collect(), list: issue_list::read(dir).unwrap_or_default() }
+    }
+
+    fn replaced(&self, name: &str, first: Option<u64>) -> bool {
+        first.is_some_and(|first| issue_list::replaced_by(&self.list, name, first).is_some())
+    }
+}
+
+/// Every certificate and key file at `path`: the file, or a directory's `.pem` and `.key` files and its issue list by name,
+/// not the directories in it.
 pub fn show(path: &Path) -> std::io::Result<Vec<Shown>> {
     let mut files = Vec::new();
     if path.is_dir() {
         for entry in std::fs::read_dir(path)? {
             let file = entry?.path();
-            if file.is_file() && file.extension().is_some_and(|e| e == "pem" || e == "key") {
+            if file.is_file() && (file.extension().is_some_and(|e| e == "pem" || e == "key") || file.file_name().is_some_and(|n| n == ISSUE_LIST_FILE)) {
                 files.push(file);
             }
         }
@@ -107,10 +143,11 @@ pub fn show(path: &Path) -> std::io::Result<Vec<Shown>> {
         files.push(path.to_path_buf());
     }
     let now = mycelium_core::sim_seam::wall_now_ms();
+    let beside = Beside::at(if path.is_dir() { path } else { path.parent().unwrap_or(Path::new(".")) });
     let mut out = Vec::new();
     for file in files {
         let bytes = std::fs::read(&file)?;
-        out.extend(show_bytes(&file, &bytes, now));
+        out.extend(show_bytes(&file, &bytes, &beside, now));
     }
     Ok(out)
 }
@@ -118,7 +155,7 @@ pub fn show(path: &Path) -> std::io::Result<Vec<Shown>> {
 /// What is wrong with the files taken together, when nothing is wrong with each: there are none, or they are of more than
 /// one fleet. A certificate names its fleet by its issuer.
 pub fn problem(files: &[Shown]) -> Option<String> {
-    if files.iter().all(|f| f.kind == "other") {
+    if files.iter().all(|f| f.kind == "other" || f.kind == "issue_list") {
         return Some("no certificate and no key file here".into());
     }
     let mut fleets: Vec<&str> = files.iter()
@@ -129,17 +166,27 @@ pub fn problem(files: &[Shown]) -> Option<String> {
     (fleets.len() > 1).then(|| format!("certificates of {} fleets here, by the first digits of their ids: {}", fleets.len(), fleets.join(", ")))
 }
 
-fn show_bytes(path: &Path, bytes: &[u8], now_ms: u64) -> Vec<Shown> {
+fn show_bytes(path: &Path, bytes: &[u8], beside: &Beside, now_ms: u64) -> Vec<Shown> {
     let text = String::from_utf8_lossy(bytes);
+    if path.file_name().is_some_and(|n| n == ISSUE_LIST_FILE) {
+        let mut shown = Shown::new(path, "issue_list");
+        match issue_list::parse(&text) {
+            Ok(list) => shown.issued_keys = Some(list.len()),
+            Err(why) => shown.refused = Some(why),
+        }
+        return vec![shown];
+    }
     if text.contains(&format!("-----BEGIN {}-----", tls::CA_COMMIT_PEM_LABEL)) {
         return vec![commitment(path, &text)];
     }
     if text.contains("PRIVATE KEY-----") || !text.contains("-----BEGIN CERTIFICATE-----") {
         return vec![key(path, bytes)];
     }
+    // The file's first certificate is the one an endorsement in it is of.
+    let mut record = tls::node_record::from_pem(&text).ok();
     CertificateDer::pem_slice_iter(bytes)
         .map(|der| match der {
-            Ok(der) => certificate(path, &der, now_ms),
+            Ok(der) => certificate(path, &der, record.take().as_deref(), beside, now_ms),
             Err(e) => Shown { refused: Some(format!("a certificate in it cannot be read: {e}")), ..Shown::new(path, "certificate") },
         })
         .collect()
@@ -169,7 +216,7 @@ fn commitment(path: &Path, text: &str) -> Shown {
     shown
 }
 
-fn certificate(path: &Path, der: &[u8], now_ms: u64) -> Shown {
+fn certificate(path: &Path, der: &[u8], record: Option<&[u8]>, beside: &Beside, now_ms: u64) -> Shown {
     let id = |suite, key: &[u8]| PublicKey::from_bytes(suite, key).ok().map(|k| k.id().to_string());
     let mut shown = Shown::new(path, "certificate");
     if tls::is_ca_certificate(der) == Some(true) {
@@ -184,13 +231,17 @@ fn certificate(path: &Path, der: &[u8], now_ms: u64) -> Shown {
         }
     } else if let Some(consent) = tls::consent_identity(der) {
         (shown.kind, shown.names, shown.key_id) = ("consent", Some(consent.principal()), id(Suite::P256, &consent.point));
+        dated(&mut shown, consent.first_issued_ms, &consent.principal(), beside);
     } else if let Some(client) = tls::client_identity(der) {
         (shown.kind, shown.names, shown.key_id) = ("client", Some(client.principal()), id(Suite::Ed25519, &client.key));
+        dated(&mut shown, client.first_issued_ms, &client.principal(), beside);
     } else if let Some(cert) = tls::cert_identity(der) {
         shown.key_id = id(Suite::Ed25519, &cert.key);
         let nodes: Vec<&str> = cert.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://")).collect();
         if !nodes.is_empty() {
             (shown.kind, shown.names) = ("node", Some(nodes.join(", ")));
+            endorsed(&mut shown, NodeRecord::parse(record.unwrap_or(der)), beside);
+            dated(&mut shown, cert.first_issued_ms, &format!("node:{}", nodes[0]), beside);
         }
     }
     if shown.kind != "ca" {
@@ -199,6 +250,32 @@ fn certificate(path: &Path, der: &[u8], now_ms: u64) -> Shown {
     shown.not_after_ms = tls::cert_not_after_ms(der);
     shown.days_left = shown.not_after_ms.map(|end| (end as i64 - now_ms as i64).div_euclid(86_400_000));
     shown
+}
+
+/// A node's certificate as a peer reads it: its endorsement, and the pair's id when there is one.
+fn endorsed(shown: &mut Shown, record: Result<NodeRecord<'_>, tls::NodeRecordError>, beside: &Beside) {
+    match record {
+        Err(why) => shown.refused = Some(why.to_string()),
+        Ok(r) => {
+            shown.key_id = r.pair().map(|k| k.id().to_string());
+            shown.endorsement = Some("unchecked");
+            let of = tls::cert_issuer_cn(r.cert);
+            if let Some(ca) = beside.cas.iter().find(|ca| Some(tls::fleet_ca_subject(&ca.fleet, ca.generation)) == of) {
+                match r.check_endorsement(ca) {
+                    Ok(()) => shown.endorsement = Some("valid"),
+                    Err(why) => (shown.endorsement, shown.refused) = (None, Some(why.to_string())),
+                }
+            }
+        }
+    }
+}
+
+/// When a certificate's key was first certified, and whether the issue list beside it holds a newer key for its name.
+fn dated(shown: &mut Shown, first: Option<u64>, name: &str, beside: &Beside) {
+    (shown.first_issued_ms, shown.replaced) = (first, beside.replaced(name, first));
+    if first.is_none() && shown.refused.is_none() {
+        shown.refused = Some(tls::NodeRecordError::NoFirstIssue.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +327,16 @@ mod tests {
         crate::commit_successor(&ca, &dir.join("next")).unwrap();
         std::fs::write(out.join("raw.key"), [7u8; 32]).unwrap();
         let (issued, committed) = (show(&out).unwrap(), show(&ca.join("ca-commit.pem")).unwrap());
+        // Beside its CA the endorsement is checked, and the issue list says which key was replaced.
+        let cert = out.join("10_0_0_7_7946.cert.pem");
+        let text = std::fs::read_to_string(&cert).unwrap();
+        std::fs::copy(&cert, ca.join("a.pem")).unwrap();
+        std::fs::write(ca.join("b.pem"), &text[..text.find("-----BEGIN MYCELIUM").unwrap()]).unwrap();
+        crate::issue_node_cert(&ca, &crate::NodeId::new("10.0.0.7", 7946).unwrap(), &dir.join("again")).unwrap();
+        std::fs::copy(dir.join("again/10_0_0_7_7946.cert.pem"), ca.join("c.pem")).unwrap();
+        crate::mint_ca(&dir.join("other")).unwrap();
+        std::fs::copy(&cert, dir.join("other/d.pem")).unwrap();
+        let (beside, elsewhere) = (show(&ca).unwrap(), show(&dir.join("other/d.pem")).unwrap());
         let text: String = issued.iter().map(Shown::render).collect();
         let secrets: Vec<String> = ["10_0_0_7_7946.key.pem", "client-fleet-svc.key.pem"].iter()
             .flat_map(|f| std::fs::read_to_string(out.join(f)).unwrap().lines().filter(|l| !l.starts_with("-----")).map(str::to_string).collect::<Vec<_>>())
@@ -257,6 +344,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let of = |kind: &str| issued.iter().filter(|s| s.kind == kind).collect::<Vec<_>>();
         assert_eq!(of("node")[0].names.as_deref(), Some("10.0.0.7:7946"));
+        assert_eq!((of("node")[0].endorsement, &of("node")[0].key_id), (Some("unchecked"), &of("key")[0].key_id), "the pair the key file holds");
+        let by = |file: &str| beside.iter().find(|s| s.path.ends_with(file)).unwrap();
+        assert_eq!((by("a.pem").endorsement, by("a.pem").replaced, &by("a.pem").refused), (Some("valid"), true, &None));
+        assert_eq!((by("c.pem").endorsement, by("c.pem").replaced), (Some("valid"), false));
+        assert!(by("a.pem").first_issued_ms < by("c.pem").first_issued_ms);
+        assert!(by("b.pem").refused.as_deref().is_some_and(|r| r.contains("MYCELIUM KEY ENDORSEMENT")), "{:?}", by("b.pem"));
+        assert_eq!((by("issued.jsonl").kind, by("issued.jsonl").issued_keys), ("issue_list", Some(3)));
+        assert_eq!(elsewhere[0].endorsement, Some("unchecked"), "another fleet's CA beside it says nothing of it");
         assert!(of("node")[0].issued_by.as_deref().unwrap().starts_with("Mycelium fleet "));
         assert_eq!(of("client")[0].names.as_deref(), Some("token:fleet/svc"));
         assert_eq!(of("client_key").len(), 1);

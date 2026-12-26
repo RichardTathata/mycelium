@@ -774,7 +774,7 @@ pub(crate) fn verify_key(
     let signed_with = match &key {
         DeciderKey::Ed25519(key, _) => match super::client_cert::client_key_standing(ctx, &signed.decider, key) {
             ClientKeyStanding::Current => {
-                SignedWith::service().from_certificate(ctx.client_certs.mark(&signed.decider).filter(|m| m.key == *key).map(|m| m.issued), None)
+                SignedWith::service().from_certificate(ctx.client_certs.mark(&signed.decider).filter(|m| m.key == *key).map(|m| m.serial), None)
             }
             ClientKeyStanding::Superseded => return Err(superseded()),
             _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s client key on record here", signed.decider))),

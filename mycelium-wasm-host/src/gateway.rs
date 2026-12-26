@@ -187,8 +187,8 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
         "local_durability": receipt.local_durability.tag(),
         "queued_for_gossip": receipt.queued_for_gossip,
     });
-    if let Some(reason) = receipt.local_durability.failure_reason() {
-        answer["local_durability_error"] = json!(reason);
+    if let Some((field, why)) = receipt.local_durability.json_explanation() {
+        answer[field] = json!(why);
     }
     (StatusCode::OK, Json(answer))
 }

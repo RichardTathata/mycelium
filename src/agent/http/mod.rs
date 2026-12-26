@@ -136,6 +136,8 @@ mod mcp_provide;
 pub(crate) mod grants;
 #[cfg(all(feature = "tls", feature = "compliance"))]
 pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) use grants::hold_issue_after_checkpoint;
 #[cfg(all(test, feature = "tls", feature = "consensus"))]
 pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};
 #[cfg(feature = "a2a")]
@@ -1035,6 +1037,8 @@ mod cors_tests;
 /// #1149: gateway KV writes timed across a peer's restart.
 #[cfg(test)]
 mod kv_write_stall_tests;
+#[cfg(test)]
+mod local_wait_tests;
 /// The kv:read decision (2026-11-12): every raw KV read door refuses an owned key and hides the hidden names.
 #[cfg(test)]
 mod kv_read_tests;

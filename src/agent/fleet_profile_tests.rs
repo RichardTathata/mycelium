@@ -97,6 +97,27 @@ async fn a_refused_identity_writes_nothing_and_doctor_says_the_same() {
         }, &[".cert.pem", "was issued by", "tls/ca-cert.pem"]),
         ("cert_pem without key_pem", |d, id, t| { issued(d, id, t); t.key_pem = None; }, &["cert_pem", "key_pem"]),
         ("cert_pem naming no file", |d, id, t| { issued(d, id, t); t.cert_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
+        ("a certificate nobody endorsed", |d, id, t| {
+            issued(d, id, t);
+            let cert = t.cert_pem.clone().unwrap();
+            let text = std::fs::read_to_string(&cert).unwrap();
+            put(&cert, &text[..text.find("-----BEGIN MYCELIUM").unwrap()]);
+        }, &[".cert.pem", "MYCELIUM KEY ENDORSEMENT", "No peer would believe", "§274"]),
+        ("another certificate's endorsement", |d, id, t| {
+            issued(d, id, t);
+            let (cert, again) = (t.cert_pem.clone().unwrap(), crate::issue_node_cert(&d.join("ca"), id, &d.join("again")).unwrap().0);
+            let (text, other) = (std::fs::read_to_string(&cert).unwrap(), std::fs::read_to_string(again).unwrap());
+            let at = |t: &str| t.find("-----BEGIN MYCELIUM").unwrap();
+            put(&cert, [&text[..at(&text)], &other[at(&other)..]].concat());
+        }, &[".cert.pem", "endorsement is not the fleet CA's"]),
+        ("a key file with another second half", |d, id, t| {
+            issued(d, id, t);
+            let key = t.key_pem.clone().unwrap();
+            let ed = mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(&key).unwrap()).unwrap().ed25519().clone();
+            put(&key, crate::test_util::node_key_file(&ed));
+        }, &[".cert.pem", ".key.pem", "another ML-DSA-65 key"]),
+        ("an issue list that cannot be read", |d, _, _| { crate::mint_ca(&d.join("tls")).unwrap(); put(&d.join("tls/issued.jsonl"), "notes\n"); },
+            &["issued.jsonl", "line 1"]),
         ("key_pem naming no file", |d, id, t| { issued(d, id, t); t.key_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
         ("cert_pem and no CA certificate", |d, id, t| { issued(d, id, t); std::fs::remove_dir_all(d.join("tls")).unwrap(); }, &["ca-cert.pem", "pre-issued"]),
         ("ca_cert_pem and no key", |d, _, t| { crate::mint_ca(&d.join("ca")).unwrap(); t.ca_cert_pem = Some(d.join("ca/ca-cert.pem")); }, &["ca_cert_pem", "tls issue --node"]),
@@ -266,7 +287,7 @@ async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
     #[cfg(feature = "compliance")]
     let said = a.knowledge_member_keys().get(&ic).cloned().unwrap_or_default();
 
-    let der = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, vk, 0).unwrap();
+    let der = crate::test_util::certified(&dir.join("tls"), &ic, vk);
     let hex: String = vk.iter().map(|b| format!("{b:02x}")).collect();
     let _ = b.kv().set(format!("sys/identity-cert/{ic}/{hex}"), der);
     let judged = within(20, || a.trusted_identity_keys(&ic).contains(&vk)).await;
@@ -481,7 +502,7 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
         send(write.clone());
         tokio::time::sleep(Duration::from_millis(300)).await;
         let marked = a.task_ctx.seen.contains(nonce);
-        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ix, vk, 0).unwrap();
+        let record = crate::test_util::certified(&dir.join("tls"), &ix, vk);
         let mut r = crate::framing::make_gossip_update_stamped(&ix, 1, super::revocation::cert_record_key(&ix, &vk).into(), record.into(), false, b.task_ctx.hlc.tick());
         r.sender = ix.id_hash();
         send(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(r)));
@@ -519,7 +540,7 @@ async fn a_second_copy_of_a_record_waits_for_the_first_ones_judging() {
     let mut signals = a.mesh().signal_rx("test.behind");
     let ix = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let vk = ed25519_dalek::SigningKey::from_bytes(&[0x47; 32]).verifying_key().to_bytes();
-    let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ix, vk, 0).unwrap();
+    let record = crate::test_util::certified(&dir.join("tls"), &ix, vk);
     let path = super::revocation::cert_record_key(&ix, &vk);
     let stamp = b.task_ctx.hlc.tick();
     let send = |from: &GossipAgent| {
@@ -573,7 +594,7 @@ async fn a_record_sent_again_and_again_is_judged_once() {
         let ic = NodeId::new("127.0.0.1", alloc_port()).unwrap();
         let vk = ed25519_dalek::SigningKey::from_bytes(&[0x36; 32]).verifying_key().to_bytes();
         let ahead = if case == "deleted" { 0 } else { mycelium_core::sim_seam::wall_now_ms() + 3_600_000 };
-        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, vk, ahead).unwrap();
+        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, &crate::test_util::pair_with(vk), None, ahead).unwrap();
         let path = super::revocation::cert_record_key(&ic, &vk);
         let old_stamp = b.task_ctx.hlc.tick();
         if case == "deleted" {
@@ -651,6 +672,54 @@ async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(met && known && at_r && at_c, "setup: {met} {known} {at_r} {at_c}");
     assert!(took < Duration::from_secs(4) && trusted, "LATE: X's first writes reached C after {took:?}");
+}
+
+/// **A record passed on and lost comes with the next state pull, and so do the writes refused without it.** A connection that
+/// failed a moment ago drops what it is given until it may dial again, and passing a record on has no second try. Here C
+/// loses the one R passed on; X cannot reach C itself.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_on_record_that_is_lost_comes_with_the_next_pull() {
+    use mycelium_core::store::FrameView;
+    let dir = fresh("passed-on-lost");
+    let mk = |boot: Vec<NodeId>| {
+        let (id, mut cfg) = over(&dir.join("tls"));
+        cfg.bootstrap_peers = boot;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.health_check_interval_secs = 1;
+        cfg.peer_eviction_intervals = 5;
+        (id.clone(), GossipAgent::new(id, cfg))
+    };
+    let (ir, r) = mk(vec![]);
+    r.start().await.unwrap();
+    let (ic, c) = mk(vec![ir.clone()]);
+    c.start().await.unwrap();
+    let met = within(30, || r.connected_peers().contains(&ic) && c.connected_peers().contains(&ir) && !c.trusted_identity_keys(&ir).is_empty()).await;
+    let (ix, x) = mk(vec![ir.clone()]);
+    let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (count, of_x) = (std::sync::Arc::clone(&lost), format!("{}{ix}/", crate::signal::kv_ns::IDENTITY_CERT));
+    c.task_ctx.kv_state.frame_filter.pin().insert(1, std::sync::Arc::new(move |v: &FrameView<'_>| {
+        let hit = matches!(v, FrameView::Kv { key, .. } if key.starts_with(&of_x));
+        count.fetch_add(u64::from(hit), std::sync::atomic::Ordering::Relaxed);
+        hit
+    }));
+    let to_c = mycelium_core::writer::test_dial_key(&x.kv_state.dropped_frames, &ic.to_string());
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(to_c.clone(), 600_000);
+    x.start().await.unwrap();
+    let dropped = within(20, || !r.trusted_identity_keys(&ix).is_empty() && lost.load(std::sync::atomic::Ordering::Relaxed) > 0).await;
+    let _ = x.kv().set("first".to_string(), b"v".to_vec());
+    let at_r = within(10, || r.kv().get("first").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let unknown = c.trusted_identity_keys(&ix).is_empty();
+    c.task_ctx.kv_state.frame_filter.pin().remove(&1);
+    let healed = within(30, || c.kv().get("first").is_some() && !c.trusted_identity_keys(&ix).is_empty()).await;
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&to_c);
+    for n in [x, c, r] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && dropped && at_r && unknown, "setup: {met} {dropped} {at_r} {unknown}");
+    assert!(healed, "LOST: neither X's key nor its write reached C with a pull");
 }
 
 /// Serve `kind` at `p`: each call that passes the receive boundary is counted and answered with `answer`.

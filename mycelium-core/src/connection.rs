@@ -376,18 +376,29 @@ fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> Identit
     if known.iter().all(|k| history.chunks_exact(32).any(|h| h == *k)) { IdentityFrame::Exempt } else { IdentityFrame::Stale }
 }
 
-/// Whether `sys/identity-cert/{rest}` = `der` is a certificate record that proves itself (post-360
-/// plan row Q): the fleet CA issued it and it is valid now ([`crate::tls::NodeTls::verify_member_cert`]),
-/// it names the node of its path by URI, and its key is the one its path names. Everything else under
-/// the prefix is an ordinary unsigned frame.
+/// Whether `sys/identity-cert/{rest}` = `bytes` is a certificate record that proves itself: the fleet's CA issued the
+/// certificate **and endorsed its key pair**, it is valid now ([`crate::tls::NodeTls::verify_node_record`]), it names the
+/// node of its path by URI, and its key is the one its path names. Everything else under the prefix is an ordinary unsigned
+/// frame. A record's two signatures are checked once and remembered, so one sent over and over costs a hash for each copy.
 #[cfg(feature = "tls")]
-fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bool {
+fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, bytes: &[u8]) -> bool {
     let Some((node, key_hex)) = rest.split_once('/') else { return false };
     let Ok(node) = node.parse::<NodeId>() else { return false };
     let Some(tls) = ctx.tls.get() else { return false };
-    let Some(id) = crate::tls::cert_identity(der) else { return false };
-    let hex: String = id.key.iter().map(|b| format!("{b:02x}")).collect();
-    hex == key_hex && id.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_member_cert(der)
+    let Ok(record) = crate::tls::NodeRecord::parse(bytes) else { return false };
+    let hex: String = record.identity.key.iter().map(|b| format!("{b:02x}")).collect();
+    if hex != key_hex || !record.identity.node_uris.contains(&crate::tls::node_uri(&node)) {
+        return false;
+    }
+    let digest = crate::tls::sha256(bytes);
+    if ctx.key_standing.is_proven(&digest, tls.roots_generation(), crate::sim_seam::wall_now_ms()) {
+        return true;
+    }
+    let (generation, verdict) = tls.verify_node_record(&record);
+    if verdict.is_ok() {
+        ctx.key_standing.proven(digest, generation, crate::tls::cert_not_after_ms(record.cert).unwrap_or(0));
+    }
+    verdict.is_ok()
 }
 
 /// The node and key a certificate record's path names; `None` for any other key.
@@ -416,8 +427,7 @@ fn stored(ctx: &CoreCtx, key: &str) -> Option<Bytes> {
 ///
 /// Only when it can matter, and once: the store holds exactly these bytes (a delete marker or a later record may have won),
 /// the key is not trusted yet, and these bytes were not judged before under the same roots. **Only the node the record
-/// names is judged.** So a member that sends one record over and over costs this node the certificate's chain check, which
-/// lets the frame in at all, and a hash for each copy.
+/// names is judged.** So a member that sends one record over and over costs this node a hash or two for each copy.
 #[cfg(feature = "tls")]
 fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &str, record: &[u8]) {
     let Some(tls) = ctx.tls.get() else { return };
@@ -452,6 +462,10 @@ async fn judged_elsewhere(ctx: &CoreCtx, node: u64) {
 /// straight onto each peer's connection queue, where a frame its shard still holds comes later. A write the new node signed
 /// is forwarded too, and a peer that heard it first would refuse it. Only a new record is passed on, by whoever hears it, so
 /// a reconnect or a restart floods nothing: the next node already holds it.
+///
+/// `true` says that every such peer's queue took it, not that it left: a writer in its reconnect backoff drops what it takes, and
+/// the shard's way would lead to the same writer. Nothing tries again. The writes behind it are dropped there too, and those
+/// after the backoff are refused as from an unknown signer, until the peer's next state pull brings the record and them.
 #[cfg(feature = "tls")]
 fn pass_record_on(ctx: &CoreCtx, writers: &papaya::HashMap<NodeId, crate::writer::WriterEntry>, forward_to: &[NodeId], from: &NodeId, update: &GossipUpdate, ttl: u8) -> bool {
     // signed-dispatch: allow (a certificate record proves itself, and leaves unsigned from every door)
