@@ -86,7 +86,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
   could run it a second time. A peer whose host does not answer at all is left to the relays until a dial gets through.
   Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
-  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it.
+  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.
