@@ -235,7 +235,7 @@ bounded; the snapshot pass raises the node's opacity for its duration. Since v2.
 **A disk that does not answer holds nobody for long.** Every wait for the log is bounded by
 [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s). Past it a receipt says
 `local_durability: "unknown"`, a write that required the sync is refused, and a consensus acceptor does not answer; the log
-keeps the records and writes them when the disk is back. Set every client's and load balancer's timeout above it and
+keeps the records it has taken and writes them when the disk is back. Set every client's and load balancer's timeout above it and
 [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) together, 7 s with the defaults, or the
 answer never arrives. A snapshot of a large store does the same on a healthy
 disk: [size the bound for the store](tuning.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.

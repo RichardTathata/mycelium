@@ -2170,7 +2170,7 @@ pub struct GossipConfig {
     /// arrival and covering the revocation's durable write and, where a send is parked, the wait for the forward's
     /// answer; past it the door answers the task as it stands marked `metadata.mycelium.cancel = "delivery_unknown"`,
     /// and the write runs on to its apply. The dispatch-side revokes (a call cancelled before it was sent, a call not
-    /// sent) are bounded by it too. Default **5 000**, the evidence journal's acknowledgement bound. `validate()`
+    /// sent) are bounded by it too. Default **5 000**, a setting of its own beside [`Self::evidence_ack_timeout_ms`]. `validate()`
     /// refuses `0` and a value above 300 000 (the default call window). Env `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`.
     #[serde(default = "default_cancel_answer_timeout_ms")]
     pub cancel_answer_timeout_ms: u64,

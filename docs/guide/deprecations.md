@@ -12376,8 +12376,9 @@ unknown never carries.
 
 **What it means for each caller.**
 
-- **A write with a receipt** is applied and answered `unknown`. The log keeps the record and may still write it, in its
-  place, so a later write to the key still wins after a restart.
+- **A write with a receipt** is applied and answered `unknown`. A record the log has taken it keeps, and may
+  still write in its place, so a later write to the key still wins after a restart. One that found no room in the log's
+  queue is not in the log; the receipt's detail says so, and the next snapshot carries the value.
 - **A write that requires the sync** (`set_requiring_sync`, a grant's records) is refused, `DurabilityNotEstablished`, having
   applied nothing. It waited out a slow disk before. Its record may still land, and then come back at a restart.
 - **`set_async` and `delete_async`** return `false` when no shard took the frame in time, and log a log that did not answer.

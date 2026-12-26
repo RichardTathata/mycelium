@@ -63,8 +63,10 @@ denied either.
 
 And read `Unknown` as exactly what it says. A write waits for its own node's log for at most
 [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), five seconds by default; past it
-nobody has answered, so the receipt says neither *durable* nor *failed*. The log keeps the record: a slow
-disk that comes back writes it in its place, and a later write to the same key still lands after it. Do not
+nobody has answered, so the receipt says neither *durable* nor *failed*. A record the log
+has taken it keeps: a slow disk that comes back writes it in its place, and a later write to the same key still
+lands after it. If the log's queue never had room for the record, it is not in the log, the receipt's detail
+says so, and the next snapshot carries the value. Do not
 alert on it as a failed write, and do not act on it as a durable one. To find out, write again with
 `retry_with_receipt`, which cannot overwrite anything newer.
 
