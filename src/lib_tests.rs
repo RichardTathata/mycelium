@@ -2816,12 +2816,14 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
     let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
-    let stale = b.task_ctx.transport_bounds.kv_identity_stale_refused.load(Ordering::Relaxed);
+    // The rotation retires the old key too: where B holds that record already, the refusal is counted there.
+    let bounds = &b.task_ctx.transport_bounds;
+    let refused = bounds.kv_identity_stale_refused.load(Ordering::Relaxed) + bounds.kv_retired_key_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(received, "a copy of the replay reached B's reader");
     assert!(!b_holds_old, "REPLAY: a genuine pre-rotation sealed record, replayed unsigned with a fresh timestamp, replaced C's current one");
-    assert!(stale >= 1, "and the refusal is counted");
+    assert!(refused >= 1, "and the refusal is counted");
 }
 
 // ── Post-360 plan row Q: revocation reaches every verifier ──────────────────────────────────────
