@@ -79,6 +79,13 @@ def test_a_refusal_leaves_the_loop():
     assert run.asked == 1
 
 
+def test_a_page_in_place_of_the_stream_leaves_the_loop():
+    page = b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 5\r\nconnection: close\r\n\r\nlogin"
+    with pytest.raises(RuntimeError, match="text/html"):
+        asyncio.run(run([page, page], lambda e: None))
+    assert run.asked == 1
+
+
 @pytest.mark.parametrize("error", [ValueError("no"), httpx.ConnectError("the handler's own request")])
 def test_the_handlers_error_leaves_the_loop(error):
     def process(_entry):

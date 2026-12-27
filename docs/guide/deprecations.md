@@ -13214,7 +13214,8 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 
 - A leader does its work until `deadline`, and renews well before it. Fence on `epoch` all the same.
 - Over HTTP without an SDK: add `lease_ends_in_ms` to the moment you **sent** the request. `null` is a permanent leadership.
-- A client of the log-group stream reconnects when it ends, as after a lost claim.
+- A client of the log-group stream reconnects when it ends, as after a lost claim. An SDK stream refuses a `200` that is not
+  `text/event-stream`, a proxy's page say: TypeScript's read it as a stream with no event, Python's log streams raised a transport error.
 - Code that wrote `consensus/committed/{slot}` itself to have a slot read as decided proposes instead.
 - `Leadership` is `#[non_exhaustive]`: a pattern ends in `..`, and no code outside the crate builds one.
 

@@ -350,7 +350,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The gateway's log-group consumer stops at the end of its lease** (#1201). A renewal that outlasted the lease could win the claim
   again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
   of one group at one node both had every entry; the second waits now. A consumer that goes, or whose node
-  shuts down, releases its claim.
+  shuts down, releases its claim. The SDKs' streams refuse a `200` that is not an event stream.
 - **A slot whose decision record is not here is undecided** (#1201, `deprecations.md` §286). A committed key that came before its record
   was read as a permanent decision, by the rule for decisions of nodes before 2.32.0, which is removed. `consensus_rx` follows the record, and holds what
   `consensus_get` reads; it woke its reader for the committed key, which could come first, and not again for the record.
