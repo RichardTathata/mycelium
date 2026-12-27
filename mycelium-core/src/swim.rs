@@ -369,7 +369,7 @@ impl SwimState {
                 }
             }
             ApplyEffect::BecameDead(node) => {
-                self.peers.pin().remove(&node);
+                if self.peers.pin().remove(&node).is_some() { self.health().left(&node); }
                 evict_peer_writer(&self.peer_writers, &node);
                 if let Some(l) = self.control_lane.get() {
                     l.evict(&node);
@@ -675,6 +675,7 @@ pub async fn run_swim_listener(
 /// What the listener does with one decoded datagram from `src` (split out of [`run_swim_listener`]
 /// so a test can hand it one).
 async fn handle_datagram(state: &Arc<SwimState>, dg: SwimDatagram, src: SocketAddr, probe_timeout: Duration) {
+    if state.health().is_stopping() { return; }
     match dg {
         // A removed member's datagrams are dropped, as its TCP frames are (closure plan
         // C5; #801's review, F2): not answered, not merged, not relayed for.
@@ -714,7 +715,9 @@ async fn handle_datagram(state: &Arc<SwimState>, dg: SwimDatagram, src: SocketAd
             // slow/dead target cannot stall the recv loop.
             let state = Arc::clone(state);
             tokio::spawn(async move {
-                if state.probe_member(&target, probe_timeout).await {
+                // It holds the socket, and with it the port: it ends when the node stops.
+                let alive = tokio::select! { a = state.probe_member(&target, probe_timeout) => a, _ = state.health().until_stopped() => false };
+                if alive {
                     let ack = SwimDatagram::PingReqAck { seq, target }.encode();
                     let _ = state.socket.send_to(&ack, src).await;
                 }
@@ -815,6 +818,7 @@ struct ProberRound<'a> {
 /// (direct, then indirect), the probe timeout stretched by this node's local health. Returns whether
 /// this round saw this node run late: its tick, or one of its probe timers.
 async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
+    if state.health().is_stopping() { return false; }
     // Measured first, before any promotion (#936's review, finding 1): the tick is due at most one
     // period after the previous round ended (`Skip`: a round longer than the period moves the next
     // tick to the next one due, never further). Read only when this node knows anyone: a node alone
@@ -843,7 +847,8 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
             let b = unprobed[((r.ticks / r.rejoin_every) % unprobed.len() as u64) as usize].clone();
             let state = Arc::clone(state);
             tokio::spawn(async move {
-                if state.probe_member(&b, probe_timeout).await {
+                let alive = tokio::select! { a = state.probe_member(&b, probe_timeout) => a, _ = state.health().until_stopped() => false };
+                if alive {
                     state.observe_alive(&b);
                 }
             });
