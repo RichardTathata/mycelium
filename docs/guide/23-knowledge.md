@@ -172,7 +172,7 @@ A record says what was so when it was made. A head says how a stream stands **no
 | Under a key its node has replaced | A reader |
 |---|---|
 | a record dated up to the replacement | counts it |
-| a record dated later | refuses it, `after_key_ended`, when it is stored and at every reading |
+| a record dated later | refuses it, `after_key_ended`, when it is stored and in `classify_eligible` |
 | a head | refuses it, `SignedUnderRetiredKey`. The records it points at are not affected |
 | a head below one under the present key | takes it as a link: the newer head names it by digest |
 | a member's cohort declaration | refuses it |
@@ -188,9 +188,14 @@ agent.start().await?;
 for head in agent.own_knowledge_heads().await? { publish(head); }     // after a start, which can take a new key too
 ```
 
+**Where keys are asked again:** `classify_eligible` asks of each record whether its key counts now. `classify`, `standing` and the context selector
+go by what was found when the record was stored, and `put_signed` answers `Ok` for a record it holds, whatever has become of its key.
+
 Until then readers keep the checkpoint they had and do not move on. The node gives only heads it made and held, never one it finds in the
 shared store: somebody with its old key could have put one there. Without `[persistence]` a restarted node holds none; the
-application signs its newest heads anew. An outside issuer's heads count under the keys its readers are configured with.
+application signs its newest heads anew. **After a loss take the last head from your own records, never from the shared store.** A node
+cannot see from inside that its file `knowledge/own-heads.journal` is gone, or that an older backup was put back: it would sign a head
+that forks its stream. An outside issuer's heads count under the keys its readers are configured with.
 
 **A back-dated record under a replaced key counts.** Its date is its signer's word, and nothing in it shows that it was made later. A
 replaced key is not a stolen one: whoever fears that somebody kept a copy calls the key stolen, as below, and then nothing it signed
@@ -207,7 +212,10 @@ So an honest node signs again, under its new key, what should still count:
 
 1. **Take the records from what you know you made**, not from a shared store: the thief's may lie there under your name. That is why
    there is no call that signs everything again.
-2. **Sign each and send it as before.** It is the same record, with the same id, so links to it stand.
+2. **Sign first what you withdrew or replaced**: the records with a `Retracts` or `Supersedes` link. A reader keeps such a withdrawal standing
+   though its key was stolen, but only until you sign the record it withdrew again; do not sign that one. If the thief withdrew a record of
+   yours, sign that record again, and it counts.
+3. **Sign each of the others and send it as before.** It is the same record, with the same id, so links to it stand.
 
    ```rust
    for record in made_by_me {
@@ -218,8 +226,12 @@ So an honest node signs again, under its new key, what should still count:
 
    A reader that holds it puts it through `put_signed` again. The new signature takes the place of the one that no longer counts,
    on disk too in a `DurableKnowledgeStore`.
-3. **Send your streams' heads again**: `own_knowledge_heads()` gives the newest of each under the new key, and it names the older ones by
+4. **Send your streams' heads again**: `own_knowledge_heads()` gives the newest of each under the new key, and it names the older ones by
    digest.
+
+**A stream the thief moved goes on.** A reader that took the thief's head holds it as its checkpoint. Once the key is called stolen, your
+head under the new key takes its place, whatever the two numbers; the reader answers `ReplacedAfterTheft` and counts it. The records the thief's
+head pointed at were signed with the stolen key, so they count for nothing there. They stay as history.
 
 An outside issuer does the same after a change of key; its readers `untrust` the name and `trust` the new key. After a
 planned replacement of a node's key only its newest heads are sent again.

@@ -13446,12 +13446,14 @@ and one key in two fleets, what was signed in the one counted in the other.
   stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
 - **A record under a stolen key counts for nothing, whatever its date**
   ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
-  then](23-knowledge.md#after-a-key-is-stolen).
+  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until the node signs a record again, one it
+  withdrew with the stolen key stays withdrawn.
+- **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
   [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
 - **A node holds the newest head it signed on each stream**, in `{base_path}/{node}/knowledge/own-heads.journal` under `[persistence]`, and signs none that does not
-  continue it.
+  continue it. After a loss of that file, or an older backup, take the last head from your own records, never from the shared store.
 - **A rights ledger whose last change is in doubt changes nothing more** until it is opened again (`LedgerRefusal::Unsettled`,
   #1191).
 
@@ -13462,7 +13464,7 @@ The payloads are what they were, and so are the ids of records and the digests o
 | | What happens |
 |---|---|
 | the journal of a `DurableKnowledgeStore` | `open` refuses with `DurableOpenError::Release2x`, whose text says to move the file away and to have the records signed again |
-| the journal of a `DurableHeadCheckpoints` | opens: it holds digests and no signature |
+| the journal of a `DurableHeadCheckpoints` | refused the same way: it did not say what key signed a checkpoint. The first head of each stream is taken anew |
 | a record, head or declaration in JSON | does not decode; the error says that a list of numbers is 2.x's form and has to be signed again |
 | a published rights head | `RightsHeadRefused::Release2x` |
 
@@ -13472,14 +13474,15 @@ The payloads are what they were, and so are the ids of records and the digests o
 | `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
 | `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(head).await`: `SignedHead`, for this node's own streams |
 | a `MemberKeys` literal | has `retired`: each replaced key and when it was replaced |
-| a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`; `MismatchedRecord`, `NotContinued`, `NotKept` |
+| a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`, `ReplacedAfterTheft`; `MismatchedRecord`, `NotContinued`, `NotKept` |
 | an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
-| an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &key, fleet)` |
+| an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &SecretKey::ed25519(&key), fleet)` |
 | `put_signed`, `verify_signed`, `verify_issuer`, `HeadCheckpoints::offer`, `DurableHeadCheckpoints::offer`, `CohortView::offer`, `classify_eligible`, `check_condensed`, `write_condensed`, `history_from_appointment_stream` `(.., members, external)` | `(.., fleet, members, external)`, an `Option<FleetId>` |
 | `KnowledgeStore::signature`: `Option<&[u8]>` | `Option<&Signature>` |
 | `KnowledgeRecord::verify(key, signature)` | gone: `verify_issuer`, or `sig::verify` with the domain and the key you hold |
 | `RightsHead::verify`; `mycelium_wasm_host::verify_published_head(&published, &key)`: `bool` | `published.verify(&holder, fleet, &keys)`: `Result<(), RightsHeadRefused>` |
-| a `PublishedRightsHead` literal | `head.sign(&key, fleet)`, `head.unsigned()` |
+| a `PublishedRightsHead` literal | `head.sign(&SecretKey::ed25519(&key), fleet)`, `head.unsigned()` |
+| a `Checkpoint` literal | has `key`, the one that signed it |
 | a `match` on `LedgerRefusal` | one more: `Unsettled` |
 
 `mycelium-wasm-host` turns on `mycelium`'s `tls` feature. That starts no TLS: a node with no `[tls]` runs as before.

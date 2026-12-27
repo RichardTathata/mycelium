@@ -105,7 +105,10 @@ had no ancestry, so a higher `seq` from a different history passed.
     - a missing or unauthenticated link, or a non-descending chain → `ContinuityUnavailable`, and the checkpoint
       stays;
     - passing the checkpoint's height without meeting it, or reaching a genesis head above it → `ForkedStream`.
-  - Forks are retained (`forks()`) and never resolved.
+  - Forks are retained (`forks()`) and never resolved, but for one case.
+  - **A checkpoint names the key that signed it** (2026-12-27). When the issuer calls that key stolen, a head under its present key that
+    does not extend the checkpoint replaces it (`ReplacedAfterTheft`, counted), and a fork noted there goes with it. Otherwise a thief that moved a
+    stream to `u64::MAX` before the theft was known would have blocked it at that reader for good.
 - **Durability as a contract.** A `CheckpointStore` trait:
   - `open` **loads** state and **refuses** unreadable state (`OpenError::Unreadable`), rather than starting empty
     and silently resetting rollback protection;
@@ -154,7 +157,7 @@ protection: a reader that has forgotten its checkpoint accepts a rolled-back hea
 - **Reopening fails closed.**
   - An entry that does not decode, or carries an unknown version, refuses the open (`DurableOpenError::Unreadable`),
     rather than yielding partial or empty state. A record journal of 2.x is refused by name (`Release2x`): its signatures are of a
-    form nothing reads. A checkpoint journal holds digests only, and one of 2.x opens.
+    form nothing reads. So is a checkpoint journal of 2.x, which did not say what key had signed a checkpoint.
   - A missing journal is a fresh reader.
 - **Records are restored with the attribution they were verified under.** Authenticity is historical, and K1b
   re-derives present eligibility at every read. A node that restarts before relearning its peers' keys therefore

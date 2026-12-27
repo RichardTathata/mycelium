@@ -566,6 +566,15 @@ pub fn verify_record_by(
     attribute(issuer, members, external, by, by)
 }
 
+/// Has `issuer` called `key` stolen, as this reader knows it? For an outside issuer: has the reader taken the key out of its
+/// configuration. A key the reader does not know is not ended: it says nothing yet.
+pub(crate) fn key_is_ended(issuer: &IssuerId, key: &[u8; 32], members: &impl MemberKeySource, external: &TrustedExternalIssuers) -> bool {
+    match issuer.member_node() {
+        Some(node) => members.member_keys(&node).revoked.contains(key),
+        None => external.keys_for(issuer).is_some_and(|keys| !keys.contains(key)),
+    }
+}
+
 /// Which of `raw` made `signature` over `payload` as a record of `domain`.
 fn key_that_signed<S: sig::Scope>(domain: &sig::Domain<S>, scope: S::Id, raw: &[[u8; 32]], payload: &[u8], signature: &sig::Signature) -> Option<[u8; 32]> {
     let keys: Vec<sig::PublicKey> = raw.iter().filter_map(|k| KEYS_READ.ed25519(k)).collect();

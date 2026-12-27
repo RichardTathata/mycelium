@@ -54,7 +54,7 @@ use mycelium_core::sig;
 use super::cohort::{CohortView, StaleRule, UndeclaredRule};
 use super::correction::{standing, DependencyIndex, Standing};
 use super::issuer::{
-    verify_issuer, Authenticity, MemberKeySource, MemberKeys, TrustedExternalIssuers,
+    verify_issuer, Authenticity, Issued, MemberKeySource, MemberKeys, TrustedExternalIssuers,
     UnverifiableReason,
 };
 use super::store::{Attribution, KnowledgeStore};
@@ -432,6 +432,9 @@ pub fn classify(
 /// now, through issuer binding's two admissible paths against `members` and `external`. A key
 /// revoked since storage, or an external issuer no longer trusted, removes the record from the
 /// count — while it stays in the store as history. `fleet` is the reader's own (`GossipAgent::fleet_id`).
+///
+/// **A record its member withdrew stays withdrawn when the withdrawing key is called stolen**, and a replaced one replaced, until the member
+/// signs it again under its present key.
 #[allow(clippy::too_many_arguments)] // the reader's view is three of them: its fleet, its members' keys, whom it configured
 pub fn classify_eligible(
     store: &KnowledgeStore,
@@ -484,6 +487,27 @@ fn authenticity_exclusion<M: MemberKeySource>(
             }
         }
     }
+}
+
+/// Does `r`, which its issuer signed with a key it now calls stolen, still withdraw or replace `target`, a record of the same issuer?
+///
+/// **Until the issuer has spoken of `target` again**: until `target` is held under the issuer's present key. Either the issuer withdrew it, and
+/// calling the key stolen must not bring it back; or the thief did, and all that costs is that a record counts for less for a
+/// while. The other way round, a thief's theft would give weight to what its owner had taken back.
+fn withdrawn_under_a_stolen_key<M: MemberKeySource>(
+    store: &KnowledgeStore,
+    r: &KnowledgeRecord,
+    target: &RecordId,
+    keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>,
+) -> bool {
+    let Some((fleet, members, external)) = keys else { return false };
+    let read = |r: &KnowledgeRecord| {
+        let signature = store.signature(r.id())?;
+        Some(Issued::Record.verify(r.issuer(), &r.canonical_bytes(), signature, fleet, members, external))
+    };
+    target.issuer == *r.issuer()
+        && matches!(read(r), Some(Authenticity::Revoked { .. }))
+        && !store.get(target).and_then(read).is_some_and(|a| a.is_current())
 }
 
 /// H5's exclusions: an undeclared issuer under `UndeclaredRule::Excluded`, or one placed only by stale
@@ -553,13 +577,16 @@ fn evaluate<M: MemberKeySource>(
     // anything. Otherwise an unverified "retraction" could suppress someone's verified support —
     // suppression is an attack too, not only over-assertion.
     let authentic = |r: &KnowledgeRecord| authenticity_exclusion(store, r, policy, keys).is_none();
-    let index = DependencyIndex::build_filtered(store, authentic);
+    // One exception: what a member withdrew stays withdrawn when the key it withdrew it with is called stolen.
+    let still = |r: &KnowledgeRecord, target: &RecordId| withdrawn_under_a_stolen_key(store, r, target, keys);
+    let index = DependencyIndex::build_withdrawing(store, authentic, still);
     let mut superseded: BTreeMap<RecordId, RecordId> = BTreeMap::new();
-    for r in store.records().filter(|r| authentic(r)) {
+    for r in store.records() {
+        let counts = authentic(r);
         for link in r.links() {
             // Same issuer only: another issuer "superseding" a record is disagreement, not
             // replacement, and must not erase it.
-            if link.kind == LinkKind::Supersedes && link.target.issuer == *r.issuer() {
+            if link.kind == LinkKind::Supersedes && link.target.issuer == *r.issuer() && (counts || still(r, &link.target)) {
                 superseded.entry(link.target.clone()).or_insert_with(|| r.id().clone());
             }
         }
@@ -931,6 +958,55 @@ mod tests {
             assert!(!after.verdict.is_accepted());
             assert_eq!(after.excluded, vec![Excluded { record: id.clone(), issuer: IssuerId::for_node(&a), why: Exclusion::KeyRevoked { key: pk } }]);
             assert!(store.get(&id).is_some(), "history is kept");
+        }
+
+        /// **What a member withdrew does not come back when its key is called stolen.** The support is under a key since replaced, and still
+        /// good; what withdrew or replaced it is under the stolen one. It stands until the member signs the support again. The other
+        /// way, a theft would give weight to what its owner had taken back.
+        #[test]
+        fn a_withdrawal_under_a_stolen_key_stands_until_the_member_speaks_again() {
+            let ((first, k1), (second, k2), (third, k3)) = (keypair(1), keypair(2), keypair(3));
+            let (a, r, none) = (node(7201), release(), TrustedExternalIssuers::new());
+            let me = IssuerId::for_node(&a);
+            let signed = |sk: &SigningKey, record: &KnowledgeRecord| SignedRecord::sign(record.clone(), &sig::SecretKey::ed25519(sk), Some(FLEET)).unwrap();
+            let mut under_the_second = view(&a, vec![k2, k1], vec![]);
+            under_the_second.get_mut(&a).unwrap().retired.insert(k1, 1_200);
+            let mut stolen = view(&a, vec![k3, k2, k1], vec![k2]);
+            stolen.get_mut(&a).unwrap().retired.insert(k1, 1_200);
+            let strict = ReaderPolicy { unchecked: UncheckedRule::Exclude, ..one() };
+            // `known`: the reader had the withdrawal before the theft was known, or sees it only since.
+            for (kind, known) in [(LinkKind::Retracts, true), (LinkKind::Retracts, false), (LinkKind::Supersedes, true), (LinkKind::Supersedes, false)] {
+                let mut store = KnowledgeStore::new();
+                let support = signed_support(&first, me.clone(), &r);
+                store.put_signed(support.clone(), Some(FLEET), &view(&a, vec![k1], vec![]), &none).unwrap();
+                let says = |store: &KnowledgeStore, v: &HashMap<NodeId, MemberKeys>| {
+                    let c = classify_eligible(store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), v, &none);
+                    (c.verdict.is_accepted(), c.excluded.iter().find(|e| e.record == *support.record.id()).map(|e| e.why.clone()))
+                };
+                assert_eq!(says(&store, &stolen), (true, None), "the premise: the support is still good");
+                let withdrawal = KnowledgeRecord::new(me.clone(), RecordKind::Claim, 1_500, r.subject(), b"f".to_vec(), vec![Link { kind, target: support.record.id().clone() }]).unwrap();
+                store.put_signed(signed(&second, &withdrawal), Some(FLEET), if known { &under_the_second } else { &stolen }, &none).unwrap();
+                let why = match kind {
+                    LinkKind::Retracts => Exclusion::Retracted { by: me.clone() },
+                    _ => Exclusion::SupersededByIssuer { by: withdrawal.id().clone() },
+                };
+                assert_eq!(says(&store, &stolen), (false, Some(why.clone())), "{kind:?}, known {known}");
+                // The member says it again, under the key it has now.
+                store.put_signed(signed(&third, &support.record), Some(FLEET), &stolen, &none).unwrap();
+                assert_eq!(says(&store, &stolen), (true, None), "{kind:?}, known {known}: signed again");
+                // And withdraws it, itself.
+                store.put_signed(signed(&third, &withdrawal), Some(FLEET), &stolen, &none).unwrap();
+                assert_eq!(says(&store, &stolen), (false, Some(why)), "{kind:?}, known {known}: withdrawn again");
+            }
+            // Another issuer's record under a stolen key withdraws nothing.
+            let mut store = KnowledgeStore::new();
+            let support = signed_support(&first, me, &r);
+            store.put_signed(support.clone(), Some(FLEET), &view(&a, vec![k1], vec![]), &none).unwrap();
+            let b = node(7202);
+            let theirs = KnowledgeRecord::new(IssuerId::for_node(&b), RecordKind::Claim, 1_500, r.subject(), b"f".to_vec(), vec![Link { kind: LinkKind::Supersedes, target: support.record.id().clone() }]).unwrap();
+            stolen.insert(b, MemberKeys { retained: vec![k2], revoked: [k2].into_iter().collect(), ..Default::default() });
+            store.put_signed(signed(&second, &theirs), Some(FLEET), &stolen, &none).unwrap();
+            assert!(classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), &stolen, &none).verdict.is_accepted());
         }
 
         /// An external issuer the reader stops trusting stops counting, with the reason named.

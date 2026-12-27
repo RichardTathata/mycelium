@@ -14,5 +14,9 @@
 - **A node signs again what it holds, not what it finds** (`own_heads.rs`). Reading its heads back from the store would sign a thief's.
 - **`not_linked` was left out**: a record names no stream, and nothing says that every record lies under a head, so a reader that held one
   head would drop honest records of another stream. It is the reader's own setting to make, for an issuer it knows.
+- **What an honest node does after a theft was the review's finding, three times.** A thief's head blocked the stream for good at a reader that had
+  taken it: a checkpoint now names its key and gives way. A withdrawn record counted again, since the withdrawal fell with its key: it now
+  stands until the member speaks of that record again. A changed byte in the journal of a node's own heads read as a torn tail.
+- **Fail towards less weight.** Where a stolen key's word can be the owner's or the thief's, take the reading under which a record counts for less.
 - **#1191:** after an append in doubt, a ledger that goes on hands the same units out twice. The doubt is set before the wait, so a
   caller that stops waiting leaves it too; a refusal's own record sets none.

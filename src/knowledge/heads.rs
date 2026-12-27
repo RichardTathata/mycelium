@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use mycelium_core::sig;
 
 use super::issuer::{
-    Authenticity, Issued, MemberKeySource, SignIssuedError, TrustedExternalIssuers, UnverifiableReason,
+    key_is_ended, Authenticity, Issued, MemberKeySource, SignIssuedError, TrustedExternalIssuers, UnverifiableReason,
 };
 use super::store::Head;
 use super::IssuerId;
@@ -89,6 +89,8 @@ pub struct Checkpoint {
     pub seq: u64,
     /// Its [`Head::digest`].
     pub digest: [u8; 32],
+    /// The key that signed it, as the reader last saw it signed. If the issuer calls that key stolen, the checkpoint may be the thief's.
+    pub key: [u8; 32],
 }
 
 /// A fork: two authenticated, incompatible heads for one stream. Both are kept; neither wins.
@@ -118,6 +120,15 @@ pub enum HeadVerdict {
     },
     /// The same head the reader already holds.
     AlreadyHeld,
+    /// The checkpoint was signed with a key the issuer has since called stolen, so it may be the thief's, and this head, under the
+    /// issuer's present key, did not extend it. **It took the checkpoint's place**, whatever the two numbers: a thief that moved
+    /// the stream on would otherwise block it here for good. Counted ([`HeadCheckpoints::replaced_after_theft`]).
+    ReplacedAfterTheft {
+        /// What the reader held.
+        held: u64,
+        /// What it holds now.
+        now: u64,
+    },
     /// Lower than the checkpoint: a replay, ignored.
     StaleHead {
         /// What the reader holds.
@@ -221,7 +232,8 @@ struct PersistedState {
     checkpoints: Vec<(IssuerId, String, Checkpoint)>,
 }
 
-const STATE_VERSION: u32 = 1;
+/// Version 1 is 2.x's, which does not say what key signed a checkpoint.
+const STATE_VERSION: u32 = 2;
 
 /// Why [`HeadCheckpoints::open`] refused to start.
 #[non_exhaustive]
@@ -250,6 +262,7 @@ pub struct HeadCheckpoints<S: CheckpointStore> {
     store: S,
     checkpoints: BTreeMap<(IssuerId, String), Checkpoint>,
     forks: Vec<ForkRecord>,
+    replaced: u64,
 }
 
 impl<S: CheckpointStore> HeadCheckpoints<S> {
@@ -258,18 +271,23 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         let checkpoints = match store.load().map_err(OpenError::Load)? {
             None => BTreeMap::new(),
             Some(bytes) => {
-                let state: PersistedState = serde_json::from_slice(&bytes)
-                    .map_err(|e| OpenError::Unreadable(e.to_string()))?;
+                // The version first: an older state does not decode, and that alone would not say what it is.
+                #[derive(Deserialize)]
+                struct Version {
+                    version: u32,
+                }
+                let unreadable = |e: serde_json::Error| OpenError::Unreadable(e.to_string());
+                if serde_json::from_slice::<Version>(&bytes).map_err(unreadable)?.version == 1 {
+                    return Err(OpenError::Unreadable("Mycelium 2.x wrote it, and 3.0 reads none of its data: open an empty store".into()));
+                }
+                let state: PersistedState = serde_json::from_slice(&bytes).map_err(unreadable)?;
                 if state.version != STATE_VERSION {
-                    return Err(OpenError::Unreadable(format!(
-                        "unknown checkpoint state version {}",
-                        state.version
-                    )));
+                    return Err(OpenError::Unreadable(format!("it is of version {}, and this release reads {STATE_VERSION}", state.version)));
                 }
                 state.checkpoints.into_iter().map(|(i, s, c)| ((i, s), c)).collect()
             }
         };
-        Ok(Self { store, checkpoints, forks: Vec::new() })
+        Ok(Self { store, checkpoints, forks: Vec::new(), replaced: 0 })
     }
 
     /// The checkpoint held for `(issuer, stream)`.
@@ -277,7 +295,14 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         self.checkpoints.get(&(issuer.clone(), stream.to_string())).copied()
     }
 
-    /// Every fork this reader has seen since it was opened. Never resolved here.
+    /// How many checkpoints gave way to a head under their issuer's present key, because the key that signed them was called stolen, since
+    /// this reader was opened.
+    pub fn replaced_after_theft(&self) -> u64 {
+        self.replaced
+    }
+
+    /// Every fork this reader has seen since it was opened. Never resolved here, but for one: a fork from a checkpoint that gave way
+    /// after a theft goes with it.
     pub fn forks(&self) -> &[ForkRecord] {
         &self.forks
     }
@@ -329,27 +354,51 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         if head.record.issuer != head.issuer {
             return Evaluation::Final(HeadVerdict::MismatchedRecord);
         }
-        if let Some(refusal) = authenticate(offered, false, fleet, members, external) {
-            return Evaluation::Final(refusal);
-        }
+        let signer = match authenticate(offered, false, fleet, members, external) {
+            Ok(signer) => signer,
+            Err(refusal) => return Evaluation::Final(refusal),
+        };
 
         let key = (head.issuer.clone(), head.stream.clone());
-        let offered_digest = head.digest();
+        let next = Checkpoint { seq: head.seq, digest: head.digest(), key: signer };
         let Some(held) = self.checkpoints.get(&key).copied() else {
             // Trust on first use: nothing to check continuity against.
-            return Evaluation::Advance(PendingAdvance {
-                key,
-                from: None,
-                next: Checkpoint { seq: head.seq, digest: offered_digest },
-            });
+            return Evaluation::Advance(PendingAdvance { key, verdict: HeadVerdict::Advanced { from: None, to: head.seq }, next });
         };
+        let judged = self.against(held, offered, intermediates, next, fleet, members, external);
+        if matches!(judged, Evaluation::Advance(_)) || !key_is_ended(&head.issuer, &held.key, members, external) {
+            return judged;
+        }
+        let verdict = HeadVerdict::ReplacedAfterTheft { held: held.seq, now: head.seq };
+        Evaluation::Advance(PendingAdvance { key, verdict, next })
+    }
+
+    /// The offered head, authentic and under a key that counts now, against the checkpoint held.
+    #[allow(clippy::too_many_arguments)] // `evaluate`'s own, and what it found
+    fn against(
+        &self,
+        held: Checkpoint,
+        offered: &SignedHead,
+        intermediates: &[SignedHead],
+        next: Checkpoint,
+        fleet: Option<sig::FleetId>,
+        members: &impl MemberKeySource,
+        external: &TrustedExternalIssuers,
+    ) -> Evaluation {
+        let (head, offered_digest) = (&offered.head, next.digest);
+        let key = (head.issuer.clone(), head.stream.clone());
 
         if head.seq < held.seq {
             return Evaluation::Final(HeadVerdict::StaleHead { held: held.seq, offered: head.seq });
         }
         if head.seq == held.seq {
             if offered_digest == held.digest {
-                return Evaluation::Final(HeadVerdict::AlreadyHeld);
+                // Signed again: the checkpoint rests on the key it has now, so a theft of the earlier one no longer touches it.
+                return if next.key == held.key {
+                    Evaluation::Final(HeadVerdict::AlreadyHeld)
+                } else {
+                    Evaluation::Advance(PendingAdvance { key, verdict: HeadVerdict::AlreadyHeld, next })
+                };
             }
             return fork(key, held, offered.clone());
         }
@@ -362,11 +411,8 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         loop {
             match current.prev {
                 Some(prev) if prev == held.digest => {
-                    return Evaluation::Advance(PendingAdvance {
-                        key,
-                        from: Some(held.seq),
-                        next: Checkpoint { seq: head.seq, digest: offered_digest },
-                    });
+                    let verdict = HeadVerdict::Advanced { from: Some(held.seq), to: head.seq };
+                    return Evaluation::Advance(PendingAdvance { key, verdict, next });
                 }
                 // A genesis head above the checkpoint: this history never passes through it.
                 None => return fork(key, held, offered.clone()),
@@ -375,7 +421,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
                         c.head.issuer == head.issuer
                             && c.head.stream == head.stream
                             && c.head.digest() == prev
-                            && authenticate(c, true, fleet, members, external).is_none()
+                            && authenticate(c, true, fleet, members, external).is_ok()
                     });
                     let Some(parent) = parent else { return unavailable };
                     if parent.head.seq >= current.seq {
@@ -395,9 +441,18 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
     /// The second half: take an advance that has been persisted. Nothing checks again here — the
     /// caller evaluated it and persisted it, in that order.
     pub(crate) fn apply(&mut self, pending: PendingAdvance) -> HeadVerdict {
-        let to = pending.next.seq;
+        if let HeadVerdict::ReplacedAfterTheft { held, now } = pending.verdict
+            && let Some(gone) = self.checkpoints.get(&pending.key)
+        {
+            self.replaced += 1;
+            tracing::warn!(
+                issuer = %pending.key.0, stream = %pending.key.1, held, now,
+                "a stream's checkpoint was signed with a key since called stolen, and gave way to a head under the issuer's present key"
+            );
+            self.forks.retain(|f| (&f.issuer, &f.stream, &f.held.key) != (&pending.key.0, &pending.key.1, &gone.key));
+        }
         self.checkpoints.insert(pending.key, pending.next);
-        HeadVerdict::Advanced { from: pending.from, to }
+        pending.verdict
     }
 
     /// Record a fork found by [`evaluate`](Self::evaluate).
@@ -410,7 +465,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         store: S,
         checkpoints: BTreeMap<(IssuerId, String), Checkpoint>,
     ) -> Self {
-        Self { store, checkpoints, forks: Vec::new() }
+        Self { store, checkpoints, forks: Vec::new(), replaced: 0 }
     }
 
     /// The whole state with `pending` applied, serialised for a [`CheckpointStore`].
@@ -438,8 +493,9 @@ pub(crate) enum Evaluation {
 /// A verified advance, not yet taken.
 pub(crate) struct PendingAdvance {
     pub(crate) key: (IssuerId, String),
-    pub(crate) from: Option<u64>,
     pub(crate) next: Checkpoint,
+    /// What is reported once it is taken.
+    pub(crate) verdict: HeadVerdict,
 }
 
 fn fork(key: (IssuerId, String), held: Checkpoint, offered: SignedHead) -> Evaluation {
@@ -447,7 +503,7 @@ fn fork(key: (IssuerId, String), held: Checkpoint, offered: SignedHead) -> Evalu
     Evaluation::Fork(Box::new(ForkRecord { issuer: key.0, stream: key.1, held, offered }), verdict)
 }
 
-/// `None` if the head is authentic and currently authorised; otherwise the refusal. `linked`: a head under the issuer's present key names its
+/// The key that signed the head, if it is authentic and currently authorised; otherwise the refusal. `linked`: a head under the issuer's present key names its
 /// digest, directly or through others. So it is the issuer's own word whatever became of the key that signed it.
 fn authenticate(
     signed: &SignedHead,
@@ -455,13 +511,13 @@ fn authenticate(
     fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
-) -> Option<HeadVerdict> {
+) -> Result<[u8; 32], HeadVerdict> {
     match signed.authenticity(fleet, members, external) {
-        Authenticity::Current { .. } => None,
-        Authenticity::Retired { .. } | Authenticity::Revoked { .. } if linked => None,
-        Authenticity::Retired { .. } => Some(HeadVerdict::SignedUnderRetiredKey),
-        Authenticity::Revoked { .. } => Some(HeadVerdict::SignedUnderRevokedKey),
-        Authenticity::Unverifiable(reason) => Some(HeadVerdict::Unverifiable(reason)),
+        Authenticity::Current { key, .. } => Ok(key),
+        Authenticity::Retired { key, .. } | Authenticity::Revoked { key, .. } if linked => Ok(key),
+        Authenticity::Retired { .. } => Err(HeadVerdict::SignedUnderRetiredKey),
+        Authenticity::Revoked { .. } => Err(HeadVerdict::SignedUnderRevokedKey),
+        Authenticity::Unverifiable(reason) => Err(HeadVerdict::Unverifiable(reason)),
     }
 }
 
@@ -722,5 +778,82 @@ mod tests {
         assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 1);
         let again = SignedHead::sign(old[3].head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
         assert_eq!(r.offer(&again, &old, Some(FLEET), &replaced, &f.ext), HeadVerdict::Advanced { from: Some(1), to: 4 });
+    }
+
+    /// **A stream a thief moved goes on under the present key.** Before the theft was known a reader took the thief's head: the same number as
+    /// the node's own, one far ahead, one the node's chain does not reach. Once the key is called stolen, the node's head takes its
+    /// place, whatever the numbers, by name and counted, and the fork noted there goes with it. A key merely replaced gives no such right.
+    #[test]
+    fn a_checkpoint_a_thief_moved_gives_way_to_the_present_key() {
+        let f = fixture();
+        let (new_sk, old_pk) = (SigningKey::from_bytes(&[5; 32]), f.sk.verifying_key().to_bytes());
+        let node = f.issuer.member_node().unwrap();
+        let view = |stolen: bool| {
+            let mut keys = MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], ..Default::default() };
+            if stolen { keys.revoked.insert(old_pk); } else { keys.retired.insert(old_pk, u64::MAX); }
+            HashMap::from([(node.clone(), keys)])
+        };
+        let own = f.chain(4, 0);
+        let again = |h: &SignedHead| SignedHead::sign(h.head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
+        let far = f.head(u64::MAX, 7, Some(&own[0]));
+        for (what, thiefs, given, without) in [
+            ("the same number", f.head(2, 7, Some(&own[0])), again(&own[1]), HeadVerdict::ForkedStream { held: 2, offered: 2 }),
+            ("far ahead", far.clone(), again(&own[1]), HeadVerdict::StaleHead { held: u64::MAX, offered: 2 }),
+            ("no way back to it", f.head(2, 7, Some(&own[0])), again(&own[3]), HeadVerdict::ContinuityUnavailable { held: 2, offered: 4 }),
+        ] {
+            let mut r = f.reader();
+            r.offer(&own[0], &[], Some(FLEET), &f.members, &f.ext);
+            assert!(matches!(r.offer(&thiefs, &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::Advanced { .. }), "{what}: the premise");
+            assert_eq!(r.offer(&given, &[], Some(FLEET), &view(false), &f.ext), without, "{what}, replaced only");
+            let (held, now) = (thiefs.head.seq, given.head.seq);
+            assert_eq!(r.offer(&given, &[], Some(FLEET), &view(true), &f.ext), HeadVerdict::ReplacedAfterTheft { held, now }, "{what}");
+            assert_eq!((r.checkpoint(&f.issuer, "s").unwrap().seq, r.replaced_after_theft(), r.forks().len()), (now, 1, 0), "{what}");
+            // From here the checkpoint rests on the present key, and the rules are the ordinary ones again.
+            assert_eq!(r.offer(&again(&own[0]), &[], Some(FLEET), &view(true), &f.ext), HeadVerdict::StaleHead { held: now, offered: 1 }, "{what}");
+            assert_eq!(r.offer(&far, &[], Some(FLEET), &view(true), &f.ext), HeadVerdict::SignedUnderRevokedKey, "{what}");
+        }
+    }
+
+    /// The same head signed again moves the checkpoint to the key it has now, so that calling the earlier key stolen later opens nothing.
+    #[test]
+    fn a_checkpoint_rests_on_the_key_its_head_was_last_signed_with() {
+        let f = fixture();
+        let own = f.chain(3, 0);
+        let (new_sk, old_pk, node) = (SigningKey::from_bytes(&[5; 32]), f.sk.verifying_key().to_bytes(), f.issuer.member_node().unwrap());
+        let again = |h: &SignedHead| SignedHead::sign(h.head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
+        let mut keys = MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], ..Default::default() };
+        let store = MemoryCheckpointStore::new();
+        let mut r = HeadCheckpoints::open(store.clone()).unwrap();
+        r.offer(&own[2], &own, Some(FLEET), &f.members, &f.ext);
+        keys.retired.insert(old_pk, u64::MAX);
+        let view = HashMap::from([(node.clone(), keys.clone())]);
+        assert_eq!(r.offer(&again(&own[2]), &[], Some(FLEET), &view, &f.ext), HeadVerdict::AlreadyHeld);
+        // Over a restart too.
+        let mut r = HeadCheckpoints::open(store).unwrap();
+        assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().key, new_sk.verifying_key().to_bytes());
+        keys.retired.clear();
+        keys.revoked.insert(old_pk);
+        let view = HashMap::from([(node, keys)]);
+        assert_eq!(r.offer(&again(&own[0]), &[], Some(FLEET), &view, &f.ext), HeadVerdict::StaleHead { held: 3, offered: 1 });
+    }
+
+    /// An outside issuer's key ends when its reader takes it out of the configuration.
+    #[test]
+    fn an_outside_issuers_checkpoint_gives_way_when_its_key_is_taken_out() {
+        let (old, new) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]));
+        let issuer = IssuerId::new("auditor:acme").unwrap();
+        let head = |sk: &SigningKey, seq| {
+            let head = Head { issuer: issuer.clone(), stream: "s".into(), record: RecordId { issuer: issuer.clone(), digest: [seq as u8; 32] }, seq, prev: None };
+            SignedHead::sign(head, &sig::SecretKey::ed25519(sk), None).unwrap()
+        };
+        let mut ext = TrustedExternalIssuers::new();
+        ext.trust(issuer.clone(), old.verifying_key().to_bytes()).unwrap();
+        ext.trust(issuer.clone(), new.verifying_key().to_bytes()).unwrap();
+        let (none, mut r) = (HashMap::<NodeId, MemberKeys>::new(), HeadCheckpoints::open(MemoryCheckpointStore::new()).unwrap());
+        r.offer(&head(&old, 9), &[], None, &none, &ext);
+        assert_eq!(r.offer(&head(&new, 2), &[], None, &none, &ext), HeadVerdict::StaleHead { held: 9, offered: 2 }, "both keys configured");
+        ext.untrust(&issuer);
+        ext.trust(issuer.clone(), new.verifying_key().to_bytes()).unwrap();
+        assert_eq!(r.offer(&head(&new, 2), &[], None, &none, &ext), HeadVerdict::ReplacedAfterTheft { held: 9, now: 2 });
     }
 }

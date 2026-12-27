@@ -68,6 +68,10 @@ its output without failing CI; the check is the semantic gate, `make gate-knowle
   `a_declaration_under_a_replaced_key_is_refused`). What a stolen key signed counts for nothing, whatever date it bears: a record's date is
   its signer's word, and a thief would write an earlier one. An honest node must [sign its records again](../guide/23-knowledge.md#after-a-key-is-stolen)
   (`a_record_signed_again_takes_the_new_signature_and_no_worse_one`).
+- **After a theft an honest node goes on.** Its head under the new key replaces a checkpoint the thief had moved
+  (`a_checkpoint_a_thief_moved_gives_way_to_the_present_key`), and what it had withdrawn stays withdrawn until it signs that record again
+  (`a_withdrawal_under_a_stolen_key_stands_until_the_member_speaks_again`).
+- **Keys are asked again only in `classify_eligible`.** `classify`, `standing` and the context selector go by what was found when a record was stored.
 - **A back-dated record under a replaced key counts.** A replaced key is not a stolen one. Whoever fears that somebody kept a copy
   [calls it stolen](../operations/cert-rotation.md) and signs its records again.
 - **Not built:** sending heads — a node signs them, and the application sends them; attribution for records stored with `put` — the default reader policy counts them; evidence that

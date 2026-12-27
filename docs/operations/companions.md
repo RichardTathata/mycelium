@@ -608,7 +608,9 @@ operator's, not the integrator's:
 - **A rotated node key.** Records dated up to the rotation still count. The node's stream heads are refused until its application sends them
   again ([when](../guide/23-knowledge.md#after-a-rotation-and-after-a-start)): plan rotations with its developer.
 - **A stolen node key.** Once you [call it stolen](cert-rotation.md), that node's knowledge records and heads stop counting, whatever
-  their dates, until the node [signs them again](../guide/23-knowledge.md#after-a-key-is-stolen). Tell its developer.
+  their dates, until the node [signs them again](../guide/23-knowledge.md#after-a-key-is-stolen), its withdrawals first. Tell its developer.
+- **`knowledge/own-heads.journal`** under the node's `base_path` belongs in the backup set. After its loss, or an older copy put back, the developer
+  takes each stream's last head from the application's own records, never from the shared store.
 
 **What it rests on:** the member signing path's keys are the ones the fleet CA certified for that member
 ([cert-rotation.md § Authenticated identity](cert-rotation.md#authenticated-identity--whose-key-a-node-trusts)). Dev chapter: [guide 23](../guide/23-knowledge.md).

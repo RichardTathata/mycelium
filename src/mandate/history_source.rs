@@ -360,7 +360,7 @@ mod tests {
         let stream_ = AppointmentStream {
             issuer: &a.issuer,
             stream: "appointments/curator",
-            checkpoint: Some(Checkpoint { seq: 6, digest: heads[5].head.digest() }),
+            checkpoint: Some(Checkpoint { seq: 6, digest: heads[5].head.digest(), key: a.sk.verifying_key().to_bytes() }),
             forked: false,
         };
         let h = history_from_appointment_stream(&stream_, &heads, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, StreamOrigin::Unknown);

@@ -76,6 +76,10 @@ key still link, since it names them by digest.
 **A node signs its newest heads again from what it holds** (`src/agent/own_heads.rs`), never from the shared store, where somebody with its
 old key could have put one.
 
+**A withdrawal under a stolen key stands until its member signs the withdrawn record again** (2026-12-27, `classify_eligible`). A thief gains
+that a record counts for less for a while. The other way round, calling a key stolen would give weight to what its owner had taken back.
+An outside issuer has no such rule: its reader takes a key out without saying why, so its withdrawals must be signed again first.
+
 **A stolen key's records are `Revoked` whatever their dates** (2026-12-27). A record's `at_ms` is its signer's word, and a record stands
 in no chain that others witnessed, so a date before the theft shows nothing. The cost is the honest node's: it signs again what should
 still count. A store that holds the record then takes the new signature for the old

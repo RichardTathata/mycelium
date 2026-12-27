@@ -67,10 +67,9 @@ pub const RECORDS_STREAM: &str = "knowledge/records";
 /// The replay-seam stream for the durable head-checkpoint journal.
 pub const HEADS_STREAM: &str = "knowledge/heads";
 
-/// A checkpoint's entry: a digest of the head, which holds no signature, so 2.x wrote the same.
-const HEAD_ENTRY_VERSION: u32 = 1;
-/// A record's entry. Version 1 is 2.x's, whose signatures nothing reads now.
-const RECORD_ENTRY_VERSION: u32 = 2;
+/// The version of an entry, in both journals. Version 1 is 2.x's: signatures nothing reads now, and checkpoints that do not say what key
+/// signed them.
+const ENTRY_VERSION: u32 = 2;
 
 /// Why a durable store refused to open.
 #[non_exhaustive]
@@ -86,7 +85,7 @@ pub enum DurableOpenError {
         /// What was wrong.
         why: String,
     },
-    /// The journal of records was written by Mycelium 2.x, whose signatures this release does not read.
+    /// Mycelium 2.x wrote the journal, and this release reads none of its data.
     Release2x,
 }
 
@@ -99,8 +98,8 @@ impl std::fmt::Display for DurableOpenError {
             }
             Self::Release2x => write!(
                 f,
-                "the knowledge journal was written by Mycelium 2.x, whose signatures 3.0 does not read: move the file away, and \
-                 have each record signed again by its issuer"
+                "the knowledge journal was written by Mycelium 2.x, whose signatures 3.0 does not read: move the file away. Records \
+                 have to be signed again by their issuers, and the first head of each stream is taken anew"
             ),
         }
     }
@@ -119,6 +118,19 @@ fn existing_entries(path: &Path) -> Result<Vec<Vec<u8>>, DurableOpenError> {
 
 fn decode<T: for<'de> Deserialize<'de>>(entry: usize, bytes: &[u8]) -> Result<T, DurableOpenError> {
     serde_json::from_slice(bytes).map_err(|e| DurableOpenError::Unreadable { entry, why: e.to_string() })
+}
+
+/// Refuses an entry of another version, before it is decoded: an older one does not decode, and that alone would not say what it is.
+fn of_this_form(entry: usize, bytes: &[u8]) -> Result<(), DurableOpenError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    match decode::<Version>(entry, bytes)?.version {
+        ENTRY_VERSION => Ok(()),
+        1 => Err(DurableOpenError::Release2x),
+        other => Err(DurableOpenError::Unreadable { entry, why: format!("version {other}") }),
+    }
 }
 
 // ── heads ────────────────────────────────────────────────────────────────────────────────────
@@ -159,10 +171,8 @@ impl DurableHeadCheckpoints {
         let path = path.as_ref();
         let mut checkpoints: BTreeMap<(IssuerId, String), Checkpoint> = BTreeMap::new();
         for (i, bytes) in existing_entries(path)?.iter().enumerate() {
+            of_this_form(i, bytes)?;
             let e: HeadEntry = decode(i, bytes)?;
-            if e.version != HEAD_ENTRY_VERSION {
-                return Err(DurableOpenError::Unreadable { entry: i, why: format!("version {}", e.version) });
-            }
             // Later entries are later advances: the fold keeps the last one per stream.
             checkpoints.insert((e.issuer, e.stream), e.checkpoint);
         }
@@ -187,7 +197,7 @@ impl DurableHeadCheckpoints {
             }
             Evaluation::Advance(pending) => {
                 let entry = HeadEntry {
-                    version: HEAD_ENTRY_VERSION,
+                    version: ENTRY_VERSION,
                     issuer: pending.key.0.clone(),
                     stream: pending.key.1.clone(),
                     checkpoint: pending.next,
@@ -209,6 +219,11 @@ impl DurableHeadCheckpoints {
         self.inner.checkpoint(issuer, stream)
     }
 
+    /// [`HeadCheckpoints::replaced_after_theft`].
+    pub fn replaced_after_theft(&self) -> u64 {
+        self.inner.replaced_after_theft()
+    }
+
     /// Forks seen since this store was opened. Held in memory only.
     pub fn forks(&self) -> &[ForkRecord] {
         self.inner.forks()
@@ -224,12 +239,6 @@ struct PersistedAttribution {
     member: Option<String>,
     key: [u8; 32],
     revoked_at_storage: bool,
-}
-
-/// What every entry says first.
-#[derive(Deserialize)]
-struct EntryVersion {
-    version: u32,
 }
 
 /// One journal entry: a verified record, its signature, and what it was verified as.
@@ -282,12 +291,7 @@ impl DurableKnowledgeStore {
         let path = path.as_ref();
         let mut store = KnowledgeStore::new();
         for (i, bytes) in existing_entries(path)?.iter().enumerate() {
-            // The version first: 2.x's signatures do not decode, and that alone would not say what they are.
-            match decode::<EntryVersion>(i, bytes)?.version {
-                RECORD_ENTRY_VERSION => {}
-                1 => return Err(DurableOpenError::Release2x),
-                other => return Err(DurableOpenError::Unreadable { entry: i, why: format!("version {other}") }),
-            }
+            of_this_form(i, bytes)?;
             let e: RecordEntry = decode(i, bytes)?;
             let attribution = restore_attribution(i, e.attribution)?;
             // A later entry for a record is its issuer's newer signature: the last one stands.
@@ -320,7 +324,7 @@ impl DurableKnowledgeStore {
             self.store.note_refusal(&refusal);
             return Err(refusal);
         };
-        let entry = RecordEntry { version: RECORD_ENTRY_VERSION, signed: signed.clone(), attribution: persisted };
+        let entry = RecordEntry { version: ENTRY_VERSION, signed: signed.clone(), attribution: persisted };
         let appended = match serde_json::to_vec(&entry) {
             Ok(bytes) => self.journal.append(bytes).await.map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -506,7 +510,7 @@ mod tests {
     }
 
     /// **A journal of 2.x is named, and refuses the open.** Its entry is the one 2.41 to 2.46 wrote: `version` 1, and a signature as a
-    /// list of 64 numbers. The checkpoints' journal holds no signature, and one of 2.x opens.
+    /// list of 64 numbers. So is a journal of checkpoints, which did not say what key had signed one.
     #[tokio::test]
     async fn a_record_journal_of_2_x_is_named_and_not_opened() {
         let f = fixture();
@@ -521,6 +525,13 @@ mod tests {
             let j = Journal::open(&path, "knowledge/test-two-x").unwrap();
             j.append(serde_json::to_vec(&entry).unwrap()).await.unwrap();
         }
+        let heads = temp_path("two-x-heads");
+        {
+            let j = Journal::open(&heads, "knowledge/test-two-x-heads").unwrap();
+            let entry = serde_json::json!({ "version": 1, "issuer": "node:127.0.0.1:7401", "stream": "s", "checkpoint": { "seq": 3, "digest": vec![1u8; 32] } });
+            j.append(serde_json::to_vec(&entry).unwrap()).await.unwrap();
+        }
+        assert!(matches!(DurableHeadCheckpoints::open(&heads).err(), Some(DurableOpenError::Release2x)));
         let refused = DurableKnowledgeStore::open(&path).err().expect("refused");
         assert!(matches!(refused, DurableOpenError::Release2x), "{refused:?}");
         let said = refused.to_string();
