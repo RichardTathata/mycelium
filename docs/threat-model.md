@@ -128,6 +128,21 @@ make undetected mutation require a node's private key.
 *membership*, not *intent*. RBAC (WS1) constrains what a member may *assert/serve*;
 the audit trail (WS2) records what it did.
 
+### The audit log and a stolen key
+
+A signature shows which key signed a record and not when. So a thief's records are judged by what links them, never by their date
+([the standings](operations/audit.md#3-verifying-evidence)).
+
+| Attempt | What stops it | What is left |
+|---|---|---|
+| a record or a checkpoint written with an old key, with any date | it stands only if the node's current key links it, or a reader saw it while the key was good | a reader that holds neither says `not_linked`: it does not call it forged |
+| a false history written with the stolen current key | once the key is called stolen, what no reader saw five minutes before the stated time does not stand on what was seen | until it is called stolen, it reads as the node's own; the node's word for the records of its last ten minutes (`own_word`) is worthless if the thief had the node too |
+| a second branch beside the true one | both have support: `conflict`, and nobody chooses | a member that saw neither branch before sees one history |
+| a checkpoint that makes a node delete its records | a node prunes only to a checkpoint it made and remembers | — |
+| a planted stream, for the node to go on from at its restart | the node takes up nothing a stolen key signed after the stated time, nor beyond the last record it remembers of itself | without `[persistence]` it remembers nothing |
+| the key of a CA the fleet dropped | it makes no new certificate count; one a node judged genuine before stays | a node that joined later cannot check that CA's history |
+| many records with junk certificates, so that a node keeps them | a certificate is kept only if a CA the node trusts, or trusted, issued it, and only while a record it signed is held | one for each key the CA certified for that node |
+
 ### Boundary C — external egress
 
 A compromised node with unrestricted outbound reach can exfiltrate twin state to
@@ -363,7 +378,8 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     every honest release, including an observer's, in `Rejected` or `Conflicted`. *Mitigated: H1, in force below.*
   - **A rewritten history, and an unrecorded one.** Each audit chain is per-node and signed by that node's own key.
     `verify_chain` proves that a stream is internally consistent, not that it is the stream peers first received.
-    Nothing in `src/agent/audit.rs` detects a key holder reissuing its own suffix, and `sys/audit/{node}/…` is the
+    A member that saw the first history detects a second one: both have support, and the stream reads `conflict` there (`src/agent/audit_history.rs`). One that
+    came later does not, and no member can show another what it saw. `sys/audit/{node}/…` is the
     holder's own namespace, so the `sys/` tripwire does not fire. Separately, the chain proves that no record was
     removed, not that every act was recorded. An act done off the substrate leaves no record at all.
   - **A pooled map.** Boundary A's worst single-node outcome, reading the replicated twin state, is multiplied: the

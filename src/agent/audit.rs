@@ -666,12 +666,13 @@ pub(crate) fn link_under_current_key(ctx: &TaskCtx) {
     let Some(tls) = ctx.tls.get() else { return };
     let head = {
         let guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-        (guard.next_seq > 0).then_some((guard.next_seq - 1, guard.last_hash))
+        guard.next_seq.checked_sub(1).map(|seq| (seq, guard.last_hash))
     };
     let Some((seq, hash)) = head else { return };
     let signers = super::audit_history::signers(ctx, &ctx.node_id);
-    let newest = read_stream(ctx, &ctx.node_id).into_iter().rev().find(|r| r.record.content_hash() == hash);
-    if newest.as_ref().and_then(|r| signers.of_record(r)).is_some_and(|s| s.key == tls.verifying_key_bytes()) {
+    // A head whose record is not here (pruned to it, or lost) leaves nothing to vouch for: the next record links to it all the same.
+    let Some(newest) = read_stream(ctx, &ctx.node_id).into_iter().rev().find(|r| r.record.content_hash() == hash) else { return };
+    if signers.of_record(&newest).is_some_and(|s| s.key == tls.verifying_key_bytes()) {
         return;
     }
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();

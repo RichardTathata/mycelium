@@ -145,7 +145,7 @@ wherever the record has arrived. They differ in what they say about the past.
 |---|---|---|
 | Who writes it | the node, by itself (§2.4), or the CA | the node, or the CA, because a person said so |
 | The cut-off | not below anything P signed | the last moment P was certainly safe; **required**, with no default |
-| History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies |
+| History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies; the audit log is judged by what links a record and who saw it when (`src/agent/audit_history.rs`) |
 | Refused frames | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
 - **The earliest cut-off holds**, over the records of P this node keeps (§3: of up to four signers), and separately over those that call it stolen

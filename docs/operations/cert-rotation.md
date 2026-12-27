@@ -117,7 +117,7 @@ call, a grant, a role claim, a published fact or a TLS handshake under it is ref
 | | **Retired** | **Stolen** |
 |---|---|---|
 | When | whenever a newer key replaces it. The node writes the record itself | when you say so |
-| What it signed before | stays the node's own: its audit records still verify | no longer verifies |
+| What it signed before | stays the node's own: its audit records stand, linked by the new key | an audit record stands where a node saw it before that time, or on the node's own word ([audit](audit.md#3-verifying-evidence)); nothing else does |
 | You give | nothing | **the time**: the last moment the key was certainly safe |
 | `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
@@ -181,7 +181,8 @@ earlier time can be given later and then holds. A later one changes nothing.
 stored values or of history with it ([what-is-proven](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)):
 
 - values the stolen key wrote into the shared store **stay**, before the time and after it. Look for them and write them again;
-- all the history the key signed stops verifying, and not only what came after the time.
+- what the key signed stops verifying, and not only what came after the time. The audit log is judged by the time: a record stands where a node saw it five minutes before that, or
+  on the node's own word ([audit.md](audit.md#3-verifying-evidence)).
 
 ### When the node cannot, the CA revokes
 
@@ -410,6 +411,9 @@ new CA and a restart of every node. What this release changes, and an operator s
   root it trusts, **pins it** under `auto_cert_dir/succession/` — one file per committing CA,
   `pin-<sha256 of that CA's certificate>.pem` — and from then on refuses any other commitment from that CA. `tls commit` syncs the successor's files, the commitment and their directories to disk before it returns;
   copy the file to nodes only after it has. What to know:
+  - **the audit history, before the old CA is dropped.** Once no node trusts the old CA, a node that did not see the records signed under it cannot check
+    them, and no setting changes that. So first let every node that must be able to check the history be up for ten minutes, with `[persistence]`, or export
+    the history with its certificates ([audit.md](audit.md#after-the-fleets-ca-was-replaced));
   - a node holding a commitment needs `[persistence]`, and refuses to start without it, naming it;
   - **the node's certificate directory must be on a file system with hard links** (FAT, exFAT and some SMB mounts
     have none): a pin is published by hard link, so that "the first commitment from this CA" cannot be replaced by a
@@ -516,14 +520,14 @@ chain at a node that has met it.
 # The identity entry grows by one 32-byte key per rotation (current ‖ priors).
 # Peers' audit verification of this node must stay green across the rotation:
 curl -s -H 'Authorization: Bearer <audit-token>' \
-     "http://PEER:PORT/gateway/audit?node=<rotated-node>" | jq '.streams[0].verified'
-# → true   (the chain spans the rotation; the peer holds both keys)
+     "http://PEER:PORT/gateway/audit?node=<rotated-node>" | jq '.streams[0].standing'
+# → only `attested:…` entries: `linked_by_current_key` for the records before the rotation, `current_key` from the link record on
 ```
 
 Expectations during/after rotation:
 - **No dropped frames**, no connection loss (existing sessions persist; new ones
   use the new cert).
-- Peers' `audit_verify(rotated_node)` stays `true` across the rotation.
+- Peers' `audit_verify(rotated_node)` stays `Ok` across the rotation: the node seals one record, target `audit/key`, that puts its history under the new key.
 - A peer that was offline during the window picks up the new key via
   anti-entropy on reconnect (the retained set means the old key still verifies
   any backlog signed before the cutover).

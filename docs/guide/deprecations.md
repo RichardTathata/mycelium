@@ -222,6 +222,7 @@ the notice.
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 | 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
+| 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12894,3 +12895,52 @@ replaced key.
 - **Code:** `src/agent/revocation_record.rs` (`SignedRevocation`), `src/agent/revocation.rs` (`EndedKeys`, `retire_replaced`,
   `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`; for the CA's
   `mycelium-core/src/tls/ca_revocation.rs`, `revoke_node_key` (`mycelium-core/src/tls.rs`) and `src/agent/ca_ended.rs`.
+
+## 287. An audit record is shown with what its standing rests on (3.0.0)
+
+**What changed.**
+
+- **Records and checkpoints are signed in the signing envelope** ([signatures.md](../reference/signatures.md#what-an-audit-payload-holds)): a
+  record with Ed25519, a checkpoint with the node's key pair, Ed25519 and ML-DSA-65. Each names the fleet. A checkpoint also carries the root and the count
+  of the node's revocation list.
+- **There is no plain *verified* any more.** Each record has a standing with a basis: under the current key, linked by it, seen here before, or the
+  node's own word after a theft; or it does not stand, with the reason ([the table](../operations/audit.md#3-verifying-evidence)).
+- **A record under an ended key counts by what links it**, not by its date. What a stolen key signed before the theft counts where a node saw it, or on the
+  node's own word. It used to stop verifying altogether.
+- **A node remembers** what it saw of each stream, the certificates that go with it, and the checkpoints it made: `audit/history.journal`, beside the
+  head journal, with `[persistence]`.
+- **A rotation seals a record**, target `audit/key`, that puts the history under the new key.
+- **A node prunes only to a checkpoint it made and remembers**, under its current key.
+- **A sink is given the node's certificate records**, `AuditSink::certificate`.
+
+**Why.** A signature shows which key signed and not when. Whoever took a key could write any past with it, and the log called it verified.
+
+**What you do.**
+
+- Read `standing` where you read `verified`, and show the basis with the record.
+- Implement `AuditSink::certificate` and keep what it is given beside the records.
+- Call `audit_checkpoint()` before `audit_prune_to_checkpoint()` after a rotation, and after a restart without `[persistence]`.
+- Before you drop an old CA: let every node that must be able to check the history be up for ten minutes with `[persistence]`, or export the history with its certificates
+  ([after a new CA](../operations/audit.md#after-the-fleets-ca-was-replaced)).
+
+| Before | Now |
+|---|---|
+| `audit_verify(&node) -> Result<(), _>` | `-> Result<AuditTally, _>`: how many records stand on each basis |
+| — | `audit_history(&node) -> Vec<JudgedRecord>`: each record with its `AuditStanding` |
+| a `VerifyingKey`, or keys as `[u8; 32]`, in `verify_chain`, `verify_chain_keys`, `verify_linked`, `verify_stream_from_genesis` | `&AuditSigners`: `AuditSigners::from_certificates(&node, &ca_certs, &certificates)` |
+| `SignedAuditRecord::sign(record, &SigningKey) -> Self` | `sign(record, fleet, &SigningKey) -> Result<Self, SignError>` |
+| `AuditVerifyError` | two more: `Unattested { seq, why }`, `Conflict { seq }` |
+| `GET /gateway/audit`: `streams[].verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing` |
+| `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
+
+**Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline
+command are a change of their own. A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
+([what-is-proven](../operations/what-is-proven.md#audit-standing-outside-the-fleet)).
+
+**Who is affected.** Whoever reads, exports, verifies or prunes the audit log.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the route's field, for a prune that returns 0, and for a CA dropped too soon.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_history record_read`; `cargo test -p mycelium-guardrails --test verify`.
+- **Code:** `src/agent/audit_history.rs` (`judge`, `signers`, `AuditStanding`), `src/agent/audit.rs` (`SignedAuditRecord`, `AuditSigners`,
+  `link_under_current_key`, `prune_to_checkpoint`), `src/agent/http/compliance.rs` (`gw_audit`).

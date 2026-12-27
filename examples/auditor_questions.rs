@@ -142,8 +142,11 @@ async fn main() {
     }
     note("three events sealed into the hash chain");
 
-    agent.audit_verify(&id).expect("a fresh chain verifies");
-    note("✓ chain verifies — each record commits to its predecessor's hash");
+    let tally = agent.audit_verify(&id).expect("a fresh chain verifies");
+    note(format!("✓ chain verifies — each record commits to its predecessor's hash; {} under the node's current key", tally.current_key));
+    for j in agent.audit_history(&id) {
+        note(format!("  {} rests on: {}", j.signed.record.target, j.standing.explain()));
+    }
 
     let exported = sink.0.lock().expect("sink lock").clone();
     note(format!("exported to the sink: {} record(s), in seal order {:?}",
@@ -166,7 +169,7 @@ async fn main() {
 
     match agent.audit_verify(&id) {
         Err(e) => note(format!("✓ verification now FAILS: {e:?}")),
-        Ok(()) => panic!("BREACH: an edited chain still verified"),
+        Ok(_) => panic!("BREACH: an edited chain still verified"),
     }
     note("Note *how* it failed: a corrupted record no longer decodes, so it drops out of the");
     note("stream — and the hole it leaves is a SequenceGap. You cannot corrupt a record into");

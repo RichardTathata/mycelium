@@ -303,14 +303,17 @@ function audit(d){
   if(!d || !Array.isArray(d.streams)) return `<p class="muted">no audit streams in this answer</p>`;
   if(!d.streams.length) return `<p class="muted">Audit enabled, but no records on this node yet — they accrue as governed actions flow.</p>`;
   return d.streams.map(s=>{
-    const ok = !!s.verified;
+    // Each record with what its standing rests on: a signature says which key, not when (docs/operations/audit.md §3).
+    const ok = !s.verify_error;
+    const stands = Object.entries(s.standing||{}).map(([k,n])=>`${n} ${k.replace(":",": ").replace(/_/g," ")}`).join(", ");
     const rows = (s.records||[]).map(r=>{ const out=String(r.outcome||""); const denied=/den|reject|fail|block/i.test(out);
-      return `<tr><td style="font-family:var(--mono)">${esc(r.seq)}</td><td>${esc(r.principal)}</td><td><code>${esc(r.action)}</code></td><td class="muted">${esc(r.target??"—")}</td><td><span class="badge ${denied?'bad':'ok'}">${esc(out)}</span></td><td class="muted" style="font-family:var(--mono);font-size:11px">${esc((r.content_hash||"").slice(0,12))}…</td></tr>`; }).join("");
+      return `<tr><td style="font-family:var(--mono)">${esc(r.seq)}</td><td>${esc(r.principal)}</td><td><code>${esc(r.action)}</code></td><td class="muted">${esc(r.target??"—")}</td><td><span class="badge ${denied?'bad':'ok'}">${esc(out)}</span></td><td class="muted" style="font-family:var(--mono);font-size:11px">${esc((r.content_hash||"").slice(0,12))}…</td><td title="${esc((r.standing||{}).why||"")}"><span class="badge ${(r.standing||{}).is==="attested"&&(r.standing||{}).basis!=="own_word"?'ok':'bad'}">${esc(String((r.standing||{}).basis||"unknown").replace(/_/g," "))}</span></td></tr>`; }).join("");
     return `<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap"><code>${esc(s.node)}</code>
-      <span class="badge ${ok?'ok':'bad'}">${ok?'chain verified ✓':'VERIFY FAILED ✗'}</span>
+      <span class="badge ${ok?'ok':'bad'}">${ok?'chain unbroken':'CHAIN DOES NOT CHECK'}</span>
+      <span class="muted" style="font-size:12px">${esc(stands)}</span>
       <span class="muted" style="margin-left:auto;font-size:12px">${esc(s.count)} record(s)</span></div>
       ${s.verify_error?`<div class="d err">${esc(s.verify_error)}</div>`:""}
-      ${rows?`<table><thead><tr><th>seq</th><th>principal</th><th>action</th><th>target</th><th>outcome</th><th>hash</th></tr></thead><tbody>${rows}</tbody></table>`:""}</div>`;
+      ${rows?`<table><thead><tr><th>seq</th><th>principal</th><th>action</th><th>target</th><th>outcome</th><th>hash</th><th>rests on</th></tr></thead><tbody>${rows}</tbody></table>`:""}</div>`;
   }).join("");
 }
 

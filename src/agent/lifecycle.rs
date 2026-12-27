@@ -1284,7 +1284,6 @@ impl GossipAgent {
                 self.task_ctx.audit_history.install(opened);
             }
             super::audit::restore_chain_head(&self.task_ctx);
-            super::audit::link_under_current_key(&self.task_ctx);
             let (ctx, stop) = (Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe());
             self.spawn_task(super::audit_history::run(ctx, stop));
         }
@@ -1413,6 +1412,9 @@ impl GossipAgent {
                 }
             });
         }
+        // After the drain, so that a sink gets the record this may seal.
+        #[cfg(feature = "compliance")]
+        super::audit::link_under_current_key(&self.task_ctx);
         // M7 (WS-C) distributed rate-limiting decider — only when rate observation is enabled.
         if self.task_ctx.config.rate_observation_enabled {
             let ctx = Arc::clone(&self.task_ctx.core);

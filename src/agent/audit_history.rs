@@ -20,7 +20,7 @@ use mycelium_core::sig::PublicKey;
 use mycelium_core::tls::node_record::NodeRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// How much earlier than a stated theft this node must have seen a point for it to count: clocks differ.
 const THEFT_MARGIN_MS: u64 = 300_000;
@@ -351,7 +351,7 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
         .iter()
         .flat_map(|c| &c.points)
         .filter(|p| signers.keys.iter().find(|s| s.key == p.key).and_then(|s| s.end).and_then(|e| e.stolen).is_none_or(|since| {
-            p.at_ms.saturating_add(THEFT_MARGIN_MS) <= mycelium_core::hlc::physical_ms(since)
+            before_theft(p.at_ms, since)
         }))
         .map(|p| (p.hash, p.at_ms))
         .collect();
@@ -411,6 +411,11 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
     Judged { records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), conflict, tips, used }
 }
 
+/// Whether what was seen at `at_ms` was there before a theft at `since` (HLC), with room for clocks that differ.
+fn before_theft(at_ms: u64, since: u64) -> bool {
+    at_ms.saturating_add(THEFT_MARGIN_MS) <= mycelium_core::hlc::physical_ms(since)
+}
+
 fn stands(r: &AuditRecord, signer: &Signer, current: bool, seen: Option<u64>) -> AuditStanding {
     if signer.state == AuditKeyState::Current {
         return AuditStanding::Attested { basis: AuditBasis::CurrentKey, key: AuditKeyState::Current };
@@ -420,6 +425,8 @@ fn stands(r: &AuditRecord, signer: &Signer, current: bool, seen: Option<u64>) ->
     }
     let key = signer.state;
     let stolen = key == AuditKeyState::Stolen;
+    // The point may be of a newer key on top, seen after the theft: then it shows nothing of what a stolen key signed.
+    let seen = seen.filter(|at| signer.end.and_then(|e| e.stolen).is_none_or(|since| before_theft(*at, since)));
     match (current, seen) {
         // Seen before the theft is more than the node's word after it.
         (_, Some(at_ms)) if stolen => AuditStanding::Attested { basis: AuditBasis::SeenHere { at_ms }, key },
@@ -487,6 +494,8 @@ pub(crate) struct Remembered {
     certificates: HashMap<NodeId, HashMap<[u8; 32], Arc<[u8]>>>,
     chains: HashMap<NodeId, Vec<Chain>>,
     own_checkpoints: Vec<OwnCheckpoint>,
+    /// The journal, from the start to the last look of a shutdown.
+    journal: Option<Arc<super::journal::Journal>>,
     /// What the journal has not been given.
     unwritten: Vec<Entry>,
     version: u64,
@@ -499,7 +508,6 @@ pub(crate) struct Remembered {
 #[derive(Default)]
 pub(crate) struct AuditHistory {
     inner: Mutex<Remembered>,
-    journal: OnceLock<Arc<super::journal::Journal>>,
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,
     pub(crate) wake: tokio::sync::Notify,
@@ -558,8 +566,7 @@ impl AuditHistory {
     }
 
     pub(crate) fn install(&self, opened: Opened) {
-        *self.lock() = opened.read;
-        let _ = self.journal.set(opened.journal);
+        *self.lock() = Remembered { journal: Some(opened.journal), ..opened.read };
     }
 
     pub(crate) fn made_checkpoint(&self, c: OwnCheckpoint) {
@@ -608,7 +615,7 @@ impl AuditHistory {
         // A stolen key's points from after the theft are nobody's evidence, and give up their place.
         for c in known.iter_mut() {
             c.points.retain(|p| signers.keys.iter().find(|s| s.key == p.key).and_then(|s| s.end).and_then(|e| e.stolen).is_none_or(|since| {
-                p.at_ms.saturating_add(THEFT_MARGIN_MS) <= mycelium_core::hlc::physical_ms(since)
+                before_theft(p.at_ms, since)
             }));
         }
         known.retain(|c| !c.points.is_empty());
@@ -660,7 +667,7 @@ impl AuditHistory {
     /// Hand what is unwritten to the journal; what it does not take is kept for the next time.
     async fn write(&self) {
         let todo = std::mem::take(&mut self.lock().unwritten);
-        let Some(journal) = self.journal.get() else { return };
+        let Some(journal) = self.lock().journal.clone() else { return };
         let mut left = todo.into_iter();
         while let Some(entry) = left.next() {
             let bytes = match mycelium_core::serde_fixint::to_vec(&entry) {
@@ -682,7 +689,7 @@ impl AuditHistory {
 
     /// Leave one entry a stream, a certificate and a checkpoint in the journal.
     async fn compact(&self) {
-        let Some(journal) = self.journal.get() else { return };
+        let Some(journal) = self.lock().journal.clone() else { return };
         let (mut versions, mut certificates, mut checkpoints) = (HashMap::new(), HashSet::new(), HashSet::new());
         {
             let inner = self.lock();
@@ -728,6 +735,14 @@ pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) {
 
 /// The node's look at the streams: every [`LOOK_EVERY`], when a checkpoint was made, and once at the end.
 pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    // Whoever starts this node again in this process opens the journal anew, whatever still holds the context.
+    struct Closes(Arc<TaskCtx>);
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            self.0.audit_history.lock().journal = None;
+        }
+    }
+    let _closes = Closes(Arc::clone(&ctx));
     let mut looks = 0u32;
     loop {
         let last = tokio::select! {

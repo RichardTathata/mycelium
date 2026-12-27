@@ -16,6 +16,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
   items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
   string answers HTTP 400.
+- **Breaking: an audit record is shown with what its standing rests on** (2026-12-27, `deprecations.md` §287), never as *verified*: signed by the
+  node's current key, linked by it, seen here while its key was good, or the node's own word after a theft. A thief with an old key can no longer write a
+  past that counts, and what an honest node signed before its key was stolen no longer stops counting. Records and checkpoints are signed in the
+  signing envelope; a node prunes only to a checkpoint it made; a sink is given the certificates that check its records.
 - **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
   `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): a
   client's call through a door that dispatches carries that client's caller context, or is refused. A node whose file or

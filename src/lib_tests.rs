@@ -3663,8 +3663,8 @@ async fn an_audit_chain_sealed_under_a_key_without_a_certificate_record_survives
     }
     let _ = std::fs::remove_dir_all(&base);
     assert!(verdicts.iter().all(|v| v.is_ok()), "the chain verifies after each restart: {verdicts:?}");
-    assert_eq!(genesis[0], (Some(h0), 4), "the first restart sealed seq 3 after the original genesis");
-    assert_eq!(genesis[1], (Some(h0), 5), "the second restart sealed seq 4; genesis never replaced");
+    assert_eq!(genesis[0], (Some(h0), 5), "two records, the rotation's link, and two more; the first restart sealed seq 4 after the original genesis");
+    assert_eq!(genesis[1], (Some(h0), 6), "the second restart sealed seq 5; genesis never replaced");
 }
 
 /// **A revoked key restored at its node does not regain trust at a peer** (the final review's finding
@@ -4136,7 +4136,7 @@ async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(s.first().map(|r| r.record.content_hash()), Some(h0), "UPGRADE: the genesis sealed under the pre-upgrade key was replaced");
-    assert_eq!(s.len(), 2, "the next seal resumed after it");
+    assert_eq!(s.len(), 3, "the record that links it under the current key, and the next seal, resumed after it");
     assert_eq!(report.audit_unverified, Some([0, 0]), "and the unverified prefix is reported");
 }
 
@@ -11707,13 +11707,13 @@ async fn test_ws5_rotate_identity_verifies_across_rotation_on_peer() {
     // A seals a second record under the NEW key.
     a.audit(crate::AuditAction::Invoke, "client", "after-rotation", crate::AuditOutcome::Success, None).unwrap();
 
-    // B must converge to A's full 2-record stream AND verify it end-to-end —
+    // B must converge to A's full 3-record stream (the rotation seals the one that links them) AND verify it end-to-end —
     // which requires B to hold BOTH of A's keys (retained set) and the chain to
     // link across the rotation.
     let mut ok = false;
     for _ in 0..200 {
         let stream = b.audit_stream(&node_a);
-        if stream.len() == 2 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
+        if stream.len() == 3 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
             ok = true;
             break;
         }
@@ -11735,7 +11735,7 @@ async fn test_ws5_rotate_identity_verifies_across_rotation_on_peer() {
 /// key1-signed record — a revoked key is trusted for nothing.
 #[cfg(feature = "compliance")]
 #[tokio::test]
-async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
+async fn test_wsd_a_stolen_keys_record_stands_on_the_nodes_own_word_at_a_peer() {
     use crate::config::TlsConfig;
 
     let port_a = alloc_port();
@@ -11783,7 +11783,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     // WS5 guarantee first: B verifies the full chain across the rotation (retained key set).
     let mut verified_across_rotation = false;
     for _ in 0..200 {
-        if b.audit_stream(&node_a).len() == 2 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
+        if b.audit_stream(&node_a).len() == 3 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
             verified_across_rotation = true;
             break;
         }
@@ -11794,20 +11794,21 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     // Now revoke the OLD key (signed by the current/new key). This is the compromise case.
     a.revoke_identity_key(old_key, just_now()).expect("revoke");
 
-    // Once the revocation gossips to B, B must REFUSE to verify A's chain — the genesis record was
-    // signed by the now-revoked key1.
-    let mut rejected = false;
+    // Once the revocation gossips to B, the genesis record, signed by the key now called stolen, stands on A's own word alone, and B says
+    // so: B had not looked at the stream before the theft.
+    let own_word = |n: &GossipAgent| n.audit_verify(&node_a).is_ok_and(|t| (t.own_word, t.current_key, t.linked_by_current_key) == (1, 2, 0));
+    let mut told = false;
     for _ in 0..200 {
-        if b.audit_verify(&node_a).map(|_| ()) != Ok(()) {
-            rejected = true;
+        if own_word(&b) {
+            told = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(rejected, "G-D1: B must reject a chain signed by a revoked key (the WS5 caveat is closed)");
+    assert!(told, "G-D1: B must not take a stolen key's record for more than the node's own word: {:?}", b.audit_verify(&node_a));
 
-    // And on A itself the revocation reads back as valid (signed by current key, revoked key owned).
-    assert!(a.audit_verify(&node_a).map(|_| ()) != Ok(()), "A also rejects its own revoked-key-signed chain");
+    // And A says the same of itself.
+    assert!(own_word(&a), "{:?}", a.audit_verify(&node_a));
 
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;

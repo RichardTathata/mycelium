@@ -3782,12 +3782,15 @@ async fn test_gateway_audit_endpoint_verifies_and_scope_gates() {
     let mine = streams.iter()
         .find(|s| s["node"] == id.to_string())
         .expect("this node's stream present");
-    assert_eq!(mine["verified"], true, "honest stream must verify");
+    let count = mine["count"].as_u64().unwrap();
+    assert_eq!(mine["standing"], serde_json::json!({ "attested:current_key": count }), "an honest stream stands, and says on what");
+    assert!(mine.get("verified").is_none() && mine["verify_error"].is_null() && mine["conflict_from_seq"].is_null());
     assert!(mine["count"].as_u64().unwrap() >= 2, "both sealed records counted");
     assert!(mine["head_hash"].is_string(), "chain tip hash present");
     let recs = mine["records"].as_array().unwrap();
     assert!(recs.iter().all(|r| r["content_hash"].is_string()),
         "every record carries a citable content_hash");
+    assert!(recs.iter().all(|r| r["standing"]["is"] == "attested" && r["standing"]["basis"] == "current_key" && r["standing"]["why"].is_string()), "{recs:?}");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);

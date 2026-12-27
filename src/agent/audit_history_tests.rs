@@ -131,6 +131,20 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
     assert_eq!(judged(&seen(T - THEFT_MARGIN_MS), true), ["seen_here"; 2], "more than the node's word");
     // Seen within the margin of the stated time, or after it, the thief may have made it.
     assert_eq!(judged(&seen(T - THEFT_MARGIN_MS + 1), false), ["key_stolen"; 2]);
+    // The edge, for a point of the record itself and for one of the new key's record on top of it: the last moment that counts is five
+    // minutes before the stated time. In the allowance, at the time and after it, there is the node's word and no more.
+    let mut r = before.clone();
+    r.extend(chain(end(&r), &[(&new, T + 5)]));
+    for (ms, basis) in [(T - THEFT_MARGIN_MS, "seen_here"), (T - THEFT_MARGIN_MS + 1, "own_word"), (T - 1, "own_word"), (T, "own_word"), (T + 1, "own_word")] {
+        for on_top in [point(&r[1], &k, ms), point(&r[2], &new, ms)] {
+            let whose = on_top.points[0].seq;
+            let j = judge_with(&node(), r.clone(), &[], &keys(true), &[on_top]);
+            assert_eq!(names(&j), [basis, basis, "current_key"], "a point of record {whose}, seen {} ms from the theft", ms as i64 - T as i64);
+        }
+    }
+    // Two points, one from before the theft and one after it: the early one counts.
+    let both = [point(&r[1], &k, T - THEFT_MARGIN_MS), point(&r[2], &new, T + 6)];
+    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &both)), ["seen_here", "seen_here", "current_key"]);
     // A point reaches down through the links, never up.
     assert_eq!(judged(&[point(&before[0], &k, T - 3_000_000)], false), ["seen_here", "key_stolen"]);
     // After the stated time nothing counts, not even linked under the new key; what is before it does.
@@ -227,7 +241,7 @@ fn a_chains_points_thin_out_with_age() {
     assert_eq!((ages[0], *ages.last().unwrap()), (1_999, 0));
     // Whatever the time of a theft, a point from before it is not more than about as long before it as it is ago.
     for theft in 1..1_900 {
-        let last = ages.iter().find(|a| **a >= theft).unwrap();
+        let last = ages.iter().rev().find(|a| **a >= theft).unwrap();
         assert!(*last <= 3 * theft + 3, "theft {theft} ago, last point {last} ago: {ages:?}");
     }
 }
@@ -466,7 +480,13 @@ async fn an_export_carries_the_certificates_that_check_it() {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     let cas = a.task_ctx.tls.get().unwrap().roots_der();
+    // A checkpoint says what the node's revocation list was: the rotation put one in it.
+    a.audit_checkpoint().unwrap();
+    let said = crate::agent::audit::stored_checkpoints(&a.task_ctx, &id).pop().unwrap().checkpoint;
+    let list = crate::agent::transparency::revocation_head(&a.task_ctx, &id);
     a.shutdown().await;
+    assert_eq!((said.revocation_root, said.revocations), (list.0, list.1 as u64));
+    assert_eq!(said.revocations, 1);
     mycelium_core::tls::mint_ca(&stranger).unwrap();
     let (certificates, records) = archive.0.lock().unwrap().clone();
     assert_eq!((certificates.len(), records.len()), (2, 3), "each key's certificate once");

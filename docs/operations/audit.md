@@ -70,10 +70,9 @@ stream whose first present record has no anchor — seq 0 deleted by hand with n
 first record — is reported the same way (`audit_verify` names the `SequenceGap`). **A node upgraded
 after a rotation on a version before row Q** reports its pre-upgrade records as unverified until its
 history is re-anchored; nothing is destroyed. **Rotate-and-revoke before a restart**
-([cert-rotation.md](cert-rotation.md) § Compromise remediation): a key called stolen verifies nowhere (one a rotation merely retired still verifies here), so
-a record it signed that nothing vouches for reads as unverified after the restart (kept, reported) — seal a checkpoint with
-the **new** key and `audit_prune_to_checkpoint()` **before** restarting, so the head anchors at that
-checkpoint and the stream verifies.
+([cert-rotation.md](cert-rotation.md) § Compromise remediation): the rotation seals a record that puts the history under the new key, so
+the stream still reads after the restart, what the stolen key signed as the node's own word ([§3](#3-verifying-evidence)). The node takes up nothing a stolen key
+signed after the stated time, nor, with `[persistence]`, beyond the last record it had seen of itself: whoever has the key could have written it.
 
 ---
 
