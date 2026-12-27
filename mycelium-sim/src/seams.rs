@@ -41,6 +41,9 @@ pub struct Sources {
     pub wall_step_ms: u64,
     /// How far the monotonic clock advances per read.
     pub mono_step_ns: u64,
+    /// The draws made so far on each node's streams. Here and not on [`Seams`], which production code builds for each
+    /// read (`mycelium_core::sim_seam`): a counter there never moved, and every draw was its stream's first (#891).
+    draws: std::collections::HashMap<(String, String), u64>,
 }
 
 impl Sources {
@@ -60,6 +63,7 @@ impl Sources {
             seed,
             wall_step_ms: 1,
             mono_step_ns: 1_000_000,
+            draws: Default::default(),
         }
     }
 
@@ -192,13 +196,12 @@ pub struct Seams<'k> {
     kernel:   &'k mut Kernel,
     sources:  &'k mut Sources,
     node:     String,
-    rng_seq:  std::collections::HashMap<String, u64>,
 }
 
 impl<'k> Seams<'k> {
     /// The seams for `node`.
     pub fn new(kernel: &'k mut Kernel, sources: &'k mut Sources, node: &str) -> Self {
-        Self { kernel, sources, node: node.to_string(), rng_seq: Default::default() }
+        Self { kernel, sources, node: node.to_string() }
     }
 
     /// Read the wall clock, in epoch milliseconds.
@@ -229,7 +232,7 @@ impl<'k> Seams<'k> {
 
     /// Draw from a named RNG stream.
     pub fn rng_u64(&mut self, stream: &str) -> Result<u64, Divergence> {
-        let counter = self.rng_seq.entry(stream.to_string()).or_insert(0);
+        let counter = self.sources.draws.entry((self.node.clone(), stream.to_string())).or_insert(0);
         let n = *counter;
         *counter += 1;
         let sources = &mut *self.sources;
@@ -430,6 +433,18 @@ mod tests {
         let mut s = Sources::seeded(42, 0);
         let mut n = seams(&mut k, &mut s);
         assert_ne!(n.rng_u64("nonce").unwrap(), n.rng_u64("nonce").unwrap());
+    }
+
+    /// **A stream advances from one read to the next, though production builds its `Seams` for each** (#891), and each
+    /// node's from its own start. Seen failing first with the counter on `Seams`: every draw was the stream's first.
+    #[test]
+    fn a_stream_advances_across_the_seams_built_for_each_read() {
+        let mut k = Kernel::recording();
+        let mut s = Sources::seeded(42, 0);
+        let mut draw = |node: &str| Seams::new(&mut k, &mut s, node).rng_u64("jitter").unwrap();
+        let (a, b, c) = (draw("n1"), draw("n1"), draw("n1"));
+        assert!(a != b && b != c && a != c, "every draw is the stream's first: {a:x} {b:x} {c:x}");
+        assert_eq!((draw("n2"), draw("n2")), (a, b), "another node's stream starts at its own beginning");
     }
 
     /// **The request carries content, not length.** This is the property PR 2's gate turns on.

@@ -282,7 +282,23 @@ pub(crate) mod installed {
     /// Install a kernel for this thread. Replaces any previous one and returns it.
     pub fn install(ctx: SimContext) -> Option<SimContext> {
         EPOCH.with(|e| e.set(LAST_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1));
+        BOUNDS.with(|b| b.borrow_mut().clear());
         CTX.with(|c| c.borrow_mut().replace(ctx))
+    }
+
+    thread_local! {
+        /// How many [`Deadline`](super::Deadline)s each site has made under this thread's kernel.
+        static BOUNDS: RefCell<std::collections::HashMap<String, u64>> = RefCell::new(Default::default());
+    }
+
+    /// `site`, numbered by its use in this run.
+    pub fn numbered(site: String) -> String {
+        BOUNDS.with(|b| {
+            let mut made = b.borrow_mut();
+            let n = made.entry(site.clone()).or_insert(0);
+            *n += 1;
+            format!("{site}#{n}")
+        })
     }
 
     pub fn epoch() -> u64 {
@@ -461,6 +477,20 @@ pub(crate) mod installed {
             let guard = c.borrow();
             let ctx = guard.as_ref()?;
             ctx.kernel.next_own(Some(&ctx.node), mycelium_sim::trace::ChoiceKind::Timer, stream)?.map(|rec| rec.request.clone())
+        })
+    }
+
+    /// The next recorded choice, whosever it is, as its line in the trace.
+    pub fn next_line() -> Option<String> {
+        CTX.with(|c| c.borrow().as_ref().and_then(|ctx| ctx.kernel.trace().entries().get(ctx.kernel.position()).map(|rec| rec.to_line())))
+    }
+
+    /// Where in the trace this node's next recorded timer choice on `stream` stands.
+    pub fn own_timer_at(stream: &str) -> Option<u64> {
+        CTX.with(|c| {
+            let guard = c.borrow();
+            let ctx = guard.as_ref()?;
+            ctx.kernel.next_own(Some(&ctx.node), mycelium_sim::trace::ChoiceKind::Timer, stream)?.map(|rec| rec.seq)
         })
     }
 
@@ -1275,6 +1305,165 @@ impl Ticker {
             decided();
         }
         won
+    }
+}
+
+// ── A bounded wait for something else (#833) ──────────────────────────────────────────────────
+//
+// "Wait for the work to end, at most 2 s" was written `select! { ended, sleep_ms(stream, left) }` in a loop that
+// recomputed `left`. Three things went wrong with it under the kernel. A sleep is recorded only when it completes, so
+// one the work's end cancelled left no entry, and an unpaused replay, which asks the trace on a sleep's first poll,
+// diverged there. A paused replay ran the race again on its own clock. And `left` was a span of the real clock, so even a
+// wait that ran out asked for another number of milliseconds than the recording had.
+//
+// So the bound is one wait with one length, however often its loop comes round, and which side won is read from the
+// trace: a recorded wait on this stream means that the bound ran out, and nothing means that the other side came first.
+// Several bounds of one site can be waited for at once, and a stream's next entry is the only thing that says whose it is, so
+// each has a stream of its own: the site's name and the number of its creation in the run, `authority/cancel-confirm#2`.
+//
+// **The caller takes the answer as it is.** `None` is "ran out", and a loop that reads its state once more after it can find the
+// work ended, in a replay too, where work takes no time: the replay then has another outcome than the recording, and says nothing.
+//
+// Three things a caller must know:
+// - the number is the order of creation, so two bounds of one site made in the other order in a replay **take each other's outcomes**,
+//   and nothing says so;
+// - a replay that takes a bound's running out does not poll the other side meanwhile. So another `Deadline` inside that side, or a
+//   recorded reading in it, diverges though nothing departed;
+// - for the same reason a loop round a `Deadline` makes no recorded reading each time it comes round.
+
+/// A bound on a wait for something else: `ms` from its creation. See the section comment above.
+pub struct Deadline {
+    due:    tokio::time::Instant,
+    passed: bool,
+    #[cfg(feature = "sim")]
+    stream: String,
+    #[cfg(feature = "sim")]
+    ms:     u64,
+}
+
+/// A [`Deadline`] `ms` from now. `stream` names the site.
+pub fn deadline_ms(stream: impl Into<String>, ms: u64) -> Deadline {
+    #[cfg(not(feature = "sim"))]
+    let _ = stream;
+    Deadline {
+        due: tokio::time::Instant::now() + std::time::Duration::from_millis(ms),
+        passed: false,
+        #[cfg(feature = "sim")]
+        stream: installed::numbered(stream.into()),
+        #[cfg(feature = "sim")]
+        ms,
+    }
+}
+
+/// How [`first_of`] ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum First<T> {
+    /// The other side came first.
+    Other(T),
+    /// The bound at this place in the list ran out.
+    Ran(usize),
+}
+
+impl Deadline {
+    /// Wait for `other`: its value, or `None` when the bound runs out first. `other` is preferred when both are ready.
+    /// Once it has run out it answers `None` at once. A `None` is the caller's answer: see the section comment above.
+    pub async fn unless<T>(&mut self, other: impl std::future::Future<Output = T>) -> Option<T> {
+        if self.passed { return None; }
+        match first_of(&mut [self], other).await {
+            First::Other(v) => Some(v),
+            First::Ran(_) => None,
+        }
+    }
+
+    /// Whichever of the two runs out first.
+    pub fn sooner(self, other: Deadline) -> Deadline {
+        if other.due < self.due { other } else { self }
+    }
+}
+
+/// Wait for `other`, or for the first of several bounds, those that have run out already left out. With none left, for `other`.
+pub async fn first_of<T>(bounds: &mut [&mut Deadline], other: impl std::future::Future<Output = T>) -> First<T> {
+    #[cfg(feature = "sim")]
+    if installed::mode() == Some(mycelium_sim::Mode::Replay) {
+        // Not a race: the recording says who won it. A bound that ran out is taken at its place, whatever `other` does
+        // meanwhile, because the loop around it came back to wait for the same bound.
+        let recorded = bounds.iter().enumerate().filter(|(_, b)| !b.passed)
+            .filter_map(|(i, b)| installed::own_timer_at(&b.stream).map(|at| (at, i))).min();
+        let Some((_, i)) = recorded else {
+            let left: Vec<(String, u64)> = bounds.iter().filter(|b| !b.passed).map(|b| (b.stream.clone(), b.ms)).collect();
+            return First::Other(as_recorded(&left, other).await);
+        };
+        let b = &mut *bounds[i];
+        if installed::clock_paused() {
+            tokio::time::sleep_until(b.due).await;
+            wait_turn("sleep", &b.stream, b.ms).await;
+        } else {
+            let _ = installed::timer_replay("sleep", &b.stream, b.ms);
+            tokio::task::yield_now().await;
+        }
+        b.passed = true;
+        return First::Ran(i);
+    }
+    let next = bounds.iter().enumerate().filter(|(_, b)| !b.passed).min_by_key(|(_, b)| b.due).map(|(i, b)| (i, b.due));
+    let Some((i, due)) = next else { return First::Other(other.await) };
+    tokio::select! { biased;
+        v = other => First::Other(v),
+        _ = tokio::time::sleep_until(due) => {
+            bounds[i].passed = true;
+            #[cfg(feature = "sim")]
+            if installed::mode() == Some(mycelium_sim::Mode::Record) {
+                installed::timer_record("sleep", &bounds[i].stream, bounds[i].ms);
+            }
+            First::Ran(i)
+        }
+    }
+}
+
+/// How long of the machine's own time a replay waits for work that the recording saw end, with no choice made meanwhile. Long: a
+/// machine that is held for less must not make a sound replay diverge ([`TIMEOUT_TURN_MS`] has the same reason, on tokio's clock).
+#[cfg(feature = "sim")]
+const WORK_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(feature = "sim")]
+thread_local! {
+    /// [`WORK_GIVE_UP`], which a test of the giving up makes short.
+    static GIVE_UP_AFTER: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(WORK_GIVE_UP) };
+}
+
+/// The other side of `bounds`, which the recording says came first. Work that does not come, because the build departed or the
+/// recording stops here, diverges by the first bound's name. The machine's time and a thread of its own, not a timer: a timer would
+/// let a paused clock run ahead of work that another thread does.
+#[cfg(feature = "sim")]
+async fn as_recorded<T>(bounds: &[(String, u64)], other: impl std::future::Future<Output = T>) -> T {
+    let Some((stream, ms)) = bounds.first() else { return other.await };
+    for (stream, _) in bounds {
+        let site = stream.rsplit_once('#').map_or(stream.as_str(), |(site, _)| site);
+        if installed::next_own_timer(site).is_some() {
+            panic!("replay diverged: the recording has waits on `{site}` with no number, so it is older than `{stream}`: record it again");
+        }
+    }
+    let mut other = std::pin::pin!(other);
+    loop {
+        let at = installed::position();
+        let (still_waiting, ended) = std::sync::mpsc::channel::<()>();
+        let (give_up, given_up) = tokio::sync::oneshot::channel::<()>();
+        let after = GIVE_UP_AFTER.with(|g| g.get());
+        std::thread::spawn(move || {
+            if ended.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) { let _ = give_up.send(()); }
+        });
+        tokio::select! { biased;
+            v = &mut other => return v,
+            _ = given_up => {}
+        }
+        drop(still_waiting);
+        if installed::position() == at {
+            panic!(
+                "replay diverged: the recording has no sleep({ms}ms) on `{stream}`, so what it bounds ended first; here it has not, in {after:?} of \
+                 the machine's time with no choice made. Another build, a recording that stops here, or a machine that was held for as long. \
+                 Recorded next: {}",
+                installed::next_line().unwrap_or_else(|| "nothing".into()),
+            );
+        }
     }
 }
 
@@ -2415,6 +2604,187 @@ mod tests {
     #[should_panic(expected = "replay diverged")]
     async fn before_913_a_raced_grid_step_meets_the_stoppers_strict_read() {
         record_and_replay_a_loop_and_its_stopper(false, StopForm::Raced, First::WallRead, true, false).await;
+    }
+
+    /// A bound of 60 ms on work that ends after `ends_after` ms, waking its waiter `wakes` times before; a recorded read of
+    /// the wall follows. Answers whether the work ended in time. `old`: as the waits were written before #833.
+    async fn work_under_a_bound(ends_after: u64, wakes: u64, old: bool) -> bool {
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let work = tokio::spawn(async move {
+            for n in 1..=wakes {
+                tokio::time::sleep(std::time::Duration::from_millis(ends_after / (wakes + 1))).await;
+                tx.send_replace(n);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(ends_after / (wakes + 1))).await;
+            tx.send_replace(u64::MAX);
+            tx.closed().await;
+        });
+        let started = mono_instant();
+        let mut bound = deadline_ms("bound", 60);
+        let ended = loop {
+            if *rx.borrow_and_update() == u64::MAX { break true; }
+            if old {
+                let left = std::time::Duration::from_millis(60).saturating_sub(started.elapsed());
+                if left.is_zero() { break false; }
+                tokio::select! { _ = rx.changed() => {} _ = sleep_ms("bound", left.as_millis() as u64) => {} }
+            } else {
+                if bound.unless(rx.changed()).await.is_none() { break false; }
+            }
+        };
+        let _ = wall_now_ms();
+        drop(rx);
+        let _ = work.await;
+        ended
+    }
+
+    async fn record_and_replay_work_under_a_bound(ends_after: u64, wakes: u64, old: bool, paused: bool) {
+        install_recording();
+        let ended = work_under_a_bound(ends_after, wakes, old).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        assert_eq!(ended, ends_after < 60, "the case is not the one meant");
+        assert_eq!(trace.to_text().matches("\tbound").count(), usize::from(!ended), "one entry for a bound that ran out, none for one that did not:\n{}", trace.to_text());
+        install_replaying_trace(trace.clone());
+        if paused { pause_clock_for_replay(); }
+        let again = work_under_a_bound(ends_after, wakes, old).await;
+        let ctx = installed::take().expect("installed");
+        if paused { resume_clock_after_replay(); }
+        assert_eq!(again, ended, "the replay had another outcome");
+        assert!(ctx.kernel.is_exhausted(), "the replay stopped at {} of {} recorded choices:\n{}", ctx.kernel.position(), trace.len(), trace.to_text());
+    }
+
+    /// **#833: a bounded wait replays as recorded**, whoever won it and however often its loop came round, on a paused clock
+    /// and on the real one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bounded_wait_replays_whoever_won_it() {
+        for paused in [true, false] {
+            for (ends_after, wakes) in [(12, 0), (12, 2), (240, 0), (120, 3)] {
+                record_and_replay_work_under_a_bound(ends_after, wakes, false, paused).await;
+            }
+        }
+    }
+
+    /// Record `run` and replay it, each on this thread: both outcomes. `run` hears whether it is the replay.
+    async fn twice<T, F: std::future::Future<Output = T>>(paused: bool, run: impl Fn(bool) -> F) -> (T, T) {
+        install_recording();
+        let recorded = run(false).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        install_replaying_trace(trace.clone());
+        if paused { pause_clock_for_replay(); }
+        let replayed = run(true).await;
+        let ctx = installed::take().expect("installed");
+        if paused { resume_clock_after_replay(); }
+        assert!(ctx.kernel.is_exhausted(), "the replay stopped at {} of {} recorded choices:\n{}", ctx.kernel.position(), trace.len(), trace.to_text());
+        (recorded, replayed)
+    }
+
+    /// Wait for work of `ends_after` ms under a bound of `ms`, as the loops of the node do.
+    async fn ended_in_time(ms: u64, work: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move { work.await; tx.send_replace(true); tx.closed().await; });
+        let mut bound = deadline_ms("b", ms);
+        loop {
+            if *rx.borrow_and_update() { return true; }
+            if bound.unless(rx.changed()).await.is_none() { return false; }
+        }
+    }
+
+    /// **A bound that ran out in the recording runs out in the replay, though the work takes no time there.** Seen failing first: the
+    /// loop read its state again after the bound and answered "ended", with no divergence.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bound_replays_over_work_that_was_slow_on_the_wall() {
+        for paused in [true, false] {
+            let (recorded, replayed) = twice(paused, |replaying| ended_in_time(60, async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                if !replaying { std::thread::sleep(std::time::Duration::from_millis(80)); }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            })).await;
+            assert_eq!((recorded, replayed), (false, false), "paused {paused}");
+        }
+    }
+
+    /// **Bounds of one site that wait at once each replay their own outcome.** Seen failing first with the number left out of the stream:
+    /// one that the work beat took another's running out.
+    #[tokio::test(flavor = "current_thread")]
+    async fn bounds_of_one_site_that_wait_at_once_replay_their_own_outcomes() {
+        for paused in [true, false] {
+            let (recorded, replayed) = twice(paused, |_| async {
+                let waits: Vec<_> = [10u64, 400, 20, 30, 400].into_iter()
+                    .map(|ms| tokio::spawn(ended_in_time(150, tokio::time::sleep(std::time::Duration::from_millis(ms))))).collect();
+                let mut ended = Vec::new();
+                for w in waits { ended.push(w.await.unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))); }
+                ended
+            }).await;
+            assert_eq!(recorded, [true, false, true, true, false], "the case is not the one meant");
+            assert_eq!(replayed, recorded, "paused {paused}");
+        }
+    }
+
+    /// **Two bounds waited for together** run out in the recorded order, each once, and then the other side is waited for.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_first_of_two_bounds_replays_in_order() {
+        for paused in [true, false] {
+            let (recorded, replayed) = twice(paused, |_| async {
+                let (mut late, mut soon) = (deadline_ms("late", 60), deadline_ms("soon", 20));
+                let mut work = tokio::spawn(tokio::time::sleep(std::time::Duration::from_millis(120)));
+                let mut seen = Vec::new();
+                loop {
+                    let first = first_of(&mut [&mut late, &mut soon], &mut work).await;
+                    seen.push(match first { super::First::Other(_) => "work", super::First::Ran(0) => "late", super::First::Ran(_) => "soon" });
+                    if seen.last() == Some(&"work") { return seen; }
+                }
+            }).await;
+            assert_eq!(recorded, ["soon", "late", "work"]);
+            assert_eq!(replayed, recorded, "paused {paused}");
+        }
+    }
+
+    /// Replay `text` with a bound of 30 ms over work that never ends.
+    async fn a_bound_over_no_work(text: &str, paused: bool) {
+        install_replaying(text);
+        if paused { pause_clock_for_replay(); }
+        GIVE_UP_AFTER.with(|g| g.set(std::time::Duration::from_millis(300)));
+        let _ = deadline_ms("b", 30).unless(std::future::pending::<()>()).await;
+    }
+
+    /// **A replay whose work does not come gives up by name**, where it waited for ever: on a trace that goes on without it.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "no sleep(30ms) on `b#1`")]
+    async fn work_the_recording_saw_end_and_the_replay_does_not_diverges_by_name() {
+        install_recording();
+        let _ = wall_now_ms();
+        let text = installed::take().expect("installed").kernel.trace().to_text();
+        a_bound_over_no_work(&text, true).await;
+    }
+
+    /// The same, on a trace that stops before the bound, and on the machine's own clock.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "Recorded next: nothing")]
+    async fn a_recording_that_stops_before_a_bound_diverges_by_name() {
+        a_bound_over_no_work("", false).await;
+    }
+
+    /// A recording older than the numbers is refused by its stream's name, at once.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "waits on `b` with no number")]
+    async fn a_recording_older_than_the_numbers_is_refused_by_name() {
+        install_recording();
+        sleep_ms("b", 30).await;
+        let text = installed::take().expect("installed").kernel.trace().to_text();
+        a_bound_over_no_work(&text, true).await;
+    }
+
+    /// Before #833: the work ended first, so the recording has no sleep, and an unpaused replay asks for one.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "replay diverged")]
+    async fn before_833_a_bound_the_work_beat_diverges_on_an_unpaused_replay() {
+        record_and_replay_work_under_a_bound(12, 0, true, false).await;
+    }
+
+    /// Before #833: the bound ran out after its loop had come round, and `left` is another number in the replay.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "replay diverged")]
+    async fn before_833_a_bound_that_ran_out_asks_for_another_span() {
+        record_and_replay_work_under_a_bound(120, 3, true, true).await;
     }
 
     /// **The stopper's wait is replay-only** (#913's review). The recording's thread is held while the loop's wait

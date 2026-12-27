@@ -337,6 +337,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
   judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
   clock was right again.
+- **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
+  release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every
+  read of it with one value. A bundle of a run with a cancelled or repeated call, an A2A cancel, or a governed group is recorded again.
+- **A bound that runs out is the answer, in every build** (#833). The waits on a cancel's path looked at the work once more after
+  the bound; they answer now. So a cancel whose work ends in the instant the provider's wait runs out is `stop_requested`, where it could be
+  `stopped`: a stop asked for, which claims less. Work that has ended when the bound fires is `stopped`, as before.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
