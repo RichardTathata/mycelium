@@ -301,19 +301,19 @@ impl NodeTls {
     /// is, the caller reads from [`NodeRecord::identity`] first: that is free.
     pub fn verify_node_record(&self, record: &NodeRecord<'_>) -> (u64, Result<(), NodeRecordError>) {
         let (generation, member) = self.member_check();
-        (generation, member.record(record, self.fleet))
+        (generation, member.record(record, self.fleet, crate::sim_seam::wall_now_ms()))
     }
 
     /// [`verify_node_record`](NodeTls::verify_node_record) for a caller that keeps what was found of **this same record's**
     /// endorsement: `known` is used in place of the signature check where it was reached with the CA keys that may endorse the
-    /// record now, and ignored otherwise. The chain and the dates are judged every time. Also what is now known, to keep;
-    /// `None` where the endorsement was not reached.
+    /// record now, and ignored otherwise. The chain and the dates are judged every time, as of `at_ms`, which the endorsement does
+    /// not depend on. Also what is now known, to keep; `None` where the endorsement was not reached.
     #[doc(hidden)]
     pub fn verify_node_record_knowing(
-        &self, record: &NodeRecord<'_>, known: Option<EndorsementVerdict>,
+        &self, record: &NodeRecord<'_>, known: Option<EndorsementVerdict>, at_ms: u64,
     ) -> (u64, Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
         let (generation, member) = self.member_check();
-        let (verdict, known) = member.record_knowing(record, self.fleet, known);
+        let (verdict, known) = member.record_knowing(record, self.fleet, known, at_ms);
         (generation, verdict, known)
     }
 
@@ -343,8 +343,15 @@ impl NodeTls {
     /// `activate` would not do: a judgment running across `activate` would insert its old-roots verdict
     /// after the clear.
     pub fn verify_member_cert_tagged(&self, der: &[u8]) -> (u64, bool) {
+        self.verify_member_cert_at(der, crate::sim_seam::wall_now_ms())
+    }
+
+    /// [`verify_member_cert_tagged`](NodeTls::verify_member_cert_tagged) as of `at_ms`, for a caller that keeps the verdict
+    /// with a [`CertSpan`] of the same moment.
+    #[doc(hidden)]
+    pub fn verify_member_cert_at(&self, der: &[u8], at_ms: u64) -> (u64, bool) {
         let (generation, member) = self.member_check();
-        (generation, member.chains(der))
+        (generation, member.chains(der, at_ms))
     }
 
     /// **Rotation material for a change of roots** (identity-and-lifecycle I2's reload path): this
@@ -393,21 +400,22 @@ impl MemberCheck {
         Self { chain, cas }
     }
 
-    fn chains(&self, der: &[u8]) -> bool {
+    /// `at_ms`: when it must be valid.
+    fn chains(&self, der: &[u8], at_ms: u64) -> bool {
         let cert = rustls::pki_types::CertificateDer::from(der);
-        let now = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_millis(crate::sim_seam::wall_now_ms()));
-        self.chain.verify_client_cert(&cert, &[], now).is_ok()
+        let at = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_millis(at_ms));
+        self.chain.verify_client_cert(&cert, &[], at).is_ok()
     }
 
-    fn record(&self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId) -> Result<(), NodeRecordError> {
-        self.record_knowing(record, fleet, None).0
+    fn record(&self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, at_ms: u64) -> Result<(), NodeRecordError> {
+        self.record_knowing(record, fleet, None, at_ms).0
     }
 
     /// `known`: what was found of this record's endorsement before. See [`NodeTls::verify_node_record_knowing`].
     fn record_knowing(
-        &self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, known: Option<EndorsementVerdict>,
+        &self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, known: Option<EndorsementVerdict>, at_ms: u64,
     ) -> (Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
-        if !self.chains(record.cert) {
+        if !self.chains(record.cert, at_ms) {
             return (Err(NodeRecordError::Chain), None);
         }
         let issuer = tbs_name(record.cert, TbsName::Issuer);
@@ -1511,6 +1519,47 @@ pub fn cert_validity_ms(der: &[u8]) -> Option<(Option<u64>, Option<u64>)> {
     cert_validity_times(der)
 }
 
+/// **For how long a verdict on a certificate's dates holds**: while the clock is on the same side of both, before the first,
+/// between them or past the second, as when it was reached. So a clock that was wrong for a moment leaves no verdict behind it,
+/// an acceptance or a refusal, and one that is right never asks for the same judgment twice.
+#[cfg(feature = "tls")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CertSpan {
+    /// `(notBefore, notAfter)`, whole seconds, as the chain check compares them.
+    dates: (u64, u64),
+    side: std::cmp::Ordering,
+}
+
+#[cfg(feature = "tls")]
+impl CertSpan {
+    /// Of the certificate `der`, judged as of `at_ms`. A date this walk cannot read is no date: the check refuses such a
+    /// certificate at any time.
+    pub fn of(der: &[u8], at_ms: u64) -> Self {
+        let (from, to) = cert_validity_times(der).unwrap_or_default();
+        let dates = (from.unwrap_or(0) / 1_000, to.unwrap_or(u64::MAX) / 1_000);
+        Self { dates, side: Self::side(dates, at_ms) }
+    }
+
+    /// Of dates given in ms, for a test with no certificate.
+    #[cfg(test)]
+    pub(crate) fn between(from_ms: u64, to_ms: u64, at_ms: u64) -> Self {
+        let dates = (from_ms / 1_000, to_ms / 1_000);
+        Self { dates, side: Self::side(dates, at_ms) }
+    }
+
+    /// Whether the verdict still holds at `now_ms`.
+    pub fn holds(&self, now_ms: u64) -> bool {
+        Self::side(self.dates, now_ms) == self.side
+    }
+
+    fn side((from, to): (u64, u64), at_ms: u64) -> std::cmp::Ordering {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let at = at_ms / 1_000;
+        if at < from { Less } else if at > to { Greater } else { Equal }
+    }
+}
+
 #[cfg(feature = "tls")]
 fn cert_validity_times(der: &[u8]) -> Option<(Option<u64>, Option<u64>)> {
     let (tag, cert, _) = der_tlv(der)?;
@@ -2363,7 +2412,7 @@ mod imp {
         let (server_config, client_config, gateway_key, chain, fleet) =
             build_rustls_configs(cert.clone(), &signing_key, &root_ders, Arc::clone(&tls.removed), Arc::clone(&tls.standing))?;
         let member = super::MemberCheck::new(chain, &roots);
-        member.record(&record, tls.fleet()).map_err(|why| err(format!(
+        member.record(&record, tls.fleet(), crate::sim_seam::wall_now_ms()).map_err(|why| err(format!(
             "TLS: the certificate for a change of roots does not verify against the new roots ({why}) — a node never \
              presents a certificate its own roots would refuse"
         )))?;

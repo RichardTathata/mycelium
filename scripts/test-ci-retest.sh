@@ -32,6 +32,7 @@ cat > "$dir/tests/flaky.rs" <<'RS'
 #[test] fn flaky() {
     let m = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/.flaked");
     if std::env::var("FLAKY").is_ok() && !m.exists() { std::fs::write(&m, b"").unwrap(); panic!("first run"); }
+    if std::env::var("SLOW_RETRY").is_ok() { std::thread::sleep(std::time::Duration::from_secs(3)); }
 }
 RS
 cd "$dir" || exit 2
@@ -49,10 +50,16 @@ run all_green                      0 DOCTEST_OK=1
 run a_flake_alone                  0 DOCTEST_OK=1 FLAKY=1
 run a_crash_beside_a_flake         1 DOCTEST_OK=1 FLAKY=1 CRASH=1
 run a_deterministic_doctest_failure 1
-# The retry's own output is in the log, after the first run's: whether it ran, and what it failed with, is not to be guessed.
-if [ "$(sed -n '/the retry of/,$p' out-a_deterministic_doctest_failure.txt | grep -c '^running ')" -lt 1 ]; then
-  echo "FAIL a_deterministic_doctest_failure (the failed retry's output is not printed)"; fails=1
-fi
+# The retry's own output is in the log, after the first run's, while it runs: a retry that hangs shows how far it came.
+rm -f target/.flaked
+env CARGO_TARGET_DIR="$dir/target" GITHUB_STEP_SUMMARY= DOCTEST_OK=1 FLAKY=1 SLOW_RETRY=1 bash "$here/ci-retest.sh" > out-slow.txt 2>&1 &
+slow=$!; shown=0
+while kill -0 "$slow" 2>/dev/null; do
+  if sed -n '/re-running/,$p' out-slow.txt | grep -q '^running 1 test'; then kill -0 "$slow" 2>/dev/null && shown=1; break; fi
+  sleep 0.1
+done
+wait "$slow"
+if [ "$shown" = 0 ]; then echo "FAIL a retry's output is shown only when it has ended"; fails=1; fi
 run strict_mode_fails_a_flake      1 DOCTEST_OK=1 FLAKY=1 CI_RETEST_STRICT=1
 [ "$fails" = 0 ] && echo "test-ci-retest: ok"
 exit "$fails"

@@ -69,7 +69,7 @@ use std::sync::Arc;
 
 use crate::node_id::NodeId;
 use mycelium_core::removal::NodeStanding;
-use mycelium_core::tls::{sha256, EndorsementVerdict, NodeRecord};
+use mycelium_core::tls::{sha256, CertSpan, EndorsementVerdict, NodeRecord};
 use mycelium_core::CoreCtx;
 use super::record_memory::{Pass, RecordMemory};
 use super::TaskCtx;
@@ -660,8 +660,8 @@ pub(crate) struct IdentityLedger {
     /// The CA check and parse per distinct certificate (by SHA-256), bounded by [`CERT_CACHE_MAX`],
     /// each verdict tagged with the roots generation it was judged under (identity-and-lifecycle I2,
     /// R4): a verdict of an older generation is a miss.
-    /// Each verdict also carries the certificate's `notAfter` (ms): a verdict is a miss once the wall clock reaches
-    /// it, so a certificate's expiry is judged in-process as a restart judges it (I2, #805's review F3).
+    /// Each verdict also stands only while the clock is on the same side of the certificate's dates ([`CertSpan`]): an expiry is
+    /// judged in-process as a restart judges it (I2, #805's review F3), and a clock that was wrong leaves no refusal behind.
     /// And what was found of its endorsement, for a pass that meets it here first ([`IdentityLedger::endorsed`]).
     cert_cache: papaya::HashMap<[u8; 32], CachedCert>,
     /// Whether each record's endorsement is genuine, and under which CA keys. `cert_cache` answers under one roots
@@ -1220,8 +1220,8 @@ struct CertFacts {
     first: u64,
 }
 
-/// The roots generation, the expiry (ms), the verdict, and what was found of the endorsement where the check reached it.
-type CachedCert = (u64, u64, Option<CertFacts>, Option<EndorsementVerdict>);
+/// The roots generation, how long the certificate's dates let it stand, the verdict, and what was found of the endorsement where the check reached it.
+type CachedCert = (u64, CertSpan, Option<CertFacts>, Option<EndorsementVerdict>);
 
 /// The CA check and the parse of `der`, once per distinct certificate (the final review's finding
 /// 3: a record can carry the same certificate thousands of times). The cache is bounded: past
@@ -1285,16 +1285,17 @@ fn cert_facts_with(
             pass.learn(digest, found);
         }
     };
-    if let Some((generation, expires, hit, found)) = ledger.cert_cache.pin().get(&digest)
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    if let Some((generation, span, hit, found)) = ledger.cert_cache.pin().get(&digest)
         && *generation == tls.roots_generation()
-        && mycelium_core::sim_seam::wall_now_ms() < *expires
+        && span.holds(now)
     {
         learn(*found);
         return (*generation, hit.clone());
     }
     let (generation, facts, found) = match NodeRecord::parse(der) {
         Ok(record) => {
-            let (generation, verdict, found) = tls.verify_node_record_knowing(&record, known);
+            let (generation, verdict, found) = tls.verify_node_record_knowing(&record, known, now);
             #[cfg(test)]
             if found.is_some() && found != known {
                 ledger.endorsements_checked.fetch_add(1, Ordering::Relaxed);
@@ -1315,8 +1316,8 @@ fn cert_facts_with(
     if cache.len() >= CERT_CACHE_MAX {
         cache.clear();
     }
-    let expires = NodeRecord::parse(der).ok().and_then(|r| mycelium_core::tls::cert_not_after_ms(r.cert)).unwrap_or(u64::MAX);
-    cache.insert(digest, (generation, expires, facts.clone(), found));
+    // A record's certificate comes first in it, and the walk reads no further.
+    cache.insert(digest, (generation, CertSpan::of(der, now), facts.clone(), found));
     (generation, facts)
 }
 

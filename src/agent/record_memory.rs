@@ -4,6 +4,7 @@
 //! **An entry goes with its record.** Each pass over a node keeps what it looked at and nothing else, so the memory is as large
 //! as what the store and the node's kept records hold. There is no cap to fill and nothing is ever cleared: records that any
 //! member can write push out nothing that is known of the others. A pass that ends early drops nothing and keeps what it learnt.
+//! Records that nobody should have written still cost their first check, and whatever the caller does before it asks here.
 //!
 //! What may be kept is the caller's to answer for: `V` must be a function of the record's bytes and of what `V` itself names.
 //! The clock, the store and "the current roots" are none of those.

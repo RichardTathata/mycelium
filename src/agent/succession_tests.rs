@@ -1372,3 +1372,37 @@ async fn what_is_known_of_junk_goes_with_it_and_pushes_nothing_out() {
     assert_eq!((ctx.trusted_keys(n).len(), ctx.identity_ledger.endorsements_checked.load(SeqCst)), (1, checked), "the genuine one is still known");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// **A pass with a wrong clock refuses nobody for good** (#1204's review). A verdict is kept for as long as the clock is on the
+/// same side of the certificate's two dates as when it was reached, in the fold's cache and in the client certificates': a clock
+/// 80 years ahead refuses a genuine certificate as ended, one 20 years behind as not yet valid, and each time the certificate
+/// counts again once the clock is right. Seen failing first: the refusal was kept until the certificate's own end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_with_a_wrong_clock_refuses_nobody_for_good() {
+    use mycelium_core::sim_seam::step_wall_clock_for_test as step;
+    const YEAR: i64 = 365 * 86_400_000;
+    let base = fresh_dir("wrong-clock");
+    let (ctx, t, _, [(ca1, _), _], members) = quiet_node_with_members(&base, 2).await;
+    let (client, _) = crate::tls::issue_client_cert(&ca1, "fleet", "forecaster", &base.join("client")).unwrap();
+    let client = der(&client);
+    let trusted = || members.iter().map(|(n, ..)| ctx.trusted_keys(n).len()).collect::<Vec<_>>();
+    let (nodes, clients) = (revocation::IdentityLedger::default(), client_cert::ClientCertLedger::default());
+    let mut seen = Vec::new();
+    for (clock, years) in [("right", 0), ("80 years ahead", 80), ("right again", 0), ("20 years behind", -20), ("right once more", 0)] {
+        step(years * YEAR);
+        refold(&ctx);
+        let node = revocation::cert_verdict_for_test(&nodes, &t, &members[0].2, || {});
+        let client = client_cert::client_verdict_for_test(&clients, &t, &client, || {});
+        // What a node keeps of a peer it knew survives a clock that went back; one that went ahead ends every certificate.
+        seen.push((clock, node, client, trusted()));
+    }
+    step(0);
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(seen, [
+        ("right", true, true, vec![1, 1]),
+        ("80 years ahead", false, false, vec![0, 0]),
+        ("right again", true, true, vec![1, 1]),
+        ("20 years behind", false, false, vec![1, 1]),
+        ("right once more", true, true, vec![1, 1]),
+    ]);
+}

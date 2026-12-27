@@ -284,9 +284,9 @@ mod tests {
         let both = MemberCheck::new(chain(&ca_cert), &[ca_cert.clone(), next.0.as_ref().to_vec()]);
         let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap();
         let cert = NodeRecord::parse(&record).unwrap().cert.to_vec();
-        assert_eq!(both.record(&NodeRecord::parse(&record).unwrap(), tls.fleet()), Ok(()));
+        assert_eq!(both.record(&NodeRecord::parse(&record).unwrap(), tls.fleet(), crate::sim_seam::wall_now_ms()), Ok(()));
         let by_next = endorse(next.1.pair.secret(), tls.fleet(), &cert, pair(7).secret().public()).unwrap();
-        assert_eq!(both.record(&NodeRecord::parse(&by_next).unwrap(), tls.fleet()), Err(NodeRecordError::Endorsement));
+        assert_eq!(both.record(&NodeRecord::parse(&by_next).unwrap(), tls.fleet(), crate::sim_seam::wall_now_ms()), Err(NodeRecordError::Endorsement));
     }
 
     /// **What was found of an endorsement holds for the keys it was found under and no others**, a refusal as well: a CA key
@@ -299,26 +299,48 @@ mod tests {
         let right = MemberCheck::new(tls.cert_verifier.load().chain.clone(), std::slice::from_ref(&ca_cert));
         let mut wrong = right.clone();
         wrong.cas[0].1 = pair(9).secret().public().clone();
+        let now = crate::sim_seam::wall_now_ms();
         let (fleet, refused) = (tls.fleet(), Err(NodeRecordError::Endorsement));
 
-        let (verdict, genuine) = right.record_knowing(&r, fleet, None);
+        let (verdict, genuine) = right.record_knowing(&r, fleet, None, now);
         assert_eq!(verdict, Ok(()));
-        let (verdict, not) = wrong.record_knowing(&r, fleet, None);
+        let (verdict, not) = wrong.record_knowing(&r, fleet, None, now);
         assert_eq!(verdict, refused);
-        assert_eq!(right.record_knowing(&r, fleet, not), (Ok(()), genuine), "a refusal under another key: tried again");
-        assert_eq!(wrong.record_knowing(&r, fleet, genuine), (refused, not), "an acceptance under another key: tried again");
+        assert_eq!(right.record_knowing(&r, fleet, not, now), (Ok(()), genuine), "a refusal under another key: tried again");
+        assert_eq!(wrong.record_knowing(&r, fleet, genuine, now), (refused, not), "an acceptance under another key: tried again");
         let other_fleet = FleetId::from_bytes([9; 32]).unwrap();
-        assert_eq!(right.record_knowing(&r, other_fleet, genuine).0, refused, "another fleet");
+        assert_eq!(right.record_knowing(&r, other_fleet, genuine, now).0, refused, "another fleet");
 
         // Under the same keys it is used, and nothing is checked: the opposite of the truth is believed.
         let turned = genuine.map(|k| super::super::EndorsementVerdict { genuine: false, ..k });
-        assert_eq!(right.record_knowing(&r, fleet, turned), (refused, turned));
+        assert_eq!(right.record_knowing(&r, fleet, turned, now), (refused, turned));
         let turned = not.map(|k| super::super::EndorsementVerdict { genuine: true, ..k });
-        assert_eq!(wrong.record_knowing(&r, fleet, turned), (Ok(()), turned));
+        assert_eq!(wrong.record_knowing(&r, fleet, turned, now), (Ok(()), turned));
 
         let other = imp::generate_ca_at_generation_for_test(fleet, 0);
         let strangers = MemberCheck::new(node("known-other").0.cert_verifier.load().chain.clone(), &[other.0.as_ref().to_vec()]);
-        assert_eq!(strangers.record_knowing(&r, fleet, genuine), (Err(NodeRecordError::Chain), None), "the chain is judged whatever is known");
+        assert_eq!(strangers.record_knowing(&r, fleet, genuine, now), (Err(NodeRecordError::Chain), None), "the chain is judged whatever is known");
+    }
+
+    /// **A verdict on the dates holds on the side of them where it was reached**, and the edges are the chain check's own: the
+    /// second a certificate begins and the second it ends are inside.
+    #[test]
+    fn a_verdict_holds_on_its_side_of_the_dates() {
+        use super::super::CertSpan;
+        let (tls, ..) = node("span");
+        let cert = tls.node_cert_der();
+        let (Some((Some(from), Some(to))), member) = (super::super::cert_validity_ms(&cert), tls.cert_verifier.load_full()) else { panic!("its dates") };
+        let moments = [0, from - 1, from, from + 1, to - 1, to, to + 999, to + 1_000, u64::MAX / 2];
+        let valid = moments.map(|at| member.chains(&cert, at));
+        assert_eq!(valid, [false, false, true, true, true, true, true, false, false]);
+        for (i, judged) in moments.iter().enumerate() {
+            let span = CertSpan::of(&cert, *judged);
+            for (k, now) in moments.iter().enumerate() {
+                let same = (i < 2) == (k < 2) && (i > 6) == (k > 6);
+                assert_eq!(span.holds(*now), same, "judged at {judged}, asked at {now}");
+                assert!(!span.holds(*now) || valid[i] == valid[k], "a verdict that holds is the one the check gives now");
+            }
+        }
     }
 
     /// A certificate file reads back as the record, to a TLS library as the one certificate, and says what is missing.

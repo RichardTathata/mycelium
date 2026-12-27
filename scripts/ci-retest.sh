@@ -67,7 +67,8 @@ rc=0
 for t in "${failed[@]}"; do
   retry="$(mktemp)"
   # A retry passes only if it ran the test: a name that matches nothing runs 0 tests and exits 0.
-  if cargo test "$@" -- --exact "$t" 2>&1 | tee -a "$log" > "$retry" \
+  # Shown as it runs, so that a retry that hangs shows how far it came.
+  if cargo test "$@" -- --exact "$t" 2>&1 | tee -a "$log" "$retry" \
      && grep -Eq "^test result: ok\. [1-9][0-9]* passed" "$retry"; then
     msg="$t failed once, passed on isolated retry (cargo test $*). A flake is a bug report — root-cause it (testing.md §The CI flake tier); never 'fix' it by widening a timeout (Run-37 lesson)."
     echo "::warning title=FLAKY TEST::${msg}"
@@ -79,8 +80,6 @@ for t in "${failed[@]}"; do
       rc=1
     fi
   else
-    echo "── ci-retest: the retry of $t printed: ──"
-    cat "$retry"
     echo "── ci-retest: $t failed twice (or its retry ran nothing) — real failure ──"
     rc=1
   fi

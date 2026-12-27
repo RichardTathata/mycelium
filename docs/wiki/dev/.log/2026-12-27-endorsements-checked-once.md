@@ -10,5 +10,8 @@
   the memory names the keys tried.
 - A record judged outside a pass sat in the cache in front, so the pass never learnt it: the cache carries the finding too.
 - Cold fold, optimised build, Apple M-series, before: 12 ms for 100 nodes, 134 ms for 1,000. The first fold after a start still costs that.
-- `scripts/ci-retest.sh` prints what a failed retry printed.
+- **After review:** a verdict kept until the certificate's end date is wrong for a refusal. One pass with a clock far ahead left
+  genuine nodes refused for the rest of a certificate's life, in the fold's cache and in the client certificates', where a clock
+  far behind did the same. A verdict on dates holds on the side of them where it was reached (`CertSpan`).
+- `scripts/ci-retest.sh` shows a retry while it runs.
 - Pages: [security](../security.md).
