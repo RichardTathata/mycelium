@@ -373,7 +373,7 @@ pub use agent::ca_commit::{ca_commit_key, CA_COMMIT_PREFIX};
 /// mesh by both verifiers; published by `POST /gateway/identity/client-cert`; a newer one supersedes the older
 /// key ([`GossipAgent::client_key_standing`]).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{client_file_name, client_identity, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
+pub use mycelium_core::tls::{client_file, client_file_name, client_identity, issued_by_ca, consent_file_name, read_client_file, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
 /// Identity-and-lifecycle I1: where a client principal's key stands — current, superseded by a newer
 /// certificate, or unknown — and the record path a client certificate is published under.
 #[cfg(feature = "tls")]
@@ -393,22 +393,22 @@ pub use mycelium_core::tls::{
 };
 /// Identity-and-lifecycle I1 (D1′): a client's own signature on a gateway call. A service signs each `tools/call` or
 /// A2A send with its client certificate's key ([`ClientSigner`]) and sends `cs`/`cn` in `params._meta`; the provider
-/// checks it at its receive boundary. [`client_signature_message`] is the published format the SDKs compute too.
+/// checks it at its receive boundary. [`client_signature_payload`] is the published format the SDKs compute too.
 /// [`canonical_json`] is the RFC 8785 (JCS) form the SDKs reproduce byte for byte, the one implementation the companions
 /// sign over too (#933); [`canonical_json_exact`] refuses an integer literal it cannot bind exactly.
 pub use agent::client_sig::{
-    canonical_json, canonical_json_exact, client_arguments_digest, client_signature_message, door_binding_a2a, door_binding_mcp, holds_unsafe_integer, ClientNonce, ClientSignature,
+    canonical_json, canonical_json_exact, client_arguments_digest, client_signature_payload, door_binding_a2a, door_binding_mcp, holds_unsafe_integer, ClientNonce, ClientSignature,
     UnsafeInteger,
-    ClientSigned, CLIENT_SIGNATURE_TAG,
+    ClientSigned,
 };
 #[cfg(feature = "tls")]
 pub use agent::client_sig::ClientSigner;
 /// Identity-and-lifecycle I3 (D3, D5): a supervisor's signed answer to a grant request. A decider holding a client
 /// certificate signs it ([`ClientSigner::sign_grant_decision`]) and sends it as the decision body's `signed` field;
-/// the node it is addressed to records the decider as the actor. [`grant_decision_message`] is the published format
+/// the node it is addressed to records the decider as the actor. [`grant_decision_payload`] is the published format
 /// the SDKs compute too; since identity-and-lifecycle I7-S an issue or refusal names what its decider saw ([`Shown`],
-/// [`grant_decision_message_shown`], [`ClientSigner::sign_grant_decision_naming`]).
-pub use agent::grant_decision::{grant_decision_message, grant_decision_message_graded, grant_decision_message_shown, recording_grade_accepted_when, Shown, SignedDecision, SignedWith, GRADE_SERVICE, GRANT_DECISION_TAG, KNOWN_GRADES};
+/// [`ClientSigner::sign_grant_decision_naming`]).
+pub use agent::grant_decision::{grant_decision_payload, recording_grade_accepted_when, Shown, SignedDecision, SignedWith, GRADE_SERVICE, KNOWN_GRADES};
 #[cfg(feature = "tls")]
 pub use agent::grant_decision::{sign_grant_decision, sign_grant_decision_graded, sign_grant_decision_naming};
 /// The replay seams' install point, re-exported under `sim` so a **companion** on the public API

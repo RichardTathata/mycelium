@@ -175,7 +175,8 @@ phase2() {
     {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/image\",\"value\":\"$img\"},
     {\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"Never\"},
     {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/command\",\"value\":[\"sh\",\"-c\",\"sleep 100000\"]},
-    {\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/env/-\",\"value\":{\"name\":\"HOLDER_SEED\",\"value\":\"$holder_seed\"}}]" >/dev/null
+    {\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/env/-\",\"value\":{\"name\":\"HOLDER_SEED\",\"value\":\"$holder_seed\"}},
+    {\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/env/-\",\"value\":{\"name\":\"FLEET_ID\",\"value\":\"$(cat "$WORK/ca/fleet-id")\"}}]" >/dev/null
   # shellcheck disable=SC2086
   kubectl $ns wait --for=delete $old_pods --timeout=180s >/dev/null
   kubectl $ns rollout status deployment/gateway --timeout=180s >/dev/null

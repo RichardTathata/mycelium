@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "ebf20545115c";
+pub const WIRE_DIGEST: &str = "7f594e5eca32";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
@@ -525,8 +525,7 @@ pub fn canonical_sign_bytes(u: &GossipUpdate) -> Vec<u8> {
 
 /// The domain tag of a KV `SignedData` signature (post-360 plan row F, 2.33.0): the signed message
 /// is `mycelium.kv/update/1 ‖ u32 len ‖ canonical` ([`kv_signing_message`]), beside the identity
-/// proof's `mycelium.identity/proof/1`, and the
-/// mandate's `mycelium.mandate/possession/1`, so a signature a node makes for one purpose is not a
+/// proof's `mycelium.identity/proof/1`, so a signature a node makes for one purpose is not a
 /// signature for another. `SignedData` carries the same bytes;
 /// only the message under the signature gains the prefix.
 pub const KV_UPDATE_DOMAIN: &[u8] = b"mycelium.kv/update/1";

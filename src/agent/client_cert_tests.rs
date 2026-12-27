@@ -701,8 +701,9 @@ mod consent {
             assert_eq!(a.consent_key_standing(CONSENT, &c_point), ClientKeyStanding::Current, "SUPERSEDED ACROSS PRINCIPALS ({order}): the consent key");
             let holder = crate::knowledge::IssuerId::new(PRINCIPAL).unwrap();
             let msg = b"possession proof";
-            let proof = ed25519_dalek::Signer::sign(&s_sk, msg).to_bytes();
-            assert!(fed.read().verify_client(&holder, msg, &proof), "the service key proves possession ({order})");
+            let fleet = a.fleet_id().unwrap();
+            let proof = crate::sig::sign(&crate::sig::domain::MANDATE_POSSESSION, fleet, &crate::sig::SecretKey::ed25519(&s_sk), msg).unwrap();
+            assert!(fed.read().verify_client(&holder, fleet, msg, &proof), "the service key proves possession ({order})");
             let consent_issuer = crate::knowledge::IssuerId::new(CONSENT).unwrap();
             assert_eq!(fed.read().client_key(&consent_issuer), None, "FED ({order}): a consent principal's key reached the external issuers");
 
@@ -711,7 +712,7 @@ mod consent {
             a.publish_client_cert(&s2_der).unwrap();
             assert_eq!(a.client_key_standing(PRINCIPAL, &s_key), ClientKeyStanding::Superseded, "{order}");
             assert_eq!(a.client_key_standing(PRINCIPAL, &s2_key), ClientKeyStanding::Current, "{order}");
-            assert!(!fed.read().verify_client(&holder, msg, &proof), "REFUSED NOT: the superseded service key's possession proof ({order})");
+            assert!(!fed.read().verify_client(&holder, fleet, msg, &proof), "REFUSED NOT: the superseded service key's possession proof ({order})");
             assert_eq!(fed.read().client_key(&holder), Some(s2_key), "{order}");
             assert_eq!(a.consent_key_standing(CONSENT, &c_point), ClientKeyStanding::Current, "a service re-issue moved the consent key ({order})");
             assert_eq!(fed.read().client_key(&consent_issuer), None, "{order}");

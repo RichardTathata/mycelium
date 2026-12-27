@@ -1,6 +1,6 @@
 //! **A developer's software consent key** (identity-and-lifecycle I7, P7): a P-256 key generated here, kept as PKCS#8
-//! in a file only its user can read, and used to sign consent decisions (ASN.1 DER ECDSA over SHA-256, the form
-//! [`verify_consent_p256`](crate::tls::verify_consent_p256) reads).
+//! in a file only its user can read, and used to sign consent decisions (`grant/decision-consent`, for one fleet) and
+//! nothing else.
 //!
 //! **What this key is, and what it is not.** It is a *software* key: bytes in a same-user file. Any process running
 //! as the user can read it and sign with it, with no terminal and no person (I7's residual B). The only grades such a
@@ -72,8 +72,6 @@ pub enum ConsentKeyRefusal {
     Io(PathBuf, std::io::Error),
     /// A platform without POSIX file modes: the user-only ACL that would stand for them is not built.
     PlatformNotBuilt,
-    /// The message begins as the signing envelope does ([`crate::sig`]): this key signs raw bytes, and never those.
-    EnvelopeBytes,
     /// The system's random generator failed.
     Random,
 }
@@ -92,7 +90,6 @@ impl ConsentKeyRefusal {
             Self::NotAKey(_) => "consent_key_unreadable",
             Self::Io(..) => "consent_key_io",
             Self::PlatformNotBuilt => "consent_key_platform_not_built",
-            Self::EnvelopeBytes => "consent_key_envelope",
             Self::Random => "consent_key_random",
         }
     }
@@ -113,7 +110,6 @@ impl std::fmt::Display for ConsentKeyRefusal {
             Self::NotAKey(p) => write!(f, "{} does not hold a P-256 PKCS#8 key", p.display()),
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
             Self::PlatformNotBuilt => f.write_str("a software consent key is not kept on this platform: the user-only ACL that would stand for the 0600 file in a 0700 directory is not built (identity-and-lifecycle I7)"),
-            Self::EnvelopeBytes => f.write_str("the message begins `mycelium/sig/`, as a record signed in the signing envelope does; a consent key does not sign those as raw bytes"),
             Self::Random => f.write_str("the system's random generator failed"),
         }
     }
@@ -169,16 +165,11 @@ impl SoftwareConsentKey {
         crate::tls::p256_spki_pem(&self.point)
     }
 
-    /// An ASN.1 DER ECDSA signature over the SHA-256 of `msg`. Refused when `msg` begins `mycelium/sig/`
-    /// ([`ConsentKeyRefusal::EnvelopeBytes`]).
-    pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, ConsentKeyRefusal> {
+    /// Sign the grant decision `decision` states (`mycelium::grant_decision_payload`), for `fleet`: the one thing this key signs.
+    pub fn sign_decision(&self, fleet: crate::sig::FleetId, decision: &[u8]) -> Result<crate::sig::Signature, ConsentKeyRefusal> {
         gate()?;
-        if crate::sig::is_enveloped(msg) {
-            return Err(ConsentKeyRefusal::EnvelopeBytes);
-        }
-        let rng = ring::rand::SystemRandom::new();
-        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &self.pkcs8, &rng).map_err(|_| ConsentKeyRefusal::Random)?;
-        pair.sign(&rng, msg).map(|s| s.as_ref().to_vec()).map_err(|_| ConsentKeyRefusal::Random)
+        let key = crate::sig::SecretKey::p256_pkcs8(&self.pkcs8).ok_or(ConsentKeyRefusal::Random)?;
+        crate::sig::sign(&crate::sig::domain::GRANT_DECISION_CONSENT, fleet, &key, decision).map_err(|_| ConsentKeyRefusal::Random)
     }
 
     /// Write the key to `path`, `0600`, creating its directory `0700` (and any missing parent the same way).
@@ -483,7 +474,8 @@ fn write_then_rename(path: &Path, contents: &[u8], mode: u32) -> Result<(), Cons
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tls::{verify_consent_p256, with_provisional_consent_grade_closed};
+    use crate::sig::{domain, verify, FleetId, PublicKey, Suite};
+    use crate::tls::with_provisional_consent_grade_closed;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mycelium-consent-key-{name}-{}", std::process::id()));
@@ -503,30 +495,24 @@ mod tests {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     }
 
-    /// A key that signs what it is handed signs nothing that begins as the signing envelope does, of any version.
+    /// **A software consent key signs a decision, for one fleet** (I7, P7; exit 6's key half): generated here, its
+    /// signature verifies under its own point, for that fleet, and under no other key, decision, fleet or domain; the SPKI
+    /// PEM it exports is the point the issuer reads.
     #[test]
-    fn the_signing_envelopes_bytes_are_refused() {
-        let key = SoftwareConsentKey::generate().unwrap();
-        for msg in [&b"mycelium/sig/v3\0\x02"[..], b"mycelium/sig/v4\0", b"mycelium/sig/"] {
-            assert_eq!(key.sign(msg).expect_err("nothing is signed").code(), "consent_key_envelope");
-        }
-        assert!(key.sign(b"mycelium/sig").is_ok());
-        // …and the test build's own signer over raw bytes.
-        assert_eq!(crate::tls::sign_consent_p256_in_test_build(&key.pkcs8, b"mycelium/sig/v3\0"), None);
-    }
-
-    /// **A software consent key signs what the one P-256 verifier reads** (I7, P7; exit 6's key half): generated
-    /// here, its signature verifies under its own point and under no other key or message; the SPKI PEM it exports is
-    /// the point the issuer reads.
-    #[test]
-    fn a_software_consent_key_signs_what_the_one_verifier_reads() {
+    fn a_software_consent_key_signs_a_decision_for_one_fleet() {
         let key = SoftwareConsentKey::generate().expect("generated in a test build");
         let other = SoftwareConsentKey::generate().unwrap();
         assert_ne!(key.point(), other.point(), "two keys");
-        let sig = key.sign(b"a decision").expect("signed");
-        assert!(verify_consent_p256(&key.point(), b"a decision", &sig), "its own point verifies it");
-        assert!(!verify_consent_p256(&key.point(), b"another decision", &sig), "not another message");
-        assert!(!verify_consent_p256(&other.point(), b"a decision", &sig), "not another key");
+        let [here, elsewhere] = [1, 2].map(|b| FleetId::from_bytes([b; 32]).unwrap());
+        let sig = key.sign_decision(here, b"a decision").expect("signed");
+        let holds = |by: &SoftwareConsentKey, fleet, decision: &[u8]| {
+            let point = PublicKey::from_bytes(Suite::P256, &by.point()).unwrap();
+            verify(&domain::GRANT_DECISION_CONSENT, fleet, &[point], decision, &sig).is_ok()
+        };
+        assert!(holds(&key, here, b"a decision"), "its own point verifies it");
+        assert!(!holds(&key, here, b"another decision"), "not another decision");
+        assert!(!holds(&key, elsewhere, b"a decision"), "not another fleet");
+        assert!(!holds(&other, here, b"a decision"), "not another key");
         assert_eq!(crate::tls::p256_point_from_spki_pem(&key.spki_pem()).expect("the issuer reads the export"), key.point());
         assert_eq!(SoftwareConsentKey::GRADE.as_str(), "tty", "a software key's grade: where the key lives, never a presence");
     }
@@ -745,7 +731,7 @@ mod tests {
     }
 
     /// **A build that reads no consent certificate holds no consent key** (the provisional gate): with the gate
-    /// closed, as in every shipped build, `generate`, `store`, `load` and `sign` each refuse by name, and `store`
+    /// closed, as in every shipped build, `generate`, `store`, `load` and `sign_decision` each refuse by name, and `store`
     /// creates nothing; the public files beside the key (`store_public`, `load_public`) are refused the same way.
     #[test]
     fn with_the_provisional_gate_closed_no_consent_key_is_made_stored_loaded_or_used() {
@@ -756,7 +742,7 @@ mod tests {
         key.store(&path, false).unwrap();
         with_provisional_consent_grade_closed(|| {
             assert_eq!(SoftwareConsentKey::generate().expect_err("no key is made").code(), "consent_grade_oid_provisional");
-            assert_eq!(key.sign(b"m").expect_err("nothing is signed").code(), "consent_grade_oid_provisional");
+            assert_eq!(key.sign_decision(FleetId::from_bytes([1; 32]).unwrap(), b"m").expect_err("nothing is signed").code(), "consent_grade_oid_provisional");
             assert_eq!(SoftwareConsentKey::load(&path).expect_err("nothing is loaded").code(), "consent_grade_oid_provisional");
             let fresh = root.join("fresh").join("k.p8");
             assert_eq!(key.store(&fresh, false).expect_err("nothing is stored").code(), "consent_grade_oid_provisional");

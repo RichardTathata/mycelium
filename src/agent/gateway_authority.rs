@@ -40,7 +40,6 @@
 
 use std::sync::Mutex;
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use super::action_evaluator::MandateBinding;
@@ -59,8 +58,8 @@ use crate::mandate::MandateRefusal;
 pub struct PresentedMandate {
     /// The appointment, signed by its establishing authority.
     pub grant: SignedMandateGrant,
-    /// Base64 of the holder's signature over
-    /// `possession_message(grant, possession_request(operation, resource, arguments_digest))`.
+    /// The holder's proof for this call, as a record carries a signature (one base64 string): `prove_possession` of
+    /// `possession_request(operation, resource, arguments_digest)`.
     pub possession: String,
 }
 
@@ -77,18 +76,24 @@ pub struct PresentedMandate {
 pub struct PresentedCallMandate {
     /// The `call:` mandate, signed by the gateway that holds it.
     pub grant: SignedMandateGrant,
-    /// Base64 of the gateway's signature over
-    /// `possession_message(grant, possession_request(operation, resource, arguments_digest))`.
+    /// The gateway's proof for this call, as [`PresentedMandate::possession`].
     pub possession: String,
     /// The mandate's first checkpoint for its own scope. **Required**: a `call:` mandate without one cannot be
     /// established where its checkpoint has not arrived.
     pub checkpoint: SignedRevocationCheckpoint,
 }
 
+impl PresentedMandate {
+    /// A grant with its holder's proof for the call it is presented on.
+    pub fn new(grant: SignedMandateGrant, possession: &sig::Signature) -> Self {
+        Self { grant, possession: possession.to_base64() }
+    }
+}
+
 impl PresentedCallMandate {
-    /// A `call:` mandate with its possession proof (raw signature bytes) and its first checkpoint.
-    pub fn new(grant: SignedMandateGrant, possession: &[u8], checkpoint: SignedRevocationCheckpoint) -> Self {
-        Self { grant, possession: base64::engine::general_purpose::STANDARD.encode(possession), checkpoint }
+    /// A `call:` mandate with its possession proof and its first checkpoint.
+    pub fn new(grant: SignedMandateGrant, possession: &sig::Signature, checkpoint: SignedRevocationCheckpoint) -> Self {
+        Self { grant, possession: possession.to_base64(), checkpoint }
     }
 }
 
@@ -102,6 +107,7 @@ const NOT_IN_FORM: &str = "the presented mandate is not in the 3.0 form (docs/gu
 fn why_not(verdict: &GrantVerdict, by: &str) -> String {
     match verdict {
         GrantVerdict::Unverifiable(UnverifiableReason::BadSignature) => format!("{verdict:?}: it is not signed for this fleet under a key held for {by}. Another key signed it, or it was signed for another fleet"),
+        GrantVerdict::WrongHolder => format!("{verdict:?}: the possession proof is not the holder's, made for this call and this fleet"),
         _ => format!("{verdict:?}"),
     }
 }
@@ -1466,8 +1472,8 @@ impl ExecutionAuthority {
         if !m.is_call() {
             return unknown("the second mandate slot holds a mandate that is not a call: mandate".into());
         }
-        let Ok(proof) = base64::engine::general_purpose::STANDARD.decode(presented.possession.as_bytes()) else {
-            return unknown("the possession proof is not base64".into());
+        let Ok(proof) = sig::Signature::from_base64(&presented.possession) else {
+            return unknown("the possession proof is not a signature in the form a record carries".into());
         };
         if super::client_sig::holds_unsafe_integer(arguments) {
             return refused(MandateRefusal::UnsafeInteger);
@@ -1643,8 +1649,8 @@ impl ExecutionAuthority {
         if m.holder.as_str() != caller {
             return unknown(format!("the grant's holder {} is not the caller {caller}", m.holder.as_str()));
         }
-        let Ok(proof) = base64::engine::general_purpose::STANDARD.decode(p.possession.as_bytes()) else {
-            return unknown("the possession proof is not base64".into());
+        let Ok(proof) = sig::Signature::from_base64(&p.possession) else {
+            return unknown("the possession proof is not a signature in the form a record carries".into());
         };
         // Identity-and-lifecycle I3 (§9 O1): no digest binds an integer past ±(2^53 − 1) exactly.
         if unsafe_integer {
@@ -1760,7 +1766,7 @@ pub(crate) mod tests {
     use crate::mandate::authority::{
         ClockModel, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable};
+    use crate::mandate::grant::{EntitlementTable};
     use crate::agent::action_evaluator::MandateState;
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::node_id::NodeId;
@@ -1839,8 +1845,8 @@ pub(crate) mod tests {
 
     pub(crate) fn present(authority: &SigningKey, holder: &SigningKey, m: Mandate, digest: &[u8; 32]) -> PresentedMandate {
         let grant = crate::mandate::test_sign::grant(authority, m, FLEET);
-        let proof = mycelium_core::tls::sign_bytes(holder, &possession_message(&grant.mandate, &possession_request(OP, RES, digest)));
-        PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) }
+        let proof = crate::mandate::test_sign::possession(holder, &grant.mandate, &possession_request(OP, RES, digest), FLEET);
+        PresentedMandate::new(grant, &proof)
     }
 
     pub(crate) fn checkpoint(authority: &SigningKey, seq: u64, at: u64, revoked: &[&str]) -> SignedRevocationCheckpoint {
@@ -2079,8 +2085,8 @@ pub(crate) mod tests {
                 valid_from_ms: 1_000,
                 valid_until_ms: 20_000,
             };
-            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, proved)));
-            PresentedMandate { grant: crate::mandate::test_sign::grant(&authority_key, m, FLEET), possession: base64::engine::general_purpose::STANDARD.encode(possession) }
+            let possession = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, proved), FLEET);
+            PresentedMandate::new(crate::mandate::test_sign::grant(&authority_key, m, FLEET), &possession)
         };
         for scope in ["grant:new", "grant:old", "grant:bound-old", "grant:proved-old", "grant:other"] {
             let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.into(), seq: 1, issued_at_ms: 5_000, revoked: Default::default() };
@@ -2141,8 +2147,8 @@ pub(crate) mod tests {
                 valid_from_ms: 1_000,
                 valid_until_ms: 20_000,
             };
-            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, &digest)));
-            PresentedMandate { grant: crate::mandate::test_sign::grant(&authority_key, m, FLEET), possession: base64::engine::general_purpose::STANDARD.encode(possession) }
+            let possession = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, &digest), FLEET);
+            PresentedMandate::new(crate::mandate::test_sign::grant(&authority_key, m, FLEET), &possession)
         };
         // A fresh checkpoint from the issuing authority, so revocation standing is known.
         let checkpoint = |seq: u64, revoked: &[&str], at: u64, scope: &str| {
@@ -2169,8 +2175,8 @@ pub(crate) mod tests {
         assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 5_000, Some(FLEET), &members).binding.unwrap().state, MandateState::Established);
         // Other arguments: refused by name, before anything else.
         let other = [10u8; 32];
-        let possession = crate::tls::sign_bytes(&holder, &possession_message(&g1.grant.mandate, &possession_request(OP, RES, &other)));
-        let g1_other = PresentedMandate { grant: g1.grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(possession) };
+        let possession = crate::mandate::test_sign::possession(&holder, &g1.grant.mandate, &possession_request(OP, RES, &other), FLEET);
+        let g1_other = PresentedMandate::new(g1.grant.clone(), &possession);
         assert!(matches!(a.assess(CALLER, OP, RES, &other, Some(&g1_other), 5_000, Some(FLEET), &members).binding.unwrap().state,
             MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. })));
         // Past the window on the clock passed in (the HLC is not consulted here at all).
@@ -2192,7 +2198,7 @@ pub(crate) mod tests {
 pub(crate) mod call_mint {
     use super::*;
     use crate::mandate::authority::RevocationCheckpoint;
-    use crate::mandate::grant::{possession_message, CALL_SCOPE_PREFIX};
+    use crate::mandate::grant::{CALL_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use ed25519_dalek::SigningKey;
 
@@ -2226,7 +2232,7 @@ pub(crate) mod call_mint {
     /// `m` signed by a key for a fleet, its possession proof for this call, and its first checkpoint.
     pub(crate) fn present(by: (&SigningKey, sig::FleetId), m: Mandate, operation: &str, resource: &str, arguments: &serde_json::Value) -> PresentedCallMandate {
         let first = checkpoint(by, m.established_by.as_str(), &m.scope, 1, m.valid_from_ms, &[]);
-        let proof = mycelium_core::tls::sign_bytes(by.0, &possession_message(&m, &possession_request(operation, resource, &arguments_digest(arguments))));
+        let proof = crate::mandate::test_sign::possession(by.0, &m, &possession_request(operation, resource, &arguments_digest(arguments)), by.1);
         let grant = crate::mandate::test_sign::grant(by.0, m, by.1);
         PresentedCallMandate::new(grant, &proof, first)
     }
@@ -2368,7 +2374,7 @@ mod call_tests {
         let mut m = mandate(GW, "c4", OP, RES, 1_000, 60_000);
         m.established_by = PrincipalId::new(OTHER_GW).unwrap();
         let first = checkpoint((&other_key(), FLEET), OTHER_GW, &m.scope, 1, 1_000, &[]);
-        let proof = mycelium_core::tls::sign_bytes(&gw_key(), &crate::mandate::grant::possession_message(&m, &possession_request(OP, RES, &arguments_digest(&args()))));
+        let proof = crate::mandate::test_sign::possession(&gw_key(), &m, &possession_request(OP, RES, &arguments_digest(&args())), FLEET);
         let grant = crate::mandate::test_sign::grant(&other_key(), m, FLEET);
         let a = assess(&p, GW, &PresentedCallMandate::new(grant, &proof, first), 2_000);
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "{a:?}");
@@ -2704,7 +2710,7 @@ mod call_tests {
         t.entitle_grants_from_fleet();
         assert!(!t.is_entitled("call:c82", &PrincipalId::new(GW).unwrap()));
         let c82 = mint((&gw_key(), FLEET), GW, "c82", OP, RES, &args(), 1_000, 60_000);
-        let proof = base64::engine::general_purpose::STANDARD.decode(&c82.possession).unwrap();
+        let proof = sig::Signature::from_base64(&c82.possession).unwrap();
         let (ak, hk) = keys();
         let verdict = GrantVerifier::new(t).check(&c82.grant, &possession_request(OP, RES, &arguments_digest(&args())), Some(&proof), 2_000, FLEET, &members(), &external(&ak, &hk));
         assert_eq!(verdict, GrantVerdict::NotEntitled);

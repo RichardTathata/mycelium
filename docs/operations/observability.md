@@ -132,7 +132,8 @@ curl -s http://node:8080/stats | jq
   `grant_use_superseded`, or the grant left spent), and `not_stored`, its marker write refused by the node's
   store at `max_store_entries` (the call refused `grant_use_not_stored`). In memory; zero after a restart. On a fleet at one version
   a non-zero `tombstone`, `unverifiable`, `release_forged` or `release_replayed` means a member wrote a marker
-  key that is not its own; `release_elsewhere` is ordinary when a client retries a refused call at another
+  key that is not its own, but for one case: a use another door made before its node replaced its identity key reads `unverifiable`
+  here, and used, as it is (a node's own markers and releases stay its own over a rotation); `release_elsewhere` is ordinary when a client retries a refused call at another
   gateway than the one that released it. With
   `metrics`: `mycelium_grant_use_reads_total{reading}`. See [deprecations §106](../guide/deprecations.md).
 - `grant_decisions_refused` — grant decisions the decision and revoke routes (`POST /gateway/grants/{agent}/{request}`,
