@@ -640,13 +640,20 @@ async fn after_a_restart_a_call_is_cancelled_from_either_of_its_records() {
     let (ctx, me) = (n.ctx(), n.a.node_id().clone());
     let other = ed25519_dalek::SigningKey::from_bytes(&[79u8; 32]);
     let mut found = Vec::new();
-    for case in ["neither touched", "the window written over", "the window deleted", "the checkpoint written over", "both written over"] {
+    for case in ["another call's checkpoint, and no window", "neither touched", "the window written over", "the window deleted", "the checkpoint written over", "both written over"] {
         let (_framed, term) = n.framed(&me, "quick").await;
         let (cp, win) = (call_checkpoint_key(&n.gateway(), &term), call_window_key(&n.gateway(), &term));
         let ends = call_issuer::verified_window(ctx, &win, &n.kv(&win).unwrap()).unwrap().valid_until_ms;
         call_issuer::test_forget_issued(ctx, &term);
         if case.starts_with("the window written") || case.starts_with("both") {
             super::state_machine::write_owned_kv(ctx, &win, window_record(&other, n.fleet(), &n.gateway(), &term, n.now()));
+        }
+        if case.starts_with("another call's") {
+            // A genuine checkpoint of this gateway's, at the key of a call it says nothing of.
+            let (_framed, other_term) = n.framed(&me, "quick").await;
+            let other = n.kv(&call_checkpoint_key(&n.gateway(), &other_term)).unwrap();
+            super::state_machine::write_owned_kv(ctx, &cp, other.to_vec());
+            mycelium_core::ops::kv_delete(ctx, Arc::from(win.as_str()));
         }
         if case == "the window deleted" { mycelium_core::ops::kv_delete(ctx, Arc::from(win.as_str())); }
         if case.starts_with("the checkpoint") || case.starts_with("both") {
@@ -661,9 +668,32 @@ async fn after_a_restart_a_call_is_cancelled_from_either_of_its_records() {
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
     let (cancelled, unknown) = (Ok((2, true, true)), Err("UnknownTerm".to_string()));
-    let expected = [("neither touched", cancelled.clone()), ("the window written over", cancelled.clone()), ("the window deleted", cancelled.clone()),
+    let expected = [("another call's checkpoint, and no window", unknown.clone()), ("neither touched", cancelled.clone()), ("the window written over", cancelled.clone()), ("the window deleted", cancelled.clone()),
         ("the checkpoint written over", cancelled), ("both written over", unknown)];
     assert_eq!(found, expected, "(sequence, names the call, ends no earlier than its window)");
+}
+
+/// **A checkpoint at a call's key counts only as that gateway's, for that call.** One alone proves that a call is the
+/// gateway's, so a genuine one of another call, or of another gateway in the fleet, is absent there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_checkpoint_at_a_calls_key_counts_only_as_its_gateways_for_its_call() {
+    let n = node(Opts::default()).await;
+    let ours = n.ctx().tls.get().unwrap().signing_key();
+    let (peer, theirs) = ("node:127.0.0.1:7999", ed25519_dalek::SigningKey::from_bytes(&[81u8; 32]));
+    let mut members = call_issuer::record_keys(n.ctx());
+    members.insert("127.0.0.1:7999".parse().unwrap(), crate::knowledge::issuer::MemberKeys { retained: vec![theirs.verifying_key().to_bytes()], ..Default::default() });
+    let key = call_checkpoint_key(&n.gateway(), "c7");
+    let counts = |bytes: Vec<u8>| call_issuer::verified_checkpoint(n.fleet(), &key, &bytes, &members).is_some();
+    let found = [
+        counts(forged_checkpoint((&ours, n.fleet()), &n.gateway(), "c7", 1, n.now())),
+        counts(forged_checkpoint((&ours, n.fleet()), &n.gateway(), "c8", 1, n.now())),
+        counts(forged_checkpoint((&theirs, n.fleet()), peer, "c7", 1, n.now())),
+    ];
+    // The other gateway's is genuine: it counts at its own key.
+    let at_home = call_issuer::verified_checkpoint(n.fleet(), &call_checkpoint_key(peer, "c7"), &forged_checkpoint((&theirs, n.fleet()), peer, "c7", 1, n.now()), &members).is_some();
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!((found, at_home), ([true, false, false], true), "its own; another call's; another gateway's; that one at its own key");
 }
 
 /// **The owner-signed rule over the two records PR 2 writes** (hot invariant; the plan's H1). Each is written as

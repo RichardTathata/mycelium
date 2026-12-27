@@ -95,6 +95,45 @@ impl PresentedCallMandate {
 /// Why nothing is established at a node without `[tls]`.
 const NO_FLEET: &str = "this node has no [tls] identity, so it is in no fleet: a mandate is signed for one fleet and counts nowhere else";
 
+/// Why a mandate that does not parse establishes nothing.
+const NOT_IN_FORM: &str = "the presented mandate is not in the 3.0 form (docs/guide/deprecations.md §280)";
+
+/// `verdict` in words where its name does not say what to look for.
+fn why_not(verdict: &GrantVerdict, by: &str) -> String {
+    match verdict {
+        GrantVerdict::Unverifiable(UnverifiableReason::BadSignature) => format!("{verdict:?}: it is not signed for this fleet under a key held for {by}. Another key signed it, or it was signed for another fleet"),
+        _ => format!("{verdict:?}"),
+    }
+}
+
+/// What a caller presented as its mandate (`params._meta.mandate`).
+pub(crate) enum Presented {
+    /// Nothing.
+    None,
+    /// A mandate to assess.
+    Mandate(Box<PresentedMandate>),
+    /// Something that is no mandate of this form, assessed: it establishes nothing, and says why.
+    Unread(Assessment),
+}
+
+impl Presented {
+    /// Read what `caller` presented. **What is there and does not parse is never read as nothing presented**: the caller would be
+    /// told that a mandate is missing, not that the one it sent was made for 2.x.
+    pub(crate) fn read(params: &serde_json::Value, caller: &str) -> Self {
+        let Some(value) = params.get("_meta").and_then(|m| m.get("mandate")).filter(|v| !v.is_null()) else { return Presented::None };
+        if let Ok(presented) = serde_json::from_value::<PresentedMandate>(value.clone()) {
+            return Presented::Mandate(Box::new(presented));
+        }
+        let binding = match serde_json::from_value::<crate::mandate::Mandate>(value["grant"]["mandate"].clone()) {
+            // The appointment reads and what vouches for it does not: the finding is about that appointment.
+            Ok(m) => Some(MandateBinding::unknown(m.holder.clone(), m.term.clone(), m.scope.clone(), m.epoch, NOT_IN_FORM).with_facts(Some(hex32(&m.digest())), None)),
+            // Whom and what it names is not known either. The empty scope is every rule's to report (`Rule::matches`).
+            Err(_) => crate::mandate::PrincipalId::new(caller).zip(crate::mandate::TermId::new("unread")).map(|(holder, term)| MandateBinding::unknown(holder, term, "", 0, NOT_IN_FORM)),
+        };
+        Presented::Unread(Assessment { binding, valid_until_ms: None })
+    }
+}
+
 /// The resource as a grant names it: everything before the resolved provider's `@`.
 pub fn resource_key(resource: &str) -> &str {
     resource.split('@').next().unwrap_or(resource)
@@ -1456,7 +1495,7 @@ impl ExecutionAuthority {
                         m.holder.as_str()
                     ));
                 }
-                other => break 'held unknown(format!("call mandate not established: {other:?}")),
+                other => break 'held unknown(format!("call mandate not established: {}", why_not(&other, gateway))),
             }
             // It enumerates the one operation of its call, and nothing else.
             if m.operations.len() != 1 || !m.permits(&mandate_operation(operation, resource)) {
@@ -1629,7 +1668,7 @@ impl ExecutionAuthority {
             GrantVerdict::Valid => {}
             GrantVerdict::Superseded { held } => return refused(MandateRefusal::Superseded { installed: held, presented: m.epoch }),
             GrantVerdict::OutOfWindow => return refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms }),
-            other => return unknown(format!("grant not established: {other:?}")),
+            other => return unknown(format!("grant not established: {}", why_not(&other, m.established_by.as_str()))),
         }
 
         // Adopter-surface X3: a grant is one appointment for one call. Its scope is its own, so the resource gate's
@@ -1823,6 +1862,11 @@ pub(crate) mod tests {
     /// why, and a checkpoint is refused, though the authority's key is trusted and both were signed for some fleet.
     #[test]
     fn a_node_in_no_fleet_establishes_no_mandate() {
+        const GATEWAY: &str = "node:127.0.0.1:7100";
+        let members_of = |gateway: &str, key: &SigningKey| {
+            let node: crate::node_id::NodeId = gateway.strip_prefix("node:").unwrap().parse().unwrap();
+            std::collections::HashMap::from([(node, crate::knowledge::issuer::MemberKeys { retained: vec![key.verifying_key().to_bytes()], ..Default::default() })])
+        };
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
         let presented = present(&ak, &hk, mandate(1, 50_000), &DIGEST);
@@ -1834,6 +1878,17 @@ pub(crate) mod tests {
         };
         assert_eq!(state(Some(FLEET)), MandateState::Established);
         assert!(matches!(state(None), MandateState::Unknown(why) if why.contains("in no fleet")));
+
+        // Nor a `call:` mandate, nor the hold a cancel-forward asks for.
+        let call = call_mint::mint((&ak, FLEET), GATEWAY, "c1", OP, RES, &serde_json::json!({}), 1_000, 60_000);
+        let members = members_of(GATEWAY, &ak);
+        let assessed = |fleet| auth.assess_call(GATEWAY, OP, RES, &serde_json::json!({}), &call, 2_000, fleet, &members, |_| None).binding.unwrap().state;
+        assert!(matches!(assessed(None), MandateState::Unknown(why) if why.contains("in no fleet")));
+        let revoking = call_mint::checkpoint((&ak, FLEET), GATEWAY, "call:c1", 2, 2_500, &["c1"]);
+        let hold = |fleet| auth.hold_call_revocation(&PrincipalId::new(GATEWAY).unwrap(), &revoking, 2_600, fleet, &members);
+        assert_eq!(hold(None), CallRevocationHeld::NotVerified);
+        assert_eq!(assessed(Some(FLEET)), MandateState::Established, "the control, in its fleet");
+        assert!(matches!(hold(Some(FLEET)), CallRevocationHeld::Held { .. }));
     }
 
     fn state(a: &Assessment) -> Option<MandateState> {

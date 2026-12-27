@@ -79,7 +79,7 @@ This feature is turned on in code.
   client proves possession with its client-certificate key: an execution authority attached to the node is fed each
   client principal's current key, replaced only by a newer issuance
   ([`SharedExternalIssuers`](../../src/knowledge/issuer.rs)). A client key verifies a possession proof and nothing
-  else — no mandate, checkpoint, cohort declaration or removal (`verify_signed_by` reads configured keys only). The
+  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` and `verify_signed_by` read configured keys only). The
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record
@@ -438,7 +438,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
 - **What a door's journal does not survive, stated.** A node restarted **under a new address** is a new door
   with an empty journal (the journal sits under the node's id): it reads uses the old address made from the KV
   only. An entry that does not decode is skipped, logged and counted (`GET /stats`
-  `grant_use_journal_undecoded`), which forgets that use; a journal with an entry of Mycelium 2.x refuses the start instead
+  `grant_use_journal_undecoded`), which forgets that use; a journal with an entry of Mycelium 2.x or of a later form, or one that cannot be read, refuses the start instead
   ([§280](../guide/deprecations.md#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)); a deleted
   journal file reads as empty. The journal is read whole at every start and never compacted. A build with
   `gateway` and `tls` and **without `compliance`** runs this path with no member-key view beyond the keys the

@@ -756,7 +756,7 @@ mod tests {
             std::fs::write(grants.join(file), &written).unwrap();
             let refusal = run(Some(&path)).refusal.unwrap_or_else(|| panic!("{file}: the doctor names no refusal"));
             assert_eq!((refusal.stage, refusal.field.as_str()), ("preflight", "persistence"), "{refusal:?}");
-            for says in [grants.join(file).display().to_string().as_str(), "§280", "Move "] {
+            for says in [grants.join(file).display().to_string().as_str(), "§280", "keep the certificates", root.join(format!("127.0.0.1:{port}")).display().to_string().as_str()] {
                 assert!(refusal.reason.contains(says), "{file}: {says:?} is not in {}", refusal.reason);
             }
             assert_eq!(run_attached(Some(&path), |a| a).refusal.as_ref(), Some(&refusal), "both doors say the same thing");
@@ -767,6 +767,24 @@ mod tests {
             assert_eq!(std::fs::read(grants.join(file)).unwrap(), written, "left as it was");
             std::fs::remove_file(grants.join(file)).unwrap();
         }
+        // An entry of a later form: the uses it records count, so the node is not to start without them.
+        let later = ours.replace("\"v\":3", "\"v\":4");
+        assert_ne!(later, ours);
+        std::fs::write(grants.join("uses.journal"), journal(&[ours, &later])).unwrap();
+        let refusal = run(Some(&path)).refusal.expect("the doctor names a later form");
+        assert!(refusal.reason.contains("a later version") && !refusal.reason.contains("Move "), "{refusal:?}");
+        let a = agent();
+        assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal of a later form").to_string());
+        a.shutdown().await;
+        std::fs::remove_file(grants.join("uses.journal")).unwrap();
+        // One that cannot be read: a directory in its place.
+        std::fs::create_dir(grants.join("decisions.journal")).unwrap();
+        let refusal = run(Some(&path)).refusal.expect("the doctor names a journal that cannot be read");
+        assert!(refusal.reason.contains("decisions.journal") && refusal.reason.contains("cannot be read"), "{refusal:?}");
+        let a = agent();
+        assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal that cannot be read").to_string());
+        a.shutdown().await;
+        std::fs::remove_dir(grants.join("decisions.journal")).unwrap();
         for entries in [&[ours][..], &["not an entry"], &[]] {
             std::fs::write(grants.join("uses.journal"), journal(entries)).unwrap();
             let refusal = run(Some(&path)).refusal;

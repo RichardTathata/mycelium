@@ -58,7 +58,7 @@ pub const WIRE_DIGEST: &str = "ff908243eebf";
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
     if received < spoken {
         "the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a \
-         certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276)"
+         certificate of the new CA and without its 2.x data (docs/guide/deprecations.md §268, §276)"
     } else {
         "the peer runs a later release of Mycelium: upgrade this node"
     }

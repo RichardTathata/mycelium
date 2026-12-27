@@ -221,7 +221,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
-| 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 with an empty `base_path`; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
+| 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -12401,7 +12401,8 @@ certificate directory or the data directory. A node never makes a CA over a `ca-
 refuses a directory that holds either. `tls issue` replaces a key and certificate it issued only with `--force`, and a file it
 cannot read as one of those, a 2.x key among them, never.
 
-**A 2.x data directory is not kept.** 3.0 reads no 2.x data: give every node an empty `[persistence]` `base_path`, and put your
+**A 2.x data directory is not kept.** 3.0 reads no 2.x data: move `{base_path}/{node}` and
+`{base_path}/identity` of every node away (`[persistence]`; `{node}` is the node's id), and put your
 application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
 the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
 counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
@@ -12427,7 +12428,8 @@ mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
 ```
 
 On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
-directory, point `[tls]` at them, point `[persistence]` at an empty directory, and ask before you start:
+directory, point `[tls]` at them, move the node's old data away as above, and ask before you start. **Keep the new certificates**, also
+where they lie under `base_path`: a node that finds none makes a CA of its own, and is in another fleet:
 
 ```bash
 mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
@@ -12805,7 +12807,7 @@ curl -s $NODE/stats | jq '{wire_version_refused, wire_version_refused_by_door}' 
 If it climbs, the log line beside it has the address:
 
 ```
-WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
+WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and without its 2.x data (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
 ```
 
 On the 2.x node the log says `Unsupported wire version 13 (expected 12 or 11; peer is running a newer version)`.
@@ -12844,11 +12846,15 @@ counted in another where the same authority was trusted, or where a node had the
 
 **What an operator does.**
 
-1. **Start 3.0 with an empty `base_path`.** A node that finds `grants/uses.journal` or `grants/decisions.journal` with entries of
+1. **Start 3.0 without the node's 2.x data, and keep the certificates.** Move `{base_path}/{node}` and `{base_path}/identity` away,
+   `{node}` being the node's id, and nothing else. Certificates may lie under the same directory (`base_path = "data"`, `auto_cert_dir =
+   "data/tls"`): a node that finds none makes a new CA, which is another fleet, and every grant signed for the first one stops
+   counting. A node that finds `grants/uses.journal` or `grants/decisions.journal` with entries of
    2.x does not start, and `mycelium doctor` says so before: *"… was written by Mycelium 2.x and records which grants were used, in a
    form 3.0 does not read"*. Those files are why a grant is used once. Read as empty, with no word, they would let one be used
-   again. Moving the directory away forgets the same uses and is safe, because no grant of 2.x verifies in 3.0: none is left that could be
-   used again. Whoever still needs one asks for it again.
+   again. Moving them away forgets the same uses and is safe, because no grant of 2.x verifies in 3.0: none is left that could be
+   used again. Whoever still needs one asks for it again. A journal that cannot be read, or that a later version of Mycelium wrote,
+   refuses the start too, and there the uses do count: do not move that one away.
 2. **An authority outside the fleet signs for the fleet's id**: 64 hex digits, on the line `fleet` of `mycelium tls show` over the
    fleet's CA certificate, which is public. One that serves two fleets signs once for each.
 3. **A node that takes mandates has `[tls]`.** Without it a node is in no fleet: a mandate presented there is not established, and
@@ -12873,6 +12879,9 @@ counted in another where the same authority was trusted, or where a node had the
 | `ExecutionAuthority::{assess, assess_arguments, assess_call, offer_checkpoint}(.., now_ms, members)` | `agent.fleet_id()`, an `Option`, before `members`; `None` establishes nothing |
 | `ExecutionGateAuthority::offer_checkpoint(&signed, &members)` (`mycelium-wiki`) | `offer_checkpoint(&signed, fleet, &members)` |
 | a `match` on `UnverifiableReason` | one more: `NoFleet` |
+
+A caller that presents a mandate in the form of 2.x is answered *"the presented mandate is not in the 3.0 form"*, not that it
+presented none.
 
 `GossipAgent::offer_revocation_checkpoint` is unchanged. In TypeScript, `SignedMandateGrant.signature` is a `string` where it was
 `number[]`; both SDKs pass the grant on as the gateway gave it, and the possession proof a holder signs is what it was.
