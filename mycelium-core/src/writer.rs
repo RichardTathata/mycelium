@@ -2735,9 +2735,11 @@ mod tests {
     }
 
     /// The next frame `s` delivers, or `None` once it has ended.
+    // `None` also when none comes in time: the caller's assertion then names what is missing, where a wait without end would hang the suite.
+    // Longer than `within`, so that a test that waits for the end by it still sees a hang.
     async fn next_frame(s: &mut tokio::net::TcpStream) -> Option<Bytes> {
         let mut buf = bytes::BytesMut::new();
-        crate::framing::read_frame(s, &mut buf).await.ok().map(|_| buf.freeze())
+        tokio::time::timeout(Duration::from_secs(30), crate::framing::read_frame(s, &mut buf)).await.ok()?.ok().map(|_| buf.freeze())
     }
 
     async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
