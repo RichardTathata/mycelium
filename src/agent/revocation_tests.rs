@@ -360,8 +360,10 @@ fn a_stolen_key_is_never_forgotten_for_a_retired_one() {
 }
 
 /// **More signers than are remembered do not bring a key back.** Of more than four that ended one key, those certified last leave first.
-/// A record falls only with a signer dated ahead, and that is certified last: what stays stands, whoever signed it. A thief with
-/// several of the node's older keys can push an honest record out, and only by leaving records that stand.
+/// A record falls only with a signer dated ahead. While that date is to come such a key is certified last, so what stays stands,
+/// whoever signed it: a thief with several of the node's older keys can push an honest record out, and only by leaving records that stand.
+/// **Not where the date has passed** and the node's honest key was certified after it: the honest record then leaves first
+/// (`docs/operations/what-is-proven.md`, *A stolen key stays ended past four signers*).
 #[test]
 fn a_fifth_signer_pushes_out_no_record_that_must_stand() {
     use super::revocation::EndedKeys;
@@ -727,7 +729,7 @@ async fn junk_holds_up_no_carried_record_and_hides_none() {
     assert!(arrived, "HIDDEN: behind the junk");
 }
 
-/// **Where more records wait than one fold checks, the next fold follows at once**, and not at the next change or the next round: all
+/// **Where more records wait than one fold checks, the next fold follows by itself**, and not at the next change or the next round: all
 /// of them are written in one go here, the genuine ones somewhere among them, and nothing is written after.
 ///
 /// Seen failing first: the genuine record waited for a fold that nothing asked for.
@@ -754,9 +756,72 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     }
     let mut found = [(1, false), (3, false)];
     let _ = within(30, || { for f in &mut found { f.1 = end_of(&a, &node, &key(f.0)).is_some(); } found.iter().all(|f| f.1) }).await;
+    // Junk for a node that is none, and then a delete marker over each piece.
+    let ledger = &a.task_ctx.identity_ledger;
+    let memory = || (ledger.judged_records.nodes_for_test(), ledger.ca_ended.refused.nodes_for_test());
+    let nobody = ["127.0.0.1:9777"].map(|n| [format!("{REVOCATION_PREFIX}{n}/aa/bb/stolen"), format!("{}{n}/aa/bb", crate::CA_REVOCATION_PREFIX)]).concat();
+    let base = memory();
+    for path in &nobody {
+        put(&a, (path.clone(), vec![1; 8]));
+    }
+    let with = memory();
+    for path in nobody {
+        let _ = a.kv().delete(path);
+    }
+    revocation::refresh_through_for_test(&a.task_ctx);
+    let after = memory();
+    let (remembered, forgotten) = ((with.0 - base.0, with.1 - base.1), (after.0 - base.0, after.1 - base.1));
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(remembered, (1, 1), "setup: what was checked is remembered for the node");
+    assert_eq!(forgotten, (0, 0), "KEPT: what is known of records of a node nothing names any more");
     assert_eq!(found, [(1, true), (3, true)], "WAITS: for an event that does not come (the node's own record, the CA's)");
+}
+
+/// **A steady flood of junk keeps the node busy half the time at most, and hides nothing.** Two hundred records a second that parse
+/// and that no CA signed; a genuine one arrives among them, and another in the very last moment. The watcher rests as long as it worked,
+/// and takes up at the end of a rest what changed during it.
+///
+/// Seen failing first: the watcher worked without a pause for as long as the flood went on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_junk_takes_half_the_time_and_hides_nothing() {
+    let dir = fresh("flood");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let word = |k: u8| crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &record_of(&dir, &node, &key(k), T, 2099), RevocationKind::Stolen, T)).unwrap();
+    let (first, last) = (word(1), word(2));
+    let write = |r: &crate::SignedCaRevocation| drop(mycelium_core::ops::kv_set(&a.task_ctx, r.path().into(), r.encode().into()));
+    let worked = || a.task_ctx.identity_ledger.watcher_busy_ns.load(std::sync::atomic::Ordering::Relaxed);
+    // Past the start's own work.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (began, before) = (std::time::Instant::now(), worked());
+    let mut found = None;
+    let mut sent = None;
+    for i in 0..1_200u32 {
+        let mut junk = first.clone();
+        junk.revocation.reason = Some(format!("junk {i}"));
+        write(&junk);
+        if i == 400 {
+            write(&first);
+            sent = Some(std::time::Instant::now());
+        }
+        if found.is_none() && end_of(&a, &node, &key(1)).is_some() {
+            found = sent.map(|t| t.elapsed());
+        }
+        let due = std::time::Duration::from_millis(5 * u64::from(i + 1));
+        if let Some(rest) = due.checked_sub(began.elapsed()) {
+            tokio::time::sleep(rest).await;
+        }
+    }
+    let share = (worked() - before) as f64 / began.elapsed().as_nanos() as f64;
+    write(&last);
+    let both = within(60, || [1, 2].iter().all(|k| end_of(&a, &node, &key(*k)).is_some())).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("flood: the watcher worked {:.0} % of the time; the genuine record counted after {found:?}", share * 100.0);
+    // A pass that is under way when the flood ends has not rested yet.
+    assert!(share < 0.65, "BUSY: {:.0} % of the time", share * 100.0);
+    assert!(both, "HIDDEN: a genuine record in the flood, or the one at its end");
 }
 
 /// A record of the CA that could not be written to the journal is written at a later round, so a restart finds it.

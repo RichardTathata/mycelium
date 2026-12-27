@@ -345,7 +345,8 @@ nobody has met. Audit verification still reads the history set.
   bring the key back once the thief's falls.
 - **A slice of checks needs a memory that junk cannot empty, and something that asks for the next slice** (`Judged`, `IdentityLedger::more`).
   Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
-  directly.
+  directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
+  answer never does, since it folds on its own thread.
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
   same records are offered to the anchors only when valid now.
 - **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).

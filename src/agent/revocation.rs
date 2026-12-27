@@ -89,9 +89,9 @@ const JOURNAL_BYTES: usize = 256 << 20;
 /// Counted revocations journaled in all: as many as fit [`JOURNAL_BYTES`] at their longest.
 pub(crate) const JOURNAL_TOTAL: usize = JOURNAL_BYTES / MAX_REVOCATION;
 /// Revocation records of one node whose signatures and certificates one fold checks for the first time. One already checked
-/// costs a hash for as long as it is in the store ([`Judged`]), and where more wait another fold follows at once
-/// (`IdentityLedger::more`): junk delays a genuine record that arrives by the time its checking takes. What this node writes or
-/// is given to carry does not wait for a fold.
+/// costs a hash for as long as it is in the store ([`Judged`]), and where more wait another fold follows by
+/// itself (`IdentityLedger::more`): junk delays a genuine record that arrives by twice the time its checking takes, since the
+/// watcher rests as long as it works. What this node writes or is given to carry does not wait for a fold.
 pub(crate) const FRESH_PER_FOLD: usize = 64;
 /// For one ended key, the records of how many of the keys that ended it are remembered.
 const REVOKERS_KEPT: usize = 4;
@@ -529,9 +529,12 @@ pub(crate) struct IdentityLedger {
     /// reaching `apply_and_notify` and row 7's leaf); never held across an `.await` (lock-order table).
     own_lock: std::sync::Mutex<()>,
     /// What the checks of each node's revocation records said: `None` for one its pair did not sign.
-    judged_records: Judged<Option<Checked>>,
-    /// Records wait to be checked: the identity watcher folds again at once.
+    pub(super) judged_records: Judged<Option<Checked>>,
+    /// Records wait to be checked: the identity watcher folds again as soon as it has rested.
     pub(crate) more: tokio::sync::Notify,
+    /// Test only: how long the identity watcher has worked.
+    #[cfg(test)]
+    pub(crate) watcher_busy_ns: AtomicU64,
     /// The keys the fleet's CA ended ([`super::ca_ended`]).
     pub(crate) ca_ended: super::ca_ended::CaEnded,
     /// The highest stamp this node has signed under each of its keys, on disk ([`super::signed_stamps`]).
@@ -1269,7 +1272,7 @@ fn candidate(node: &NodeId, path: &str, bytes: &[u8]) -> Option<Candidate> {
 
 /// What the checks of one record said, apart from rank, which can also rest on what this node knows of the keys already.
 #[derive(Clone, Copy)]
-struct Checked {
+pub(super) struct Checked {
     /// When each key was first certified, where the certificate the record carries is one of this fleet's CA's.
     revoker_first: Option<u64>,
     revoked_first: Option<u64>,
@@ -1350,6 +1353,10 @@ enum Added {
 /// the earliest cut-off and the one with the earliest that calls it stolen. A record is replaced only by one of the same signer that
 /// says as much, **so a thief's does not stand in for an honest one** that would be missed when the CA ends the thief's key. Of
 /// more than [`REVOKERS_KEPT`] signers those needed to say all of it stay, and then those certified first.
+///
+/// **After records fell with a signer the CA ended ([`EndedKeys::uphold`]), the cut-off here can be later than the earliest one that
+/// still stands**, if its record had left to make room. That the key ended is right all the same. Whoever applies a cut-off to stored
+/// values has to allow for it: the store's records say it whole.
 #[derive(Default)]
 pub(crate) struct EndedKeys {
     by_node: papaya::HashMap<NodeId, Vec<Counted>>,
@@ -1889,12 +1896,16 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     // I2, R4 (#768's M3): the whole fold is judged under one roots generation. If the roots change while it runs, the
     // node being folded merges nothing, no standing judged under the old roots is published, and the fold runs again.
     let g0 = tls.roots_generation();
-    for node in nodes_with_records(ctx) {
-        if !judge_under(ctx, tls, &node, g0) {
+    let nodes = nodes_with_records(ctx);
+    for node in &nodes {
+        if !judge_under(ctx, tls, node, g0) {
             ledger.fold.ask_again();
             return false;
         }
     }
+    let visited: HashSet<&NodeId> = nodes.iter().collect();
+    ledger.judged_records.only(&visited);
+    ledger.ca_ended.refused.only(&visited);
     // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket. It asks
     // for another pass itself, as the two returns above do (SF-F1 review): before, it relied on the change of roots
     // asking, and a waiter whose ask was taken by this pass waited for the next trigger.
