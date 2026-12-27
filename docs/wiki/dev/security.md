@@ -136,8 +136,8 @@ Human-operator auth, not agent identity.
 `docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`) and **the
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
 messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, AgentFacts' two (document, field;
-`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only) and the contract net's four (offer, close, award,
-assessment; `mycelium-commitment` → `sign_as`, `holds`). The other
+`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only) and the contract net's six (announcement, offer,
+close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for

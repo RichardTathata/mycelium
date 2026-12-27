@@ -43,8 +43,8 @@ DOMAINS = [
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
     ('knowledge/external-record', ED, NONE), ('knowledge/external-head', ED, NONE), ('knowledge/cohort', ED, FLEET),
     ('rights/head', ED, FLEET), ('facts/document', ED, ORIGIN), ('facts/field', ED, ORIGIN),
-    ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
-    ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
+    ('commitment/announcement', ED, FLEET), ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
+    ('commitment/report', ED, FLEET), ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
     ('app/example.note-1', ED, FLEET),
 ]
 

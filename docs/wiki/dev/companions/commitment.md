@@ -45,7 +45,7 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   exactly as the design intends, **agreeing it was correct**. The forgery is invisible to the check
   that was supposed to make the award trustworthy.
 
-  `offer_signed` signs; `offers_verified(requirement, resolve)` is the candidate set whose signature
+  `offer_signed` signs; `offers_verified(&announcement, resolve)` is the candidate set whose signature
   verifies under the key the caller's directory gives for the participant *the offer names* — so an
   offer signed by its forger fails, which is the realistic attack rather than the lazy one.
   `plan_award_from` takes that set, which keeps provenance **the declarer's decision** rather than
@@ -74,7 +74,7 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   close. **A stream, not one key** (round 2): the checked path takes the earliest close verifying under the pinned
   declarer — earliest by its signed `closed_at_ms`, then digest, never by stream key (round 3) — so a forged close
   cannot pre-empt it; an overwrite is recovered by **re-asserting** the same close (`close` again on the same handle,
-  `reassert_close(&kept)` after a restart), never by re-deciding — the round-3 review showed a re-close that
+  `reassert_close(&announcement, &kept)` after a restart), never by re-deciding — the round-3 review showed a re-close that
   recomputed admitted a late offer. The unverified path takes the earliest naming the announcement's declarer at or
   after the deadline; a forged unsigned close dated at or after the deadline still steers it. **Residual:** the
   declarer decides; a signed close shows which offers it counted, not when it closed (`closed_at_ms` is its claim);
@@ -82,7 +82,7 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   The lessons: *a key segment is data, not a clock*, and *one LWW key cannot hold both a forgery and the truth*.
 - **Reads are checked like offers (row H).** Offers, reports and assessments are read only when they name the
   requirement whose stream holds them (a signed offer copied from another stream verified there). `award_of` reports
-  only a record naming its requirement and operation; `award_of_verified(requirement, declarer, resolve)` takes the
+  only a record naming its requirement and operation; `award_of_verified(&announcement, declarer, resolve)` takes the
   declarer **the caller pins** — a check against the writable head fell in two writes. `plan_award_verified` and
   `commit_award_linearizable_verified` are the checked path; on the unverified path any member that can write the
   award slot can block an award, and the docs say so.
@@ -91,10 +91,14 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   presenting somebody else's valid mandate is a different mistake from presenting your own expired
   one, and the two refusals say so.
 
-- **What the signatures leave open** is pinned by one test, `what_a_member_can_still_do_when_every_signature_is_checked`: the
-  head is unsigned and the declarer's close binds whatever it reads; an offer and an award name the requirement and not the
-  announcement, so an old one counts after a re-announcement under the same name; a report is anybody's. The remedies an
-  application has today are a new name for each announcement and comparing the head with what `announce` returned.
+- **Every record answers one announcement (3.0, §284).** The announcement is signed (`commitment/announcement`) and the rest carry the SHA-256
+  of its payload, signature excluded, since a signature is never an identity. An offer is a promise about one text, so a changed
+  announcement drops the earlier offers, on both paths. The head is one LWW key anybody writes, so the `_verified` readers take the
+  announcement the **caller holds**: had they read the head, one write would hide a settled award. `offer_signed` and `close` do compare
+  (`HeadDiffers`). Restart: `announce_again(&kept)`, or the same words, which return the standing announcement unwritten.
+- **What the signatures leave open** is pinned by one test, `what_a_member_can_still_do_when_every_signature_is_checked`: a head
+  overwritten or deleted (a refusal, not a steer); an older signed announcement put back, which `announcement_since` refuses by
+  `announced_at_ms` for a caller that holds the newer, at no state of the crate's own, and a newcomer cannot tell; a named offer deleted.
 
 ## The gates
 
@@ -107,6 +111,9 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
 | a signature verifies as its own kind, in its own fleet, and in no other form | `a_signature_of_another_kind_fleet_or_form_does_not_verify`, `an_untagged_offer_is_not_a_candidate` |
 | the signed bytes of each record are pinned | `the_signed_payloads_are_pinned` |
 | a key on a node of no fleet is refused and writes nothing | `on_a_node_without_tls_a_key_is_refused_by_name_and_nothing_is_written` |
+| a changed announcement drops the earlier offers and award; a restart does not | `a_changed_announcement_drops_the_offers_and_the_award_made_on_the_earlier_one`, `a_restarted_declarer_keeps_its_offers` |
+| a slot decided for an earlier announcement says so | `a_slot_decided_for_an_earlier_announcement_says_so` |
+| the pinned declarer signed the announcement; a report is the awardee's own | `an_announcement_the_pinned_declarer_did_not_sign_is_refused_by_name`, `a_report_in_somebody_elses_name_is_not_verified` |
 | what the signatures leave open | `what_a_member_can_still_do_when_every_signature_is_checked` |
 | an unsigned assessment never verifies | `reports_and_assessments_round_trip_and_an_unsigned_assessment_never_verifies` |
 | **a forged offer is not a candidate when the declarer checks** — and *is* one when it does not | `a_forged_offer_is_not_a_candidate_when_the_declarer_checks_provenance` |

@@ -8,10 +8,10 @@ declarer closes the requirement at or after the deadline, naming every offer it 
 deterministic lowest-participant rule over the offers the close names; the awardee reports what happened, or that it
 does not know; and anyone may assess whether the requirement was met. An [award](../guide/00-concepts.md#award) is a
 receipt-bearing write; a second award a node sees is refused rather than written over the first — between racing
-declarers that holds only on the linearizable commit; and offers, closes, awards and
-assessments are signed when their author holds a key — an unsigned one verifies as `false`, never true by absence. Each is
+declarers that holds only on the linearizable commit; and every record is signed when its author holds a key — an unsigned one verifies as `false`, never true by absence. Each is
 signed as its own kind of record in the [signing envelope](signing-envelope.md) and for one fleet, so an offer's signature
-verifies on no award, and a record made in one fleet is refused in another. No
+verifies on no award, and a record made in one fleet is refused in another. Every other record answers **one announcement**, by its
+digest: an offer is a promise about one text, and does not count when the terms change. No
 component assigns another participant's obligation: an award only records an offer the participant made.
 
 ## When to use it, and when not
@@ -27,7 +27,7 @@ component assigns another participant's obligation: an award only records an off
 This feature is turned on in code, from the `mycelium-commitment` crate.
 
 - [`ContractNet::new`](../../mycelium-commitment/src/lib.rs) with the agent and this participant's name; then
-  [`announce`](../../mycelium-commitment/src/lib.rs), [`offer_signed`](../../mycelium-commitment/src/lib.rs),
+  [`announce_signed`](../../mycelium-commitment/src/lib.rs), [`offer_signed`](../../mycelium-commitment/src/lib.rs),
   [`close`](../../mycelium-commitment/src/lib.rs) and [`award`](../../mycelium-commitment/src/lib.rs); the awardee
   [`report`](../../mycelium-commitment/src/lib.rs)s and anyone [`assess`](../../mycelium-commitment/src/lib.rs)es.
 - **To sign or check, give the node a `[tls]` identity:** its CA certificate says which fleet the signature is for
@@ -35,6 +35,16 @@ This feature is turned on in code, from the `mycelium-commitment` crate.
   written (`on_a_node_without_tls_a_key_is_refused_by_name_and_nothing_is_written`); unsigned records need none. Off the
   node, a record is checked with [`verify_award`](../../mycelium-commitment/src/lib.rs) and its three siblings, the fleet's id
   and the author's key; [the signed bytes](../reference/signatures.md#what-a-commitment-payload-holds) are the same in any language.
+- **Hold the announcement you act on.** A participant reads it with
+  [`announcement_of_verified`](../../mycelium-commitment/src/lib.rs), under the key of the declarer it names; the checked readers take
+  the one you hold and do not read `cn/{requirement}` again, which any member can overwrite. When the head differs from the one
+  you hold, `offer_signed` and `close` refuse by that name, and
+  [`announcement_since`](../../mycelium-commitment/src/lib.rs) gives the declarer's later one, never an earlier one.
+- **What a declarer keeps over a restart:** the `Announcement` it made and the `Close`. Put them back with
+  [`announce_again`](../../mycelium-commitment/src/lib.rs), which writes nothing when it still stands, and
+  [`reassert_close`](../../mycelium-commitment/src/lib.rs). Announcing the very same terms, criteria and deadline gives back the one that stands,
+  so no offer is lost (`a_restarted_declarer_keeps_its_offers`); a deadline computed anew makes another announcement, whose offers
+  must be made again (`a_changed_announcement_drops_the_offers_and_the_award_made_on_the_earlier_one`).
 - Award on the checked path — [`plan_award_verified`](../../mycelium-commitment/src/lib.rs) over offers verified by a key
   resolver you supply — where a forged offer must not be a candidate.
 - [`commit_award_linearizable`](../../mycelium-commitment/src/lib.rs) where two declarers may race: a consensus round on
@@ -63,10 +73,10 @@ for by drivers, each awarded exactly once, reported, and assessed by a food-bank
   (`a_signature_of_another_kind_fleet_or_form_does_not_verify`), by a key you supply.
 - **What a member can still do when every signature is checked**
   (`what_a_member_can_still_do_when_every_signature_is_checked`, in
-  [`mycelium-commitment/src/lib.rs`](../../mycelium-commitment/src/lib.rs)): rewrite an announcement before its close, which the
-  declarer then signs a close of — compare it with what `announce` returned; let an offer or an award of an earlier
-  announcement answer a later one of the same name — give each announcement a name of its own; and post a report in
-  anybody's name, since a report is not signed.
+  [`mycelium-commitment/src/lib.rs`](../../mycelium-commitment/src/lib.rs)): overwrite or delete the head, which stops new offers
+  and closes until the declarer puts it back, and hides no award from a caller that holds the announcement; put back an older
+  announcement the declarer signed, which deceives only a caller that never saw the newer one — a name used once has no
+  older one; and delete an offer a close names, which removes it from the candidates.
 - **Not built:** a single award between racing declarers on the plain path — two declarers racing `award` both commit
   and last-writer-wins keeps one; only the linearizable commit refuses the second; protection on the plain path from
   forgery — any member can append a close or write an award, and the unverified readers (`close_of`, `award_of`) can be

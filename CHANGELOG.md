@@ -203,14 +203,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mixed mode:** 3.0 reads nothing 2.x signed, says so, and the reverse fails. `mycelium_agentfacts_records_refused_total` has a
   `reason`. New: `GossipAgent::{sign_origin, trusted_public_keys}`, `FactsRefused`, `SignedField::{from_served, verified_in}`. **Source breaks**, each named by the
   compiler: §279 lists them.
-- **Breaking: the contract net's records are signed in the signing envelope, for one fleet** (2026-12-27, `deprecations.md` §284).
-  An offer, a close, an award and an assessment (`mycelium-commitment`) each verify as their own kind of record in the fleet they
-  were made in, and as nothing else. **Signing or checking needs a node with a `[tls]` identity:** a key given on another is refused,
-  `CommitmentRefusal::NoFleet`, and nothing is written; unsigned records work as before. A record 2.x signed is not read. The
-  documentation now says what a member can still do with every signature checked: the announcement and reports are unsigned, and an
-  offer or award of an earlier announcement counts for a later one of the same name. **Source breaks**, each named by the compiler:
-  `offer_signed` and `assess` return a `Result`, `Award::signed` and the four `verify_*` functions take the fleet, and `signature` is an
-  `Option`.
+- **Breaking: the contract net's records are signed in the signing envelope, for one fleet and about one announcement** (2026-12-27,
+  `deprecations.md` §284). An announcement, an offer, a close, an award, a report and an assessment (`mycelium-commitment`) each verify as
+  their own kind of record in the fleet they were made in; the announcement and the report were not signed before. **Every other
+  record carries the digest of the announcement it answers**, so a changed announcement drops the offers made on the earlier one, on
+  the unsigned path too, and terms a member rewrote bind nobody. **A declarer keeps its `Announcement` over a restart**, and
+  `announce_again` puts it back; announcing the same words gives back the one that stands. The checked readers take the
+  announcement the caller holds, so overwriting the head hides no award. **Signing or checking needs a node with a `[tls]` identity**
+  (`CommitmentRefusal::NoFleet`). A record 2.x wrote is not read. **Source breaks**, each named by the compiler: §284 has the table.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

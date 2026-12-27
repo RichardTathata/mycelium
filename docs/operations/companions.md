@@ -445,15 +445,20 @@ an absent section.
   everywhere re-decides — keep it. A close too large for one KV
   write is refused `CloseTooLarge` (compact the offer stream or narrow the market). The residual is the declarer's: a
   signed close shows which offers it counted, not when it closed — `closed_at_ms` is the declarer's own claim.
-- **Signing needs a `[tls]` node.** Offers, closes, awards and assessments are signed for one fleet, which the node reads from its
+- **Signing needs a `[tls]` node.** Announcements, offers, closes, awards, reports and assessments are signed for one fleet, which the node reads from its
   CA certificate; a key given on a node without one is refused, `NoFleet`, and nothing is written. The times inside,
-  `offered_at_ms`, `deadline_ms` and `closed_at_ms`, are their authors' claims: the signature proves who wrote them, not that
+  `announced_at_ms`, `offered_at_ms`, `deadline_ms` and `closed_at_ms`, are their authors' claims: the signature proves who wrote them, not that
   they are right. A record that does not verify is left out, and with `metrics` counted in
   `mycelium_signatures_refused_total{domain="commitment/…"}`.
-- **Use a new requirement name for each announcement, and compare the head before you close.** The announcement
-  `cn/{requirement}` is not signed: any member can rewrite its terms or its `deadline_ms`, and `close` then binds what it
-  reads. Offers and awards of an earlier announcement of the same name still verify, so they count for the later one.
-  Reports are not signed: a report in a participant's name may be anybody's.
+- **Keep two records over a restart: the `Announcement` and the `Close`.** Every offer, close, award, report and assessment answers one
+  announcement, by the digest of its terms, criteria, deadline and time. A declarer that restarts and announces with a new deadline has
+  made another announcement, and its offers must be made again. Put the kept one back with `announce_again`, which writes nothing if it still
+  stands, or announce the very same words.
+- **`HeadDiffers` means somebody else's text stands at `cn/{requirement}`**, or none does. Any member can write that key. The declarer
+  runs `announce_again` with what it kept; nothing signed is lost, and awards stay readable to whoever holds the announcement. If it
+  returns, look for the writer.
+- **A linearizable award is decided once for a name.** After a changed announcement the slot still holds the earlier award
+  (`AwardAnswersAnotherAnnouncement`): announce under a new name.
 - **Read with the check you need.** Offers, reports and assessments are read only for their own requirement.
   `award_of` reports only a record naming its requirement and operation; `award_of_verified(requirement, declarer,
   resolve)` only one the declarer *you* name signed; `plan_award_verified` / `commit_award_linearizable_verified` are

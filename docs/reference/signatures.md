@@ -7,7 +7,7 @@ is right.
 
 > **Not built yet, for most records.** Signed in this form today are a gateway's
 > [caller envelope](#what-a-caller-envelope-signs), the three `federation/` domains, `consensus/message`,
-> the two `facts/` domains, the four `commitment/` domains,
+> the two `facts/` domains, the six `commitment/` domains,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -153,9 +153,11 @@ fleet does not compile.
 | `rights/head` | Ed25519 | fleet |
 | `facts/document` | Ed25519 | origin |
 | `facts/field` | Ed25519 | origin |
+| `commitment/announcement` | Ed25519 | fleet |
 | `commitment/offer` | Ed25519 | fleet |
 | `commitment/close` | Ed25519 | fleet |
 | `commitment/award` | Ed25519 | fleet |
+| `commitment/report` | Ed25519 | fleet |
 | `commitment/assessment` | Ed25519 | fleet |
 | `catalogue/entry` | pair | none |
 | `catalogue/acceptance` | pair | none |
@@ -198,15 +200,16 @@ The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercas
 
 The record as JSON, without spaces, its members in the order below and no `signature` member. Times and log positions are whole
 numbers. The key is the participant's, the declarer's or the assessor's own, which the reader is configured with.
+`announcement_sha256` is the lowercase hex SHA-256 of the announcement's payload: every other record answers one announcement.
 
 | Domain | Members, in order |
 |---|---|
-| `commitment/offer` | `requirement`, `participant`, `bid`, `offered_at_ms` |
+| `commitment/announcement` | `requirement`, `declarer`, `terms`, `criteria`, `deadline_ms`, `announced_at_ms` |
+| `commitment/offer` | `requirement`, `announcement_sha256`, `participant`, `bid`, `offered_at_ms` |
 | `commitment/close` | `requirement`, `declarer`, `deadline_ms`, `announcement_sha256`, `closed_at_ms`, `offers` (a list of `hlc`, `sha256`) |
-| `commitment/award` | `requirement`, `participant`, `declarer`, `offer_hlc`, `awarded_at_ms`, `operation_id`, `close_sha256` |
-| `commitment/assessment` | `requirement`, `assessor`, `satisfied`, `note`, `assessed_at_ms` |
-
-An announcement and a report are not signed.
+| `commitment/award` | `requirement`, `announcement_sha256`, `participant`, `declarer`, `offer_hlc`, `awarded_at_ms`, `operation_id`, `close_sha256` |
+| `commitment/report` | `requirement`, `announcement_sha256`, `participant`, `outcome` (`"Fulfilled"`, `"Unknown"` or `{"Failed": why}`), `operation_id`, `reported_at_ms` |
+| `commitment/assessment` | `requirement`, `announcement_sha256`, `assessor`, `satisfied`, `note`, `assessed_at_ms` |
 
 ## Checking AgentFacts from outside the fleet
 

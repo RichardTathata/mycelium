@@ -84,19 +84,21 @@ async fn main() {
     // ── Announce: the hub declares each pickup — terms, a deadline for offers, what satisfies it.
     let t0 = now_ms();
     let pickups: Vec<String> = (0..PICKUPS).map(|i| format!("pickup-{i}")).collect();
-    for (i, p) in pickups.iter().enumerate() {
-        hub.announce(p, format!("{} crates from donor {i}", 1 + i % 3), "delivered to the pantry before close", t0 + WINDOW_MS, t0);
-    }
+    // Signed, and kept: every record that follows answers one of these texts.
+    let announced: Vec<_> = pickups.iter().enumerate().map(|(i, p)| {
+        let terms = format!("{} crates from donor {i}", 1 + i % 3);
+        hub.announce_signed(p, terms, "delivered to the pantry before close", t0 + WINDOW_MS, Some(&hub_key), t0).expect("announced")
+    }).collect();
     println!("hub: announced {PICKUPS} pickups");
 
     // ── Offer: each driver offers on the pickups it can reach. Pickup 0 is contested by every driver;
     //    the rest go to one driver each — nobody is assigned anything.
     let mut offers = 0;
     for (d, driver) in drivers.iter().enumerate() {
-        for (i, p) in pickups.iter().enumerate() {
+        for (i, announcement) in announced.iter().enumerate() {
             if i == 0 || i % drivers.len() == d {
                 driver
-                    .offer_signed(p, format!("{} km", 2 + (i + d) % 5), Some(&driver_keys[d]), now_ms())
+                    .offer_signed(announcement, format!("{} km", 2 + (i + d) % 5), Some(&driver_keys[d]), now_ms())
                     .expect("announced");
                 offers += 1;
             }
@@ -107,8 +109,8 @@ async fn main() {
     // ── Close: once its own clock passes the deadline, the hub says which offers arrived in time — every
     //    offer it holds, by log position and digest. No stamp a driver writes decides lateness.
     wait_for(t0 + WINDOW_MS).await;
-    for p in &pickups {
-        let close = hub.close(p, None, now_ms()).expect("the hub closes at or after the deadline");
+    for announcement in &announced {
+        let close = hub.close(announcement, Some(&hub_key), now_ms()).expect("the hub closes at or after the deadline");
         assert!(!close.offers.is_empty(), "every pickup had an offer by its close");
     }
     println!("hub: closed {PICKUPS} pickups after the deadline");
@@ -137,19 +139,21 @@ async fn main() {
     // ── Report: each awardee reports against its award's operation id.
     for a in &awards {
         let driver = drivers.iter().find(|d| d.me() == a.participant).unwrap();
-        driver.report(&a.requirement, Outcome::Fulfilled, a.operation_id.clone(), now_ms());
+        let key = &driver_keys[drivers.iter().position(|d| d.me() == a.participant).unwrap()];
+        driver.report(a, Outcome::Fulfilled, Some(key), now_ms()).expect("signed");
     }
     // ── Assess: the auditor, not the hub, signs off — and one unsigned view for contrast.
-    for a in &awards {
-        auditor.assess(&a.requirement, true, "pantry confirmed receipt", Some(&auditor_key), now_ms()).expect("signed");
+    for announcement in &announced {
+        auditor.assess(announcement, true, "pantry confirmed receipt", Some(&auditor_key), now_ms()).expect("signed");
     }
-    hub.assess(&pickups[0], true, "the hub's own, unsigned view", None, now_ms()).expect("written");
+    hub.assess(&announced[0], true, "the hub's own, unsigned view", None, now_ms()).expect("written");
 
     let public = auditor_key.verifying_key().to_bytes();
     for a in &awards {
         let reports = hub.reports(&a.requirement);
         assert_eq!(reports.len(), 1, "one report per award");
         assert_eq!(reports[0].operation_id, a.operation_id, "tied to this acceptance and no other");
+        assert_eq!(hub.reports_verified(a, resolve), reports, "and signed by the driver the award names");
         let assessments = hub.assessments(&a.requirement);
         let signed = assessments.iter().find(|x| x.assessor == "food-bank-auditor").expect("the auditor assessed");
         assert!(verify_assessment(signed, fleet, &public), "verifies under the auditor's key");
@@ -167,10 +171,12 @@ async fn main() {
     // participant's obligation*) being defeated by a field anyone can write.
     let contested = "pickup-forged";
     let t1 = now_ms();
-    hub.announce(contested, "4 crates from the market", "delivered to the pantry before close", t1 + WINDOW_MS, t1);
-    drivers[1].offer_signed(contested, "6 km", Some(&driver_keys[1]), now_ms()).expect("announced");
+    let market = hub.announce_signed(contested, "4 crates from the market", "delivered to the pantry before close", t1 + WINDOW_MS, Some(&hub_key), t1)
+        .expect("announced");
+    drivers[1].offer_signed(&market, "6 km", Some(&driver_keys[1]), now_ms()).expect("announced");
     let forged = Offer {
         requirement: contested.to_string(),
+        announcement_sha256: market.sha256(),
         participant: "driver-a".to_string(),
         bid: "0 km".to_string(),
         offered_at_ms: now_ms(),
@@ -180,7 +186,7 @@ async fn main() {
     agent.kv().append(&format!("cn/{contested}/offers"), serde_json::to_vec(&forged).unwrap());
     // The hub closes this one **signed**, so a checker can hold the close to the hub's key.
     wait_for(t1 + WINDOW_MS).await;
-    let close = hub.close(contested, Some(&hub_key), now_ms()).expect("the hub closes; the forgery arrived in time, so it is named");
+    let close = hub.close(&market, Some(&hub_key), now_ms()).expect("the hub closes; the forgery arrived in time, so it is named");
     assert!(verify_close(&close, fleet, &hub_key.verifying_key().to_bytes()), "a signed close proves who decided what was in time");
 
     let unchecked = hub.plan_award(contested, AwardRule::LowestParticipant, now_ms()).expect("plans");
@@ -188,7 +194,7 @@ async fn main() {
     // The checked path: the close must verify under the hub's key, and only offers their participants
     // signed are candidates.
     let checked = hub
-        .plan_award_verified(contested, AwardRule::LowestParticipant, now_ms(), "hub", resolve_with_hub)
+        .plan_award_verified(&market, AwardRule::LowestParticipant, now_ms(), "hub", resolve_with_hub)
         .expect("plans on the checked path");
     assert_eq!(checked.participant, "driver-b", "checked, only an offer its participant signed is a candidate");
     assert_eq!(checked.close_sha256, close.sha256(), "and the award names the close it was chosen from");

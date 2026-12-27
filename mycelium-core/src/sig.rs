@@ -382,12 +382,16 @@ registry! {
     FACTS_DOCUMENT = "facts/document", Ed25519, Origin, Live;
     /// One field of AgentFacts.
     FACTS_FIELD = "facts/field", Ed25519, Origin, Live;
+    /// A commitment's announcement, by its declarer.
+    COMMITMENT_ANNOUNCEMENT = "commitment/announcement", Ed25519, Fleet, Configured;
     /// A commitment's offer.
     COMMITMENT_OFFER = "commitment/offer", Ed25519, Fleet, Configured;
     /// The close of a commitment's offers.
     COMMITMENT_CLOSE = "commitment/close", Ed25519, Fleet, Configured;
     /// A commitment's award.
     COMMITMENT_AWARD = "commitment/award", Ed25519, Fleet, Configured;
+    /// The awardee's report on a commitment.
+    COMMITMENT_REPORT = "commitment/report", Ed25519, Fleet, Configured;
     /// The assessment of a commitment.
     COMMITMENT_ASSESSMENT = "commitment/assessment", Ed25519, Fleet, Configured;
     /// A publisher's line in the artifact catalogue.

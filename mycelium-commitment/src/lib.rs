@@ -13,13 +13,13 @@
 //!
 //! | Record | Mechanism | Where it lives |
 //! |---|---|---|
-//! | **announce** — a declared requirement with terms, deadline, criteria | a KV head, declarer-owned | `cn/{requirement}` |
+//! | **announce** — a declared requirement with terms, deadline, criteria; signed when the declarer holds a key | a KV head, declarer-owned | `cn/{requirement}` |
 //! | **offer** — a participant's willingness; *not yet an obligation*; signed when the participant holds a key | `append` on a log stream | `log/cn/{requirement}/offers` |
 //! | **award** — acceptance: one participant, one requirement, once | the deterministic lowest-participant rule (the tuple-space primary election's rule), written with **`set_with_receipt`** | `cn/{requirement}/award` |
-//! | **report** — the awardee's receipt of the work: outcome, or *unknown* | `append` | `log/cn/{requirement}/reports` |
+//! | **report** — the awardee's receipt of the work: outcome, or *unknown*; signed | `append` | `log/cn/{requirement}/reports` |
 //! | **assess** — whether the requirement was satisfied; signed | `append` | `log/cn/{requirement}/assessments` |
 //!
-//! An offer, a close, an award and an assessment are signed in Mycelium's signing envelope ([`mycelium::sig`],
+//! All six records — a close is the sixth — are signed in Mycelium's signing envelope ([`mycelium::sig`],
 //! `docs/reference/signatures.md`), each as its own kind of record in the node's fleet: a signature made for one kind, one
 //! record or one fleet is refused as any other. **Signing and checking need a node with a `[tls]` identity**, whose CA
 //! certificate says which fleet it is of; on one without, both answer [`CommitmentRefusal::NoFleet`].
@@ -64,10 +64,26 @@
 //!   automatic reassignment by this crate.
 //! - **The declarer is not the only permitted assessor.** Anyone may assess; an assessment names its
 //!   assessor and is signed when the assessor holds a key — **unsigned means unproven**, and
-//!   [`verify_assessment`] says `false` for it rather than true-by-absence. Offers and awards now
-//!   follow the same rule; reports do not, and that is deliberate: a report is the *awardee's* claim
-//!   about its own work, and an award already names the awardee, so a forged report is a claim about
-//!   somebody else's obligation that the assessment layer exists to contradict.
+//!   [`verify_assessment`] says `false` for it rather than true-by-absence. The same rule holds for all six records.
+//!
+//! ## Every record answers one announcement
+//!
+//! An offer, a close, an award, a report and an assessment carry the digest of the announcement they answer
+//! ([`Announcement::sha256`]): its declarer, terms, criteria, deadline and time. **An offer is a promise about one text**, so a
+//! changed announcement is another one, and the offers made on the earlier one do not count for it, signed or not. On the plain
+//! path that keeps two announcements of one name apart; on the checked path, where the announcement is signed too, it is also why
+//! a member who rewrites the terms gains nothing: what was signed says which text it was about.
+//!
+//! **Hold the announcement you act on.** The head `cn/{requirement}` is one key any member can overwrite, so the checked
+//! readers take the announcement the caller holds and never read the head again: a settled award cannot be hidden by writing over it. A
+//! participant gets one with [`ContractNet::announcement_of_verified`], under the key of the declarer it names. Offering and
+//! closing, which are about the present, do compare, and refuse with [`CommitmentRefusal::HeadDiffers`].
+//!
+//! **What a declarer keeps over a restart:** the [`Announcement`] that `announce` returned, and the [`Close`] that `close` did.
+//! Put them back with [`ContractNet::announce_again`] and [`ContractNet::reassert_close`]; both write nothing new, and announcing
+//! what already stands is no write at all. `announce` with the very same terms, criteria and deadline returns the announcement that stands,
+//! so a restart that announces them again loses no offer. A deadline computed anew is another deadline, and so another
+//! announcement.
 //!
 //! Heads and terms are in the gossip KV; offers, reports and assessments are the companion's streams
 //! under one prefix (`cn/`, registered in `mycelium`'s namespace table). Time enters through the
@@ -112,15 +128,12 @@
 //!
 //! **What a member can still do with every signature checked**, beside that deletion:
 //!
-//! - **Rewrite the announcement.** The head is not signed. A member who rewrites its terms before the close has the declarer
-//!   sign a close of the rewritten announcement: a declarer compares [`ContractNet::announcement`] with what
-//!   [`ContractNet::announce`] returned before it closes.
-//! - **Let an old offer answer a new announcement.** An offer names its requirement and not the announcement it answers, so a
-//!   signed offer still on the stream is a candidate after the requirement is announced again under the same name, with
-//!   other terms; and a member can put one back. Give each announcement a name of its own.
-//! - **Put back an old award** of a requirement announced again: the declarer did sign it. Compare its `close_sha256` with
-//!   the close you count.
-//! - **Report anything.** A [`Report`] is not signed.
+//! - **Overwrite or delete the head.** Nobody new can then offer or close, and each is told so
+//!   ([`CommitmentRefusal::HeadDiffers`]); the declarer puts it back with [`ContractNet::announce_again`]. What was signed
+//!   about the genuine text stands.
+//! - **Put back an older announcement of the same name**, which the declarer did sign, with the offers and the award made on it. A
+//!   caller that holds the newer one refuses it, by `announced_at_ms` ([`ContractNet::announcement_since`]); one that never saw the
+//!   newer cannot tell. A name used once has no older one.
 //!
 //! **The residual, stated:** the declarer decides which offers arrived in time. A signed close establishes **which offers the declarer counted** and that it bound this announcement; it does **not** establish when the declarer closed — `closed_at_ms` is the declarer's own claim, checked against nothing but the deadline it names. A declarer that closes late admits late offers; one
 //! that omits an offer excludes it; a signed close makes either attributable to the declarer, not
@@ -131,7 +144,7 @@
 //!
 //! An award read back is checked too: [`ContractNet::award_of`] reports only a record that names its
 //! requirement and operation, and [`ContractNet::award_of_verified`] only one the declarer **the caller
-//! names** signed. Offers, reports and assessments are read only when they name the requirement whose
+//! names** signed for the announcement the caller holds. Offers, reports and assessments are read only when they name the requirement whose
 //! stream holds them.
 
 #![deny(unsafe_code)]
@@ -206,20 +219,55 @@ pub struct Announcement {
     /// requirement at or after it, and an award counts only the offers the close names. No stamp an
     /// offerer writes — `offered_at_ms` or its log key's HLC — is compared against it.
     pub deadline_ms: u64,
+    /// When the declarer says it announced, on its own clock. Of two announcements of one name, the later is the newer.
     pub announced_at_ms: u64,
+    /// The declarer's, as a `commitment/announcement` over [`Announcement::canonical_bytes`]; `None` means unsigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 
 impl Announcement {
-    /// Lowercase hex SHA-256 of the announcement's encoding — what a [`Close`] binds.
-    pub fn sha256(&self) -> String {
-        sha256_hex(&encode(self))
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let unsigned = Announcement { signature: None, ..self.clone() };
+        serde_json::to_vec(&unsigned).unwrap_or_default()
     }
+
+    /// Lowercase hex SHA-256 of what the announcement says, its signature left out — what every other record here names it by.
+    pub fn sha256(&self) -> String {
+        sha256_hex(&self.canonical_bytes())
+    }
+
+    /// Sign this announcement as the declarer, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_ANNOUNCEMENT, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
+    }
+
+    /// Whether the declarer signed at all. `false` means *unproven*, not *forged*.
+    pub fn is_signed(&self) -> bool {
+        self.signature.is_some()
+    }
+
+    /// Whether this says the same as a new announcement would, but for when it was made.
+    fn same_terms(&self, other: &Announcement) -> bool {
+        (&self.requirement, &self.declarer, &self.terms, &self.criteria, self.deadline_ms)
+            == (&other.requirement, &other.declarer, &other.terms, &other.criteria, other.deadline_ms)
+    }
+}
+
+/// Verify an announcement against the **declarer's** Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one.
+pub fn verify_announcement(announcement: &Announcement, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_ANNOUNCEMENT, fleet, &key, &announcement.canonical_bytes(), announcement.signature.as_ref()))
 }
 
 /// A participant's willingness to undertake a requirement. Not yet an obligation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub requirement: String,
+    /// [`Announcement::sha256`] of the announcement this answers.
+    pub announcement_sha256: String,
     pub participant: String,
     pub bid: String,
     /// The offerer's own stamp — part of the signed record, **not** what decides lateness (the
@@ -353,6 +401,10 @@ pub fn verify_close(close: &Close, fleet: FleetId, key: &[u8; 32]) -> bool {
     read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_CLOSE, fleet, &key, &close.canonical_bytes(), close.signature.as_ref()))
 }
 
+fn announced_by(announcement: &Announcement, (fleet, key): &(FleetId, PublicKey)) -> bool {
+    holds(&domain::COMMITMENT_ANNOUNCEMENT, *fleet, key, &announcement.canonical_bytes(), announcement.signature.as_ref())
+}
+
 fn closed_by(close: &Close, (fleet, key): &(FleetId, PublicKey)) -> bool {
     holds(&domain::COMMITMENT_CLOSE, *fleet, key, &close.canonical_bytes(), close.signature.as_ref())
 }
@@ -361,6 +413,8 @@ fn closed_by(close: &Close, (fleet, key): &(FleetId, PublicKey)) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Award {
     pub requirement: String,
+    /// [`Announcement::sha256`] of the announcement this answers.
+    pub announcement_sha256: String,
     pub participant: String,
     pub declarer: String,
     /// The log position of the offer awarded — the award records an offer that was made.
@@ -421,11 +475,41 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub requirement: String,
+    /// [`Announcement::sha256`] of the announcement this is about.
+    pub announcement_sha256: String,
     pub participant: String,
     pub outcome: Outcome,
     /// The award's operation id, so a report is tied to *this* acceptance and no other.
     pub operation_id: String,
     pub reported_at_ms: u64,
+    /// The participant's, as a `commitment/report` over [`Report::canonical_bytes`]; `None` means unsigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+impl Report {
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let unsigned = Report { signature: None, ..self.clone() };
+        serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
+
+    /// Sign this report as the participant, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_REPORT, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
+    }
+
+    /// Whether the participant signed at all. `false` means *unproven*, not *forged*.
+    pub fn is_signed(&self) -> bool {
+        self.signature.is_some()
+    }
+}
+
+/// Verify a report against the **participant's** Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one.
+pub fn verify_report(report: &Report, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_REPORT, fleet, &key, &report.canonical_bytes(), report.signature.as_ref()))
 }
 
 /// Whether the requirement was satisfied, by someone with standing to say — not necessarily the
@@ -434,6 +518,8 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assessment {
     pub requirement: String,
+    /// [`Announcement::sha256`] of the announcement this is about.
+    pub announcement_sha256: String,
     pub assessor: String,
     pub satisfied: bool,
     pub note: String,
@@ -542,6 +628,17 @@ pub enum CommitmentRefusal {
     /// The award slot holds a record that decodes as an award **for another requirement or
     /// operation** — somebody else's, not this requirement's award.
     SlotHoldsAnotherRecord { requirement: String, operation_id: String },
+    /// The head `cn/{requirement}` is not the announcement you hold: `head` is what stands there, `None` for nothing. `older` when it
+    /// was announced before yours. If it is yours, put it back with [`ContractNet::announce_again`]; if you are a participant, read
+    /// the head again ([`ContractNet::announcement_of_verified`]) and judge its terms anew.
+    HeadDiffers { head: Option<Box<Announcement>>, older: bool },
+    /// The announcement given is not signed by the declarer the caller names, or by the key given.
+    AnnouncementUnproven,
+    /// The announcement was written and is not in this node's store when read back: refused by the store, or another write won.
+    AnnouncementNotWritten,
+    /// The award slot holds an award made on another announcement of this requirement. A slot is decided once: a changed announcement
+    /// that is to be awarded linearizably needs a name of its own.
+    AwardAnswersAnotherAnnouncement(Box<Award>),
     /// This node has no `[tls]` identity, so it is of no fleet: it can neither sign a record nor check one. Nothing was
     /// written. Records without a signature need none.
     NoFleet,
@@ -580,6 +677,19 @@ impl std::fmt::Display for CommitmentRefusal {
             Self::SlotHoldsAnotherRecord { requirement, operation_id } => write!(
                 f,
                 "the award slot holds a record for requirement {requirement:?} (operation {operation_id:?}), not this one's award"
+            ),
+            Self::HeadDiffers { head: None, .. } => f.write_str("the head differs from the announcement you hold: nothing stands there"),
+            Self::HeadDiffers { head: Some(h), older } => write!(
+                f,
+                "the head differs from the announcement you hold: {} one by {} stands there, announced at {} ms",
+                if *older { "an older" } else { "another" }, h.declarer, h.announced_at_ms
+            ),
+            Self::AnnouncementUnproven => f.write_str("the announcement is not signed by the declarer the caller trusts"),
+            Self::AnnouncementNotWritten => f.write_str("the announcement was not in the store when read back — not written"),
+            Self::AwardAnswersAnotherAnnouncement(a) => write!(
+                f,
+                "the award slot holds an award to {} made on another announcement of this requirement; announce under a new name",
+                a.participant
             ),
             Self::NoFleet => f.write_str(
                 "this node has no [tls] identity, so it is of no fleet and can neither sign nor check a record: give it one, or use the unsigned path",
@@ -657,7 +767,8 @@ impl ContractNet {
         &self.me
     }
 
-    /// **Announce** a requirement: the head `cn/{requirement}`, declarer-owned.
+    /// **Announce** a requirement: the head `cn/{requirement}`, declarer-owned, unsigned.
+    /// [`announce_signed`](Self::announce_signed) says what comes back and what to keep.
     pub fn announce(
         &self,
         requirement: impl Into<String>,
@@ -665,28 +776,127 @@ impl ContractNet {
         criteria: impl Into<String>,
         deadline_ms: u64,
         now_ms: u64,
-    ) -> Announcement {
-        let a = Announcement {
+    ) -> Result<Announcement, CommitmentRefusal> {
+        self.announce_signed(requirement, terms, criteria, deadline_ms, None, now_ms)
+    }
+
+    /// **Announce, signed**, which the checked path needs. **Keep what this returns**: it is what
+    /// [`close`](Self::close) and the checked readers take, and what [`announce_again`](Self::announce_again) puts back.
+    ///
+    /// When this declarer's announcement with the same terms, criteria and deadline already stands — signed by `key`, if one is
+    /// given — that one is returned and nothing is written, so a declarer that starts again and announces the same keeps its
+    /// offers. Anything else is **another announcement**, and the offers made on the earlier one do not count for it.
+    pub fn announce_signed(
+        &self,
+        requirement: impl Into<String>,
+        terms: impl Into<String>,
+        criteria: impl Into<String>,
+        deadline_ms: u64,
+        key: Option<&ed25519_dalek::SigningKey>,
+        now_ms: u64,
+    ) -> Result<Announcement, CommitmentRefusal> {
+        let signer = self.signer(key)?;
+        let mut a = Announcement {
             requirement: requirement.into(),
             declarer: self.me.clone(),
             terms: terms.into(),
             criteria: criteria.into(),
             deadline_ms,
             announced_at_ms: now_ms,
+            signature: None,
         };
-        let _ = self.agent.kv().set(head_key(&a.requirement).as_str(), encode(&a));
-        a
+        if let Some(standing) = self.announcement(&a.requirement)
+            && standing.same_terms(&a)
+            && signer.is_none_or(|(fleet, k)| announced_by(&standing, &(fleet, SecretKey::ed25519(k).public().clone())))
+        {
+            return Ok(standing);
+        }
+        if let Some((fleet, k)) = signer {
+            a = a.signed(fleet, k);
+        }
+        self.write_announcement(&a)?;
+        Ok(a)
     }
 
-    /// The announcement head, if any.
+    /// **Put back an announcement this declarer made and kept**, byte for byte, when another stands in its place or none does: the
+    /// offers, the close and the award made on it answer it as before. No write, and `Ok`, when it still stands. It
+    /// does not ask whether a newer one of yours stands there: keep the last one.
+    pub fn announce_again(&self, kept: &Announcement) -> Result<(), CommitmentRefusal> {
+        if kept.declarer != self.me {
+            return Err(CommitmentRefusal::NotTheDeclarer { declarer: kept.declarer.clone(), me: self.me.clone() });
+        }
+        if self.announcement(&kept.requirement).as_ref() == Some(kept) { Ok(()) } else { self.write_announcement(kept) }
+    }
+
+    fn write_announcement(&self, a: &Announcement) -> Result<(), CommitmentRefusal> {
+        let _ = self.agent.kv().set(head_key(&a.requirement).as_str(), encode(a));
+        // Read back: the store may refuse a write, and a write stamped later wins over it.
+        if self.announcement(&a.requirement).as_ref() == Some(a) { Ok(()) } else { Err(CommitmentRefusal::AnnouncementNotWritten) }
+    }
+
+    fn signer<'k>(&self, key: Option<&'k ed25519_dalek::SigningKey>) -> Result<Option<(FleetId, &'k ed25519_dalek::SigningKey)>, CommitmentRefusal> {
+        key.map(|k| Ok((self.fleet_id()?, k))).transpose()
+    }
+
+    /// The announcement head, if any — **unverified**: any member can write it.
     pub fn announcement(&self, requirement: &str) -> Option<Announcement> {
-        self.agent.kv().get(&head_key(requirement)).and_then(|b| decode(&b))
+        self.agent.kv().get(&head_key(requirement)).and_then(|b| decode::<Announcement>(&b)).filter(|a| a.requirement == requirement)
     }
 
-    /// **Offer** against an announced requirement. Returns the offer's log position, or `None`
+    /// The announcement head, if `declarer` — whom the caller knows to announce this — signed it with the key `resolve` gives. What a
+    /// participant reads before it offers, and holds from then on.
+    pub fn announcement_of_verified(
+        &self,
+        requirement: &str,
+        declarer: &str,
+        resolve: impl Fn(&str) -> Option<[u8; 32]>,
+    ) -> Option<Announcement> {
+        self.announcement(requirement).filter(|a| self.proven(a, declarer, resolve).is_ok())
+    }
+
+    /// **Is the announcement you hold still the one that stands?** It comes back if it is. If the same declarer has signed a later one,
+    /// by `announced_at_ms`, that comes back: judge its terms, and hold it instead. Anything else is
+    /// [`CommitmentRefusal::HeadDiffers`], an older one the declarer did sign among them: having held the newer is what tells
+    /// them apart, so a caller that keeps what this returns never goes back.
+    pub fn announcement_since(
+        &self,
+        held: &Announcement,
+        resolve: impl Fn(&str) -> Option<[u8; 32]>,
+    ) -> Result<Announcement, CommitmentRefusal> {
+        let differs = match self.head_is(held) {
+            Ok(()) => return Ok(held.clone()),
+            Err(differs) => differs,
+        };
+        match self.announcement_of_verified(&held.requirement, &held.declarer, resolve) {
+            Some(newer) if newer.announced_at_ms > held.announced_at_ms => Ok(newer),
+            _ => Err(differs),
+        }
+    }
+
+    /// Does the head say what `held` says?
+    fn head_is(&self, held: &Announcement) -> Result<(), CommitmentRefusal> {
+        match self.announcement(&held.requirement) {
+            Some(head) if head.sha256() == held.sha256() => Ok(()),
+            Some(head) => Err(CommitmentRefusal::HeadDiffers { older: head.announced_at_ms < held.announced_at_ms, head: Some(Box::new(head)) }),
+            None => Err(CommitmentRefusal::HeadDiffers { head: None, older: false }),
+        }
+    }
+
+    /// The declarer the caller names and its key, if it signed `held`. Never the declarer `held` names: the caller may have it from
+    /// the head.
+    fn proven(&self, held: &Announcement, declarer: &str, resolve: impl Fn(&str) -> Option<[u8; 32]>) -> Result<(FleetId, PublicKey), CommitmentRefusal> {
+        let fleet = self.fleet_id()?;
+        resolve(declarer)
+            .and_then(|k| read_key(&k))
+            .map(|key| (fleet, key))
+            .filter(|by| held.declarer == declarer && announced_by(held, by))
+            .ok_or(CommitmentRefusal::AnnouncementUnproven)
+    }
+
+    /// **Offer** against an announced requirement, on the terms that stand now. Returns the offer's log position, or `None`
     /// when the requirement was never announced — an offer needs something to offer against.
     pub fn offer(&self, requirement: &str, bid: impl Into<String>, now_ms: u64) -> Option<u64> {
-        self.offer_signed(requirement, bid, None, now_ms).ok()
+        self.offer_signed(&self.announcement(requirement)?, bid, None, now_ms).ok()
     }
 
     /// **Offer, signed** — the same verb with the participant's key, so a declarer can check that
@@ -697,7 +907,10 @@ impl ContractNet {
     /// reading an unsigned offer as proof — [`verify_offer`] answers `false` for it rather than
     /// true-by-absence.
     ///
-    /// Refused, writing nothing, when the requirement was never announced ([`CommitmentRefusal::NotAnnounced`]), or when a
+    /// `announcement` is the one whose terms the participant judged, and the only one the offer answers. Read it with
+    /// [`announcement_of_verified`](Self::announcement_of_verified).
+    ///
+    /// Refused, writing nothing, when another now stands ([`CommitmentRefusal::HeadDiffers`]), or when a
     /// key is given on a node of no fleet ([`CommitmentRefusal::NoFleet`]): an offer meant to be signed is not posted
     /// unsigned.
     ///
@@ -709,28 +922,31 @@ impl ContractNet {
     /// vocabulary this is `SelfImposedPrevention` and rises no higher on its own.
     pub fn offer_signed(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         bid: impl Into<String>,
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
     ) -> Result<u64, CommitmentRefusal> {
-        self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
+        let signer = self.signer(key)?;
+        self.head_is(announcement)?;
         let mut o = Offer {
-            requirement: requirement.to_string(),
+            requirement: announcement.requirement.clone(),
+            announcement_sha256: announcement.sha256(),
             participant: self.me.clone(),
             bid: bid.into(),
             offered_at_ms: now_ms,
             signature: None,
         };
-        if let Some(k) = key {
-            o = o.signed(self.fleet_id()?, k);
+        if let Some((fleet, k)) = signer {
+            o = o.signed(fleet, k);
         }
-        Ok(self.agent.kv().append(&offers_stream(requirement), encode(&o)))
+        Ok(self.agent.kv().append(&offers_stream(&o.requirement), encode(&o)))
     }
 
     /// Every offer on the requirement, with its log position, in log order — only records that name
     /// **this** requirement: a signed offer copied from another requirement's stream is that
-    /// requirement's offer, not this one's (#609's review, finding 3).
+    /// requirement's offer, not this one's (#609's review, finding 3). Offers on an earlier announcement of the name are among them:
+    /// [`Offer::announcement_sha256`] tells, and no award counts them.
     pub fn offers(&self, requirement: &str) -> Vec<(u64, Offer)> {
         self.agent
             .kv()
@@ -742,8 +958,10 @@ impl ContractNet {
     }
 
     /// **Close** the requirement: the declarer's statement of which offers arrived in time — every offer
-    /// this node holds now, named by log position and digest — appended to `cn/{requirement}/closes`,
-    /// binding the current announcement, signed with `key` when one is given. Only the announcement's
+    /// on `announcement` this node holds now, named by log position and digest — appended to `cn/{requirement}/closes`,
+    /// binding `announcement`, the one this declarer made and kept, signed with `key` when one is given — which must be the key
+    /// that signed the announcement ([`CommitmentRefusal::AnnouncementUnproven`]). Refused when another announcement stands
+    /// ([`CommitmentRefusal::HeadDiffers`]): put yours back with [`announce_again`](Self::announce_again) and close. Only its
     /// declarer closes, and only at or after `deadline_ms` on its own clock (`now_ms`).
     ///
     /// **Once — as this declarer reads it.** With a key, it is [`CommitmentRefusal::AlreadyClosed`] only
@@ -765,29 +983,30 @@ impl ContractNet {
     /// ([`CommitmentRefusal::CloseNotWritten`]) — `Ok` means it is in this node's store.
     pub fn close(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
     ) -> Result<Close, CommitmentRefusal> {
-        let announcement = self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
+        let requirement = announcement.requirement.as_str();
         if announcement.declarer != self.me {
-            return Err(CommitmentRefusal::NotTheDeclarer { declarer: announcement.declarer, me: self.me.clone() });
+            return Err(CommitmentRefusal::NotTheDeclarer { declarer: announcement.declarer.clone(), me: self.me.clone() });
         }
         if now_ms < announcement.deadline_ms {
             return Err(CommitmentRefusal::BeforeDeadline { deadline_ms: announcement.deadline_ms, now_ms });
         }
-        let signer = match key {
-            Some(k) => Some((self.fleet_id()?, k)),
-            None => None,
-        };
+        let signer = self.signer(key)?;
         let own = signer.map(|(fleet, k)| (fleet, SecretKey::ed25519(k).public().clone()));
-        if let Some(existing) = self.select_close(&announcement, own.as_ref()) {
+        if own.as_ref().is_some_and(|by| !announced_by(announcement, by)) {
+            return Err(CommitmentRefusal::AnnouncementUnproven);
+        }
+        self.head_is(announcement)?;
+        if let Some(existing) = self.select_close(announcement, own.as_ref()) {
             return Err(CommitmentRefusal::AlreadyClosed(Box::new(existing)));
         }
         // Not visible — overwritten, or never made. If this handle made it, re-assert **that** decision, byte
         // for byte: a re-close never names an offer the first close did not (#609's review, round 3).
         if let Some(original) = self.remembered_close(requirement)
-            && original.closes(&announcement)
+            && original.closes(announcement)
             && own.as_ref().is_none_or(|by| closed_by(&original, by))
         {
             return self.append_close(original);
@@ -798,7 +1017,9 @@ impl ContractNet {
             deadline_ms: announcement.deadline_ms,
             announcement_sha256: announcement.sha256(),
             closed_at_ms: now_ms,
-            offers: self.offers(requirement).iter().map(|(hlc, o)| ClosedOffer::of(*hlc, o)).collect(),
+            offers: self.offers(requirement).iter()
+                .filter(|(_, o)| o.announcement_sha256 == announcement.sha256())
+                .map(|(hlc, o)| ClosedOffer::of(*hlc, o)).collect(),
             signature: None,
         };
         if let Some((fleet, k)) = signer {
@@ -811,15 +1032,14 @@ impl ContractNet {
 
     /// **Re-assert a close this declarer made**, byte for byte — the recovery for a declarer whose close
     /// was overwritten on the stream and which no longer holds it in memory (it restarted): keep the
-    /// close [`close`](Self::close) returned, and pass it here. Refused unless it is this declarer's close
-    /// of the current announcement ([`CommitmentRefusal::NotTheDeclarer`],
+    /// close [`close`](Self::close) returned, and pass it here with the announcement you kept. Refused unless it is this declarer's
+    /// close of that announcement ([`CommitmentRefusal::NotTheDeclarer`],
     /// [`CommitmentRefusal::CloseNotForThisAnnouncement`]); size-checked and read back like a close.
-    pub fn reassert_close(&self, close: &Close) -> Result<Close, CommitmentRefusal> {
-        let announcement = self.announcement(&close.requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
+    pub fn reassert_close(&self, announcement: &Announcement, close: &Close) -> Result<Close, CommitmentRefusal> {
         if close.declarer != self.me {
             return Err(CommitmentRefusal::NotTheDeclarer { declarer: close.declarer.clone(), me: self.me.clone() });
         }
-        if !close.closes(&announcement) {
+        if !close.closes(announcement) {
             return Err(CommitmentRefusal::CloseNotForThisAnnouncement);
         }
         let close = self.append_close(close.clone())?;
@@ -884,25 +1104,21 @@ impl ContractNet {
         self.select_close(&announcement, None)
     }
 
-    /// The close the **checked** path counts: the earliest that closes the current announcement and
-    /// verifies under the key `resolve` gives for `declarer`, the declarer the caller pins. A forged or
-    /// overwritten entry is passed over; it cannot pre-empt the declarer's own signed close.
+    /// The close the **checked** path counts: the earliest that closes `announcement`, the one the caller holds, and
+    /// verifies under the key `resolve` gives for `declarer`, the declarer the caller pins, who must have signed the
+    /// announcement too. A forged or overwritten entry is passed over; it cannot pre-empt the declarer's own signed close.
     pub fn close_of_verified(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         declarer: &str,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Option<Close> {
-        let announcement = self.announcement(requirement)?;
-        if announcement.declarer != declarer {
-            return None;
-        }
-        let by = (self.fleet_id().ok()?, read_key(&resolve(declarer)?)?);
-        self.select_close(&announcement, Some(&by))
+        let by = self.proven(announcement, declarer, resolve).ok()?;
+        self.select_close(announcement, Some(&by))
     }
 
-    /// The offers whose signature verifies under the key `resolve` gives for the participant they
-    /// name — **the candidate set a declarer that cares about provenance should award from**.
+    /// The offers on `announcement`, the one the caller holds, whose signature verifies under the key `resolve` gives for the
+    /// participant they name — **the candidate set a declarer that cares about provenance should award from**.
     ///
     /// Empty on a node of no fleet, which can check nothing ([`fleet_id`](Self::fleet_id)).
     ///
@@ -916,14 +1132,16 @@ impl ContractNet {
     /// something a coordination companion should start doing.
     pub fn offers_verified(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Vec<(u64, Offer)> {
         let Ok(fleet) = self.fleet_id() else { return Vec::new() };
         // Each participant's key, resolved and read once however many offers name it.
         let mut keys: std::collections::HashMap<String, Option<PublicKey>> = std::collections::HashMap::new();
-        self.offers(requirement)
+        let answered = announcement.sha256();
+        self.offers(&announcement.requirement)
             .into_iter()
+            .filter(|(_, o)| o.announcement_sha256 == answered)
             .filter(|(_, o)| {
                 let key = keys.entry(o.participant.clone()).or_insert_with(|| resolve(&o.participant).and_then(|k| read_key(&k)));
                 key.as_ref().is_some_and(|k| holds(&domain::COMMITMENT_OFFER, fleet, k, &o.canonical_bytes(), o.signature.as_ref()))
@@ -961,15 +1179,16 @@ impl ContractNet {
         now_ms: u64,
         candidates: Vec<(u64, Offer)>,
     ) -> Result<Award, CommitmentRefusal> {
-        self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
-        if let Some(existing) = self.award_of(requirement) {
+        let announcement = self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
+        if let Some(existing) = self.award_of(requirement).filter(|a| a.announcement_sha256 == announcement.sha256()) {
             return Err(CommitmentRefusal::AlreadyAwarded(Box::new(existing)));
         }
-        let close = self.close_of(requirement).ok_or(CommitmentRefusal::NotClosed)?;
-        self.choose_award(requirement, rule, now_ms, candidates, &close)
+        let close = self.select_close(&announcement, None).ok_or(CommitmentRefusal::NotClosed)?;
+        self.choose_award(&announcement, rule, now_ms, candidates, &close)
     }
 
-    /// **Plan an award on the checked path**: the close must be signed by `declarer` — the declarer
+    /// **Plan an award on the checked path**, for `announcement`, the one the caller holds; the head is not read. It and the close
+    /// must be signed by `declarer` — the declarer
     /// *the caller* pins, not the one the writable head names — the candidates are the offers whose
     /// signature verifies ([`offers_verified`](Self::offers_verified)) and that the close names, and
     /// only an award `declarer` signed ([`award_of_verified`](Self::award_of_verified)) counts as
@@ -983,41 +1202,43 @@ impl ContractNet {
     /// built: carry each named offer's signed bytes inside the close and award from that copy (crate doc).
     pub fn plan_award_verified(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         rule: AwardRule,
         now_ms: u64,
         declarer: &str,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Result<Award, CommitmentRefusal> {
-        self.fleet_id()?;
-        self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
-        if let Some(existing) = self.award_of_verified(requirement, declarer, &resolve) {
+        let by = self.proven(announcement, declarer, &resolve)?;
+        if let Some(existing) = self.award_of_verified(announcement, declarer, &resolve) {
             return Err(CommitmentRefusal::AlreadyAwarded(Box::new(existing)));
         }
-        let Some(close) = self.close_of_verified(requirement, declarer, &resolve) else {
+        let Some(close) = self.select_close(announcement, Some(&by)) else {
             // Some close exists that the checked path cannot accept, or none does.
-            return Err(if self.closes(requirement).is_empty() { CommitmentRefusal::NotClosed } else { CommitmentRefusal::CloseUnproven });
+            let none = self.closes(&announcement.requirement).is_empty();
+            return Err(if none { CommitmentRefusal::NotClosed } else { CommitmentRefusal::CloseUnproven });
         };
-        let candidates = self.offers_verified(requirement, &resolve);
-        self.choose_award(requirement, rule, now_ms, candidates, &close)
+        let candidates = self.offers_verified(announcement, &resolve);
+        self.choose_award(announcement, rule, now_ms, candidates, &close)
     }
 
     /// The rule over the candidates the close names.
     fn choose_award(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         rule: AwardRule,
         now_ms: u64,
         candidates: Vec<(u64, Offer)>,
         close: &Close,
     ) -> Result<Award, CommitmentRefusal> {
+        let (requirement, answered) = (announcement.requirement.as_str(), announcement.sha256());
         let eligible: Vec<(u64, Offer)> = candidates
             .into_iter()
-            .filter(|(hlc, o)| o.requirement == requirement && close.names(*hlc, o))
+            .filter(|(hlc, o)| o.requirement == requirement && o.announcement_sha256 == answered && close.names(*hlc, o))
             .collect();
         let (offer_hlc, offer) = rule.choose(&eligible).cloned().ok_or(CommitmentRefusal::NoOffers)?;
         Ok(Award {
             requirement: requirement.to_string(),
+            announcement_sha256: answered,
             participant: offer.participant,
             declarer: self.me.clone(),
             offer_hlc,
@@ -1062,7 +1283,8 @@ impl ContractNet {
     /// The committed record is reported **as what it is**: this requirement's award is `AlreadyAwarded`
     /// (unverified — any member that commits a forgery first holds the slot; see
     /// [`commit_award_linearizable_verified`](Self::commit_award_linearizable_verified)), a record for
-    /// another requirement or operation is [`CommitmentRefusal::SlotHoldsAnotherRecord`], and only bytes
+    /// another requirement or operation is [`CommitmentRefusal::SlotHoldsAnotherRecord`], one made on another announcement of it is
+    /// [`CommitmentRefusal::AwardAnswersAnotherAnnouncement`], and only bytes
     /// that are not an award at all are `Encoding`.
     pub async fn commit_award_linearizable(&self, award: Award) -> Result<AwardedLinearizable, CommitmentRefusal> {
         self.commit_linearizable_inner(award, None).await
@@ -1111,6 +1333,9 @@ impl ContractNet {
                         if committed.declarer != declarer || !key.is_some_and(|k| verify_award(&committed, fleet, &k)) =>
                     {
                         Err(CommitmentRefusal::UnprovenAwardHolds(Box::new(committed)))
+                    }
+                    _ if committed.announcement_sha256 != award.announcement_sha256 => {
+                        Err(CommitmentRefusal::AwardAnswersAnotherAnnouncement(Box::new(committed)))
                     }
                     _ => Err(CommitmentRefusal::AlreadyAwarded(Box::new(committed))),
                 }
@@ -1166,7 +1391,8 @@ impl ContractNet {
     /// it needs the declarer's key, which this crate does not hold: that is
     /// [`award_of_verified`](Self::award_of_verified), and an award read here is **unproven** in the
     /// crate's usual sense — a claim, until a signature under the declarer the caller trusts says
-    /// otherwise. Any member can write a record that passes this read.
+    /// otherwise. Any member can write a record that passes this read. Which announcement it answers is in
+    /// [`Award::announcement_sha256`]; an earlier one's is reported too.
     pub fn award_of(&self, requirement: &str) -> Option<Award> {
         let slot = award_key(requirement);
         let award: Award = self
@@ -1184,31 +1410,61 @@ impl ContractNet {
     /// `declarer` is **pinned by the caller** — whom the caller knows to have announced the
     /// requirement — never read from the announcement head, which is unsigned and writable: a check
     /// against the head fell in two writes (rewrite the head's declarer, then sign the award with that
-    /// key; #609's review, finding 4). Reported only when [`award_of`](Self::award_of)'s checks pass,
+    /// key; #609's review, finding 4). `announcement` is the one the caller holds; the head is not read. Reported only when
+    /// [`award_of`](Self::award_of)'s checks pass, `declarer` signed the announcement, the award answers it,
     /// the award names `declarer`, and its signature verifies under the key `resolve` gives for
     /// `declarer`. `resolve` returning `None` drops the award: a key we cannot find is not a key we may
     /// assume. The `require_identity_proofs` caveat every signature in this crate carries applies.
     pub fn award_of_verified(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         declarer: &str,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Option<Award> {
-        let award = self.award_of(requirement)?;
-        let fleet = self.fleet_id().ok()?;
-        (award.declarer == declarer && resolve(declarer).is_some_and(|k| verify_award(&award, fleet, &k))).then_some(award)
+        let (fleet, key) = self.proven(announcement, declarer, resolve).ok()?;
+        self.award_of(&announcement.requirement).filter(|award| {
+            award.declarer == declarer
+                && award.announcement_sha256 == announcement.sha256()
+                && holds(&domain::COMMITMENT_AWARD, fleet, &key, &award.canonical_bytes(), award.signature.as_ref())
+        })
     }
 
-    /// **Report** against an award's operation: what became of the work, or that it is unknown.
-    pub fn report(&self, requirement: &str, outcome: Outcome, operation_id: impl Into<String>, now_ms: u64) -> u64 {
-        let r = Report {
-            requirement: requirement.to_string(),
+    /// **Report** against `award`: what became of the work, or that it is unknown. Signed with `key` when one is given; unsigned
+    /// means unproven. [`CommitmentRefusal::NoFleet`], writing nothing, when a key is given on a node of no fleet.
+    pub fn report(
+        &self,
+        award: &Award,
+        outcome: Outcome,
+        key: Option<&ed25519_dalek::SigningKey>,
+        now_ms: u64,
+    ) -> Result<u64, CommitmentRefusal> {
+        let signer = self.signer(key)?;
+        let mut r = Report {
+            requirement: award.requirement.clone(),
+            announcement_sha256: award.announcement_sha256.clone(),
             participant: self.me.clone(),
             outcome,
-            operation_id: operation_id.into(),
+            operation_id: award.operation_id.clone(),
             reported_at_ms: now_ms,
+            signature: None,
         };
-        self.agent.kv().append(&reports_stream(requirement), encode(&r))
+        if let Some((fleet, k)) = signer {
+            r = r.signed(fleet, k);
+        }
+        Ok(self.agent.kv().append(&reports_stream(&r.requirement), encode(&r)))
+    }
+
+    /// The awardee's own reports on `award`, in log order: about its announcement, and signed under the key `resolve` gives for the
+    /// participant the award names. Anybody else's, and an unsigned one, are left out.
+    pub fn reports_verified(&self, award: &Award, resolve: impl Fn(&str) -> Option<[u8; 32]>) -> Vec<Report> {
+        let (Ok(fleet), Some(key)) = (self.fleet_id(), resolve(&award.participant).and_then(|k| read_key(&k))) else { return Vec::new() };
+        self.reports(&award.requirement)
+            .into_iter()
+            .filter(|r| {
+                (&r.participant, &r.operation_id, &r.announcement_sha256) == (&award.participant, &award.operation_id, &award.announcement_sha256)
+                    && holds(&domain::COMMITMENT_REPORT, fleet, &key, &r.canonical_bytes(), r.signature.as_ref())
+            })
+            .collect()
     }
 
     /// Every report on the requirement, in log order — only records that name this requirement.
@@ -1222,29 +1478,42 @@ impl ContractNet {
             .collect()
     }
 
-    /// **Assess** whether the requirement was satisfied — by this participant, whoever it is.
+    /// **Assess** whether the requirement was satisfied, as `announcement` states it — by this participant, whoever it is.
     /// Signed with `key` when one is given; unsigned means unproven. [`CommitmentRefusal::NoFleet`], writing nothing, when a
     /// key is given on a node of no fleet.
     pub fn assess(
         &self,
-        requirement: &str,
+        announcement: &Announcement,
         satisfied: bool,
         note: impl Into<String>,
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
     ) -> Result<u64, CommitmentRefusal> {
+        let signer = self.signer(key)?;
         let mut a = Assessment {
-            requirement: requirement.to_string(),
+            requirement: announcement.requirement.clone(),
+            announcement_sha256: announcement.sha256(),
             assessor: self.me.clone(),
             satisfied,
             note: note.into(),
             assessed_at_ms: now_ms,
             signature: None,
         };
-        if let Some(k) = key {
-            a = a.signed(self.fleet_id()?, k);
+        if let Some((fleet, k)) = signer {
+            a = a.signed(fleet, k);
         }
-        Ok(self.agent.kv().append(&assessments_stream(requirement), encode(&a)))
+        Ok(self.agent.kv().append(&assessments_stream(&a.requirement), encode(&a)))
+    }
+
+    /// The assessments of `announcement`, the one the caller holds, each signed under the key `resolve` gives for the assessor it
+    /// names. Whose word counts is the caller's to say.
+    pub fn assessments_verified(&self, announcement: &Announcement, resolve: impl Fn(&str) -> Option<[u8; 32]>) -> Vec<Assessment> {
+        let Ok(fleet) = self.fleet_id() else { return Vec::new() };
+        let answered = announcement.sha256();
+        self.assessments(&announcement.requirement)
+            .into_iter()
+            .filter(|a| a.announcement_sha256 == answered && resolve(&a.assessor).is_some_and(|k| verify_assessment(a, fleet, &k)))
+            .collect()
     }
 
     /// Every assessment on the requirement, in log order — only records that name this requirement.
@@ -1275,8 +1544,13 @@ mod tests {
     /// and replay announce and close with the same bytes.
     const FAR_DEADLINE: u64 = 4_000_000_000_000;
 
+    /// The announcement that stands, as a caller that read it and kept it holds it.
+    fn head(net: &ContractNet, requirement: &str) -> Announcement {
+        net.announcement(requirement).expect("announced")
+    }
+
     fn offer(participant: &str) -> Offer {
-        Offer { requirement: "r".into(), participant: participant.into(), bid: "".into(), offered_at_ms: 0, signature: None }
+        Offer { requirement: "r".into(), announcement_sha256: String::new(), participant: participant.into(), bid: "".into(), offered_at_ms: 0, signature: None }
     }
 
     #[test]
@@ -1321,10 +1595,10 @@ mod tests {
         let b = ContractNet::new(Arc::clone(&agent), "driver-a");
 
         assert!(a.offer("pickup-1", "5 km", 1).is_none(), "an offer needs an announcement to offer against");
-        hub.announce("pickup-1", "2 crates, 14:00", "delivered before 15:00", FAR_DEADLINE, 0);
+        hub.announce("pickup-1", "2 crates, 14:00", "delivered before 15:00", FAR_DEADLINE, 0).unwrap();
         assert!(a.offer("pickup-1", "5 km", 1).is_some());
         assert!(b.offer("pickup-1", "9 km", 2).is_some());
-        hub.close("pickup-1", None, FAR_DEADLINE).expect("the declarer closes");
+        hub.close(&head(&hub, "pickup-1"), None, FAR_DEADLINE).expect("the declarer closes");
 
         let awarded = hub.award("pickup-1", AwardRule::LowestParticipant, 50).await.expect("awarded");
         assert_eq!(awarded.award.participant, "driver-a", "the lowest participant, not the first offer");
@@ -1346,16 +1620,16 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         assert!(matches!(hub.award("nothing", AwardRule::LowestParticipant, 0).await, Err(CommitmentRefusal::NotAnnounced)));
-        hub.announce("pickup-2", "1 crate", "any time today", 100, 0);
+        hub.announce("pickup-2", "1 crate", "any time today", 100, 0).unwrap();
         assert!(matches!(hub.award("pickup-2", AwardRule::LowestParticipant, 10).await, Err(CommitmentRefusal::NotClosed)));
-        assert!(matches!(hub.close("pickup-2", None, 10), Err(CommitmentRefusal::BeforeDeadline { .. })), "not before the deadline");
-        assert!(matches!(d.close("pickup-2", None, 100), Err(CommitmentRefusal::NotTheDeclarer { .. })), "only the declarer closes");
-        hub.close("pickup-2", None, 100).expect("closed at the deadline, naming nothing");
+        assert!(matches!(hub.close(&head(&hub, "pickup-2"), None, 10), Err(CommitmentRefusal::BeforeDeadline { .. })), "not before the deadline");
+        assert!(matches!(d.close(&head(&d, "pickup-2"), None, 100), Err(CommitmentRefusal::NotTheDeclarer { .. })), "only the declarer closes");
+        hub.close(&head(&hub, "pickup-2"), None, 100).expect("closed at the deadline, naming nothing");
         assert!(matches!(hub.award("pickup-2", AwardRule::LowestParticipant, 100).await, Err(CommitmentRefusal::NoOffers)));
         d.offer("pickup-2", "late", 50); // appended after the close, with an early stamp
         assert!(matches!(hub.award("pickup-2", AwardRule::LowestParticipant, 200).await, Err(CommitmentRefusal::NoOffers)),
             "an offer after the close is not considered, whatever its stamp");
-        assert!(matches!(hub.close("pickup-2", None, 300), Err(CommitmentRefusal::AlreadyClosed(_))), "closed once");
+        assert!(matches!(hub.close(&head(&hub, "pickup-2"), None, 300), Err(CommitmentRefusal::AlreadyClosed(_))), "closed once");
         assert_eq!(hub.offers("pickup-2").len(), 1, "but it is on the record");
         agent.shutdown().await;
     }
@@ -1373,18 +1647,18 @@ mod tests {
         let hub_b = ContractNet::new(Arc::clone(&agent), "hub-b");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
 
-        hub_a.announce("plain", "1 crate", "any", FAR_DEADLINE, 0);
+        hub_a.announce("plain", "1 crate", "any", FAR_DEADLINE, 0).unwrap();
         d.offer("plain", "3 km", 1);
-        hub_a.close("plain", None, FAR_DEADLINE).unwrap();
+        hub_a.close(&head(&hub_a, "plain"), None, FAR_DEADLINE).unwrap();
         let plan_a = hub_a.plan_award("plain", AwardRule::LowestParticipant, 10).unwrap();
         let plan_b = hub_b.plan_award("plain", AwardRule::LowestParticipant, 11).unwrap();
         assert!(hub_a.commit_award(plan_a).await.is_ok());
         assert!(hub_b.commit_award(plan_b).await.is_ok(), "the plain path lets the second commit too");
         assert_eq!(hub_a.award_of("plain").unwrap().declarer, "hub-b", "LWW kept the later write: a double award, silently");
 
-        hub_a.announce("linear", "1 crate", "any", FAR_DEADLINE, 0);
+        hub_a.announce("linear", "1 crate", "any", FAR_DEADLINE, 0).unwrap();
         d.offer("linear", "3 km", 1);
-        hub_a.close("linear", None, FAR_DEADLINE).unwrap();
+        hub_a.close(&head(&hub_a, "linear"), None, FAR_DEADLINE).unwrap();
         let plan_a = hub_a.plan_award("linear", AwardRule::LowestParticipant, 10).unwrap();
         let plan_b = hub_b.plan_award("linear", AwardRule::LowestParticipant, 11).unwrap();
         let first = hub_a.commit_award_linearizable(plan_a).await.expect("the first round commits");
@@ -1435,9 +1709,9 @@ mod tests {
             agent.start().await.expect("the node binds its port");
             let hub = ContractNet::new(Arc::clone(&agent), "hub");
             let d = ContractNet::new(Arc::clone(&agent), "driver-a");
-            hub.announce("replayed", "1 crate", "any", FAR_DEADLINE, 0);
+            hub.announce("replayed", "1 crate", "any", FAR_DEADLINE, 0).unwrap();
             d.offer("replayed", "2 km", 1);
-            hub.close("replayed", None, FAR_DEADLINE).expect("closes");
+            hub.close(&head(&hub, "replayed"), None, FAR_DEADLINE).expect("closes");
             let awarded = hub.award_linearizable("replayed", AwardRule::LowestParticipant, 10).await.expect("awarded");
             agent.shutdown().await;
             let ctx = take().expect("the kernel was installed on this thread");
@@ -1491,9 +1765,9 @@ mod tests {
         let agent = live().await;
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
-        hub.announce("mandated", "2 crates", "before close", FAR_DEADLINE, 0);
+        hub.announce("mandated", "2 crates", "before close", FAR_DEADLINE, 0).unwrap();
         d.offer("mandated", "4 km", 1);
-        hub.close("mandated", None, FAR_DEADLINE).unwrap();
+        hub.close(&head(&hub, "mandated"), None, FAR_DEADLINE).unwrap();
         let authority = ResourceAuthority::new("redistribution/pickups", 2);
 
         let stale = mandate_for("driver-a", 1);
@@ -1529,22 +1803,25 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         let auditor = ContractNet::new(Arc::clone(&agent), "food-bank-auditor");
-        hub.announce("pickup-3", "3 crates", "signed off by the receiving pantry", FAR_DEADLINE, 0);
+        hub.announce("pickup-3", "3 crates", "signed off by the receiving pantry", FAR_DEADLINE, 0).unwrap();
         d.offer("pickup-3", "2 km", 1);
-        hub.close("pickup-3", None, FAR_DEADLINE).unwrap();
+        hub.close(&head(&hub, "pickup-3"), None, FAR_DEADLINE).unwrap();
         let awarded = hub.award("pickup-3", AwardRule::LowestParticipant, 10).await.unwrap();
 
-        d.report("pickup-3", Outcome::Fulfilled, awarded.award.operation_id.clone(), 20);
-        d.report("pickup-3", Outcome::Unknown, awarded.award.operation_id.clone(), 21);
+        let driver_key = SigningKey::from_bytes(&[4u8; 32]);
+        d.report(&awarded.award, Outcome::Fulfilled, Some(&driver_key), 20).expect("signed");
+        d.report(&awarded.award, Outcome::Unknown, None, 21).expect("written");
         let reports = hub.reports("pickup-3");
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[0].outcome, Outcome::Fulfilled);
         assert_eq!(reports[1].outcome, Outcome::Unknown, "unknown is a report, not a silence");
         assert!(reports.iter().all(|r| r.operation_id == "cn/pickup-3/award"));
+        let proven = hub.reports_verified(&awarded.award, |p| (p == "driver-a").then(|| driver_key.verifying_key().to_bytes()));
+        assert_eq!(proven, reports[..1], "the signed one");
 
         let key = SigningKey::from_bytes(&[3u8; 32]);
-        auditor.assess("pickup-3", true, "pantry signed", Some(&key), 30).expect("signed");
-        hub.assess("pickup-3", true, "declarer's own view", None, 31).expect("written");
+        auditor.assess(&head(&auditor, "pickup-3"), true, "pantry signed", Some(&key), 30).expect("signed");
+        hub.assess(&head(&hub, "pickup-3"), true, "declarer's own view", None, 31).expect("written");
         let fleet = hub.fleet_id().unwrap();
         let assessments = hub.assessments("pickup-3");
         assert_eq!(assessments.len(), 2);
@@ -1589,12 +1866,13 @@ mod tests {
             }
         };
 
-        hub.announce("pickup-9", "2 crates", "pantry signs off", FAR_DEADLINE, 0);
-        driver_b.offer_signed("pickup-9", "5 km", Some(&SigningKey::from_bytes(&[12u8; 32])), 1).expect("announced");
+        hub.announce("pickup-9", "2 crates", "pantry signs off", FAR_DEADLINE, 0).unwrap();
+        driver_b.offer_signed(&head(&driver_b, "pickup-9"), "5 km", Some(&SigningKey::from_bytes(&[12u8; 32])), 1).expect("announced");
         // The forgery: an offer NAMING driver-a, signed by the attacker's own key. `driver-a`
         // sorts lowest, so the deterministic rule would award it.
         let forged = Offer {
             requirement: "pickup-9".into(),
+            announcement_sha256: head(&hub, "pickup-9").sha256(),
             participant: "driver-a".into(),
             bid: "0 km".into(),
             offered_at_ms: 2,
@@ -1607,12 +1885,12 @@ mod tests {
 
         // 1. Unchecked, the forgery wins — which is the defect, stated as a test rather than a
         //    worry. This is today's behaviour for a declarer that does not check.
-        hub.close("pickup-9", None, FAR_DEADLINE).unwrap();
+        hub.close(&head(&hub, "pickup-9"), None, FAR_DEADLINE).unwrap();
         let unchecked = hub.plan_award("pickup-9", AwardRule::LowestParticipant, 10).expect("plans");
         assert_eq!(unchecked.participant, "driver-a", "the unchecked path awards the forged offer");
 
         // 2. Checked, it is not a candidate at all, and the award goes to the real offer.
-        let verified = hub.offers_verified("pickup-9", &directory);
+        let verified = hub.offers_verified(&head(&hub, "pickup-9"), &directory);
         assert_eq!(verified.len(), 1, "only driver-b's own signed offer survives");
         assert_eq!(verified[0].1.participant, "driver-b");
         let checked = hub
@@ -1621,24 +1899,24 @@ mod tests {
         assert_eq!(checked.participant, "driver-b", "no component assigns another participant's obligation");
 
         // Two participants who each signed are each judged by their own key.
-        driver_a.offer_signed("pickup-9", "3 km", Some(&SigningKey::from_bytes(&[11u8; 32])), 3).expect("announced");
-        let both: Vec<String> = hub.offers_verified("pickup-9", &directory).into_iter().map(|(_, o)| o.participant).collect();
+        driver_a.offer_signed(&head(&driver_a, "pickup-9"), "3 km", Some(&SigningKey::from_bytes(&[11u8; 32])), 3).expect("announced");
+        let both: Vec<String> = hub.offers_verified(&head(&hub, "pickup-9"), &directory).into_iter().map(|(_, o)| o.participant).collect();
         assert_eq!(both, ["driver-b", "driver-a"]);
 
         // 3. An UNSIGNED offer is not a candidate either — unproven is not the same as trusted,
         //    and a forger who simply omits the signature must not do better than one who tries.
         driver_a.offer("pickup-9", "1 km", 3);
         assert_eq!(
-            hub.offers_verified("pickup-9", &directory).len(),
+            hub.offers_verified(&head(&hub, "pickup-9"), &directory).len(),
             2,
             "an unsigned offer is unproven, so it is not a candidate on the checked path",
         );
 
         // 4. A participant with no key in the directory is dropped, not assumed.
         let stranger = ContractNet::new(Arc::clone(&agent), "stranger");
-        stranger.offer_signed("pickup-9", "9 km", Some(&SigningKey::from_bytes(&[14u8; 32])), 4).expect("announced");
+        stranger.offer_signed(&head(&stranger, "pickup-9"), "9 km", Some(&SigningKey::from_bytes(&[14u8; 32])), 4).expect("announced");
         assert!(
-            hub.offers_verified("pickup-9", &directory).iter().all(|(_, o)| o.participant != "stranger"),
+            hub.offers_verified(&head(&hub, "pickup-9"), &directory).iter().all(|(_, o)| o.participant != "stranger"),
             "a key we cannot find is not a key we may assume",
         );
 
@@ -1659,29 +1937,41 @@ mod tests {
 
     fn one_of_each(agent: &Arc<GossipAgent>, key: &ed25519_dalek::SigningKey) -> Vec<Case> {
         let (fleet, pk) = (agent.fleet_id().unwrap(), key.verifying_key().to_bytes());
-        let offer = offer("driver-a");
+        let offer = Offer { announcement_sha256: "ab".into(), ..offer("driver-a") };
         let close = Close {
             requirement: "r".into(), declarer: "hub".into(), deadline_ms: 1, announcement_sha256: "ab".into(), closed_at_ms: 2,
             offers: vec![ClosedOffer { hlc: 3, sha256: "cd".into() }], signature: None,
         };
+        let announcement = Announcement {
+            requirement: "r".into(), declarer: "hub".into(), terms: "1 crate".into(), criteria: "any".into(), deadline_ms: 1, announced_at_ms: 0,
+            signature: None,
+        };
         let award = Award {
-            requirement: "r".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 3, awarded_at_ms: 4,
-            operation_id: "cn/r/award".into(), close_sha256: "ef".into(), signature: None,
+            requirement: "r".into(), announcement_sha256: "ab".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 3,
+            awarded_at_ms: 4, operation_id: "cn/r/award".into(), close_sha256: "ef".into(), signature: None,
+        };
+        let report = Report {
+            requirement: "r".into(), announcement_sha256: "ab".into(), participant: "driver-a".into(), outcome: Outcome::Failed("late".into()),
+            operation_id: "cn/r/award".into(), reported_at_ms: 6, signature: None,
         };
         let assessment = Assessment {
-            requirement: "r".into(), assessor: "auditor".into(), satisfied: true, note: "\"signed\"".into(), assessed_at_ms: 5, signature: None,
+            requirement: "r".into(), announcement_sha256: "ab".into(), assessor: "auditor".into(), satisfied: true, note: "\"signed\"".into(), assessed_at_ms: 5, signature: None,
         };
-        let payloads = [offer.canonical_bytes(), close.canonical_bytes(), award.canonical_bytes(), assessment.canonical_bytes()];
-        let [o, c, a, s] = payloads;
+        let [n, o, c, a, r, s] = [
+            announcement.canonical_bytes(), offer.canonical_bytes(), close.canonical_bytes(), award.canonical_bytes(), report.canonical_bytes(),
+            assessment.canonical_bytes(),
+        ];
         vec![
+            ("commitment/announcement", Box::new(move |signature| verify_announcement(&Announcement { signature, ..announcement.clone() }, fleet, &pk)), n),
             ("commitment/offer", Box::new(move |signature| verify_offer(&Offer { signature, ..offer.clone() }, fleet, &pk)), o),
             ("commitment/close", Box::new(move |signature| verify_close(&Close { signature, ..close.clone() }, fleet, &pk)), c),
             ("commitment/award", Box::new(move |signature| verify_award(&Award { signature, ..award.clone() }, fleet, &pk)), a),
+            ("commitment/report", Box::new(move |signature| verify_report(&Report { signature, ..report.clone() }, fleet, &pk)), r),
             ("commitment/assessment", Box::new(move |signature| verify_assessment(&Assessment { signature, ..assessment.clone() }, fleet, &pk)), s),
         ]
     }
 
-    /// **A signature verifies as one kind of record, in one fleet** (`deprecations.md` §284): for each of the four records, the
+    /// **A signature verifies as one kind of record, in one fleet** (`deprecations.md` §284): for each of the six records, the
     /// envelope of its own kind and this fleet verifies; that of each other kind, of another fleet, or no envelope at all, does
     /// not.
     #[tokio::test]
@@ -1691,7 +1981,10 @@ mod tests {
         let (fleet, elsewhere) = (agent.fleet_id().unwrap(), FleetId::from_bytes([1; 32]).unwrap());
         let cases = one_of_each(&agent, &key);
         agent.shutdown().await;
-        let domains = [&domain::COMMITMENT_OFFER, &domain::COMMITMENT_CLOSE, &domain::COMMITMENT_AWARD, &domain::COMMITMENT_ASSESSMENT];
+        let domains = [
+            &domain::COMMITMENT_ANNOUNCEMENT, &domain::COMMITMENT_OFFER, &domain::COMMITMENT_CLOSE, &domain::COMMITMENT_AWARD,
+            &domain::COMMITMENT_REPORT, &domain::COMMITMENT_ASSESSMENT,
+        ];
         for (name, verifies, payload) in &cases {
             for what in domains {
                 let same = what.info().name == *name;
@@ -1711,19 +2004,21 @@ mod tests {
         let agent = live().await;
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
-        hub.announce("r", "1 crate", "any", FAR_DEADLINE, 0);
-        let plain = offer("driver-a");
+        hub.announce("r", "1 crate", "any", FAR_DEADLINE, 0).unwrap();
+        let answered = head(&hub, "r").sha256();
+        let on_it = || Offer { announcement_sha256: answered.clone(), ..offer("driver-a") };
+        let plain = on_it();
         let plain = Offer { signature: Some(untagged(&key, &plain.canonical_bytes())), ..plain };
         agent.kv().append(&offers_stream("r"), encode(&plain));
         // As a release before 3.0 wrote one: the signature a list of numbers. It is not an offer at all.
-        let mut old = serde_json::to_value(offer("driver-a")).unwrap();
+        let mut old = serde_json::to_value(on_it()).unwrap();
         old["signature"] = serde_json::json!(vec![7u8; 64]);
         agent.kv().append(&offers_stream("r"), serde_json::to_vec(&old).unwrap());
-        agent.kv().append(&offers_stream("r"), encode(&offer("driver-a").signed(agent.fleet_id().unwrap(), &key)));
-        let (read, verified) = (hub.offers("r").len(), hub.offers_verified("r", |_| Some(key.verifying_key().to_bytes())));
+        agent.kv().append(&offers_stream("r"), encode(&on_it().signed(agent.fleet_id().unwrap(), &key)));
+        let (read, verified) = (hub.offers("r").len(), hub.offers_verified(&head(&hub, "r"), |_| Some(key.verifying_key().to_bytes())));
         agent.shutdown().await;
         assert_eq!((read, verified.len()), (2, 1), "(offers read, candidates)");
-        assert_eq!(verified[0].1, offer("driver-a").signed(agent.fleet_id().unwrap(), &key), "the signed one, unchanged by the store");
+        assert_eq!(verified[0].1, on_it().signed(agent.fleet_id().unwrap(), &key), "the signed one, unchanged by the store");
     }
 
     /// **The signed bytes, pinned as literals**: each record as JSON in its field order, without a `signature` member. The
@@ -1735,10 +2030,12 @@ mod tests {
             .into_iter().map(|(name, _, payload)| (name, String::from_utf8(payload).unwrap())).collect();
         agent.shutdown().await;
         assert_eq!(payloads, [
-            ("commitment/offer", r#"{"requirement":"r","participant":"driver-a","bid":"","offered_at_ms":0}"#.to_string()),
+            ("commitment/announcement", r#"{"requirement":"r","declarer":"hub","terms":"1 crate","criteria":"any","deadline_ms":1,"announced_at_ms":0}"#.to_string()),
+            ("commitment/offer", r#"{"requirement":"r","announcement_sha256":"ab","participant":"driver-a","bid":"","offered_at_ms":0}"#.to_string()),
             ("commitment/close", r#"{"requirement":"r","declarer":"hub","deadline_ms":1,"announcement_sha256":"ab","closed_at_ms":2,"offers":[{"hlc":3,"sha256":"cd"}]}"#.to_string()),
-            ("commitment/award", r#"{"requirement":"r","participant":"driver-a","declarer":"hub","offer_hlc":3,"awarded_at_ms":4,"operation_id":"cn/r/award","close_sha256":"ef"}"#.to_string()),
-            ("commitment/assessment", r#"{"requirement":"r","assessor":"auditor","satisfied":true,"note":"\"signed\"","assessed_at_ms":5}"#.to_string()),
+            ("commitment/award", r#"{"requirement":"r","announcement_sha256":"ab","participant":"driver-a","declarer":"hub","offer_hlc":3,"awarded_at_ms":4,"operation_id":"cn/r/award","close_sha256":"ef"}"#.to_string()),
+            ("commitment/report", r#"{"requirement":"r","announcement_sha256":"ab","participant":"driver-a","outcome":{"Failed":"late"},"operation_id":"cn/r/award","reported_at_ms":6}"#.to_string()),
+            ("commitment/assessment", r#"{"requirement":"r","announcement_sha256":"ab","assessor":"auditor","satisfied":true,"note":"\"signed\"","assessed_at_ms":5}"#.to_string()),
         ]);
         assert_eq!(encode(&offer("driver-a")), offer("driver-a").canonical_bytes());
     }
@@ -1755,67 +2052,264 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
         let resolve = |_: &str| Some(key.verifying_key().to_bytes());
-        hub.announce("r", "1 crate", "any", 1, 0);
+        hub.announce("r", "1 crate", "any", 1, 0).unwrap();
         let refused = [
-            hub.offer_signed("r", "1 km", Some(&key), 0).err(),
-            hub.close("r", Some(&key), 1).err(),
-            hub.assess("r", true, "", Some(&key), 1).err(),
-            hub.plan_award_verified("r", AwardRule::LowestParticipant, 1, "hub", resolve).err(),
+            hub.announce_signed("s", "1 crate", "any", 1, Some(&key), 0).err(),
+            hub.offer_signed(&head(&hub, "r"), "1 km", Some(&key), 0).err(),
+            hub.close(&head(&hub, "r"), Some(&key), 1).err(),
+            hub.assess(&head(&hub, "r"), true, "", Some(&key), 1).err(),
+            hub.plan_award_verified(&head(&hub, "r"), AwardRule::LowestParticipant, 1, "hub", resolve).err(),
         ];
         let written = (hub.offers("r").len(), hub.closes("r").len(), hub.assessments("r").len());
         hub.offer("r", "1 km", 0).expect("unsigned");
-        hub.close("r", None, 1).expect("unsigned");
+        hub.close(&head(&hub, "r"), None, 1).expect("unsigned");
         let award = hub.award("r", AwardRule::LowestParticipant, 1).await.expect("the unsigned path").award;
+        let reported = (hub.report(&award, Outcome::Fulfilled, Some(&key), 2).err(), hub.reports("r").len(), hub.reports_verified(&award, resolve).len());
         let linearizable = hub.commit_award_linearizable_verified(award.clone(), "hub", resolve).await.err();
-        let verified = (hub.offers_verified("r", resolve).len(), hub.close_of_verified("r", "hub", resolve), hub.award_of_verified("r", "hub", resolve));
+        let verified = (hub.offers_verified(&head(&hub, "r"), resolve).len(), hub.close_of_verified(&head(&hub, "r"), "hub", resolve), hub.award_of_verified(&head(&hub, "r"), "hub", resolve));
         let decided = agent.consensus().consensus_get("cn/r/award");
         agent.shutdown().await;
         for refusal in refused.into_iter().chain([linearizable]) {
             assert!(matches!(refusal, Some(CommitmentRefusal::NoFleet)), "{refusal:?}");
         }
+        assert!(matches!(reported, (Some(CommitmentRefusal::NoFleet), 0, 0)), "{reported:?}");
         assert!(CommitmentRefusal::NoFleet.to_string().contains("[tls]"));
         assert_eq!((written, verified, decided), ((0, 0, 0), (0, None, None), None), "(written with a key, read as verified, decided)");
         assert_eq!(award.participant, "hub");
     }
 
-    /// **What a member can still do with every signature checked**, pinned so that closing one is seen (the crate doc's list):
-    /// a signed offer answers a later announcement of the same name, which its participant never offered on; the declarer signs a
-    /// close of an announcement somebody rewrote; an award of the earlier announcement reads as this one's; and a report is
-    /// anybody's.
-    #[tokio::test]
-    async fn what_a_member_can_still_do_when_every_signature_is_checked() {
+    /// A signed announcement by `hub`, an offer on it by `driver-a`, both signed.
+    async fn announced(terms: &str) -> (Arc<GossipAgent>, ContractNet, ContractNet, std::collections::HashMap<&'static str, ed25519_dalek::SigningKey>, Announcement) {
         let agent = live().await;
-        let keys = keys_for(&[("hub", 91), ("driver-a", 92)]);
-        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
-        let hub = ContractNet::new(Arc::clone(&agent), "hub");
-        let driver = ContractNet::new(Arc::clone(&agent), "driver-a");
-        let mallory = ContractNet::new(Arc::clone(&agent), "mallory");
-        hub.announce("r", "1 crate", "any", 10, 0);
-        driver.offer_signed("r", "2 km", Some(&keys["driver-a"]), 1).expect("announced");
-        hub.close("r", Some(&keys["hub"]), 10).expect("closes");
-        let plan = hub.plan_award_verified("r", AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans");
-        let first = hub.commit_award(plan.signed(hub.fleet_id().unwrap(), &keys["hub"])).await.expect("commits").award;
+        let keys = keys_for(&[("hub", 91), ("driver-a", 92), ("mallory", 93)]);
+        let (hub, driver) = (ContractNet::new(Arc::clone(&agent), "hub"), ContractNet::new(Arc::clone(&agent), "driver-a"));
+        let first = hub.announce_signed("r", terms, "any", 10, Some(&keys["hub"]), 1).expect("announced");
+        driver.offer_signed(&first, "2 km", Some(&keys["driver-a"]), 2).expect("offered");
+        (agent, hub, driver, keys, first)
+    }
 
-        // Announced again under the same name, and rewritten by a member before the declarer closes.
-        let mine = hub.announce("r", "9 crates", "any", 20, 11);
-        let rewritten = Announcement { terms: "90 crates".into(), ..mine.clone() };
-        let _ = agent.kv().set("cn/r", encode(&rewritten));
-        let stale_award = hub.award_of_verified("r", "hub", resolve);
-        let _ = agent.kv().delete("cn/r/award");
-        let close = hub.close("r", Some(&keys["hub"]), 20).expect("closes what the head says now");
-        let again = hub.plan_award_verified("r", AwardRule::LowestParticipant, 20, "hub", resolve).expect("plans");
-        mallory.report("r", Outcome::Fulfilled, "cn/r/award", 21);
-        let forged = Report { participant: "driver-a".into(), ..hub.reports("r").remove(0) };
-        agent.kv().append("cn/r/reports", encode(&forged));
-        let reported = hub.reports("r").iter().filter(|r| r.participant == "driver-a").count();
+    /// **An offer is a promise about one text**: when the declarer announces other terms under the same name, the offers made on the
+    /// earlier ones count for nothing, on either path, and nor does the earlier award. 1e0e96f03 pinned the opposite, on both.
+    #[tokio::test]
+    async fn a_changed_announcement_drops_the_offers_and_the_award_made_on_the_earlier_one() {
+        let (agent, hub, driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let fleet = hub.fleet_id().unwrap();
+        hub.close(&first, Some(&keys["hub"]), 10).expect("closes");
+        let plan = hub.plan_award_verified(&first, AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans").signed(fleet, &keys["hub"]);
+        let awarded = hub.commit_award(plan).await.expect("commits").award;
+
+        let second = hub.announce_signed("r", "9 crates", "any", 20, Some(&keys["hub"]), 11).expect("announced");
+        let stale = driver.offer_signed(&first, "2 km", Some(&keys["driver-a"]), 12).err();
+        let close = hub.close(&second, Some(&keys["hub"]), 20).expect("closes");
+        let checked = hub.plan_award_verified(&second, AwardRule::LowestParticipant, 20, "hub", resolve).err();
+        let plain = hub.plan_award("r", AwardRule::LowestParticipant, 20).err();
+        let held = [&first, &second].map(|a| hub.award_of_verified(a, "hub", resolve));
+        // The driver judges the new terms and offers again: too late for this close, and it answers the second alone.
+        driver.offer_signed(&second, "9 km", Some(&keys["driver-a"]), 21).expect("offered");
+        let counts = [&first, &second].map(|a| hub.offers_verified(a, resolve).len());
         agent.shutdown().await;
 
-        assert_eq!(stale_award, Some(first.clone()), "the earlier award, which the declarer did sign");
-        assert_ne!(first.close_sha256, close.sha256(), "and which its close tells apart");
-        assert_eq!(close.announcement_sha256, rewritten.sha256(), "the declarer closed what the member wrote");
-        assert_ne!(close.announcement_sha256, mine.sha256(), "which it can see, by what `announce` returned");
-        assert_eq!(again.participant, "driver-a", "an offer made on one crate answers nine");
-        assert_eq!(reported, 1, "a report the driver never made");
+        assert!(matches!(stale, Some(CommitmentRefusal::HeadDiffers { older: false, .. })), "{stale:?}");
+        assert!(close.offers.is_empty(), "the close names no offer on other terms");
+        assert!(matches!(checked, Some(CommitmentRefusal::NoOffers)) && matches!(plain, Some(CommitmentRefusal::NoOffers)), "{checked:?} {plain:?}");
+        assert_eq!(held, [Some(awarded), None], "the award answers the announcement it was made on");
+        assert_eq!(counts, [1, 1]);
+    }
+
+    /// **A changed announcement needs a new name to be awarded linearizably**: the slot is decided once, and the refusal says for what.
+    #[tokio::test]
+    async fn a_slot_decided_for_an_earlier_announcement_says_so() {
+        let (agent, hub, driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let fleet = hub.fleet_id().unwrap();
+        let award_on = async |a: &Announcement, now| {
+            hub.close(a, Some(&keys["hub"]), now).expect("closes");
+            let plan = hub.plan_award_verified(a, AwardRule::LowestParticipant, now, "hub", resolve).expect("plans").signed(fleet, &keys["hub"]);
+            (hub.commit_award_linearizable_verified(plan.clone(), "hub", resolve).await, hub.commit_award_linearizable(plan).await)
+        };
+        let (decided, again) = award_on(&first, 10).await;
+        let second = hub.announce_signed("r", "9 crates", "any", 20, Some(&keys["hub"]), 11).expect("announced");
+        driver.offer_signed(&second, "9 km", Some(&keys["driver-a"]), 12).expect("offered");
+        let (checked, plain) = award_on(&second, 20).await;
+        agent.shutdown().await;
+        assert!(decided.is_ok() && matches!(again, Err(CommitmentRefusal::AlreadyAwarded(_))), "{decided:?} {again:?}");
+        for refused in [checked, plain] {
+            assert!(matches!(&refused, Err(CommitmentRefusal::AwardAnswersAnotherAnnouncement(a)) if a.announcement_sha256 == first.sha256()), "{refused:?}");
+        }
+    }
+
+    /// **A declarer that restarts loses nothing**, from what it kept or from the same words. A new handle announces the same terms:
+    /// the announcement that stands comes back, and no write is made. One whose head was overwritten meanwhile puts back what it kept,
+    /// closes, and awards the offer made before. A deadline computed anew is another announcement.
+    #[tokio::test]
+    async fn a_restarted_declarer_keeps_its_offers() {
+        let (agent, _hub, _driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let mut watched = agent.kv().subscribe("cn/r");
+        watched.mark_unchanged();
+        let restarted = ContractNet::new(Arc::clone(&agent), "hub");
+        let same = restarted.announce_signed("r", "1 crate", "any", 10, Some(&keys["hub"]), 5).expect("announced");
+        restarted.announce_again(&first).expect("it stands");
+        let written = watched.has_changed().unwrap();
+
+        let _ = agent.kv().set("cn/r", encode(&Announcement { terms: "90 crates".into(), ..first.clone() }));
+        let overwritten = restarted.close(&first, Some(&keys["hub"]), 10).err();
+        restarted.announce_again(&first).expect("put back");
+        let kept_close = restarted.close(&first, Some(&keys["hub"]), 10).expect("closes");
+        let plan = restarted.plan_award_verified(&first, AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans");
+        let _ = agent.kv().delete("cn/r");
+        restarted.announce_again(&first).expect("put back after a delete");
+        let stands = restarted.announcement("r");
+        let somebody_else = ContractNet::new(Arc::clone(&agent), "mallory").announce_again(&first).err();
+        let anew = restarted.announce_signed("r", "1 crate", "any", 11, Some(&keys["hub"]), 6).expect("announced");
+        agent.shutdown().await;
+
+        assert_eq!((same, written), (first.clone(), false), "(what the same words give back, whether anything was written)");
+        assert!(matches!(overwritten, Some(CommitmentRefusal::HeadDiffers { .. })), "{overwritten:?}");
+        assert_eq!((plan.participant.as_str(), kept_close.offers.len()), ("driver-a", 1), "the offer made before the restart");
+        assert_eq!(stands, Some(first.clone()));
+        assert!(matches!(somebody_else, Some(CommitmentRefusal::NotTheDeclarer { .. })));
+        assert_ne!(anew.sha256(), first.sha256());
+    }
+
+    /// **The same words by somebody else, or unsigned, are not this declarer's announcement**: signed `announce` writes its own over them.
+    #[tokio::test]
+    async fn announcing_the_same_words_does_not_adopt_a_head_the_declarer_did_not_sign() {
+        let (agent, hub, _driver, keys, first) = announced("1 crate").await;
+        let fleet = hub.fleet_id().unwrap();
+        let unsigned = Announcement { signature: None, announced_at_ms: 3, ..first.clone() };
+        let adopted = [unsigned.clone(), unsigned.signed(fleet, &keys["mallory"])].map(|forged| {
+            let _ = agent.kv().set("cn/r", encode(&forged));
+            hub.announce_signed("r", "1 crate", "any", 10, Some(&keys["hub"]), 7).expect("announced")
+        });
+        agent.shutdown().await;
+        for a in adopted {
+            assert!(a.announced_at_ms == 7 && verify_announcement(&a, fleet, &keys["hub"].verifying_key().to_bytes()), "{a:?}");
+        }
+    }
+
+    /// **The checked path needs an announcement the pinned declarer signed**: not an unsigned one, not one by another key, and not one
+    /// that names another declarer, whose key the caller also has.
+    #[tokio::test]
+    async fn an_announcement_the_pinned_declarer_did_not_sign_is_refused_by_name() {
+        let (agent, hub, _driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let fleet = hub.fleet_id().unwrap();
+        let bare = Announcement { signature: None, ..first.clone() };
+        let theirs = Announcement { declarer: "mallory".into(), ..bare.clone() }.signed(fleet, &keys["mallory"]);
+        let forged = [bare.clone(), bare.clone().signed(fleet, &keys["mallory"]), theirs, Announcement { terms: "90 crates".into(), ..first.clone() }];
+        let seen: Vec<_> = forged.iter().map(|f| {
+            let _ = agent.kv().set("cn/r", encode(f));
+            (
+                hub.announcement_of_verified("r", "hub", resolve).is_none(),
+                matches!(hub.plan_award_verified(f, AwardRule::LowestParticipant, 10, "hub", resolve), Err(CommitmentRefusal::AnnouncementUnproven)),
+                hub.close_of_verified(f, "hub", resolve).is_none() && hub.award_of_verified(f, "hub", resolve).is_none(),
+            )
+        }).collect();
+        let _ = agent.kv().set("cn/r", encode(&bare));
+        let closed = hub.close(&bare, Some(&keys["hub"]), 10).err();
+        let _ = agent.kv().set("cn/r", encode(&first));
+        let genuine = hub.announcement_of_verified("r", "hub", resolve);
+        agent.shutdown().await;
+        assert_eq!(seen, [(true, true, true); 4], "(head refused, plan refused by name, close and award not found)");
+        assert!(matches!(closed, Some(CommitmentRefusal::AnnouncementUnproven)), "a signed close of an unsigned announcement: {closed:?}");
+        assert_eq!(genuine, Some(first));
+    }
+
+    /// **A report is the awardee's own**: one in its name by somebody else, one it made on another award, and one somebody made in
+    /// their own name are all left out.
+    #[tokio::test]
+    async fn a_report_in_somebody_elses_name_is_not_verified() {
+        let (agent, hub, driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let fleet = hub.fleet_id().unwrap();
+        hub.close(&first, Some(&keys["hub"]), 10).expect("closes");
+        let award = hub.plan_award_verified(&first, AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans");
+        let mallory = ContractNet::new(Arc::clone(&agent), "mallory");
+        mallory.report(&award, Outcome::Fulfilled, Some(&keys["mallory"]), 11).expect("written");
+        let in_their_name = Report { participant: "driver-a".into(), signature: None, ..hub.reports("r").remove(0) };
+        agent.kv().append("cn/r/reports", encode(&in_their_name));
+        agent.kv().append("cn/r/reports", encode(&in_their_name.signed(fleet, &keys["mallory"])));
+        driver.report(&Award { announcement_sha256: "ab".into(), ..award.clone() }, Outcome::Fulfilled, Some(&keys["driver-a"]), 12).expect("written");
+        let before = (hub.reports("r").len(), hub.reports_verified(&award, resolve).len());
+        driver.report(&award, Outcome::Failed("the van broke down".into()), Some(&keys["driver-a"]), 13).expect("written");
+        let own = hub.reports_verified(&award, resolve);
+        agent.shutdown().await;
+        assert_eq!(before, (4, 0), "(on the stream, the awardee's)");
+        assert_eq!(own.iter().map(|r| r.reported_at_ms).collect::<Vec<_>>(), [13]);
+    }
+
+    /// An assessment is of one announcement, and by who signed it.
+    #[tokio::test]
+    async fn an_assessment_counts_for_its_announcement_and_its_assessor() {
+        let (agent, hub, _driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let mallory = ContractNet::new(Arc::clone(&agent), "mallory");
+        mallory.assess(&first, true, "mine", Some(&keys["mallory"]), 11).expect("written");
+        hub.assess(&first, true, "unsigned", None, 12).expect("written");
+        let forged = Assessment { assessor: "hub".into(), signature: None, ..hub.assessments("r").remove(0) };
+        agent.kv().append("cn/r/assessments", encode(&forged.signed(hub.fleet_id().unwrap(), &keys["mallory"])));
+        let second = Announcement { terms: "9 crates".into(), ..first.clone() };
+        let counts = [&first, &second].map(|a| hub.assessments_verified(a, resolve).into_iter().map(|a| a.assessor).collect::<Vec<_>>());
+        agent.shutdown().await;
+        assert_eq!(counts, [vec!["mallory".to_string()], vec![]]);
+    }
+
+    /// **What a member can still do when every signature is checked**, pinned so that closing one is seen (the crate doc's list).
+    /// Overwriting the head stops new offers and closes, by name, and hides no award from whoever holds the announcement.
+    /// Putting back an older signed announcement deceives a caller that never saw the newer; one that holds it is told. Deleting an
+    /// offer a close names removes it from the candidates.
+    #[tokio::test]
+    async fn what_a_member_can_still_do_when_every_signature_is_checked() {
+        let (agent, hub, driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let fleet = hub.fleet_id().unwrap();
+        hub.close(&first, Some(&keys["hub"]), 10).expect("closes");
+        let plan = hub.plan_award_verified(&first, AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans").signed(fleet, &keys["hub"]);
+        let awarded = hub.commit_award(plan).await.expect("commits").award;
+
+        // 1. The head, overwritten and then deleted.
+        let rewritten = Announcement { terms: "90 crates".into(), ..first.clone() };
+        let _ = agent.kv().set("cn/r", encode(&rewritten));
+        let offer_refused = driver.offer_signed(&first, "2 km", Some(&keys["driver-a"]), 11).err();
+        let settled = hub.award_of_verified(&first, "hub", resolve);
+        let _ = agent.kv().delete("cn/r");
+        let gone = hub.announcement_since(&first, resolve).err();
+        let still_settled = hub.award_of_verified(&first, "hub", resolve);
+
+        // 2. An older announcement put back over a newer one.
+        let second = hub.announce_signed("r", "9 crates", "any", 20, Some(&keys["hub"]), 12).expect("announced");
+        let followed = hub.announcement_since(&first, resolve).ok();
+        let unmoved = hub.announcement_since(&second, resolve).ok();
+        let _ = agent.kv().set("cn/r", encode(&first));
+        let newcomer = hub.announcement_of_verified("r", "hub", resolve);
+        let holder = hub.announcement_since(&second, resolve).err();
+        // One that claims to be later and is not signed moves nobody.
+        let _ = agent.kv().set("cn/r", encode(&Announcement { announced_at_ms: u64::MAX, signature: None, ..first.clone() }));
+        let unsigned_later = hub.announcement_since(&second, resolve).err();
+
+        // 3. A named offer, deleted.
+        hub.announce_again(&second).expect("put back");
+        driver.offer_signed(&second, "9 km", Some(&keys["driver-a"]), 13).expect("offered");
+        hub.close(&second, Some(&keys["hub"]), 20).expect("closes");
+        let before = hub.plan_award_verified(&second, AwardRule::LowestParticipant, 20, "hub", resolve).map(|a| a.participant).ok();
+        for (key, _) in agent.kv().scan_prefix("log/cn/r/offers/") {
+            let _ = agent.kv().delete(key.as_ref());
+        }
+        let after = hub.plan_award_verified(&second, AwardRule::LowestParticipant, 20, "hub", resolve).err();
+        agent.shutdown().await;
+
+        assert!(matches!(offer_refused, Some(CommitmentRefusal::HeadDiffers { head: Some(_), older: false })), "{offer_refused:?}");
+        assert!(matches!(gone, Some(CommitmentRefusal::HeadDiffers { head: None, .. })), "{gone:?}");
+        assert_eq!((&settled, &still_settled), (&Some(awarded.clone()), &Some(awarded)), "the award, with the head overwritten and deleted");
+        assert_eq!((followed, unmoved), (Some(second.clone()), Some(second)), "a caller follows the declarer's later one, and stays there");
+        assert_eq!(newcomer, Some(first), "the declarer did sign it");
+        assert!(matches!(holder, Some(CommitmentRefusal::HeadDiffers { older: true, .. })), "{holder:?}");
+        assert!(holder.unwrap().to_string().contains("differs from the announcement you hold: an older one"));
+        assert!(matches!(unsigned_later, Some(CommitmentRefusal::HeadDiffers { older: false, .. })), "{unsigned_later:?}");
+        assert_eq!(before.as_deref(), Some("driver-a"));
+        assert!(matches!(after, Some(CommitmentRefusal::NoOffers)), "{after:?}");
     }
 
     /// An award names a declarer, and a signed one proves it. The mirror of the offer case: the
@@ -1828,9 +2322,9 @@ mod tests {
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         let hub_key = SigningKey::from_bytes(&[21u8; 32]);
 
-        hub.announce("pickup-11", "1 crate", "pantry signs off", FAR_DEADLINE, 0);
+        hub.announce("pickup-11", "1 crate", "pantry signs off", FAR_DEADLINE, 0).unwrap();
         d.offer("pickup-11", "2 km", 1);
-        hub.close("pickup-11", None, FAR_DEADLINE).unwrap();
+        hub.close(&head(&hub, "pickup-11"), None, FAR_DEADLINE).unwrap();
         let plan = hub.plan_award("pickup-11", AwardRule::LowestParticipant, 10).expect("plans");
         assert!(!plan.is_signed(), "a planned award is unsigned until the declarer signs it");
 
@@ -1871,12 +2365,12 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         let now = wall_now_ms();
-        hub.announce("r1", "1 crate", "any", now + 60_000, now);
-        hub.announce("r2", "2 crates", "any", now + 60_000, now);
+        hub.announce("r1", "1 crate", "any", now + 60_000, now).unwrap();
+        hub.announce("r2", "2 crates", "any", now + 60_000, now).unwrap();
         d.offer("r1", "1 km", now).expect("announced");
         d.offer("r2", "2 km", now).expect("announced");
-        hub.close("r1", None, now + 60_000).unwrap();
-        hub.close("r2", None, now + 60_000).unwrap();
+        hub.close(&head(&hub, "r1"), None, now + 60_000).unwrap();
+        hub.close(&head(&hub, "r2"), None, now + 60_000).unwrap();
         let r1 = hub.award("r1", AwardRule::LowestParticipant, now).await.expect("r1 awarded").award;
 
         // r1's award, written at r2's slot by a member that can write the head.
@@ -1905,7 +2399,7 @@ mod tests {
                 .collect();
         let resolve = |p: &str| directory.get(p).copied();
         let now = wall_now_ms();
-        hub.announce("r", "1 crate", "any", FAR_DEADLINE, now);
+        hub.announce_signed("r", "1 crate", "any", FAR_DEADLINE, Some(&hub_key), now).unwrap();
         mallory.offer("r", "0 km", now).expect("announced");
         let forged = |declarer: &str| Award {
             requirement: "r".into(),
@@ -1915,24 +2409,25 @@ mod tests {
             awarded_at_ms: now,
             operation_id: award_key("r"),
             close_sha256: String::new(),
+            announcement_sha256: head(&hub, "r").sha256(),
             signature: None,
         };
 
         // Unsigned, naming the hub.
         mallory.commit_award(forged("hub")).await.expect("any member can write the head");
         assert!(hub.award_of("r").is_some(), "the unverified read reports it — unproven, as documented");
-        assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "unsigned is unproven");
+        assert!(hub.award_of_verified(&head(&hub, "r"), "hub", resolve).is_none(), "unsigned is unproven");
         // Signed by mallory, naming the hub: a valid signature under the wrong key.
         mallory.commit_award(forged("hub").signed(hub.fleet_id().unwrap(), &mallory_key)).await.expect("written");
-        assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "the declarer's key is checked, not the writer's");
+        assert!(hub.award_of_verified(&head(&hub, "r"), "hub", resolve).is_none(), "the declarer's key is checked, not the writer's");
         // Signed by mallory, naming mallory: a valid signature by a party that did not announce r.
         mallory.commit_award(forged("mallory").signed(hub.fleet_id().unwrap(), &mallory_key)).await.expect("written");
-        assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "the award's declarer must be the announcement's");
+        assert!(hub.award_of_verified(&head(&hub, "r"), "hub", resolve).is_none(), "the award's declarer must be the announcement's");
         // The hub's own, signed — and a directory without the hub's key still proves nothing.
         hub.commit_award(forged("hub").signed(hub.fleet_id().unwrap(), &hub_key)).await.expect("written");
-        let proven = hub.award_of_verified("r", "hub", resolve).expect("the announcer's signed award is reported");
+        let proven = hub.award_of_verified(&head(&hub, "r"), "hub", resolve).expect("the announcer's signed award is reported");
         assert_eq!((proven.declarer.as_str(), proven.participant.as_str()), ("hub", "mallory"));
-        assert!(hub.award_of_verified("r", "hub", |_| None).is_none(), "a key we cannot find is not a key we may assume");
+        assert!(hub.award_of_verified(&head(&hub, "r"), "hub", |_| None).is_none(), "a key we cannot find is not a key we may assume");
         agent.shutdown().await;
     }
 
@@ -1947,10 +2442,10 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let honest = ContractNet::new(Arc::clone(&agent), "driver-b");
         let now = wall_now_ms();
-        hub.announce("closed", "1 crate", "any", now + 60_000, now);
+        hub.announce("closed", "1 crate", "any", now + 60_000, now).unwrap();
         honest.offer("closed", "3 km", now).expect("announced");
-        hub.close("closed", None, now + 60_000).expect("the declarer closes at the deadline, naming the honest offer");
-        let late = Offer { requirement: "closed".into(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: 1, signature: None };
+        hub.close(&head(&hub, "closed"), None, now + 60_000).expect("the declarer closes at the deadline, naming the honest offer");
+        let late = Offer { requirement: "closed".into(), announcement_sha256: head(&hub, "closed").sha256(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: 1, signature: None };
         let _ = agent.kv().set("log/cn/closed/offers/0000000000010000/mallory", encode(&late));
         let award = hub.plan_award("closed", AwardRule::LowestParticipant, now + 60_000).expect("the honest offer arrived in time");
         assert_eq!(award.participant, "driver-b", "the backdated offer reached the stream late and is not a candidate");
@@ -1969,18 +2464,22 @@ mod tests {
         let key = SigningKey::from_bytes(&[41u8; 32]);
         let pk = key.verifying_key().to_bytes();
         let now = wall_now_ms();
-        hub.announce("r1", "1 crate", "any", FAR_DEADLINE, now);
-        hub.announce("r2", "1 crate", "any", FAR_DEADLINE, now);
-        a.offer_signed("r1", "1 km", Some(&key), now).expect("announced");
+        hub.announce("r1", "1 crate", "any", FAR_DEADLINE, now).unwrap();
+        hub.announce("r2", "1 crate", "any", FAR_DEADLINE, now).unwrap();
+        a.offer_signed(&head(&a, "r1"), "1 km", Some(&key), now).expect("announced");
         let r1_offer = a.offers("r1").pop().expect("r1 has the offer").1;
         agent.kv().append("cn/r2/offers", encode(&r1_offer));
         assert!(a.offers("r2").is_empty(), "r1's offer is not an offer on r2");
-        assert!(hub.offers_verified("r2", |_| Some(pk)).is_empty(), "nor a verified candidate there");
-        a.report("r1", Outcome::Fulfilled, "cn/r1/award", now);
+        assert!(hub.offers_verified(&head(&hub, "r2"), |_| Some(pk)).is_empty(), "nor a verified candidate there");
+        let of_r1 = Award {
+            requirement: "r1".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 0, awarded_at_ms: now,
+            operation_id: award_key("r1"), close_sha256: String::new(), announcement_sha256: String::new(), signature: None,
+        };
+        a.report(&of_r1, Outcome::Fulfilled, None, now).expect("written");
         let r1_report = a.reports("r1").pop().expect("r1 has the report");
         agent.kv().append("cn/r2/reports", encode(&r1_report));
         assert!(a.reports("r2").is_empty(), "r1's report is not a report on r2");
-        a.assess("r1", true, "ok", Some(&key), now).expect("signed");
+        a.assess(&head(&a, "r1"), true, "ok", Some(&key), now).expect("signed");
         let r1_assessment = a.assessments("r1").pop().expect("r1 has the assessment");
         agent.kv().append("cn/r2/assessments", encode(&r1_assessment));
         assert!(a.assessments("r2").is_empty(), "r1's assessment is not an assessment of r2");
@@ -2000,16 +2499,16 @@ mod tests {
         let dir: std::collections::HashMap<&str, [u8; 32]> =
             [("hub", hub_key.verifying_key().to_bytes()), ("mallory", mallory_key.verifying_key().to_bytes())].into_iter().collect();
         let now = wall_now_ms();
-        hub.announce("r", "1 crate", "any", FAR_DEADLINE, now);
-        mallory.announce("r", "1 crate", "any", FAR_DEADLINE, now); // write 1: the head now names mallory
+        let genuine = hub.announce_signed("r", "1 crate", "any", FAR_DEADLINE, Some(&hub_key), now).unwrap();
+        let theirs = mallory.announce_signed("r", "1 crate", "any", FAR_DEADLINE, Some(&mallory_key), now).unwrap(); // write 1: the head now names mallory
         let forged = Award {
             requirement: "r".into(), participant: "mallory".into(), declarer: "mallory".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("r"), close_sha256: String::new(), signature: None,
+            awarded_at_ms: now, operation_id: award_key("r"), close_sha256: String::new(), announcement_sha256: theirs.sha256(), signature: None,
         }
         .signed(hub.fleet_id().unwrap(), &mallory_key);
         mallory.commit_award(forged).await.expect("write 2");
-        assert!(hub.award_of_verified("r", "hub", |p| dir.get(p).copied()).is_none(), "the hub announced r; mallory's award is not proven");
-        assert!(hub.award_of_verified("r", "mallory", |p| dir.get(p).copied()).is_some(), "it proves only what it is: mallory's own");
+        assert!([&genuine, &theirs].into_iter().all(|a| hub.award_of_verified(a, "hub", |p| dir.get(p).copied()).is_none()), "the hub announced r; mallory's award is not proven");
+        assert!(hub.award_of_verified(&theirs, "mallory", |p| dir.get(p).copied()).is_some(), "it proves only what it is: mallory's own");
         agent.shutdown().await;
     }
 
@@ -2022,7 +2521,7 @@ mod tests {
         let now = wall_now_ms();
         let r1 = Award {
             requirement: "r1".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("r1"), close_sha256: String::new(), signature: None,
+            awarded_at_ms: now, operation_id: award_key("r1"), close_sha256: String::new(), announcement_sha256: String::new(), signature: None,
         };
         agent.consensus().exclusive_propose_receipt(&award_key("r2"), encode(&r1), ConsensusConfig::default()).await.expect("r1's award committed at r2's slot");
         let r2 = Award { requirement: "r2".into(), operation_id: award_key("r2"), ..r1 };
@@ -2042,7 +2541,7 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         let now = wall_now_ms();
-        hub.announce("open", "1 crate", "any", now + 60_000, now);
+        hub.announce("open", "1 crate", "any", now + 60_000, now).unwrap();
         d.offer("open", "1 km", now).expect("announced");
         assert!(hub.plan_award("open", AwardRule::LowestParticipant, now).is_err(), "no award before the close");
         assert!(matches!(hub.plan_award("open", AwardRule::LowestParticipant, now), Err(CommitmentRefusal::NotClosed)));
@@ -2067,8 +2566,8 @@ mod tests {
         let resolve = |p: &str| dir.get(p).copied();
         let now = wall_now_ms();
 
-        hub.announce("p", "1 crate", "any", now, now);
-        d.offer_signed("p", "2 km", Some(&d_key), now).expect("announced");
+        hub.announce_signed("p", "1 crate", "any", now, Some(&hub_key), now).unwrap();
+        d.offer_signed(&head(&d, "p"), "2 km", Some(&d_key), now).expect("announced");
         // An unsigned close of this very announcement — a member's, or the declarer's without a key — is
         // not proof on this path, and it does not stop the declarer closing (no delete needed: round 2).
         let ann = hub.announcement("p").unwrap();
@@ -2076,29 +2575,29 @@ mod tests {
             "requirement": "p", "declarer": "hub", "deadline_ms": now, "announcement_sha256": ann.sha256(),
             "closed_at_ms": now, "offers": [],
         }));
-        assert!(matches!(hub.plan_award_verified("p", AwardRule::LowestParticipant, now, "hub", resolve), Err(CommitmentRefusal::CloseUnproven)));
-        let close = hub.close("p", Some(&hub_key), now).expect("the hub closes, signed");
+        assert!(matches!(hub.plan_award_verified(&head(&hub, "p"), AwardRule::LowestParticipant, now, "hub", resolve), Err(CommitmentRefusal::CloseUnproven)));
+        let close = hub.close(&head(&hub, "p"), Some(&hub_key), now).expect("the hub closes, signed");
         assert!(verify_close(&close, hub.fleet_id().unwrap(), &hub_key.verifying_key().to_bytes()));
 
         // A forged unsigned award at the slot: blocks the unverified path for good, not the checked one.
         let forged = Award {
             requirement: "p".into(), participant: "mallory".into(), declarer: "hub".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("p"), close_sha256: String::new(), signature: None,
+            awarded_at_ms: now, operation_id: award_key("p"), close_sha256: String::new(), announcement_sha256: ann.sha256(), signature: None,
         };
         mallory.commit_award(forged.clone()).await.expect("any member can write the head");
         assert!(matches!(hub.plan_award("p", AwardRule::LowestParticipant, now), Err(CommitmentRefusal::AlreadyAwarded(_))),
             "the unverified path lets any member block an award — stated, not hidden");
-        let plan = hub.plan_award_verified("p", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
+        let plan = hub.plan_award_verified(&head(&hub, "p"), AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
         assert_eq!(plan.participant, "driver-b");
         hub.commit_award(plan.signed(hub.fleet_id().unwrap(), &hub_key)).await.expect("the plain commit overwrites the forgery");
-        assert_eq!(hub.award_of_verified("p", "hub", resolve).map(|a| a.participant), Some("driver-b".to_string()));
+        assert_eq!(hub.award_of_verified(&head(&hub, "p"), "hub", resolve).map(|a| a.participant), Some("driver-b".to_string()));
 
         // A linearizable slot a forgery took first stays taken, and says so.
-        hub.announce("q", "1 crate", "any", now, now);
-        d.offer_signed("q", "2 km", Some(&d_key), now).expect("announced");
-        hub.close("q", Some(&hub_key), now).unwrap();
-        let plan_q = hub.plan_award_verified("q", AwardRule::LowestParticipant, now, "hub", resolve).unwrap().signed(hub.fleet_id().unwrap(), &hub_key);
-        let forged_q = Award { requirement: "q".into(), operation_id: award_key("q"), ..forged };
+        hub.announce_signed("q", "1 crate", "any", now, Some(&hub_key), now).unwrap();
+        d.offer_signed(&head(&d, "q"), "2 km", Some(&d_key), now).expect("announced");
+        hub.close(&head(&hub, "q"), Some(&hub_key), now).unwrap();
+        let plan_q = hub.plan_award_verified(&head(&hub, "q"), AwardRule::LowestParticipant, now, "hub", resolve).unwrap().signed(hub.fleet_id().unwrap(), &hub_key);
+        let forged_q = Award { requirement: "q".into(), operation_id: award_key("q"), announcement_sha256: head(&hub, "q").sha256(), ..forged };
         mallory.commit_award_linearizable(forged_q).await.expect("the forgery commits first");
         match hub.commit_award_linearizable_verified(plan_q, "hub", resolve).await {
             Err(CommitmentRefusal::UnprovenAwardHolds(a)) => assert_eq!(a.participant, "mallory"),
@@ -2141,13 +2640,13 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-b");
         let now = wall_now_ms();
-        hub.announce("n2", "1 crate", "any", now, now);
-        d.offer_signed("n2", "2 km", Some(&keys["driver-b"]), now).expect("announced");
+        hub.announce_signed("n2", "1 crate", "any", now, Some(&keys["hub"]), now).unwrap();
+        d.offer_signed(&head(&d, "n2"), "2 km", Some(&keys["driver-b"]), now).expect("announced");
         forge_close(&agent, "n2", serde_json::json!({
             "requirement": "n2", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [],
         }));
-        hub.close("n2", Some(&keys["hub"]), now).expect("a forged close does not pre-empt the declarer's signed one");
-        let plan = hub.plan_award_verified("n2", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
+        hub.close(&head(&hub, "n2"), Some(&keys["hub"]), now).expect("a forged close does not pre-empt the declarer's signed one");
+        let plan = hub.plan_award_verified(&head(&hub, "n2"), AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
         assert_eq!(plan.participant, "driver-b");
         agent.shutdown().await;
     }
@@ -2162,14 +2661,14 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let d = ContractNet::new(Arc::clone(&agent), "driver-b");
         let now = wall_now_ms();
-        hub.announce("n3", "1 crate", "any", now, now);
-        d.offer_signed("n3", "2 km", Some(&keys["driver-b"]), now).expect("announced");
-        hub.close("n3", Some(&keys["hub"]), now).expect("closes");
+        hub.announce_signed("n3", "1 crate", "any", now, Some(&keys["hub"]), now).unwrap();
+        d.offer_signed(&head(&d, "n3"), "2 km", Some(&keys["driver-b"]), now).expect("announced");
+        hub.close(&head(&hub, "n3"), Some(&keys["hub"]), now).expect("closes");
         overwrite_closes(&agent, "n3", serde_json::json!({
             "requirement": "n3", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [],
         }));
-        hub.close("n3", Some(&keys["hub"]), now).expect("the declarer closes again: an overwrite is recoverable");
-        let plan = hub.plan_award_verified("n3", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
+        hub.close(&head(&hub, "n3"), Some(&keys["hub"]), now).expect("the declarer closes again: an overwrite is recoverable");
+        let plan = hub.plan_award_verified(&head(&hub, "n3"), AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
         assert_eq!(plan.participant, "driver-b");
         agent.shutdown().await;
     }
@@ -2185,7 +2684,7 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let mallory = ContractNet::new(Arc::clone(&agent), "a-mallory");
         let now = wall_now_ms();
-        hub.announce("n1", "1 crate", "any", now + 60_000, now);
+        hub.announce("n1", "1 crate", "any", now + 60_000, now).unwrap();
         mallory.offer("n1", "0 km", now).expect("announced");
         let (hlc, offer) = mallory.offers("n1").pop().expect("mallory's offer");
         let named = ClosedOffer::of(hlc, &offer);
@@ -2213,13 +2712,13 @@ mod tests {
         let agent = live().await;
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let now = wall_now_ms();
-        hub.announce("big", "1 crate", "any", now, now);
-        let offer = Offer { requirement: "big".into(), participant: "d".into(), bid: String::new(), offered_at_ms: now, signature: None };
+        hub.announce("big", "1 crate", "any", now, now).unwrap();
+        let offer = Offer { requirement: "big".into(), announcement_sha256: head(&hub, "big").sha256(), participant: "d".into(), bid: String::new(), offered_at_ms: now, signature: None };
         let encoded = encode(&offer);
         for _ in 0..115_000 {
             agent.kv().append("cn/big/offers", encoded.clone());
         }
-        let result = hub.close("big", None, now);
+        let result = hub.close(&head(&hub, "big"), None, now);
         let said = result.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
         assert!(result.is_err(), "a close that cannot be written is not Ok");
         assert!(said.contains("too large"), "refused by name: {said}");
@@ -2238,17 +2737,17 @@ mod tests {
         let d = ContractNet::new(Arc::clone(&agent), "driver-a");
         let key = ed25519_dalek::SigningKey::from_bytes(&[71u8; 32]);
         let now = wall_now_ms();
-        hub.announce("x", "1 crate", "any", now, now);
+        hub.announce_signed("x", "1 crate", "any", now, Some(&key), now).unwrap();
         d.offer("x", "1 km", now).expect("announced");
-        let close = hub.close("x", Some(&key), now).expect("closes");
+        let close = hub.close(&head(&hub, "x"), Some(&key), now).expect("closes");
         assert_eq!((close.deadline_ms, close.announcement_sha256.clone()), (now, hub.announcement("x").unwrap().sha256()));
         let award = hub.plan_award("x", AwardRule::LowestParticipant, now).expect("plans");
         assert_eq!(award.close_sha256, close.sha256(), "the award names the close it was chosen from");
 
-        hub.announce("x", "2 crates", "any", now, now + 1); // re-announced: new terms, same name
+        hub.announce_signed("x", "2 crates", "any", now, Some(&key), now + 1).unwrap(); // re-announced: new terms, same name
         assert!(matches!(hub.plan_award("x", AwardRule::LowestParticipant, now), Err(CommitmentRefusal::NotClosed)),
             "the earlier close does not close the new announcement");
-        hub.close("x", Some(&key), now).expect("the new announcement is closed afresh");
+        hub.close(&head(&hub, "x"), Some(&key), now).expect("the new announcement is closed afresh");
         agent.shutdown().await;
     }
 
@@ -2267,13 +2766,13 @@ mod tests {
         let a = ContractNet::new(Arc::clone(&agent), "driver-a");
         let mallory = ContractNet::new(Arc::clone(&agent), "a-mallory");
         let now = wall_now_ms();
-        hub.announce("rc", "1 crate", "any", now, now);
-        a.offer_signed("rc", "2 km", Some(&keys["driver-a"]), now).expect("announced");
-        hub.close("rc", Some(&keys["hub"]), now).expect("closes naming driver-a");
-        mallory.offer_signed("rc", "0 km", Some(&keys["a-mallory"]), now).expect("a late offer, signed");
+        hub.announce_signed("rc", "1 crate", "any", now, Some(&keys["hub"]), now).unwrap();
+        a.offer_signed(&head(&a, "rc"), "2 km", Some(&keys["driver-a"]), now).expect("announced");
+        hub.close(&head(&hub, "rc"), Some(&keys["hub"]), now).expect("closes naming driver-a");
+        mallory.offer_signed(&head(&mallory, "rc"), "0 km", Some(&keys["a-mallory"]), now).expect("a late offer, signed");
         overwrite_closes(&agent, "rc", serde_json::json!({ "requirement": "rc", "declarer": "hub", "offers": [] }));
-        let _ = hub.close("rc", Some(&keys["hub"]), now + 1);
-        let plan = hub.plan_award_verified("rc", AwardRule::LowestParticipant, now + 1, "hub", resolve).expect("plans");
+        let _ = hub.close(&head(&hub, "rc"), Some(&keys["hub"]), now + 1);
+        let plan = hub.plan_award_verified(&head(&hub, "rc"), AwardRule::LowestParticipant, now + 1, "hub", resolve).expect("plans");
         assert_eq!(plan.participant, "driver-a", "the late offer was never in the hub's decision");
         agent.shutdown().await;
     }
@@ -2290,13 +2789,13 @@ mod tests {
         let a = ContractNet::new(Arc::clone(&agent), "driver-a");
         let mallory = ContractNet::new(Arc::clone(&agent), "a-mallory");
         let now = wall_now_ms();
-        hub.announce("newb", "1 crate", "any", now, now);
-        a.offer_signed("newb", "2 km", Some(&keys["driver-a"]), now).expect("announced");
-        let c1 = hub.close("newb", Some(&keys["hub"]), now).expect("C1");
-        let first = hub.plan_award_verified("newb", AwardRule::LowestParticipant, now, "hub", resolve).expect("plans under C1");
+        hub.announce_signed("newb", "1 crate", "any", now, Some(&keys["hub"]), now).unwrap();
+        a.offer_signed(&head(&a, "newb"), "2 km", Some(&keys["driver-a"]), now).expect("announced");
+        let c1 = hub.close(&head(&hub, "newb"), Some(&keys["hub"]), now).expect("C1");
+        let first = hub.plan_award_verified(&head(&hub, "newb"), AwardRule::LowestParticipant, now, "hub", resolve).expect("plans under C1");
         assert_eq!(first.participant, "driver-a");
 
-        mallory.offer_signed("newb", "0 km", Some(&keys["a-mallory"]), now).expect("a later offer");
+        mallory.offer_signed(&head(&mallory, "newb"), "0 km", Some(&keys["a-mallory"]), now).expect("a later offer");
         let c2 = Close {
             closed_at_ms: now + 5_000,
             offers: hub.offers("newb").iter().map(|(h, o)| ClosedOffer::of(*h, o)).collect(),
@@ -2306,7 +2805,7 @@ mod tests {
         .signed(hub.fleet_id().unwrap(), &keys["hub"]);
         let _ = agent.kv().set("log/cn/newb/closes/0000000000010000/backdated", encode(&c2));
 
-        let again = hub.plan_award_verified("newb", AwardRule::LowestParticipant, now, "hub", resolve).expect("plans");
+        let again = hub.plan_award_verified(&head(&hub, "newb"), AwardRule::LowestParticipant, now, "hub", resolve).expect("plans");
         assert_eq!(again.participant, "driver-a", "the award planned under C1 is the award every later plan computes");
         assert_eq!(again.close_sha256, c1.sha256(), "and it names C1");
         agent.shutdown().await;
@@ -2324,20 +2823,20 @@ mod tests {
         let a = ContractNet::new(Arc::clone(&agent), "driver-a");
         let mallory = ContractNet::new(Arc::clone(&agent), "a-mallory");
         let now = wall_now_ms();
-        hub.announce("rs", "1 crate", "any", now, now);
-        a.offer_signed("rs", "2 km", Some(&keys["driver-a"]), now).expect("announced");
-        let kept = hub.close("rs", Some(&keys["hub"]), now).expect("closes; the caller keeps this");
-        mallory.offer_signed("rs", "0 km", Some(&keys["a-mallory"]), now).expect("a late offer");
+        hub.announce_signed("rs", "1 crate", "any", now, Some(&keys["hub"]), now).unwrap();
+        a.offer_signed(&head(&a, "rs"), "2 km", Some(&keys["driver-a"]), now).expect("announced");
+        let kept = hub.close(&head(&hub, "rs"), Some(&keys["hub"]), now).expect("closes; the caller keeps this");
+        mallory.offer_signed(&head(&mallory, "rs"), "0 km", Some(&keys["a-mallory"]), now).expect("a late offer");
         overwrite_closes(&agent, "rs", serde_json::json!({ "requirement": "rs" }));
 
         let restarted = ContractNet::new(Arc::clone(&agent), "hub");
-        assert_eq!(restarted.reassert_close(&kept).expect("re-asserted"), kept, "byte for byte");
-        let plan = restarted.plan_award_verified("rs", AwardRule::LowestParticipant, now, "hub", resolve).expect("plans");
+        assert_eq!(restarted.reassert_close(&head(&hub, "rs"), &kept).expect("re-asserted"), kept, "byte for byte");
+        let plan = restarted.plan_award_verified(&head(&restarted, "rs"), AwardRule::LowestParticipant, now, "hub", resolve).expect("plans");
         assert_eq!((plan.participant.as_str(), plan.close_sha256.clone()), ("driver-a", kept.sha256()));
 
-        hub.announce("rs", "2 crates", "any", now, now + 1); // a new announcement under the same name
-        assert!(matches!(restarted.reassert_close(&kept), Err(CommitmentRefusal::CloseNotForThisAnnouncement)));
-        assert!(matches!(mallory.reassert_close(&kept), Err(CommitmentRefusal::NotTheDeclarer { .. })));
+        hub.announce_signed("rs", "2 crates", "any", now, Some(&keys["hub"]), now + 1).unwrap(); // a new announcement under the same name
+        assert!(matches!(restarted.reassert_close(&head(&hub, "rs"), &kept), Err(CommitmentRefusal::CloseNotForThisAnnouncement)));
+        assert!(matches!(mallory.reassert_close(&head(&hub, "rs"), &kept), Err(CommitmentRefusal::NotTheDeclarer { .. })));
         agent.shutdown().await;
     }
 }

@@ -731,7 +731,8 @@ fn each_domains_judging_is_the_one_listed() {
         (Configured, &[
             "ca/key-endorsement", "ca/succession", "membership/removal", "federation/call", "federation/catalogue",
             "federation/descriptor", "knowledge/external-record", "knowledge/external-head", "knowledge/cohort", "rights/head",
-            "commitment/offer", "commitment/close", "commitment/award", "commitment/assessment", "catalogue/entry",
+            "commitment/announcement", "commitment/offer", "commitment/close", "commitment/award", "commitment/report",
+            "commitment/assessment", "catalogue/entry",
             "catalogue/acceptance",
         ]),
         (ConfiguredOrLive, &["capability/policy"]),

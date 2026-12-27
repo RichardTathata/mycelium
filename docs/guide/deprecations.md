@@ -222,7 +222,7 @@ the notice.
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 | 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
-| 284 | code that signs or checks with `mycelium-commitment`: `offer_signed`, `assess`, `Award::signed`, a `verify_*` function, a record built with `signature`; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | give the node a `[tls]` identity; pass the fleet (`ContractNet::fleet_id`); finish or announce again what 2.x left open | **Yes** for Rust; **no** for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
+| 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement` and the `Close` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12889,39 +12889,60 @@ carries no certificate for its key.
 
 ## 284. Commitment records are signed in the signing envelope, for one fleet (3.0.0)
 
-**What changes.** `mycelium-commitment` signs an offer, a close, an award and an assessment in the
-[signing envelope](../reference/signatures.md#what-a-commitment-payload-holds), as `commitment/offer`, `commitment/close`,
-`commitment/award` and `commitment/assessment`. The signed bytes name the kind of record, the fleet and the key. Each was an
-Ed25519 signature over the record's JSON, which named neither: with one key in two fleets, a record of one verified in the other.
+**What changes.** `mycelium-commitment` signs its records in the
+[signing envelope](../reference/signatures.md#what-a-commitment-payload-holds), as `commitment/announcement`, `/offer`, `/close`, `/award`,
+`/report` and `/assessment`. The signed bytes name the kind of record, the fleet and the key. Four of them had an Ed25519 signature over
+their JSON, which named neither: with one key in two fleets, a record of one verified in the other. The announcement and the report
+were not signed at all.
 
+- **Every record answers one announcement**, by its digest. An offer or an award of an earlier announcement no longer counts for a
+  later one of the same name, **on the unsigned path too**: an offer is a promise about one text. Before, whoever announced other terms, or
+  rewrote them, had the offers made on the old ones.
+- **A declarer must keep its `Announcement` over a restart**, as it already had to keep its `Close`. The digest covers
+  `deadline_ms` and `announced_at_ms`, so announcing again with a new deadline is another announcement, and its offers must be made again.
+  `announce_again(&kept)` puts the kept one back and writes nothing when it still stands. `announce` with the very same terms,
+  criteria and deadline gives back the one that stands.
+- **The checked readers take the announcement you hold**, signed by the declarer you name, and never read the head
+  `cn/{requirement}`, which any member can overwrite. `offer_signed` and `close` do compare it, and refuse with `HeadDiffers`.
+- **A linearizable award is decided once for a name.** After a changed announcement the slot holds the earlier award, and the
+  commit is refused as `AwardAnswersAnotherAnnouncement`: use a new name.
 - **Signing and checking need a node with a `[tls]` identity**, whose CA certificate says which fleet it is of. On a node without
   one, a verb given a key, `plan_award_verified` and `commit_award_linearizable_verified` answer `CommitmentRefusal::NoFleet` and
-  write nothing; `offers_verified`, `close_of_verified` and `award_of_verified` find nothing. The unsigned path works as before.
-- **A record 2.x signed is not read.** Its `signature` is a list of numbers; it is now one base64 string, or absent for an unsigned
-  record. `offers`, `closes` and `award_of` leave out a record in the old form, as any bytes that are not one.
+  write nothing; the readers whose name ends in `_verified` find nothing. The unsigned path needs no `[tls]`.
+- **A record 2.x wrote is not read.** It names no announcement, and its `signature` is a list of numbers; it is now one base64 string, or
+  absent for an unsigned record. Such a record is left out, as any bytes that are not one.
 - **Verification is strict** ([the exact checks](../reference/signatures.md#what-ed25519-checks)).
 - The crate turns on `mycelium`'s `tls` feature.
 
 | Rust, before | Now |
 |---|---|
-| `offer_signed(…)`: `Option<u64>` | `Result<u64, CommitmentRefusal>` (`NotAnnounced`, `NoFleet`) |
-| `assess(…)`: `u64` | `Result<u64, CommitmentRefusal>` (`NoFleet`) |
-| `award.signed(&key)` | `award.signed(fleet, &key)`; `Offer`, `Close` and `Assessment` have it too |
+| `announce(…)`: `Announcement` | `Result<Announcement, CommitmentRefusal>` (`AnnouncementNotWritten`); `announce_signed(…, key, now_ms)` signs |
+| `offer_signed(requirement, …)`: `Option<u64>` | `offer_signed(&announcement, …)`: `Result<u64, CommitmentRefusal>` |
+| `close(requirement, …)`, `reassert_close(&close)` | `close(&announcement, …)`, `reassert_close(&announcement, &close)` |
+| `offers_verified`, `close_of_verified`, `plan_award_verified`, `award_of_verified` `(requirement, …)` | `(&announcement, …)` |
+| `report(requirement, outcome, operation_id, now_ms)`: `u64` | `report(&award, outcome, key, now_ms)`: `Result<u64, CommitmentRefusal>` |
+| `assess(requirement, …)`: `u64` | `assess(&announcement, …)`: `Result<u64, CommitmentRefusal>` |
+| `award.signed(&key)` | `award.signed(fleet, &key)`; the other five records have it too |
 | `verify_offer`, `verify_close`, `verify_award`, `verify_assessment` `(&record, &key)` | `(&record, fleet, &key)` |
 | `signature: Vec<u8>`, empty for none | `signature: Option<mycelium::sig::Signature>` |
+| an `Offer`, `Award`, `Report` or `Assessment` literal | has `announcement_sha256`; `Announcement` and `Report` have `signature` |
 | `key.sign(&record.canonical_bytes())` | `record.signed(fleet, &key)`; the bytes are the envelope's payload, without a `signature` member |
 
-`ContractNet::fleet_id` is new. A checker off the node takes the fleet's id from its CA certificate (`mycelium tls show`).
+New: `ContractNet::{announce_signed, announce_again, announcement_of_verified, announcement_since, reports_verified, assessments_verified,
+fleet_id}`, `verify_announcement`, `verify_report`. A checker off the node takes the fleet's id from its CA certificate
+(`mycelium tls show`).
 
-**Not covered.** The announcement and a report are not signed. An offer and an award name the requirement and not the announcement, so
-one made for an earlier announcement counts for a later one of the same name: use a new name each time.
+**Not covered.** A member can overwrite or delete the head, which the declarer puts back; put back an older announcement the declarer
+signed, which `announcement_since` refuses for a caller that holds the newer one and a newcomer cannot tell; and delete an offer that
+a close names.
 
 **Who is affected.** Anyone in the index row.
 
-**Will the compiler tell me?** **Yes** for the Rust items. **No** for a node without `[tls]`.
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a node without `[tls]`, nor for a declarer that announces with a new
+deadline at each start.
 
-**What you do.** Give each node that signs or checks a `[tls]` identity. Announce again, under a new name, what was open: its offers
-must be made again.
+**What you do.** Give each node that signs or checks a `[tls]` identity. Store the `Announcement` and the `Close` where the declarer finds
+them after a restart. Announce again what was open: its offers must be made again.
 
 - ***Check:*** `cargo test -p mycelium-commitment`; `cargo run -p mycelium-commitment --example redistribution_cn`.
-- **Code:** `mycelium-commitment/src/lib.rs` (`sign_as`, `holds`, `ContractNet::fleet_id`).
+- **Code:** `mycelium-commitment/src/lib.rs` (`sign_as`, `holds`, `ContractNet::announce_signed`, `head_is`, `proven`).
