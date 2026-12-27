@@ -143,9 +143,16 @@ it heard at the same ballot, which the model does not say. Both waits end the sa
 
 Once its ballots are spent a proposer reads the slot, and may wait for a rival's decision, before it answers its caller
 (`ConsensusEngine::settle`). It promises, accepts, proposes and commits nothing there, so no step of the model changes and
-no pin moved. The model has no counterpart: it checks what is decided, not what a caller is told. What a caller is told is
-held by the engine's own tests (`src/consensus_settle_tests.rs`): "committed" only for this proposal's own envelope,
-accepted by its own acceptor, while it is the slot's live top record.
+no pin moved. What a caller is **told** is held by the engine's own tests (`src/consensus_settle_tests.rs`): "committed"
+only for this proposal's own envelope, accepted by its own acceptor, while it is the slot's live top record and not the
+decision that stood before it.
+
+What a caller **holds** by it is in the model. The review of #1199 found a lock's guard that outlived its lease, in the gap
+between the two: one `lock` call makes several tries with one value, and a later try can commit an earlier one's envelope.
+`SlotModel::two_tries` has two tries to a call, a ballot that a quorum accepts and nobody hears (`Action::Stall`), and the
+read after a try (`Action::Settle`): 520,647 states in a second, one holder at a time and `GUARD_INSIDE_LEASE`. Its planted
+twin counts the deadline from the last try and grants a second holder. **Not modelled:** the renewal of a live decision
+(a try is not begun beside one), and the wait before the read.
 
 ## How the model stays tied to the code
 
