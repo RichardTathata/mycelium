@@ -927,13 +927,13 @@ fn the_kept_keys_are_bounded() {
     for n in 1..KeyCache::MAX {
         let mut raw = [0xee; 32];
         raw[..8].copy_from_slice(&(n as u64).to_le_bytes());
-        cache.0.pin().insert(raw, None);
+        cache.ed25519.pin().insert(raw, None);
     }
-    assert_eq!(cache.0.pin().len(), KeyCache::MAX, "the premise: full");
+    assert_eq!(cache.ed25519.pin().len(), KeyCache::MAX, "the premise: full");
     assert_eq!(cache.ed25519(&[0; 32]), None);
-    assert_eq!(cache.0.pin().len(), KeyCache::MAX, "a key it holds makes no room");
+    assert_eq!(cache.ed25519.pin().len(), KeyCache::MAX, "a key it holds makes no room");
     for (seed, kept) in [(1, 1), (2, 2), (1, 2)] {
         let read = cache.ed25519(&key(seed)).expect("a key");
-        assert_eq!((read.as_bytes(), cache.0.pin().len()), (&key(seed)[..], kept));
+        assert_eq!((read.as_bytes(), cache.ed25519.pin().len()), (&key(seed)[..], kept));
     }
 }
