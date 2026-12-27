@@ -420,9 +420,10 @@ impl Journal {
             fsync_parent(&path, trace.as_ref())?;
             tracing::warn!(
                 journal = %path.display(),
+                at = recovered.valid_end,
                 dropped_bytes = recovered.file_len - recovered.valid_end,
                 records = recovered.records,
-                "journal: truncated a torn tail left by a crash mid-append before the first append"
+                "journal: cut away a torn tail, left by a crash mid-append, before the first append: `dropped_bytes` from byte `at`"
             );
         }
         // Where the existing journal ends is where this node's sequence resumes; counting records
@@ -1085,20 +1086,119 @@ pub(super) fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> 
     fsync_parent(path, None)
 }
 
-/// What stands before each record: its length (`u32`, little-endian), four bytes of the SHA-256 of that length, and eight of the SHA-256 of the record.
-/// The length has its own, or a changed one would read as a frame the file does not complete, and `open` would cut away all that follows.
-const HEADER: usize = 16;
+/// What stands before each record, little-endian:
+///
+/// | Bytes | What |
+/// |---|---|
+/// | 8 | [`MARKER`] |
+/// | 4 | the record's length |
+/// | 4 | how many bytes of its **group** stand before this frame (31 bits), and in the top bit whether the record is laid out in hex ([`IN_HEX`]) |
+/// | 4 | the start of the SHA-256 of those eight |
+/// | 8 | the start of the SHA-256 of the record |
+///
+/// The length has a sum of its own, or a changed one would read as a frame the file does not complete, and `open` would cut away all that follows. A group is the
+/// frames one sync makes durable together; each append is one of its own, so the field is 0. It is there for a reader to tell the last group, which a power
+/// loss can leave with a hole in it, from an earlier one, which was synced.
+const HEADER: usize = 28;
 
-/// A record as the file holds it.
+/// **Where this stands in a journal, a frame begins**, whoever chose what the records say: [`frame`] sees to it. Its first byte is in it once, so the end of
+/// one frame and the start of the next form none.
+const MARKER: [u8; 8] = *b"\xffMYCJNL\x01";
+
+/// The record is laid out in hex, twice as long: laid out as it is, it would have put a [`MARKER`] into the frame. It is not refused for that. Certificates are in
+/// these journals, whose owners choose a part of them, and one could keep the revocation of its key out of the journal.
+const IN_HEX: u32 = 1 << 31;
+
+/// A record as the file holds it: **the one place that lays a frame out**, for an append, a compaction and a journal started anew.
 pub(crate) fn frame(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
-    let len = u32::try_from(bytes.len()).map_err(|_| std::io::Error::other("record too large"))?.to_le_bytes();
-    Ok([&len[..], &Sha256::digest(len)[..4], &Sha256::digest(bytes)[..8], bytes].concat())
+    frame_in_group(bytes, 0)
 }
 
-/// The record's length by its header, if that is the one that was written.
-fn length(header: &[u8; HEADER]) -> Option<u32> {
-    let len: [u8; 4] = header[..4].try_into().expect("four of sixteen");
-    (Sha256::digest(len)[..4] == header[4..8]).then(|| u32::from_le_bytes(len))
+/// [`frame`], with `before` bytes of its group before it.
+fn frame_in_group(bytes: &[u8], before: u32) -> std::io::Result<Vec<u8>> {
+    let len = u32::try_from(bytes.len()).map_err(|_| std::io::Error::other("record too large"))?;
+    let laid_out = |field: u32, body: &[u8]| {
+        let head = [len.to_le_bytes(), field.to_le_bytes()].concat();
+        [&MARKER[..], &head, &Sha256::digest(&head)[..4], &Sha256::digest(bytes)[..8], body].concat()
+    };
+    let plain = laid_out(before, bytes);
+    // In all of the frame: the end of the header and the first bytes of the record could form one together.
+    if !plain[1..].windows(MARKER.len()).any(|w| w == MARKER) {
+        return Ok(plain);
+    }
+    let hex: Vec<u8> = bytes.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| b"0123456789abcdef"[n as usize]).collect();
+    Ok(laid_out(before | IN_HEX, &hex))
+}
+
+/// What a header says.
+#[derive(Clone, Copy)]
+struct Head {
+    /// The record's length.
+    len: usize,
+    in_hex: bool,
+    sum: [u8; 8],
+}
+
+impl Head {
+    /// The header at `offset`, if it is what was written. No group begins before the file does.
+    fn read(header: &[u8; HEADER], offset: u64) -> Option<Self> {
+        let of = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().expect("four bytes"));
+        let good = header[..8] == MARKER && Sha256::digest(&header[8..16])[..4] == header[16..20] && u64::from(of(12) & !IN_HEX) <= offset;
+        good.then(|| Self { len: of(8) as usize, in_hex: of(12) & IN_HEX != 0, sum: header[20..].try_into().expect("eight bytes") })
+    }
+
+    /// How many bytes of the file the record takes.
+    fn takes(&self) -> usize {
+        if self.in_hex { self.len.saturating_mul(2) } else { self.len }
+    }
+
+    /// The record itself, if it is what was written.
+    fn record(&self, stored: Vec<u8>) -> Option<Vec<u8>> {
+        let record = if self.in_hex {
+            let digit = |b: u8| (b as char).to_digit(16).filter(|_| !b.is_ascii_uppercase()).map(|d| d as u8);
+            stored.chunks(2).map(|two| Some(digit(two[0])? << 4 | digit(*two.get(1)?)?)).collect::<Option<Vec<u8>>>()?
+        } else {
+            stored
+        };
+        (Sha256::digest(&record)[..8] == self.sum).then_some(record)
+    }
+}
+
+/// The header of record `seq`, at `offset`, of a file of `file_len` bytes; `f` stands behind it then. `None` where the complete frames end there: at the end of the
+/// file, or at a torn tail.
+fn next_head(f: &mut (impl std::io::Read + std::io::Seek), path: &Path, seq: u64, offset: u64, file_len: u64) -> std::io::Result<Option<Head>> {
+    let mut header = [0u8; HEADER];
+    let there = file_len.saturating_sub(offset).min(HEADER as u64) as usize;
+    f.seek(std::io::SeekFrom::Start(offset))?;
+    match f.read_exact(&mut header[..there]) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        read => read?,
+    }
+    let begun = &header[..there.min(MARKER.len())];
+    if there < HEADER && MARKER.starts_with(begun) {
+        return Ok(None);
+    }
+    match Head::read(&header, offset).filter(|_| there == HEADER) {
+        // The writer appends a header and then exactly the bytes it promises, so one the file cannot satisfy is a torn tail. Asked before
+        // anything is allocated for it.
+        Some(head) => Ok(record_fits(head.takes(), offset, file_len).then_some(head)),
+        None => torn_tail_or_damage(f, path, seq, offset).map(|()| None),
+    }
+}
+
+/// **What a header that is not good means**, for the open and for a reader alike: `Ok` for a torn tail, which was never acknowledged, `Err` for damage.
+///
+/// Zeros up to the end are a torn tail: the file's length arrived before a power loss, and what was to stand there did not.
+fn torn_tail_or_damage(f: &mut (impl std::io::Read + std::io::Seek), path: &Path, seq: u64, offset: u64) -> std::io::Result<()> {
+    f.seek(std::io::SeekFrom::Start(offset))?;
+    let mut part = [0u8; 8192];
+    loop {
+        match f.read(&mut part)? {
+            0 => return Ok(()),
+            n if part[..n].iter().any(|b| *b != 0) => return Err(damaged(path, seq, offset)),
+            _ => {}
+        }
+    }
 }
 
 fn damaged(path: &Path, seq: u64, offset: u64) -> std::io::Error {
@@ -1112,8 +1212,8 @@ fn damaged(path: &Path, seq: u64, offset: u64) -> std::io::Error {
 
 /// Walk the file frame by frame to its last complete record. A missing file is an empty journal.
 ///
-/// Both ends of a crash mid-append are a torn tail: a header the file holds only part of, and a body shorter than its header
-/// claims. The scan stops at the first of either and reports where the complete frames end, which is where `open` truncates to.
+/// A crash mid-append leaves a torn tail: a header the file holds only part of, a body shorter than its header
+/// claims, or nothing but zeros up to the end. The scan stops at the first of these and reports where the complete frames end, which is where `open` truncates to.
 /// The landing position is computed from the lengths, never from a seek's `Ok` — **seeking past the end of a file is
 /// legal and succeeds**, which is how an earlier version counted a torn tail as a record.
 ///
@@ -1121,7 +1221,6 @@ fn damaged(path: &Path, seq: u64, offset: u64) -> std::io::Error {
 /// what follows it is acknowledged records. So is a last record that is not what was written. The records before the last are
 /// checked by whoever reads them ([`read_journal_from`]), so an open costs the headers and not the file.
 fn recover(path: &Path) -> std::io::Result<Recovered> {
-    use std::io::{Read as _, Seek as _};
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1132,26 +1231,32 @@ fn recover(path: &Path) -> std::io::Result<Recovered> {
     let file_len = f.metadata()?.len();
     let mut records = 0u64;
     let mut pos = 0u64;
-    let mut header = [0u8; HEADER];
     let mut last = 0u64;
-    loop {
-        if pos + HEADER as u64 > file_len {
-            break; // a clean end, or a partial header: either way the complete frames end at `pos`
-        }
-        f.read_exact(&mut header)?;
-        let want = u64::from(length(&header).ok_or_else(|| damaged(path, records, pos))?);
-        if pos + HEADER as u64 + want > file_len {
-            break; // the body the header promises is not all there
-        }
-        f.seek(std::io::SeekFrom::Current(want as i64))?;
+    while let Some(head) = next_head(&mut f, path, records, pos, file_len)? {
         last = pos;
-        pos += HEADER as u64 + want;
+        pos += (HEADER + head.takes()) as u64;
         records += 1;
     }
     if records > 0 {
         read_journal_from(path, JournalCursor { offset: last, seq: records - 1 }, 1, usize::MAX)?;
     }
     Ok(Recovered { records, valid_end: pos, file_len })
+}
+
+/// The records of a file as a 2.x node laid them out, a length and the record: for a refusal that says so, and for nothing else. None where the file begins as
+/// one of 3.0's, or cannot be read.
+#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the grant journals' refusal
+pub(crate) fn read_as_2_x(path: &Path) -> Vec<Vec<u8>> {
+    let file = std::fs::read(path).unwrap_or_default();
+    let mut left = if file.starts_with(&MARKER) { &[][..] } else { &file[..] };
+    let mut records = Vec::new();
+    while let Some((len, rest)) = left.split_first_chunk::<4>()
+        && let Some((record, rest)) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)
+    {
+        records.push(record.to_vec());
+        left = rest;
+    }
+    records
 }
 
 /// How many length-prefixed records the file already holds — the complete ones.
@@ -1219,7 +1324,7 @@ pub fn read_journal_from(
     max_records: usize,
     max_bytes: usize,
 ) -> std::io::Result<JournalPage> {
-    use std::io::{Read as _, Seek as _};
+    use std::io::Read as _;
 
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -1229,54 +1334,31 @@ pub fn read_journal_from(
         Err(e) => return Err(e),
     };
     let file_len = f.metadata()?.len();
-    f.seek(std::io::SeekFrom::Start(cursor.offset))?;
 
     let mut page = JournalPage { entries: Vec::new(), next: cursor, more: false };
     let mut bytes_read = 0usize;
-    let mut header = [0u8; HEADER];
     loop {
         if page.entries.len() >= max_records {
             page.more = true;
             break;
         }
-        match f.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e),
-        }
-        let bad = || damaged(path, page.next.seq, page.next.offset);
-        let want = length(&header).ok_or_else(bad)? as usize;
-        // A record cannot be longer than the bytes that remain. The writer appends a length and
-        // then exactly that many bytes, so a length the file cannot satisfy is a torn or corrupt
-        // tail rather than a record to make room for.
-        //
-        // Checking this **before** the allocation is the whole point. `read_exact` below would
-        // fail on such a record anyway — but only after `vec![0u8; want]` had already reserved and
-        // zeroed `want` bytes, and `want` is four bytes wide: a single flipped bit in a length
-        // prefix asks for up to 4 GiB. The journal is node-local, so this is corruption and disk
-        // error rather than an attacker, and a corrupt journal should be *reported* by the reader
-        // that finds it, not resolved by the allocator. Found by the §12.6 trust-edge fuzz work.
-        if !record_fits(want, page.next.offset, file_len) {
-            break;
-        }
-        let mut buf = vec![0u8; want];
-        if f.read_exact(&mut buf).is_err() {
+        let Some(head) = next_head(&mut f, path, page.next.seq, page.next.offset, file_len)? else { break };
+        let mut stored = vec![0u8; head.takes()];
+        if f.read_exact(&mut stored).is_err() {
             // Truncated tail. Leave the cursor before it; the record is not lost, it is not
             // finished.
             break;
         }
-        if Sha256::digest(&buf)[..8] != header[8..] {
-            return Err(bad());
-        }
+        let buf = head.record(stored).ok_or_else(|| damaged(path, page.next.seq, page.next.offset))?;
         // The size bound is checked *after* the first record, so one oversized record still travels
         // rather than wedging the reader forever.
-        if !page.entries.is_empty() && bytes_read + want > max_bytes {
+        if !page.entries.is_empty() && bytes_read + buf.len() > max_bytes {
             page.more = true;
             break;
         }
-        bytes_read += want;
+        bytes_read += buf.len();
         page.next = JournalCursor {
-            offset: page.next.offset + (HEADER + want) as u64,
+            offset: page.next.offset + (HEADER + head.takes()) as u64,
             seq:    page.next.seq + 1,
         };
         page.entries.push(JournalEntry {
@@ -1574,8 +1656,10 @@ mod torn_tail_tests {
         let good = b"the-one-complete-record";
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&frame(good).unwrap());
-        bytes.extend_from_slice(&claims.to_le_bytes());
-        bytes.extend_from_slice(&Sha256::digest(claims.to_le_bytes())[..4]);
+        bytes.extend_from_slice(&MARKER);
+        let head = [claims.to_le_bytes(), [0; 4]].concat();
+        bytes.extend_from_slice(&head);
+        bytes.extend_from_slice(&Sha256::digest(&head)[..4]);
         bytes.extend_from_slice(&[0; 8]);
         std::fs::write(&path, &bytes).expect("write the journal");
         path
@@ -1680,14 +1764,14 @@ mod torn_tail_tests {
     /// and the arithmetic saturates rather than wrapping on a cursor past the end of the file.
     #[test]
     fn a_record_fits_exactly_when_the_file_can_supply_it() {
-        // A header at offset 0, then 10 bytes of record: a file of 26 holds it exactly.
-        assert!(record_fits(10, 0, 26), "a record ending at EOF fits");
-        assert!(!record_fits(11, 0, 26), "one byte past EOF does not");
-        assert!(record_fits(0, 0, 16), "an empty record is still a record");
+        // A header at offset 0, then 10 bytes of record: a file of 38 holds it exactly.
+        assert!(record_fits(10, 0, 38), "a record ending at EOF fits");
+        assert!(!record_fits(11, 0, 38), "one byte past EOF does not");
+        assert!(record_fits(0, 0, 28), "an empty record is still a record");
 
         // Mid-file, after an earlier record.
-        assert!(record_fits(5, 20, 41), "a record ending at EOF fits, wherever it starts");
-        assert!(!record_fits(6, 20, 41), "and one byte more does not");
+        assert!(record_fits(5, 20, 53), "a record ending at EOF fits, wherever it starts");
+        assert!(!record_fits(6, 20, 53), "and one byte more does not");
 
         // A cursor at or past the end cannot admit anything, and must not wrap.
         assert!(!record_fits(1, 100, 50), "a prefix beyond EOF admits nothing");
@@ -1703,7 +1787,7 @@ mod torn_tail_tests {
         let path = dir.join("journal.log");
         let records: [&[u8]; 3] = [b"first", b"second", b"third"];
         let good: Vec<u8> = records.iter().flat_map(|r| frame(r).unwrap()).collect();
-        let starts = [0, 21, 43];
+        let starts = [0, 33, 67];
         for at in 0..good.len() {
             let mut bytes = good.clone();
             bytes[at] ^= 0x04;
@@ -1712,16 +1796,91 @@ mod torn_tail_tests {
             let named = format!("record {hit}, at byte {}, is not what was written", starts[hit]);
             let read = read_journal(&path).expect_err("read past a changed byte").to_string();
             assert!(read.contains(&named), "byte {at}: {read}");
-            if hit == 2 || at - starts[hit] < 8 {
+            if hit == 2 || at - starts[hit] < 20 {
                 let open = Journal::open(&path, "test/journal").map(|_| ()).expect_err("opened over a changed byte").to_string();
                 assert!(open.contains(&named), "byte {at}: {open}");
                 assert_eq!(std::fs::read(&path).unwrap(), bytes, "byte {at}: the file is as it was");
             }
         }
+        // A group that would begin before the file.
+        std::fs::write(&path, [frame(b"first").unwrap(), frame_in_group(b"second", 34).unwrap()].concat()).unwrap();
+        assert!(read_journal(&path).expect_err("read").to_string().contains("record 1, at byte 33"));
+        std::fs::write(&path, [frame(b"first").unwrap(), frame_in_group(b"second", 33).unwrap()].concat()).unwrap();
+        assert_eq!(read_journal(&path).unwrap().len(), 2);
         // As 2.x wrote it: a length and the record.
         std::fs::write(&path, [&5u32.to_le_bytes()[..], b"first", &6u32.to_le_bytes(), b"second"].concat()).unwrap();
         let old = Journal::open(&path, "test/journal").map(|_| ()).expect_err("opened a journal of 2.x").to_string();
         assert!(old.contains("a release before 3.0 wrote it"), "{old}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Zeros up to the end are a torn tail**: after a power loss the file can have its new length and not what was to stand there. They are cut away and the
+    /// journal goes on. Zeros with anything after them are damage, and refused.
+    #[tokio::test]
+    async fn zeros_up_to_the_end_are_a_torn_tail_and_zeros_before_a_record_are_not() {
+        let dir = tmpdir("zeros");
+        let path = dir.join("journal.log");
+        let good = frame(b"one").unwrap();
+        for zeros in [HEADER - 1, HEADER, HEADER + 5, 20_000] {
+            for before in [&good[..], &[]] {
+                std::fs::write(&path, [before, &vec![0; zeros]].concat()).unwrap();
+                let held = usize::from(!before.is_empty());
+                assert_eq!(read_journal(&path).unwrap().len(), held, "{zeros} zeros");
+                let j = Journal::open(&path, "test/journal").unwrap();
+                assert!(j.truncated_at_open());
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), before.len() as u64, "{zeros} zeros are gone");
+                assert_eq!(j.append(b"next".to_vec()).await.unwrap().seq, held as u64);
+                drop(j);
+                assert_eq!(read_journal(&path).unwrap().last().unwrap(), b"next");
+            }
+            if zeros >= HEADER {
+                std::fs::write(&path, [&good[..], &vec![0; zeros], &good].concat()).unwrap();
+                assert!(Journal::open(&path, "test/journal").is_err_and(|e| e.to_string().contains("record 1, at byte 31")), "{zeros} zeros before a record");
+                assert!(read_journal(&path).is_err());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The marker stands where a frame begins and nowhere else, whatever a record says**, and no record is refused for it: one that would put it into its frame
+    /// is laid out in hex, reads back as it was, and is cited by its own hash. Each bit of such a frame that is changed is seen.
+    #[tokio::test]
+    async fn a_marker_in_a_record_makes_no_frame_and_the_record_is_not_refused() {
+        assert_eq!(MARKER.iter().filter(|b| **b == MARKER[0]).count(), 1, "it cannot overlap with itself");
+        let dir = tmpdir("marker");
+        let path = dir.join("journal.log");
+        // The record holds one; a whole frame; one that its last bytes begin and the next frame does not end; one near the size of the largest write.
+        let forged = frame(b"forged").unwrap();
+        let mut large = vec![7u8; mycelium_core::framing::MAX_KV_WRITE_BYTES];
+        large[500_000..500_008].copy_from_slice(&MARKER);
+        // The end of its own checksum is the marker's first byte, and it begins with the others.
+        let across = (0u32..).map(|n| [&MARKER[1..], &n.to_le_bytes()].concat()).find(|r| Sha256::digest(r)[7] == MARKER[0]).unwrap();
+        let records: Vec<Vec<u8>> = vec![b"plain".to_vec(), [b"a", &MARKER[..], b"b"].concat(), forged, [b"end", &MARKER[..7]].concat(), large, across, b"last".to_vec()];
+        let j = Journal::open(&path, "test/journal").unwrap();
+        for r in &records {
+            let cited = j.append(r.clone()).await.unwrap().content_hash;
+            assert_eq!(cited, <[u8; 32]>::from(Sha256::digest(r)));
+        }
+        drop(j);
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(file.windows(8).filter(|w| *w == MARKER).count(), records.len(), "one a frame");
+        assert_eq!(read_journal(&path).unwrap(), records);
+        // A page is measured by the records, not by their frames.
+        let large_alone = read_journal_from(&path, JournalCursor::default(), 10, records.iter().map(Vec::len).sum()).unwrap();
+        assert_eq!((large_alone.entries.len(), large_alone.more), (records.len(), false));
+        assert_eq!(large_alone.entries[4].content_hash, <[u8; 32]>::from(Sha256::digest(&records[4])));
+        assert_eq!(Journal::open(&path, "test/journal").unwrap().append(b"more".to_vec()).await.unwrap().seq, records.len() as u64);
+
+        let hexed = frame(&records[1]).unwrap();
+        assert_eq!(hexed.len(), HEADER + 2 * records[1].len());
+        let after = frame(b"after").unwrap();
+        for bit in 0..hexed.len() * 8 {
+            let mut bytes = hexed.clone();
+            bytes[bit / 8] ^= 1 << (bit % 8);
+            std::fs::write(&path, [&bytes[..], &after].concat()).unwrap();
+            let read = read_journal(&path).expect_err("read past a changed bit").to_string();
+            assert!(read.contains("record 0, at byte 0"), "bit {bit}: {read}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

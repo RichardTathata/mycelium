@@ -43,6 +43,11 @@ fn public(sk: &SigningKey) -> [u8; 32] {
 
 /// The certificate record this CA makes for `sk` as `node`, first certified and issued at `issued`, good until `until` (year).
 pub(crate) fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32) -> Vec<u8> {
+    record_with(ca, node, sk, issued, until, vec![])
+}
+
+/// [`record_of`], with extensions its owner asked for.
+fn record_with(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32, more: Vec<rcgen::CustomExtension>) -> Vec<u8> {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
@@ -53,7 +58,7 @@ pub(crate) fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, 
     p.serial_number = Some(rcgen::SerialNumber::from(issued));
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(until, 1, 1);
-    p.custom_extensions = vec![crate::test_util::first_issue(issued)];
+    p.custom_extensions = [vec![crate::test_util::first_issue(issued)], more].concat();
     endorsed(ca, p.signed_by(&kp, &crate::test_util::fleet_issuer(ca)).unwrap().der())
 }
 
@@ -260,6 +265,39 @@ async fn the_earliest_cut_off_holds_in_any_order_and_after_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
     let want = Some(mycelium_core::removal::KeyEnd { cut_off: 40, stolen: Some(60) });
     assert!(ends.iter().all(|e| *e == want), "{ends:?}");
+}
+
+/// **No certificate keeps the revocation of its key out of the journal.** Its owner put the journal's own marker into it. The key is called stolen, the record goes from
+/// the store, and the node knows it after a restart all the same, and starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_with_the_journals_marker_in_it_is_revoked_for_good() {
+    let dir = fresh("marker");
+    let fleet_dir = dir.join("tls");
+    let mut cfg = config(alloc_port(), &fleet_dir, vec![]);
+    cfg.persistence = Some(persisted(dir.join("data")));
+    let (id, a) = started(cfg.clone()).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let marker = super::journal::frame(b"").unwrap()[..8].to_vec();
+    let theirs = rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 4, 1, 99_999, 1], marker.clone());
+    let of = record_with(&fleet_dir, &node, &key(1), T, 2099, vec![theirs]);
+    let by = record_of(&fleet_dir, &node, &key(2), T + 2, 2099);
+    let (path, value) = revocation_by(&node, fleet_of(&fleet_dir), (&secret_pair(&key(2)), &by), (public(&key(1)), &of), RevocationKind::Stolen, 60);
+    let holds = value.windows(8).any(|w| w == marker);
+    put(&a, (path.clone(), value));
+    let before = end_of(&a, &node, &key(1));
+    let _ = a.kv().delete(path);
+    a.shutdown().await;
+    drop(a);
+    let again = GossipAgent::new(id, cfg);
+    let started = again.start().await;
+    revocation::refresh_through_for_test(&again.task_ctx);
+    let gone = again.kv().scan_prefix(&format!("{REVOCATION_PREFIX}{node}/")).is_empty();
+    let after = end_of(&again, &node, &key(1));
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(holds && gone && started.is_ok(), "setup: the record holds the marker ({holds}) and is gone from the store ({gone}); {started:?}");
+    let want = Some(mycelium_core::removal::KeyEnd { cut_off: 60, stolen: Some(60) });
+    assert_eq!((before, after), (want, want));
 }
 
 /// **A node that starts under a new key retires the one it replaced**, with a cut-off no lower than anything that key signed: its

@@ -25800,7 +25800,7 @@ async fn a_new_start_that_hangs_is_waited_for_and_not_repeated() {
     test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
     let agent = GossipAgent::new(id.clone(), GossipConfig::default());
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
-    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, mycelium_core::sig::FleetId::from_bytes([1; 32]).unwrap(), &sk).unwrap();
     let hold = Arc::new(HeldSync::new(0));
     test_hooks::HEAD_JOURNAL_HOLD.pin().insert(path.display().to_string(), Arc::clone(&hold));
 
@@ -25855,7 +25855,7 @@ async fn the_records_not_offered_are_named_by_range() {
     let node = HeadNode::up("q1088-range").await;
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
     let drain = node.agent.task_ctx.audit_sink_tx.get().unwrap().clone();
-    let arrive = |seq| drain.try_send(SignedAuditRecord::sign(AuditRecord { node_id: node.id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk)).unwrap();
+    let arrive = |seq| drain.try_send(SignedAuditRecord::sign(AuditRecord { node_id: node.id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, mycelium_core::sig::FleetId::from_bytes([1; 32]).unwrap(), &sk).unwrap()).unwrap();
     node.fault.store(true, Ordering::SeqCst);
     [2, 4, 1].into_iter().for_each(arrive);
     node.withheld_are(3).await;
@@ -25898,7 +25898,7 @@ async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
     test_hooks::HEAD_JOURNAL_STALL.pin().insert(path.display().to_string(), Arc::clone(&stall));
     let agent = GossipAgent::new(id.clone(), GossipConfig::default());
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
-    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, mycelium_core::sig::FleetId::from_bytes([1; 32]).unwrap(), &sk).unwrap();
     let mut j = HeadJournal::open(&path, None).unwrap();
     j.record(&agent.task_ctx, &record(0)).await.unwrap();
     stall.store(1, Ordering::SeqCst);

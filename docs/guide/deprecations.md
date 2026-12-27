@@ -13432,7 +13432,7 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 - **A node without `[persistence]` waits for its log**: for up to ten seconds after a start what it is to record waits until its peers have sent it. `audit()` says so.
 - **A second history can be explained** by the node, in its log: `POST /gateway/audit/branch`, `explain_audit_branch` ([how](../operations/audit.md#two-branches)).
 - **A node's journals carry checksums** (audit, evidence, identity, grants, rights): a byte that was changed is refused by its place, at the open or the read. A journal a 2.x node wrote
-  is refused too.
+  is refused too. A tail that a power loss left torn, or as zeros, is cut away, and a `warn` says from which byte and how much.
 - **A sink is given the node's certificate records**, `AuditSink::certificate`.
 
 **Why.** A signature shows which key signed and not when. Whoever took a key could write any past with it, and the log called it verified.

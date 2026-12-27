@@ -940,8 +940,8 @@ mod history_tests {
         }
         // Cut the file in the second record's header: the reopen truncates there, and two records are gone.
         let mut bytes = std::fs::read(&path).unwrap();
-        let first = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        bytes.truncate(16 + first + 9);
+        let first = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        bytes.truncate(28 + first + 9);
         std::fs::write(&path, &bytes).unwrap();
         let j = EvidenceJournal::open(&path, EvidenceProfile::Strict).unwrap();
         assert!(j.truncated_at_open());

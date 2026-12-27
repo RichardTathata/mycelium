@@ -148,7 +148,7 @@ count, since clocks differ. So **the last ten minutes before a theft, or as long
 
 **What a start takes on.** A node goes on from its own log, and not from whatever stands in the store under its name: a record under an older key is its own only
 where something under the current key is linked on top of it, or up to the last record it wrote down that it sealed. It writes that down at every look, at a
-rotation and when it stops. **So stop a node cleanly before you give it a new key while it is down.** If it crashed, and gets a new key before it is started again,
+rotation or a renewal, and when it stops. **So stop a node cleanly before you give it a new key while it is down.** If it crashed, and gets a new key before it is started again,
 up to ten minutes of its last records read `not_linked`. They are kept, and the sink's copy has them.
 
 **What a node says when somebody has its key.** A record under a node's current key that it did not seal is not remembered as seen, and the node logs an `error`:

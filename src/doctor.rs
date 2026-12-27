@@ -780,7 +780,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let grants = root.join(format!("127.0.0.1:{port}")).join("grants");
         std::fs::create_dir_all(&grants).unwrap();
-        let journal = |entries: &[&str]| entries.iter().flat_map(|e| [&(e.len() as u32).to_le_bytes()[..], e.as_bytes()].concat()).collect::<Vec<u8>>();
+        let journal = |entries: &[&str]| entries.iter().flat_map(|e| crate::agent::journal::frame(e.as_bytes()).unwrap()).collect::<Vec<u8>>();
+        let laid_out_by_2_x = |entries: &[&str]| entries.iter().flat_map(|e| [&(e.len() as u32).to_le_bytes()[..], e.as_bytes()].concat()).collect::<Vec<u8>>();
         let used = include_str!("../tests/fixtures/grant-use-journal/2.x.jsonl").lines().next().unwrap();
         let answered = r#"{"e":"answered","key":"grant/node:127.0.0.1:7000/r1","answer":"issued","until_ms":1794872800000,"at_ms":1794700000000}"#;
         let ours = include_str!("../tests/fixtures/grant-use-journal/entries.jsonl").lines().next().unwrap();
@@ -789,9 +790,11 @@ mod tests {
             let cfg = GossipConfig::load_from_file(&path).expect("loads");
             GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port).expect("node"), cfg)
         };
-        for (file, entry) in [("uses.journal", used), ("decisions.journal", answered)] {
-            // Behind an entry of 3.0's: one of 2.x anywhere in it is enough.
-            let written = journal(&[ours, entry]);
+        // As 2.x wrote it, and behind an entry of 3.0's: one of 2.x anywhere in it is enough.
+        for (file, written) in [
+            ("uses.journal", laid_out_by_2_x(&[used])), ("decisions.journal", laid_out_by_2_x(&[answered, answered])),
+            ("uses.journal", journal(&[ours, used])), ("decisions.journal", journal(&[ours, answered])),
+        ] {
             std::fs::write(grants.join(file), &written).unwrap();
             let refusal = run(Some(&path)).refusal.unwrap_or_else(|| panic!("{file}: the doctor names no refusal"));
             assert_eq!((refusal.stage, refusal.field.as_str()), ("preflight", "persistence"), "{refusal:?}");
