@@ -477,9 +477,9 @@ async fn a_commit_with_a_full_shard_and_a_stalled_log_ends_within_the_sum_it_doc
     let r = tokio::time::timeout(GIVE_UP, a.consensus().cluster_propose_receipt("s1152/sum", bytes::Bytes::from_static(b"v"), solo)).await
         .expect("bounded").expect("committed");
     assert_eq!(r.local_durability.tag(), "unknown", "{r:?}");
-    // Seven frames from the acceptance on, two of them the vote's round and five the commit's: its sentinel, record and value
-    // key, and the two signals.
-    let sum = Duration::from_millis(BOUND_MS + 7 * a.task_ctx.config.gossip_room_timeout_ms);
+    // Six frames from the acceptance on, two of them the vote's round and four the commit's: its sentinel, record and value
+    // key, and the COMMIT.
+    let sum = Duration::from_millis(BOUND_MS + 6 * a.task_ctx.config.gossip_room_timeout_ms);
     let took = before.elapsed();
     assert!(took >= Duration::from_millis(BOUND_MS) && took <= sum + Duration::from_secs(1), "{took:?}, documented {sum:?}");
 }

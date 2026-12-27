@@ -12603,7 +12603,7 @@ longest, with the defaults and every shard full:
 |---|---|---|
 | a receipt write | log + shard | 7 s |
 | a call mint | (log + shard) × 2 | 14 s, before the call is sent |
-| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 5 and 8 | 35 to 51 s; 15 to 21 s if the log does not answer at all |
+| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 4 and 7 | 33 to 49 s; 13 to 19 s if the log does not answer at all |
 | a grant's refusal | evidence + decision journal + log + shard + evidence | 22 s |
 | a grant's issue or revocation | evidence + decision journal + (log + shard) × 2 + evidence | 29 s |
 

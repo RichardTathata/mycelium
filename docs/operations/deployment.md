@@ -345,7 +345,8 @@ peer's gossip port. The count climbs for as long as that node runs and is config
 **If the versions agree and messages still cannot be read**, `GET /stats` `wire_unreadable` rises, by door in
 `wire_unreadable_by_door`, and the log names a peer at most once a minute. Compare `wire_digest` on the two nodes, on `/stats`
 or in the line `Gossip agent started`: two builds with different digests mean different bytes by one version, and need to be
-the same build. Equal digests leave a damaged or hand-made message.
+the same build. Equal digests leave a damaged or hand-made message. A consensus message that cannot be read raises no
+counter and shows as proposals that time out: compare the digests then too.
 
 **Client-facing changes that are not wire changes** still need a plan. Since 2.14.0 a
 `POST /gateway/kv` without `value_b64` answers **400 and writes nothing** (it used to store an empty
