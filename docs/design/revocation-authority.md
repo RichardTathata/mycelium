@@ -148,9 +148,11 @@ wherever the record has arrived. They differ in what they say about the past.
 | History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies |
 | Refused frames | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
-- **The earliest cut-off holds**, over all counted records of P, and separately over those that call it stolen
+- **The earliest cut-off holds**, over the records of P this node keeps (§3: of up to four signers), and separately over those that call it stolen
   (`removal::KeyEnd`). "The last to arrive" would depend on the order. "The latest" would let whoever can sign a
   revocation widen what a stolen key may keep.
+- **Its limit:** when more than four keys ended P and the CA then ends one of them, whose records fall, the cut-off kept can be later
+  than the earliest still standing. P stays ended. Nothing reads the cut-off yet; what will apply it to stored values must allow for this.
 - **What the cut-off does in this release:** it is signed, kept, compared and shown (`GET /gateway/identity/revoked`). No reader
   yet judges a record by its date against it: see §6.
 

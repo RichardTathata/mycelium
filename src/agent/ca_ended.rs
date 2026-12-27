@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// Signatures checked in one pass over a node. When more wait, another pass follows at once (`IdentityLedger::more`).
+/// Signatures checked in one pass over a node. When more wait, another pass follows by itself (`IdentityLedger::more`).
 const FRESH_PER_PASS: usize = 64;
 
 /// A record this node has counted, and whether the journal holds it.
@@ -40,7 +40,7 @@ struct Held {
 pub(crate) struct CaEnded {
     by_node: papaya::HashMap<NodeId, Vec<Held>>,
     /// The store's records that no CA here signed.
-    refused: Judged<()>,
+    pub(super) refused: Judged<()>,
 }
 
 /// What this node found when it checked a node's records, by the hash of path and bytes. **It covers exactly the records the last
@@ -71,6 +71,19 @@ impl<T> Verdict<T> {
 impl<T> Judged<T> {
     pub(crate) fn of(&self, node: &NodeId) -> Arc<HashMap<[u8; 32], Verdict<T>>> {
         self.0.pin().get(node).cloned().unwrap_or_default()
+    }
+
+    /// Forget the nodes that are not among `visited`: a fold comes to them no more, since nothing in the store or the memory names them.
+    pub(crate) fn only(&self, visited: &HashSet<&NodeId>) {
+        let maps = self.0.pin();
+        for node in maps.keys().filter(|node| !visited.contains(node)).cloned().collect::<Vec<_>>() {
+            maps.remove(&node);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn nodes_for_test(&self) -> usize {
+        self.0.len()
     }
 
     pub(crate) fn keep(&self, node: &NodeId, seen: HashMap<[u8; 32], Verdict<T>>) {
