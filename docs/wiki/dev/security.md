@@ -140,7 +140,8 @@ own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseReco
 `gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
 revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
 member view or its configured external issuers (`knowledge::issuer::verify_record_by`); and AgentFacts' two (document, field;
-`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only). The other
+`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only), and the contract net's six (announcement, offer,
+close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
@@ -1411,9 +1412,9 @@ deliberate where it is used:
 - **Strict**, `mycelium_core::tls::verify_bytes` → `VerifyingKey::verify_strict`: refuses a weak (small-order) key and
   a mixed-order or non-canonical `R`. Every record the core and `mycelium` read uses it: consensus payloads, owner-signed
   KV records, identity, audit, role claims, grants, decisions and knowledge records. The signing envelope, and the
-  federation's records and AgentFacts in it, verify strictly too, by its own rule.
+  federation's records, AgentFacts and the contract net's in it, verify strictly too, by its own rule.
 - **Lax**, `Verifier::verify` (cofactorless, not strict) in `src/agent/revocation.rs` and in the companions' readers:
-  `mycelium-commitment`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
+  `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
   a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
   fixture). A reader that trusts a key only because it is *configured* is safe either way. A reader that would take the
   key **from the record it verifies** must not use the lax mode; none of the lax readers does. `SignedFacts::verified_as_stated` (agentfacts)
@@ -1421,7 +1422,7 @@ deliberate where it is used:
 
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
 the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
-node key is written in, the records of ten signing sites, and the strict/lax acceptance of eight edge shapes. The
+node key is written in, the records of nine signing sites, and the strict/lax acceptance of eight edge shapes. The
 other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the grant records, the knowledge heads and the wasm host's rights head) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
 to the bytes such a site builds is not caught here. Every fixture entry has an owning test, which fails on an entry it
 does not compute. The 914

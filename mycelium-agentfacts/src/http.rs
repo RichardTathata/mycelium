@@ -7,7 +7,8 @@
 //! **What `max-age` bounds** (ER35, R8-08): on `agent-facts.json` the document is built at the request, so
 //! `max-age={ttl_secs}` is its age bound. On `domain.json` it is not: the board admits each field while it is
 //! under `ttl_secs` old *at the request*, then is cacheable for `ttl_secs` more, so a cached board can hold a field
-//! up to twice `ttl_secs` old. Each field carries its own signed `issued_at_ms`; a puller that needs the bound ages
+//! up to twice `ttl_secs` old, and older by the time the node keeps a body: a second, or, where a rendering takes longer than a
+//! third of one, three times as long as it took. Each field carries its own signed `issued_at_ms`; a puller that needs the bound ages
 //! the fields itself.
 //!
 //! Deliberately **outside the `/gateway` scope wall** — AgentFacts are meant to be *publicly
@@ -23,6 +24,7 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -41,6 +43,81 @@ pub const DOMAIN_FACTS_PATH: &str = "/.well-known/agent-facts/domain.json";
 struct FactsState {
     agent: Arc<GossipAgent>,
     opts:  Arc<FactsOptions>,
+    board: Board,
+}
+
+/// How long one rendering of the domain board answers requests, from its end. Rendering verifies every field, about 80 ms for 2,000,
+/// and the route is public.
+const BOARD_KEPT: Duration = Duration::from_secs(1);
+/// The same for a rendering that takes long, as so many times its own length: whatever the board's size, rendering it takes at most
+/// a quarter of one thread's time.
+const KEPT_PER_RENDERING: u32 = 3;
+
+/// The rendered domain board, kept for a moment after it was made: **for [`BOARD_KEPT`], or [`KEPT_PER_RENDERING`] times as long as it
+/// took if that is longer, and never past a change of the keys its fields were judged by**, so a revoked key's fields leave with the
+/// next request. A field published or gone in that moment shows at the next
+/// rendering: it is not a reason to render, or a board that changes all the time would never be kept.
+#[derive(Clone)]
+struct Board {
+    /// Held across a rendering, so that requests that arrive together wait for one, without holding a worker.
+    kept: Arc<tokio::sync::Mutex<Option<Kept>>>,
+    window: Duration,
+    #[cfg(test)]
+    renderings: Arc<std::sync::atomic::AtomicU64>,
+    /// What a rendering takes longer, for a test.
+    #[cfg(test)]
+    slowed: Duration,
+}
+
+struct Kept {
+    body: bytes::Bytes,
+    /// When its rendering began, and how long that took.
+    began_ns: u64,
+    took: Duration,
+    judged_by: crate::crdt::JudgedBy,
+}
+
+impl Kept {
+    /// Is it young enough to answer, for `window` after its end?
+    fn stands(&self, window: Duration) -> bool {
+        mycelium::sim_seam::mono_since(self.began_ns) < self.took.saturating_add(window.max(self.took.saturating_mul(KEPT_PER_RENDERING)))
+    }
+}
+
+impl Board {
+    fn new(window: Duration) -> Self {
+        Self { kept: Arc::default(), window, #[cfg(test)] renderings: Arc::default(), #[cfg(test)] slowed: Duration::ZERO }
+    }
+
+    /// The board's body, kept or rendered. `None` if rendering it panicked.
+    async fn body(&self, agent: &Arc<GossipAgent>, ttl_ms: u64) -> Option<bytes::Bytes> {
+        let mut kept = Arc::clone(&self.kept).lock_owned().await;
+        if let Some(k) = kept.as_ref()
+            && k.stands(self.window)
+            && k.judged_by.iter().all(|(node, keys)| crate::crdt::trusted_keys(agent, node) == *keys)
+        {
+            return Some(k.body.clone());
+        }
+        #[cfg(test)]
+        self.renderings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        let slowed = self.slowed;
+        let agent = Arc::clone(agent);
+        // Read here: what replays a node records this task's clock, not another thread's. There only the length is taken.
+        let began_ns = mycelium::sim_seam::mono_now_ns();
+        // The guard goes with the work: a caller that hangs up neither starts a second rendering beside this one nor loses it.
+        tokio::task::spawn_blocking(move || {
+            let here_ns = mycelium::sim_seam::mono_now_ns();
+            #[cfg(test)]
+            std::thread::sleep(slowed);
+            let (nodes, judged_by) = crate::crdt::domain_facts_under(&agent, ttl_ms);
+            let body = bytes::Bytes::from(board(&nodes).to_string());
+            *kept = Some(Kept { body: body.clone(), began_ns, took: mycelium::sim_seam::mono_since(here_ns), judged_by });
+            body
+        })
+        .await
+        .ok()
+    }
 }
 
 /// The AgentFacts edge routes, each **declared public** with its reason (SR1): this node's facts and the domain
@@ -57,7 +134,7 @@ pub fn agent_facts_routes(agent: Arc<GossipAgent>, opts: FactsOptions) -> Declar
         .public(DOMAIN_FACTS_PATH,
             "the AgentFacts domain board: a fetcher in another domain pulls every node's per-field-signed facts with no Mycelium credential and verifies each field itself; it discloses every publishing node's gossip address and identity key",
             get(serve_domain))
-        .with_state(FactsState { agent, opts: Arc::new(opts) })
+        .with_state(FactsState { agent, opts: Arc::new(opts), board: Board::new(BOARD_KEPT) })
 }
 
 /// Mount the AgentFacts edge routes on `agent`'s gateway, declared public ([`agent_facts_routes`] handed to
@@ -67,6 +144,7 @@ pub fn mount_agent_facts(agent: &Arc<GossipAgent>, opts: FactsOptions) {
 }
 
 /// The board's body, as `domain.json` serves it.
+#[cfg(test)]
 pub(crate) fn domain_body(agent: &GossipAgent, ttl_ms: u64) -> String {
     board(&crate::domain_facts(agent, ttl_ms)).to_string()
 }
@@ -79,12 +157,15 @@ pub(crate) fn board(nodes: &[crate::NodeFacts]) -> serde_json::Value {
 /// The domain board, with `max-age={ttl_secs}` — the time a cache may keep the board, not the age of its fields:
 /// a field admitted just under `ttl_secs` old can be served from a cache for `ttl_secs` more (see the module doc).
 async fn serve_domain(State(s): State<FactsState>) -> Response {
+    let Some(body) = s.board.body(&s.agent, s.opts.ttl_secs.saturating_mul(1000)).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "the domain board could not be rendered").into_response();
+    };
     (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
             (header::CACHE_CONTROL, format!("public, max-age={}", s.opts.ttl_secs)),
         ],
-        domain_body(&s.agent, s.opts.ttl_secs.saturating_mul(1000)),
+        body,
     )
         .into_response()
 }
@@ -226,6 +307,182 @@ mod tests {
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
+    }
+
+    /// A started node with one field published.
+    async fn with_a_field(name: &str) -> (Arc<GossipAgent>, std::path::PathBuf) {
+        let port = alloc_port();
+        let cert_dir = std::env::temp_dir().join(format!("myc-af-board-{name}-{port}"));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let mut tls = mycelium::config::TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        cfg.tls = Some(tls);
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        agent.start().await.unwrap();
+        crate::try_publish_field(&agent, "status", serde_json::json!("ready")).unwrap();
+        (agent, cert_dir)
+    }
+
+    fn renderings(board: &Board) -> u64 {
+        board.renderings.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The field names a body lists.
+    fn fields(body: &bytes::Bytes) -> Vec<String> {
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+        body["nodes"].as_array().unwrap().iter().flat_map(|n| n["fields"].as_array().unwrap()).map(|f| f["field"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// **Requests that arrive together, and those of the next moment, share one rendering** (#1206), and its bytes are what a
+    /// rendering without any keeping gives. After the window the next request renders again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn requests_within_the_window_share_one_rendering() {
+        let (agent, cert_dir) = with_a_field("share").await;
+        let board = Board::new(Duration::from_secs(3_600));
+        let together: Vec<_> = (0..40).map(|_| {
+            let (board, agent) = (board.clone(), Arc::clone(&agent));
+            tokio::spawn(async move { board.body(&agent, 60_000).await.unwrap() })
+        }).collect();
+        let mut bodies = Vec::new();
+        for t in together { bodies.push(t.await.unwrap()); }
+        let first = renderings(&board);
+        crate::try_publish_field(&agent, "zone", serde_json::json!("eu")).unwrap();
+        let within = board.body(&agent, 60_000).await.unwrap();
+        // Its time over: no window, and nothing for its own length.
+        board.kept.lock().await.as_mut().unwrap().took = Duration::ZERO;
+        let after = Board { window: Duration::ZERO, ..board.clone() }.body(&agent, 60_000).await.unwrap();
+        let bare = domain_body(&agent, 60_000);
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert!(bodies.iter().all(|b| *b == bodies[0]) && fields(&bodies[0]) == ["status"], "{:?}", bodies[0]);
+        assert_eq!((first, renderings(&board)), (1, 2), "(renderings for forty requests, after the window)");
+        assert_eq!((fields(&within), fields(&after)), (vec!["status".to_string()], vec!["status".to_string(), "zone".to_string()]));
+        assert_eq!(after, bare.as_bytes());
+    }
+
+    /// **A board that takes longer to render than it is kept is shared all the same**: its time counts from its end, and grows with
+    /// what it took. Counted from the beginning, each of the requests that waited rendered it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_rendering_is_shared_by_those_who_waited_for_it() {
+        let (agent, cert_dir) = with_a_field("slow").await;
+        let board = Board { slowed: Duration::from_millis(500), ..Board::new(Duration::from_millis(50)) };
+        let together: Vec<_> = (0..40).map(|_| {
+            let (board, agent) = (board.clone(), Arc::clone(&agent));
+            tokio::spawn(async move { board.body(&agent, 60_000).await.unwrap() })
+        }).collect();
+        for t in together { t.await.unwrap(); }
+        let shared = renderings(&board);
+        // Its age, by the clock it is judged by.
+        let stands = {
+            let mut kept = board.kept.lock().await;
+            let kept = kept.as_mut().unwrap();
+            let took = kept.took;
+            let aged = |by: Duration| {
+                let began_ns = mycelium::sim_seam::mono_now_ns().saturating_sub(by.as_nanos() as u64);
+                Kept { body: Default::default(), began_ns, took, judged_by: Vec::new() }.stands(Duration::from_millis(50))
+            };
+            (took >= Duration::from_millis(500), aged(took * 3), aged(took * 4))
+        };
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(shared, 1, "renderings for forty requests at once");
+        assert_eq!(stands, (true, true, false), "(slow, answers twice its length after its end, and three times)");
+    }
+
+    /// **A kept board never outlives the keys it was judged by**: with a window of an hour, the request after a key is revoked does not
+    /// see the field it signed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_revoked_keys_field_leaves_the_kept_board_with_the_next_request() {
+        let (agent, cert_dir) = with_a_field("revoked").await;
+        let board = Board::new(Duration::from_secs(3_600));
+        let before = board.body(&agent, 60_000).await.unwrap();
+        let old = agent.identity_public_key().unwrap();
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        agent.rotate_identity_on_compromise(Duration::from_millis(50), since).await.expect("rotated and revoked");
+        let me = agent.node_id().to_string();
+        let mut revoked = false;
+        for _ in 0..400 {
+            revoked = !crate::crdt::trusted_keys(&agent, &me).iter().any(|k| k.as_bytes() == old);
+            if revoked { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let after = board.body(&agent, 60_000).await.unwrap();
+        crate::try_publish_field(&agent, "status", serde_json::json!("ready again")).unwrap();
+        let kept = board.body(&agent, 60_000).await.unwrap();
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert!(revoked, "the premise: the old key is trusted no more");
+        assert_eq!((fields(&before), fields(&after)), (vec!["status".to_string()], vec![]));
+        assert_eq!((kept, renderings(&board)), (after, 2), "and the new board is kept");
+    }
+
+    /// **The route itself keeps a board**, and lets it go: two requests within its second get the same bytes though a field was
+    /// published between them, and a later one shows that field.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_route_answers_a_second_request_from_the_kept_board() {
+        let (gossip_port, http_port) = (alloc_port(), alloc_port());
+        let cert_dir = std::env::temp_dir().join(format!("myc-af-route-{gossip_port}"));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.tls = Some({
+            let mut tls = mycelium::config::TlsConfig::default();
+            tls.auto_cert_dir = cert_dir.clone();
+            tls
+        });
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+        mount_agent_facts(&agent, FactsOptions::default());
+        agent.start().await.unwrap();
+        crate::try_publish_field(&agent, "f0", serde_json::json!(0)).unwrap();
+        let client = reqwest::Client::new();
+        let url = format!("http://127.0.0.1:{http_port}{DOMAIN_FACTS_PATH}");
+        let ask = || async { fields(&client.get(&url).send().await.unwrap().bytes().await.unwrap()) };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        // Every request that renders is the first after the kept board's end. A pair that took a second proves nothing: again.
+        let (mut shared, mut n) = (None, 0);
+        while shared.is_none() && std::time::Instant::now() < deadline {
+            let before = ask().await;
+            let began = std::time::Instant::now();
+            n += 1;
+            crate::try_publish_field(&agent, &format!("f{n}"), serde_json::json!(n)).unwrap();
+            let fresh = loop {
+                let now = ask().await;
+                if now != before || began.elapsed() > Duration::from_secs(5) { break now; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            // `fresh` was just rendered. Longer than a few fields' own length keeps it, and well within the route's second.
+            let began = std::time::Instant::now();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            n += 1;
+            crate::try_publish_field(&agent, &format!("f{n}"), serde_json::json!(n)).unwrap();
+            let again = ask().await;
+            if began.elapsed() < Duration::from_millis(800) {
+                shared = Some((fresh != before, again == fresh));
+            }
+        }
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(shared, Some((true, true)), "(a later request shows a new field, the next one is answered from the kept board)");
+    }
+
+    /// **A caller that hangs up starts no second rendering and wastes none**: the one it started is finished and kept for the next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_dropped_request_does_not_multiply_renderings() {
+        use std::future::Future;
+        let (agent, cert_dir) = with_a_field("dropped").await;
+        let board = Board::new(Duration::from_secs(3_600));
+        for _ in 0..20 {
+            let mut request = Box::pin(board.body(&agent, 60_000));
+            // Polled once: it is rendering, or waits for the one that is.
+            std::future::poll_fn(|cx| { let _ = request.as_mut().poll(cx); std::task::Poll::Ready(()) }).await;
+        }
+        let body = board.body(&agent, 60_000).await.unwrap();
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!((fields(&body), renderings(&board)), (vec!["status".to_string()], 1));
     }
 
     /// A node serving the edge under `opts`, with one published field its own board can hold: `domain.json`'s

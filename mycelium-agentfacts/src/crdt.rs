@@ -169,7 +169,7 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
 /// ended. A rotation retires the old key, so a field signed before it counts no more, and the node publishes it again. Never the
 /// raw `sys/identity/{node}` value, which any member can write and which knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
 /// writes it: `127.0.0.1:07946` parses to `127.0.0.1:7946`, whose fields are not at that path.
-fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
+pub(crate) fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
     match node.parse() {
         Ok(n) if is_canonical(&n, node) => agent.trusted_public_keys(&n),
         _ => Vec::new(),
@@ -225,8 +225,18 @@ pub struct NodeFacts {
 /// to parse the board with it. A field is served with the value its
 /// verified bytes say, so a member's rewrite of a signed `2` to `2.0` is not passed on.
 pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
+    domain_facts_under(agent, ttl_ms).0
+}
+
+/// The keys each node **on the board** was judged by, as [`trusted_keys`] gave them. A node whose fields are not shown is not here: a
+/// member can write under any number of names, and nothing shown rests on their keys.
+pub(crate) type JudgedBy = Vec<(String, Vec<PublicKey>)>;
+
+/// [`domain_facts`], and the keys it judged them by: the board is as good as those.
+pub(crate) fn domain_facts_under(agent: &GossipAgent, ttl_ms: u64) -> (Vec<NodeFacts>, JudgedBy) {
     use base64::Engine as _;
-    let Some(fleet) = agent.fleet_id() else { return Vec::new() };
+    let mut judged_by = Vec::new();
+    let Some(fleet) = agent.fleet_id() else { return (Vec::new(), judged_by) };
     let now = now_ms();
     let mut by_node: BTreeMap<String, Vec<(String, SignedField)>> = BTreeMap::new();
     for (key, bytes) in agent.kv().scan_prefix(FACTS_PREFIX) {
@@ -268,13 +278,14 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
         if verified.is_empty() {
             continue;
         }
+        judged_by.push((node.clone(), keys));
         out.push(NodeFacts {
             node,
             public_key_b64: base64::engine::general_purpose::STANDARD.encode(current),
             fields: verified,
         });
     }
-    out
+    (out, judged_by)
 }
 
 #[cfg(test)]

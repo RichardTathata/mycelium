@@ -43,8 +43,8 @@ DOMAINS = [
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
     ('knowledge/external-record', ED, NONE), ('knowledge/external-head', ED, NONE), ('knowledge/cohort', ED, FLEET),
     ('rights/head', ED, FLEET), ('facts/document', ED, ORIGIN), ('facts/field', ED, ORIGIN),
-    ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
-    ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
+    ('commitment/announcement', ED, FLEET), ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
+    ('commitment/report', ED, FLEET), ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
     ('app/example.note-1', ED, FLEET),
 ]
 
@@ -423,7 +423,8 @@ def agentfacts_of(signer: Signer, half: str, value: str | None = None) -> dict:
                 'a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC '
                 '8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and '
                 'the node whose place it stands at. `another_signer` holds a document and a board that state this node and this fleet, signed by '
-                'another key: they verify, and only a reader that knows the node\'s key refuses them. Written by tests/fixtures/sig-v3/generate.py.',
+                'another key: they verify, and only a reader that knows the node\'s key refuses them. Not in WIRE_DIGEST, which tells apart '
+                'builds whose nodes talk to each other: a reader outside the fleet never sees it. Written by tests/fixtures/sig-v3/generate.py.',
         'secret_hex': ED_SEED.hex(), 'public_key_b64': key_b64, 'fleet': FLEET_ID.hex(), 'node': NODE,
         'document_served': served, 'document_payload': payload, 'field_stored': stored, 'field_payload': field_payload,
         'board_served': '{"domain":"facts/field","nodes":[{"fields":[%s],"node":"%s","public_key_b64":"%s"}]}' % (on_board, NODE, key_b64),

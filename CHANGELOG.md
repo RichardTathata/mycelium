@@ -143,7 +143,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
   `sig::verify_app`. **The federation's records, the consensus
-  messages and AgentFacts are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  messages, AgentFacts and the contract net's are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -269,6 +269,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mixed mode:** 3.0 reads nothing 2.x signed, says so, and the reverse fails. `mycelium_agentfacts_records_refused_total` has a
   `reason`. New: `GossipAgent::{sign_origin, trusted_public_keys}`, `FactsRefused`, `SignedField::{from_served, verified_in}`. **Source breaks**, each named by the
   compiler: §279 lists them.
+- **Breaking: the contract net's records are signed in the signing envelope, for one fleet and about one announcement** (2026-12-27,
+  `deprecations.md` §284). An announcement, an offer, a close, an award, a report and an assessment (`mycelium-commitment`) each verify as
+  their own kind of record in the fleet they were made in; the announcement and the report were not signed before. **Every other
+  record carries the digest of the announcement it answers**, so a changed announcement drops the offers made on the earlier one, on
+  the unsigned path too, and terms a member rewrote bind nobody. **A declarer keeps its `Announcement` over a restart**, and
+  `announce_again` puts it back; announcing the same words gives back the one that stands. The checked readers take the
+  announcement the caller holds, so overwriting the head hides no award. **It keeps its `Award` too**: one a member hid is put back
+  (`award_again`) and never chosen anew, which gave the same work to two. `commit_award_linearizable_verified` lets only an award the
+  declarer signed into the slot; `commit_award` answers `Ok` only for one a reader finds. **Signing or checking needs a node with a `[tls]` identity**
+  (`CommitmentRefusal::NoFleet`). A record 2.x wrote is not read. **Source breaks**, each named by the compiler: §284 has the table.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
@@ -293,6 +303,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The audit sink's mirroring resumes by itself after a failed write to the audit head journal** (2026-12-27, #1088,
   `docs/guide/deprecations.md` §245). One failed append, on a full disk for instance, stopped it until the node was restarted. The node
   now starts the journal anew 1 s to 60 s later, with the next audit record, and logs which records to export again.
+- **The public AgentFacts board is rendered at most about once a second** (#1206). `GET /.well-known/agent-facts/domain.json` verified
+  every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
+  requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second, or, where it
+  took longer than a third of one, of three times its length. It is dropped when a key its fields were judged by is no longer trusted.
+  A new field can show that much later.
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after

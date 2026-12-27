@@ -9,7 +9,7 @@ is right.
 > [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
 > [grants and revocation checkpoints](#what-a-mandate-signs),
 > the three `federation/` domains, `consensus/message`,
-> the two `facts/` domains,
+> the two `facts/` domains, the six `commitment/` domains,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -157,9 +157,11 @@ fleet does not compile.
 | `rights/head` | Ed25519 | fleet |
 | `facts/document` | Ed25519 | origin |
 | `facts/field` | Ed25519 | origin |
+| `commitment/announcement` | Ed25519 | fleet |
 | `commitment/offer` | Ed25519 | fleet |
 | `commitment/close` | Ed25519 | fleet |
 | `commitment/award` | Ed25519 | fleet |
+| `commitment/report` | Ed25519 | fleet |
 | `commitment/assessment` | Ed25519 | fleet |
 | `catalogue/entry` | pair | none |
 | `catalogue/acceptance` | pair | none |
@@ -212,6 +214,21 @@ number of magnitude 2^53 or more is refused, on both sides.
 
 The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercase hex digits.
 
+### What a commitment payload holds
+
+The record as JSON, without spaces, its members in the order below and no `signature` member. Times and log positions are whole
+numbers. The key is the participant's, the declarer's or the assessor's own, which the reader is configured with.
+`announcement_sha256` is the lowercase hex SHA-256 of the announcement's payload: every other record answers one announcement.
+
+| Domain | Members, in order |
+|---|---|
+| `commitment/announcement` | `requirement`, `declarer`, `terms`, `criteria`, `deadline_ms`, `announced_at_ms` |
+| `commitment/offer` | `requirement`, `announcement_sha256`, `participant`, `bid`, `offered_at_ms` |
+| `commitment/close` | `requirement`, `declarer`, `deadline_ms`, `announcement_sha256`, `closed_at_ms`, `offers` (a list of `hlc`, `sha256`) |
+| `commitment/award` | `requirement`, `announcement_sha256`, `participant`, `declarer`, `offer_hlc`, `awarded_at_ms`, `operation_id`, `close_sha256` |
+| `commitment/report` | `requirement`, `announcement_sha256`, `participant`, `outcome` (`"Fulfilled"`, `"Unknown"` or `{"Failed": why}`), `operation_id`, `reported_at_ms` |
+| `commitment/assessment` | `requirement`, `announcement_sha256`, `assessor`, `satisfied`, `note`, `assessed_at_ms` |
+
 ## Checking AgentFacts from outside the fleet
 
 To check that a record is whole, a reader needs no key, certificate or setting of the fleet: what it fetched holds everything.
@@ -227,16 +244,19 @@ To know **whose** it is, it needs the node's public key from the fleet's operato
 
 1. Refuse a record without `fleet`: its node does not run 3.x and must be upgraded. For a field, refuse one whose
    `node` is not that of its `nodes` entry.
-2. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
+2. **To know whose record it is**, take the key the operator gave you **for the node it names**, and refuse the record unless
+   `public_key_b64` is that key. A document names its node in `id`, `did:mycelium:{node}`; a board in the entry's `node`. Refuse a node you
+   hold no key for. Do not accept any key of the fleet: one node could then sign for another.
+3. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
    form.
-3. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
+4. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
    `SHA-256("mycelium/key/v3" 00 ‖ 01 ‖ public key)`, and the hint must be its first 8 bytes.
-4. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
-5. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
-6. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
-7. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
+5. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
+6. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
+7. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
+8. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
    `issued_at_ms` and no end: set a bound of your own. An older record, still genuine, can be served to you again.
-8. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
+9. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
 
 ```python
 def signed_bytes(domain: str, fleet: str, public_key: bytes, payload: bytes) -> bytes:
@@ -252,8 +272,7 @@ The holder of that key signed this record, and nothing in it has changed since. 
 
 **Only the key tells who signed.** Anybody can make a key and sign a document or a field that names your node and states your
 fleet's id, and every check above passes. `public_key_b64`, `fleet` and, on a board, which node a key belongs to are what the
-sender says. A reader that must know whose facts it reads gets each node's public key from the fleet's operator beforehand and
-refuses a record signed by any other; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
+sender says. That is why step 2 needs a key you had before you fetched; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
 is not built.
 
 - **A stolen key** signs what verifies here, whatever the fleet has revoked, until the reader stops trusting that key: the operator
