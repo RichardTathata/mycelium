@@ -475,7 +475,8 @@ impl StoreModel {
             || (self.m != Fault::OldLog
                 && Self::seen(s, i, Fill).any(|j| {
                     let n = &s.n[j as usize];
-                    n.role == Fill && !n.empty() || n.role == Follow && n.ended != i
+                    let history = s.n[i as usize].view[j as usize].is_some_and(|v| !v.1);
+                    history && (n.role == Fill || n.role == Follow && n.ended != i)
                 }))
             || (self.m != Fault::OpeningUnseen && Self::seen(s, i, Opening).any(|j| s.n[j as usize].role == Opening))
     }
@@ -1145,9 +1146,9 @@ impl Model for StoreModel {
             for i in 0..s.n.len() {
                 // a node that had its log, and one that had not
                 let opened = s.n[i].role == Serve && last.n[i].role != Serve && !matches!(a, Action::Limit(_));
-                let seen = |j: usize| last.n[i].view[j].is_some_and(|v| matches!(v.0, Follow | Fill));
+                let seen = |j: usize| last.n[i].view[j].is_some_and(|v| v.0 == Follow || v.0 == Fill && !v.1);
                 if opened
-                    && s.n.iter().enumerate().any(|(j, o)| (o.role == Follow && s.n[i].empty() && !o.empty() || matches!(o.role, Follow | Fill) && seen(j) && (0..K).any(|k| o.x[k] > s.n[i].x[k])))
+                    && s.n.iter().enumerate().any(|(j, o)| o.role == Follow && s.n[i].empty() && !o.empty() || matches!(o.role, Follow | Fill) && seen(j) && (0..K).any(|k| o.x[k] > s.n[i].x[k]))
                 {
                     s.bad |= HASTE;
                 }

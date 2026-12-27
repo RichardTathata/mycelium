@@ -31,3 +31,5 @@ Added 2026-12-27, from the third review:
   before opening would have cost two or three looks on each restart.
 - **"Nothing was lost" is not for the survivor to say.** It knew the other to the last that it had *heard*. A damaged node that may
   have served is always named, and only one that had given all it had to this life is not.
+- **What the model lets happen at any moment, the tie accepts at any moment.** Time is not in the model, so its limit could always run
+  out, and a machine that opened too soon passed as one whose wait was over. The tie now allows it only where the machine said so.

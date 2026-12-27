@@ -142,6 +142,9 @@ pub struct World {
     /// How often each kind of event happened, and which warnings were given.
     pub seen: std::collections::BTreeMap<String, u64>,
     quiet: bool,
+    /// The nodes that said, in this event, that they open because their wait is over. Time is not in the model, which lets it run out
+    /// at any moment: so without this it would accept a node that opens too soon.
+    late: [bool; N],
 }
 
 type Broken = String;
@@ -202,7 +205,7 @@ impl World {
             walk: true,
             lands: true,
         };
-        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false }
+        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N] }
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -304,9 +307,16 @@ impl World {
         a.n.iter().zip(&b.n).all(|(x, y)| (x.role, x.x, x.sick, x.hung, x.hurt, ended(a, x)) == (y.role, y.x, y.sick, y.hung, y.hurt, ended(b, y)))
     }
 
+    /// Each mirror in the sight of `i` has given all it had to the present life of `i`.
+    fn had_ended(s: &State, i: usize) -> bool {
+        let view = s.n[i].view;
+        (0..s.n.len()).all(|j| !view[j].is_some_and(|v| matches!(v.0, Role::Follow | Role::Opening) || v.0 == Role::Fill && !v.1) || (s.n[j].full & 1 << i) != 0)
+    }
+
     /// The model has to follow: by `exact` first, if the event is one of the outside's, and then in its own steps.
     fn follow(&mut self, what: &str, exact: Option<Action>) -> Result<(), Broken> {
         let goal = self.read();
+        let late = std::mem::take(&mut self.late);
         let mut start = self.state.clone();
         self.give_views(&mut start);
         if let Some(action) = exact {
@@ -334,6 +344,8 @@ impl World {
                     let mine = match a {
                         Action::Late(i, k, e) => goal.n[i as usize].x[k as usize] >= e && s.n[i as usize].x[k as usize] < e,
                         Action::See(..) => false,
+                        // or its mirrors had ended with this very life, and one follows another since it said so
+                        Action::Limit(i) => late[i as usize] || Self::had_ended(s, i as usize),
                         Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
@@ -453,6 +465,7 @@ impl World {
                 *lease = until.max(*lease);
             }
             Effect::Warn(w) => {
+                self.late[i] |= matches!(w, Warning::FillLimit { .. });
                 let name = match w {
                     Warning::FillLimit { .. } => "warned: fill limit",
                     Warning::Rivals { .. } => "warned: rivals",
