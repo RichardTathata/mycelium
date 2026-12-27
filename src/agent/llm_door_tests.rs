@@ -252,7 +252,7 @@ impl Door {
             let now = self.now();
             (cm == Cm::Honest).then(|| serde_json::to_value(call_mint::mint(&self.key(), &self.gateway(), &format!("c{n}"), LLM, &self.resource(name), &arguments, now, now + LONG_WINDOW_MS)).unwrap())
         };
-        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), principal, &[], Bytes::from(payload), mandate, claim, None, None, self.now(), Some(&mint)).expect("fits");
+        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), LLM, principal, &[], Bytes::from(payload), mandate, claim, None, None, self.now(), Some(&mint)).expect("fits");
         (framed, id.get())
     }
     /// [`frame_as`](Self::frame_as) for the node itself, with no mandate.
@@ -390,7 +390,7 @@ async fn a_rule_on_llm_invoke_is_applied_at_the_built_in_provider() {
 
     // A payload that names no prompt skill.
     for payload in [&b"not json"[..], br#"{"input":"x","context":{}}"#, br#"{"prompt":"review","input":"x","context":{}}"#, br#"{"prompt":"a/b/c","input":"x","context":{}}"#] {
-        let framed = super::gateway_caller::frame_with_context(&d.a.task_ctx, d.a.node_id(), "oidc:idp/alice", &[], Bytes::copy_from_slice(payload)).unwrap();
+        let framed = super::gateway_caller::frame_with_context(&d.a.task_ctx, d.a.node_id(), LLM, "oidc:idp/alice", &[], Bytes::copy_from_slice(payload)).unwrap();
         assert_refused(&d.send(framed).await, "malformed_call");
     }
 
@@ -493,7 +493,7 @@ async fn with_enforcement_off_llm_invoke_is_unchanged() {
         assert_eq!((reply["output"].as_str(), keys), (Some("ran: the text"), vec!["model_used", "output", "tokens_used"]), "{name}: {reply}");
     }
     assert_eq!(d.fast.counts(), (3, 3));
-    let framed = super::gateway_caller::frame_with_context(&d.a.task_ctx, d.a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"not json")).unwrap();
+    let framed = super::gateway_caller::frame_with_context(&d.a.task_ctx, d.a.node_id(), LLM, "oidc:idp/alice", &[], Bytes::from_static(b"not json")).unwrap();
     assert_eq!(d.send(framed).await["error"], "parse_error");
     assert!(d.provider_records().await.is_empty(), "the provider decided nothing and recorded nothing");
     d.a.shutdown().await;

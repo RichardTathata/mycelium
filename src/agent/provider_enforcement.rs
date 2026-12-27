@@ -514,7 +514,7 @@ struct CallSlot {
     /// The gateway that sent the envelope, `node:{via}`.
     gateway: String,
     /// The envelope's id, which the mandate's term must name (`c{n}`).
-    envelope_id: Option<u64>,
+    envelope_id: u64,
     /// The envelope was signed by its gateway's node key and verified here: its id is authenticated.
     signed: bool,
 }
@@ -697,8 +697,6 @@ pub(crate) enum CallCause {
     NoAuthority,
     /// `cm` is not a `PresentedCallMandate`.
     Malformed,
-    /// The envelope has no id for the term to name.
-    NoEnvelopeId,
     /// The term is not this envelope's: the mandate was minted for another call.
     OtherEnvelope,
     /// The mandate verified and is refused for another reason than revocation (its window, its operation).
@@ -712,14 +710,13 @@ impl CallCause {
     /// Every cause, for the test that pins the set (`the_causes_of_a_call_mandate_refusal_are_a_closed_list`, whose
     /// own exhaustive `match` stops compiling when a variant is added and not listed).
     #[cfg(all(test, feature = "compliance"))]
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Revoked,
         Self::NoEnvelope,
         Self::NoCallMandate,
         Self::UnsignedEnvelope,
         Self::NoAuthority,
         Self::Malformed,
-        Self::NoEnvelopeId,
         Self::OtherEnvelope,
         Self::Refused,
         Self::NotVerified,
@@ -733,7 +730,6 @@ impl CallCause {
             Self::UnsignedEnvelope => "unsigned_envelope",
             Self::NoAuthority => "no_authority",
             Self::Malformed => "malformed",
-            Self::NoEnvelopeId => "no_envelope_id",
             Self::OtherEnvelope => "other_envelope",
             Self::Refused => "refused",
             Self::NotVerified => "not_verified",
@@ -745,12 +741,12 @@ impl CallCause {
 /// `call:` mandate is established and the work registered under it, until the mandate's own window. `Err`: why not
 /// ([`CallCause`]) and what was found, in words.
 ///
-/// **The term must be `c{n}` of the envelope that carried it** (Q9, answered in this PR). `cm` is outside the
-/// gateway's envelope signature, and its possession proof binds the operation, the resource and the arguments —
-/// not the call. So a relaying member could put another of the same gateway's `call:` mandates, minted for an
-/// identical call, into this envelope: the work would be registered under the other call's term and the gateway's
-/// cancel of this one would miss it. The envelope's id is inside its signature, so requiring the term to name it
-/// closes that with no change to the signed bytes — **which is why the envelope must be signed** (#781's review,
+/// **The term must be `c{n}` of the envelope that carried it** (Q9, answered in this PR). `cm`'s possession
+/// proof binds the operation, the resource and the arguments — not the call. So another of the same gateway's `call:`
+/// mandates, minted for an identical call, would verify here: the work would be registered under the other call's term
+/// and the gateway's cancel of this one would miss it. The envelope's signature covers a digest of the `cm` it was framed
+/// with, so a relay cannot put another in; requiring the term to name the envelope's id, inside the same signature, holds
+/// the gateway to it — **which is why the envelope must be signed** (#781's review,
 /// F7): on a node with no TLS identity the id is carried, not authenticated, and a relay could set it to fit.
 fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::gateway_authority::WorkGuard, (CallCause, String)> {
     use super::action_evaluator::MandateState;
@@ -765,10 +761,9 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
         return not(CallCause::Malformed, "the envelope's call: mandate does not parse");
     };
     let m = &presented.grant.mandate;
-    match slot.envelope_id {
-        Some(n) if m.term.as_str() == format!("c{n}") => {}
-        Some(n) => return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str()))),
-        None => return not(CallCause::NoEnvelopeId, "the envelope has no id for a call: mandate's term to name"),
+    let n = slot.envelope_id;
+    if m.term.as_str() != format!("c{n}") {
+        return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str())));
     }
     let now = ctx.hlc.decision_now_ms();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, &super::gateway_member_keys(ctx), |key| {
@@ -1311,7 +1306,7 @@ mod tests {
         let call = |principal: String| {
             let (ctx, me) = (Arc::clone(&ctx), me.clone());
             async move {
-                let framed = gateway_caller::frame_with_context(&ctx, &me, &principal, &[], Bytes::from_static(b"go")).unwrap();
+                let framed = gateway_caller::frame_with_context(&ctx, &me, "depot.custom", &principal, &[], Bytes::from_static(b"go")).unwrap();
                 match super::super::rpc::rpc_call_framed(&ctx, me, Arc::from("depot.custom"), framed, Duration::from_millis(800)).await {
                     Ok(b) => serde_json::from_slice::<Value>(&b).map(|v| v["reason"].as_str().unwrap_or("").to_string()).unwrap_or_default(),
                     Err(_) => "held".to_string(), // admitted, and never answered
