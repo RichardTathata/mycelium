@@ -214,6 +214,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
+  identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
+  peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
+  about 100 ms, and at gaps that grow to a second, whatever is left of the reconnect backoff; and a node with no route to a
+  caller, a seed or one just restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing
+  already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
+  could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
+  call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
+  to the relays until a dial gets through.
+  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
+  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
+- **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
+  target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
+  forwarding set now gets what was already accepted for it.
+- **A node pulls state from some member on every health tick.** A node that restarted empty in a fleet of two waited 30 to
+  40 s for the fleet's state when its first request went unanswered; it now has it at the next tick.
+- **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
+  `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
+  **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
 - **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
   signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
   machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and

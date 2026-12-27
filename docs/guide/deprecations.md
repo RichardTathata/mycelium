@@ -216,6 +216,7 @@ the notice.
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
+| 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, calls `run_peer_writer`, or matches `mycelium_core::framing::ForwardHint`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `link`, `individual_drops`, `own_ttl` and `gone_at_most`; pass `link`; add an arm for `Request`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
@@ -12560,6 +12561,48 @@ name or a shared staging name.
   `federation_catalogues_refused` stay 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
   every_door_refuses a_catalogue_the_partner_did_not_sign a_client_without_a_usable_partner_key a_call_that_binds_no_body`.
 - **Code:** `src/federation.rs` (`PartnerKeys`), `src/federation/call.rs`, `src/federation/edge.rs`, `src/federation/client.rs`.
+
+## 271. A writer notices that its peer has gone (3.0.0)
+
+**What changes.** A node sees a peer close its connection and dials again for the next frame, so a request or a reply to a
+peer that restarted is no longer lost ([signal mesh](../features/signal-mesh.md)). A health tick no longer closes a
+connection it would open again at once, so in a fleet of up to nine nodes `frames_dropped_on_evict` stops rising with the
+ticks. While a peer is down, a request, a reply or an anti-entropy frame for it dials again after about
+100 ms and then at gaps that grow to about a second (two to three seconds from a peer that refuses the handshake), where
+one dial was made per `reconnect_backoff_secs`. The warning for a failed dial comes once in ten seconds for each peer, with
+the number of frames dropped since the last. While a peer's process is gone (its port refuses, or it closed the
+connection) a frame for it no longer floods but waits for this node's next dial, until the peer would have been declared dead, so
+`individual_flood_fallbacks` rises less when a node restarts. **A peer that turns away this node alone** — it refuses its dials, or
+closes its connections, as one at `max_connections` or `max_connections_per_source` does — is taken for gone too: this node's
+calls to it, which went by relay in 2.x, fail for up to about 30 s before they do (39 of 99 answered, against 99 of 100), and the time
+can start again when the writer is replaced (#1198). Under TLS too (a refused port 29.3 s, a peer that closes after the handshake 29.8 s);
+only one that cuts the handshake off, as at its cap, costs a single dial, 2.5 s. Every health tick pulls state from at least one member.
+
+**How soon the first call is answered.** Within 15 ms after a quiet restart, and within about a second and a half if
+frames met the node down meanwhile. If the stopping node cut a TLS handshake off, the next dial waits 2.25 to 2.75 s and the first call
+with it (2.3 to 2.7 s measured): a caller with a shorter timeout loses it, and nothing is counted, since nothing was dropped.
+
+**A peer that closes each connection soon after it accepts it**, or restarts again within `reconnect_backoff_secs` of its
+last restart, is redialled at once the first time and after about a second from then on.
+
+**New on `GET /stats`.** `individual_frames_dropped`, by door, and `connections_closed_by_peer`; the metrics are
+`gossip_individual_frames_dropped_total` and `gossip_connections_closed_by_peer_total`
+([what each means](../operations/metrics.md)).
+
+**Who is affected.** Rust code that builds a `WriterEntry` (a new field, `link`) or a `WriterTiming` (three new
+fields, `individual_drops`, `own_ttl` and `gone_at_most`) by struct expression, calls `run_peer_writer` (a new argument, `link`, before `lane`), or matches
+`ForwardHint` without a `_` arm (a new variant, `Request`, for a request whose caller waits until an instant). An operator
+whose alert was tuned to the old counts.
+
+**What you do.** Pass `Arc::default()` for `link`, `None` for `individual_drops`, your `default_ttl` for `own_ttl` and a duration for `gone_at_most`, or build the timing with
+`WriterTiming::from_config`. Alert on `individual_frames_dropped` where you alerted on timeouts you could not place.
+
+**Will the compiler tell me?** **Yes** for the four Rust items. **No** for the counters.
+
+- ***Check:*** restart one node of a running fleet and call it: the call is answered, and `individual_frames_dropped` stays
+  flat but for calls made while the node was down. In this repository, `cargo test --lib -- restarted_peer_tests`.
+- **Code:** `mycelium-core/src/writer.rs` (`run_peer_writer`, `retire_peer_writer`), `src/agent/parked.rs`,
+  `mycelium-core/src/bounds.rs` (`IndividualDoor`).
 
 ## 272. A local write stops waiting, and its durability can be unknown (3.0.0)
 

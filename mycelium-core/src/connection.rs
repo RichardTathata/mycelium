@@ -464,8 +464,9 @@ async fn judged_elsewhere(ctx: &CoreCtx, node: u64) {
 /// is forwarded too, and a peer that heard it first would refuse it. Only a new record is passed on, by whoever hears it, so
 /// a reconnect or a restart floods nothing: the next node already holds it.
 ///
-/// `true` says that every such peer's queue took it, not that it left: a writer in its reconnect backoff drops what it takes, and
-/// the shard's way would lead to the same writer. Nothing tries again. The writes behind it are dropped there too, and those
+/// `true` says that every such peer's queue took it, not that it left: a writer in its reconnect backoff drops what it takes
+/// (unless it waits to dial with a frame addressed to the peer, which takes the queue behind it along), and the shard's way
+/// would lead to the same writer. Nothing tries again. The writes behind it are dropped there too, and those
 /// after the backoff are refused as from an unknown signer, until the peer's next state pull brings the record and them.
 #[cfg(feature = "tls")]
 fn pass_record_on(ctx: &CoreCtx, writers: &papaya::HashMap<NodeId, crate::writer::WriterEntry>, forward_to: &[NodeId], from: &NodeId, update: &GossipUpdate, ttl: u8) -> bool {
@@ -701,6 +702,9 @@ pub async fn handle_connection(
                 (g, t) => g.min(t),
             };
             if effective > 0 && rate_frame_count > effective {
+                if crate::framing::individual_frame(&recv_buf) {
+                    task_ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::RateLimited, 1, &peer_addr);
+                }
                 warn!(
                     from = %peer_addr,
                     fps  = rate_frame_count,
@@ -1234,7 +1238,7 @@ pub async fn handle_connection(
                         ttl: fwd_ttl - 1, nonce,
                         sender: sender.clone(), scope, kind, payload, hlc_seq,
                     });
-                    relay_signal(&gossip_txs, &signal_handlers, shard, &fwd_kind, (fwd_buf.freeze(), sender.id_hash(), hint), &peer_addr);
+                    relay_signal(&gossip_txs, &signal_handlers, &task_ctx.transport_bounds.individual_drops, shard, &fwd_kind, (fwd_buf.freeze(), sender.id_hash(), hint), &peer_addr);
                 } else if !matches!(&scope, SignalScope::Individual(peer) if *peer == node_id) {
                     // Its hop budget spent — as it arrived, or clamped to this node's `default_ttl` of 1 (#960):
                     // delivered here (if admitted), relayed to no one — counted (#953). For a
@@ -1242,6 +1246,9 @@ pub async fn handle_connection(
                     // design); for an Individual frame addressed to another node this can be its only copy, so a
                     // delivery failure. Either way the count names the node that did not relay.
                     signal_handlers.count_hops_spent();
+                    if let SignalScope::Individual(peer) = &scope {
+                        task_ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::HopsSpent, 1, peer);
+                    }
                 }
             }
 
@@ -1545,20 +1552,24 @@ pub async fn handle_connection(
 /// counted: a clean shutdown is not a loss (#953's review). What the shard then fails to hand a peer writer is counted
 /// there (`dropped_frames`, `run_gossip_shard`).
 fn relay_signal(
-    gossip_txs: &crate::outbound::GossipTxs, signal_handlers: &crate::signal::SignalHandlers,
+    gossip_txs: &crate::outbound::GossipTxs, signal_handlers: &crate::signal::SignalHandlers, drops: &crate::bounds::IndividualDrops,
     shard: usize, kind: &str, item: crate::outbound::GossipItem, peer_addr: &impl std::fmt::Display,
 ) {
+    let individual = match &item.2 { ForwardHint::Individual(peer) => Some(peer.clone()), _ => None };
+    let note = || if let Some(peer) = &individual { drops.note(crate::bounds::IndividualDoor::ShardFull, 1, peer); };
     // Channel-readiness seam (item 6 PR 3): the drop is a kernel decision, so a recorded
     // run replays it instead of needing the timing that caused it.
     match gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item) {
         crate::sim_seam::ChanVerdict::Sent => {}
         crate::sim_seam::ChanVerdict::Full => {
+            note();
             signal_handlers.count_drop(kind, crate::signal::SignalDropDoor::ForwardFull);
             warn!("Gossip shard {} full, dropping signal forward from {}", shard, peer_addr);
         }
         // A shard stopped because the node is stopping is not a loss to count (#953's review): only a dead one is.
         crate::sim_seam::ChanVerdict::Closed if gossip_txs.is_stopping() => {}
         crate::sim_seam::ChanVerdict::Closed => {
+            note();
             signal_handlers.count_drop(kind, crate::signal::SignalDropDoor::ForwardClosed);
             error!("Gossip shard {} dead, dropping signal forward from {}", shard, peer_addr);
         }
@@ -1605,10 +1616,13 @@ mod tests {
         let h = SignalHandlers::new(std::time::Duration::from_secs(60));
         h.watch_drops(std::sync::Arc::from("consensus.vote"));
         let item = || (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All);
-        super::relay_signal(&txs, &h, 0, "consensus.vote", item(), &"peer");
+        super::relay_signal(&txs, &h, &crate::bounds::IndividualDrops::default(), 0, "consensus.vote", item(), &"peer");
         assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 0, "the first relay fits");
-        super::relay_signal(&txs, &h, 0, "consensus.vote", item(), &"peer");
-        super::relay_signal(&txs, &h, 0, "app.other", item(), &"peer");
+        super::relay_signal(&txs, &h, &crate::bounds::IndividualDrops::default(), 0, "consensus.vote", item(), &"peer");
+        let named = crate::bounds::IndividualDrops::default();
+        let to = crate::framing::ForwardHint::Individual(crate::node_id::NodeId::new("127.0.0.1", 1).unwrap());
+        super::relay_signal(&txs, &h, &named, 0, "app.other", (bytes::Bytes::from_static(b"frame"), 0, to), &"peer");
+        assert_eq!(named.at(crate::bounds::IndividualDoor::ShardFull), 1, "an Individual frame is counted by name too");
         assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 2, "both refused relays are in the total");
         let watched = h.watched_drops();
         assert_eq!(watched.len(), 1, "only the watched kind has a tally: {watched:?}");
@@ -1628,14 +1642,14 @@ mod tests {
         let txs = crate::outbound::GossipTxs::new(vec![gtx], crate::outbound::Unsent::default());
         let h = SignalHandlers::new(std::time::Duration::from_secs(60));
         h.watch_drops(std::sync::Arc::from("consensus.vote"));
-        super::relay_signal(&txs, &h, 0, "consensus.vote", (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All), &"peer");
+        super::relay_signal(&txs, &h, &crate::bounds::IndividualDrops::default(), 0, "consensus.vote", (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All), &"peer");
         assert_eq!((h.drops_at(SignalDropDoor::ForwardClosed), h.drops_at(SignalDropDoor::ForwardFull)), (1, 0));
         let watched = h.watched_drops();
         assert_eq!((watched[0].kind.as_str(), watched[0].at(SignalDropDoor::ForwardClosed)), ("consensus.vote", 1));
         assert_eq!(txs.unsent().get(), 0, "the refused relay holds no outbound count");
         // #953's review: once the node is stopping, a closed shard is the stop's doing, not a loss.
         txs.mark_stopping();
-        super::relay_signal(&txs, &h, 0, "consensus.vote", (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All), &"peer");
+        super::relay_signal(&txs, &h, &crate::bounds::IndividualDrops::default(), 0, "consensus.vote", (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All), &"peer");
         assert_eq!(h.drops_at(SignalDropDoor::ForwardClosed), 1, "a stopping node's closed shard is not counted");
     }
 
