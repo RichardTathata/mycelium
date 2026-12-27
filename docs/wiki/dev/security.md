@@ -834,7 +834,14 @@ the node's *current* key over a set of roots with no CA key; `activate` swaps th
 generation (`Release`); a reader loads the generation (`Acquire`) before the verifier (`verify_member_cert_tagged`), and
 the revocation fold's and the client-certificate fold's verdict caches treat an older generation as a miss — **never
 clear such a cache at a change of roots instead**: a judgment running across `activate` inserts its old verdict after
-the clear. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
+the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
+while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
+(`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. **It is no
+defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
+4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
+10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
+until the certificate's end, a refusal made while a clock was far ahead or behind outlived the wrong clock. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
 follows. `activate` is one writer at a time (`activate_lock`) and refuses same-CA rotation material built over
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
