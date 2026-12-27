@@ -69,7 +69,7 @@ its output without failing CI; the check is the semantic gate, `make gate-knowle
   its signer's word, and a thief would write an earlier one. An honest node must [sign its records again](../guide/23-knowledge.md#after-a-key-is-stolen)
   (`a_record_signed_again_takes_the_new_signature_and_no_worse_one`).
 - **After a theft an honest node goes on.** Its head under the new key replaces a checkpoint the thief had moved
-  (`a_checkpoint_a_thief_moved_gives_way_to_the_present_key`), and support it had withdrawn stays out at a reader that held the withdrawal before (`a_withdrawal_under_a_key_since_stolen_keeps_support_out`),
+  (`a_checkpoint_a_thief_moved_gives_way_to_the_present_key`), which the reader remembers; and support it had withdrawn stays out at a reader that held the withdrawal before (`a_withdrawal_under_a_key_since_stolen_keeps_support_out`),
   though no warning is taken away so (`a_withdrawal_under_a_key_since_stolen_takes_no_warning_away`).
 - **Keys are asked again only in `classify_eligible`.** `classify`, `standing` and the context selector go by what was found when a record was stored.
 - **A back-dated record under a replaced key counts.** A replaced key is not a stolen one. Whoever fears that somebody kept a copy

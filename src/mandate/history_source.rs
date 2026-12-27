@@ -24,6 +24,9 @@
 //!   **fork since it was opened** vouches for nothing ([`AppointmentStream::from_reader`] /
 //!   [`AppointmentStream::from_parts`] read that); the knowledge layer holds forks in memory, so a restart
 //!   forgets one.
+//! - **A stream that began again.** An authority can call its own key stolen and offer a new first head, which a reader takes in the place of its
+//!   checkpoint. The reader keeps what it held before, over restarts, and here such a stream has an **unknown origin**, unless the walk passes
+//!   the earlier checkpoints or reaches the caller's baseline. So terms served before do not vanish from a limit: the rule reads unknown.
 //! - **Availability.** A linked head whose appointment record cannot be fetched is a **gap**; only the
 //!   terms after the last gap are vouched for. The stream must carry one appointment per head: `records`
 //!   must answer `None` for a record that is not an appointment (a gap), and a head repeating an earlier
@@ -62,8 +65,12 @@ pub struct AppointmentStream<'a> {
     pub stream: &'a str,
     /// This node's reader's checkpoint for `(issuer, stream)`; `None` if it holds none.
     pub checkpoint: Option<Checkpoint>,
-    /// Whether the reader has recorded a fork on `(issuer, stream)` — then nothing is vouched for.
+    /// Whether the reader has recorded a fork on `(issuer, stream)` — then nothing is vouched for. One from before a theft
+    /// ([`ForkRecord::before_theft`](crate::knowledge::heads::ForkRecord::before_theft)) is not meant: what it leaves in doubt is `replaced`.
     pub forked: bool,
+    /// The digests of the checkpoints this reader held on the stream that gave way after a theft. Until the walk back passes every one of
+    /// them, or a baseline is reached first, the origin is unknown: the issuer may have called its own key stolen to begin again.
+    pub replaced: Vec<[u8; 32]>,
 }
 
 impl<'a> AppointmentStream<'a> {
@@ -77,25 +84,32 @@ impl<'a> AppointmentStream<'a> {
             issuer,
             stream,
             checkpoint: reader.checkpoint(issuer, stream),
-            forked: reader.forks().iter().any(|f| &f.issuer == issuer && f.stream == stream),
+            forked: forked(reader.forks(), issuer, stream),
+            replaced: reader.replaced(issuer, stream).iter().map(|r| r.checkpoint.digest).collect(),
         }
     }
 
-    /// The same from a reader's parts — for the durable reader, whose `checkpoint` and `forks` are exposed
+    /// The same from a reader's parts — for the durable reader, whose `checkpoint`, `forks` and `replaced` are exposed
     /// separately ([`DurableHeadCheckpoints`](crate::knowledge::durable::DurableHeadCheckpoints)).
     pub fn from_parts(
         issuer: &'a IssuerId,
         stream: &'a str,
         checkpoint: Option<Checkpoint>,
         forks: &[crate::knowledge::heads::ForkRecord],
+        replaced: &[crate::knowledge::heads::Replaced],
     ) -> Self {
         Self {
             issuer,
             stream,
             checkpoint,
-            forked: forks.iter().any(|f| &f.issuer == issuer && f.stream == stream),
+            forked: forked(forks, issuer, stream),
+            replaced: replaced.iter().map(|r| r.checkpoint.digest).collect(),
         }
     }
+}
+
+fn forked(forks: &[crate::knowledge::heads::ForkRecord], issuer: &IssuerId, stream: &str) -> bool {
+    forks.iter().any(|f| !f.before_theft && &f.issuer == issuer && f.stream == stream)
 }
 
 /// What the caller trusts about the role before the earliest head the walk can reach.
@@ -183,6 +197,10 @@ pub fn history_from_appointment_stream(
     if linked.is_empty() {
         return TermHistory::from_chain(Vec::new(), Origin::Unknown, &unknown_head);
     }
+    // A checkpoint that gave way after a theft was a longer history, or another. Unless it lies on this walk, nobody can say that the walk
+    // begins where the stream did.
+    let passed = |digest: &[u8; 32]| linked.iter().any(|sh| sh.head.digest() == *digest);
+    let continues = stream.replaced.iter().all(passed);
     linked.reverse(); // oldest first
 
     // Terms after the last gap: a head whose record is unavailable breaks the chain there — and so does a
@@ -210,7 +228,7 @@ pub fn history_from_appointment_stream(
     }
     // The origin holds only when nothing is missing between it and the head.
     let origin = match (whole, reached, origin) {
-        (true, Some(false), _) => Origin::Genesis,
+        (true, Some(false), _) if continues => Origin::Genesis,
         (true, Some(true), StreamOrigin::Baseline { after, cumulative_ms, .. }) => {
             if let Some(first) = terms.first_mut() {
                 first.previous = Some(after.clone());
@@ -362,10 +380,98 @@ mod tests {
             stream: "appointments/curator",
             checkpoint: Some(Checkpoint { seq: 6, digest: heads[5].head.digest(), key: a.sk.verifying_key().to_bytes() }),
             forked: false,
+            replaced: Vec::new(),
         };
         let h = history_from_appointment_stream(&stream_, &heads, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, StreamOrigin::Unknown);
         assert_eq!(h.coverage().continuous_suffix, 0, "no head is accepted");
         assert!(matches!(eligible_strict(&rules, &h, &pid("ada"), 10 * DAY).cumulative, Some(RuleVerdict::Unknown(_))));
+    }
+
+    /// **An authority cannot make earlier terms vanish by beginning its stream again.** ada has served ten terms. The authority calls its own key
+    /// stolen and offers a new first head under the next one, on which ada has served one; the reader takes it, as it must after a real
+    /// theft. What it held before is kept, over a restart too, so the origin is unknown and the limit on tenure reads unknown, never
+    /// eligible. It is known again once the walk passes the old checkpoint, or reaches a baseline the caller trusts.
+    #[tokio::test]
+    async fn a_stream_begun_again_after_a_theft_has_no_known_origin() {
+        use crate::knowledge::durable::DurableHeadCheckpoints;
+        let mut a = authority();
+        let (heads, mut records) = stream(&a, 1, 10, |_| "ada", None);
+        let dir = std::env::temp_dir().join(format!("myc-begun-again-{}", crate::test_util::alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("heads");
+        let mut reader = DurableHeadCheckpoints::open(&file).unwrap();
+        for h in &heads {
+            assert!(matches!(reader.offer(h, &heads, Some(FLEET), &a.members, &a.ext).await, HeadVerdict::Advanced { .. }));
+        }
+        // A fork of the authority's own, seen before.
+        let branch = signed(&a.sk, Head { record: RecordId { issuer: a.issuer.clone(), digest: [77; 32] }, ..heads[9].head.clone() });
+        assert!(matches!(reader.offer(&branch, &[], Some(FLEET), &a.members, &a.ext).await, HeadVerdict::ForkedStream { .. }));
+
+        let next = SigningKey::from_bytes(&[12; 32]);
+        let old_pk = a.sk.verifying_key().to_bytes();
+        let node = a.issuer.member_node().unwrap();
+        a.members.insert(node, MemberKeys { retained: vec![next.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect(), ..Default::default() });
+        let again = |seq, digest: [u8; 32], prev: Option<&SignedHead>| {
+            let record = RecordId { issuer: a.issuer.clone(), digest };
+            signed(&next, Head { issuer: a.issuer.clone(), stream: "appointments/curator".into(), record, seq, prev: prev.map(|h| h.head.digest()) })
+        };
+        let first = again(1, [201; 32], None);
+        let second = again(2, [202; 32], Some(&first));
+        let term = |holder: &str, n: u64| TermRecord { holder: pid(holder), term: tid(n), started_ms: n * DAY, ended_ms: (n + 1) * DAY };
+        records.insert(first.head.record.clone(), term("bo", 21));
+        records.insert(second.head.record.clone(), term("ada", 22));
+        assert_eq!(reader.offer(&first, &[], Some(FLEET), &a.members, &a.ext).await, HeadVerdict::ReplacedAfterTheft { held: 10, now: 1 });
+        assert_eq!(reader.offer(&second, &[], Some(FLEET), &a.members, &a.ext).await, HeadVerdict::Advanced { from: Some(1), to: 2 });
+        assert!(matches!(reader.forks(), [f] if f.before_theft), "the fork is kept, as from before: {:?}", reader.forks());
+
+        let rules = IncumbencyRules { max_cumulative_ms: Some(8 * DAY), ..IncumbencyRules::default() };
+        let mut presented = vec![first.clone(), second.clone()];
+        presented.extend(heads.iter().cloned());
+        let read = |reader: &DurableHeadCheckpoints, presented: &[SignedHead], origin| {
+            let (name, held) = ("appointments/curator", reader.checkpoint(&a.issuer, "appointments/curator"));
+            let s = AppointmentStream::from_parts(&a.issuer, name, held, reader.forks(), reader.replaced(&a.issuer, name));
+            history_from_appointment_stream(&s, presented, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, origin)
+        };
+        let tenure = |h: &TermHistory| eligible_strict(&rules, h, &pid("ada"), 30 * DAY).cumulative;
+        let baseline = || StreamOrigin::Baseline { at: first.head.digest(), after: tid(21), cumulative_ms: HashMap::from([(pid("ada"), 0)]) };
+        for restarted in [false, true] {
+            if restarted {
+                drop(reader);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                reader = loop {
+                    match DurableHeadCheckpoints::open(&file) {
+                        Ok(r) => break r,
+                        Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                };
+            }
+            let gone = reader.replaced(&a.issuer, "appointments/curator");
+            assert_eq!(gone.iter().map(|r| (r.checkpoint.seq, r.checkpoint.digest, r.checkpoint.key)).collect::<Vec<_>>(), [(10, heads[9].head.digest(), old_pk)]);
+            assert!(gone[0].at_ms > 0);
+            let h = read(&reader, &presented, StreamOrigin::Unknown);
+            assert!(!h.coverage().from_genesis && h.coverage().through_head, "restarted {restarted}: {:?}", h.coverage());
+            assert!(matches!(tenure(&h), Some(RuleVerdict::Unknown(_))), "restarted {restarted}: {:?}", tenure(&h));
+            assert_eq!(tenure(&read(&reader, &presented, baseline())), Some(RuleVerdict::Eligible), "restarted {restarted}: from a baseline the caller trusts");
+        }
+
+        // The authority had merely gone back: its first head again, and then the rest of the same stream, to a head past the old checkpoint.
+        let mut honest = HeadCheckpoints::open(MemoryCheckpointStore::new()).unwrap();
+        let before = authority();
+        for h in &heads {
+            honest.offer(h, &heads, Some(FLEET), &before.members, &before.ext);
+        }
+        assert!(matches!(honest.offer(&signed(&next, heads[0].head.clone()), &[], Some(FLEET), &a.members, &a.ext), HeadVerdict::ReplacedAfterTheft { .. }));
+        let eleventh = again(11, [211; 32], Some(&heads[9]));
+        records.insert(eleventh.head.record.clone(), term("bo", 11));
+        assert!(matches!(honest.offer(&eleventh, &heads, Some(FLEET), &a.members, &a.ext), HeadVerdict::Advanced { .. }));
+        presented.push(eleventh);
+        let s = AppointmentStream::from_reader(&honest, &a.issuer, "appointments/curator");
+        let h = history_from_appointment_stream(&s, &presented, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, StreamOrigin::Unknown);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(h.coverage().from_genesis, "the walk passes the old checkpoint: {:?}", h.coverage());
+        assert!(matches!(tenure(&h), Some(RuleVerdict::Ineligible(_))));
     }
 
     /// Review of #543, H1: another member's stream — authentic under its own key, ada never in it — does
@@ -533,7 +639,7 @@ mod tests {
         let _ = reader.offer(&alt, &heads, Some(FLEET), &a.members, &a.ext);
         assert!(!reader.forks().is_empty(), "the reader recorded the fork");
         let parts = AppointmentStream::from_parts(&a.issuer, "appointments/curator",
-            reader.checkpoint(&a.issuer, "appointments/curator"), reader.forks());
+            reader.checkpoint(&a.issuer, "appointments/curator"), reader.forks(), reader.replaced(&a.issuer, "appointments/curator"));
         assert!(parts.forked, "from_parts reads the fork as from_reader does");
         let h = history_at(&a, &reader, &heads, &records, StreamOrigin::Unknown);
         assert_eq!(h.coverage().continuous_suffix, 0);

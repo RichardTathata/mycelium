@@ -17,6 +17,10 @@
 - **What an honest node does after a theft was the review's finding, three times.** A thief's head blocked the stream for good at a reader that had
   taken it: a checkpoint now names its key and gives way. Withdrawn support counted again, since the withdrawal fell with its key: it now
   stays out at a reader that held the withdrawal before. A changed byte in the journal of a node's own heads read as a torn tail.
+- **A checkpoint protects the reader from the issuer too.** The same replacement let an authority call its own key stolen and begin its stream again
+  without its history. So the reader keeps what gave way, and tenure reads an unknown origin.
+- **A better signature is not a better record.** Letting one under the present key take the place of one under a replaced key hid a warning once the
+  present key was called stolen: the older one was what still carried it.
 - **More careful is not less weight.** The first form let any withdrawal under a stolen key stand, and `Retracts` works on a challenge too: a thief
   could have taken warnings away. The rule holds for support alone, and only for what was held before the theft was known.
 - **#1191:** after an append in doubt, a ledger that goes on hands the same units out twice. The doubt is set before the wait, so a

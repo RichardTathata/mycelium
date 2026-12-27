@@ -107,7 +107,10 @@ had no ancestry, so a higher `seq` from a different history passed.
     - passing the checkpoint's height without meeting it, or reaching a genesis head above it → `ForkedStream`.
   - Forks are retained (`forks()`) and never resolved, but for one case.
   - **A checkpoint names the key that signed it** (2026-12-27). When the issuer calls that key stolen, a head under its present key that
-    does not extend the checkpoint replaces it (`ReplacedAfterTheft`, counted), and a fork noted there goes with it. Otherwise a thief that moved a
+    does not extend the checkpoint replaces it (`ReplacedAfterTheft`, counted). **What it replaced is kept for good** (`replaced`: which head, under
+    which key, when), and a fork noted there is marked `before_theft`: the issuer can do this to its own stream, and a checkpoint protects
+    the reader from the issuer too. The mandate history source takes such a stream as of unknown origin until the walk passes the
+    earlier checkpoint or reaches a baseline. Without the replacement a thief that moved a
     stream to `u64::MAX` before the theft was known would have blocked it at that reader for good.
 - **Durability as a contract.** A `CheckpointStore` trait:
   - `open` **loads** state and **refuses** unreadable state (`OpenError::Unreadable`), rather than starting empty

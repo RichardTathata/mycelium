@@ -342,8 +342,8 @@ impl KnowledgeStore {
     /// is retained. A match under a since-revoked key is **stored**, as authentic history, and
     /// flagged `revoked_at_storage`. Everything else is refused, counted, and not stored.
     ///
-    /// Idempotent. Re-storing a record already verified keeps its first attribution, unless the signature presented says more than the
-    /// one held: **its issuer signed the record again**, as it must after its key was stolen and may after replacing one. A
+    /// Idempotent. Re-storing a record already verified keeps its first attribution, unless the signature held no longer counts
+    /// and the one presented does: **its issuer signed the record again**, as it must after its key was stolen. A
     /// record previously stored unchecked is upgraded.
     ///
     /// **`Ok` for a record already held says that it is held, not that it counts now**: its key may have ended since.
@@ -406,14 +406,13 @@ impl KnowledgeStore {
             Authenticity::Unverifiable(reason) => Err(PutRefusal::Unverifiable(reason)),
         };
         let Some((attribution, signature)) = held else { return judged.map(Decided::Store) };
-        // Held already, and the record is the same. A signature takes the place of one that says less: under the issuer's present key
-        // most, under one it has replaced, by its date, less, otherwise nothing.
-        let says = |signature: &sig::Signature| {
-            let under_the_present_key = Issued::Record.verify(record.issuer(), &record.canonical_bytes(), signature, fleet, members, external);
-            u8::from(verify_issuer(record, signature, fleet, members, external).is_current()) + u8::from(under_the_present_key.is_current())
-        };
-        let held_says = if matches!(attribution, Attribution::Verified { revoked_at_storage: true, .. }) { 0 } else { says(signature) };
-        if judged.is_ok() && says(&signed.signature) > held_says {
+        // Held already, and the record is the same. Only a signature that counts now, for one that does not, changes anything. One under the
+        // present key does not take the place of one under a replaced key that still counts: if the present key is called stolen later,
+        // the earlier signature is what keeps the record, a warning as well as a support.
+        if matches!(judged, Ok(Attribution::Verified { revoked_at_storage: false, .. }))
+            && (matches!(attribution, Attribution::Verified { revoked_at_storage: true, .. })
+                || !verify_issuer(record, signature, fleet, members, external).is_current())
+        {
             return judged.map(Decided::Store);
         }
         Ok(Decided::Held(attribution.clone()))
@@ -674,13 +673,13 @@ mod tests {
             let both = view(&a, vec![new_pk, old_pk], vec![]);
             assert_eq!(s.put_signed(new.clone(), Some(FLEET), &both, &none), Ok(by(new_pk, false)));
 
-            // Under a key that was only replaced a signature says less than under the present one, which takes its place.
+            // Under a key that was only replaced a signature counts still, and stays. If the present key is stolen later, it is what is left.
             let mut replaced = view(&a, vec![new_pk, old_pk], vec![]);
             replaced.get_mut(&a).unwrap().retired.insert(old_pk, 9_000);
             let mut s = KnowledgeStore::new();
             s.put_signed(old.clone(), Some(FLEET), &replaced, &none).unwrap();
-            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &replaced, &none), Ok(by(new_pk, false)));
-            assert_eq!(s.put_signed(old.clone(), Some(FLEET), &replaced, &none), Ok(by(new_pk, false)));
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &replaced, &none), Ok(by(old_pk, false)));
+            assert_eq!(s.signature(r.id()), Some(&old.signature));
 
             // While the first signature counts, it stays: a second good one is not news.
             let mut s = KnowledgeStore::new();

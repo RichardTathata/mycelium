@@ -54,7 +54,7 @@ use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 
 use super::heads::{
-    Checkpoint, CheckpointStore, Evaluation, ForkRecord, HeadCheckpoints, HeadVerdict, SignedHead,
+    Checkpoint, CheckpointStore, Evaluation, ForkRecord, Held, HeadCheckpoints, HeadVerdict, Replaced, SignedHead,
 };
 use super::issuer::{IssuerPath, MemberKeySource, TrustedExternalIssuers};
 use super::store::{Attribution, Decided, KnowledgeStore, PutRefusal, SignedRecord};
@@ -141,7 +141,7 @@ struct HeadEntry {
     version: u32,
     issuer: IssuerId,
     stream: String,
-    checkpoint: Checkpoint,
+    held: Held,
 }
 
 /// A [`CheckpointStore`] that is never asked to persist: the durable wrapper persists through the
@@ -169,15 +169,15 @@ impl DurableHeadCheckpoints {
     /// journal. Must run inside a Tokio runtime: the journal spawns its writer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DurableOpenError> {
         let path = path.as_ref();
-        let mut checkpoints: BTreeMap<(IssuerId, String), Checkpoint> = BTreeMap::new();
+        let mut streams: BTreeMap<(IssuerId, String), Held> = BTreeMap::new();
         for (i, bytes) in existing_entries(path)?.iter().enumerate() {
             of_this_form(i, bytes)?;
             let e: HeadEntry = decode(i, bytes)?;
             // Later entries are later advances: the fold keeps the last one per stream.
-            checkpoints.insert((e.issuer, e.stream), e.checkpoint);
+            streams.insert((e.issuer, e.stream), e.held);
         }
         let journal = Journal::open(path, HEADS_STREAM).map_err(DurableOpenError::Io)?;
-        Ok(Self { inner: HeadCheckpoints::from_checkpoints(JournalBacked, checkpoints), journal })
+        Ok(Self { inner: HeadCheckpoints::from_checkpoints(JournalBacked, streams), journal })
     }
 
     /// Offer a head (see `HeadCheckpoints::offer`). An advance is fsynced before it is reported.
@@ -200,7 +200,7 @@ impl DurableHeadCheckpoints {
                     version: ENTRY_VERSION,
                     issuer: pending.key.0.clone(),
                     stream: pending.key.1.clone(),
-                    checkpoint: pending.next,
+                    held: pending.next.clone(),
                 };
                 let bytes = match serde_json::to_vec(&entry) {
                     Ok(b) => b,
@@ -217,6 +217,11 @@ impl DurableHeadCheckpoints {
     /// The checkpoint held for `(issuer, stream)`.
     pub fn checkpoint(&self, issuer: &IssuerId, stream: &str) -> Option<Checkpoint> {
         self.inner.checkpoint(issuer, stream)
+    }
+
+    /// [`HeadCheckpoints::replaced`].
+    pub fn replaced(&self, issuer: &IssuerId, stream: &str) -> &[Replaced] {
+        self.inner.replaced(issuer, stream)
     }
 
     /// [`HeadCheckpoints::replaced_after_theft`].

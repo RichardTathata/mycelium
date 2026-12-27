@@ -521,8 +521,12 @@ fn withdrawn_under_a_key_since_stolen<M: MemberKeySource>(
         if withdraws.is_empty() {
             continue;
         }
+        let counts = |r: &KnowledgeRecord| store.signature(r.id()).is_some_and(|s| verify_issuer(r, s, fleet, members, external).is_current());
         match read(r) {
-            Some(Authenticity::Current { .. }) => taken_back.extend(own(&[LinkKind::Retracts]).into_iter().map(|l| &l.target)),
+            // A lift counts as any record does, so also under a key replaced since: its holder could say as much in a record of its own.
+            Some(Authenticity::Current { .. } | Authenticity::Retired { .. }) if counts(r) => {
+                taken_back.extend(own(&[LinkKind::Retracts]).into_iter().map(|l| &l.target));
+            }
             Some(Authenticity::Revoked { .. })
                 if matches!(store.attribution(r.id()), Some(Attribution::Verified { revoked_at_storage: false, .. })) =>
             {
@@ -1086,6 +1090,42 @@ mod tests {
                 };
                 assert_eq!(why(&w.read(&store, &w.after(), &provider)), Some(ordinary), "{kind:?}: withdrawn again by the member");
             }
+        }
+
+        /// A lift lasts over a planned replacement of the key that made it, and is taken back by signing the first withdrawal again.
+        #[test]
+        fn a_lift_outlasts_a_rotation_and_is_taken_back_by_the_withdrawal_signed_again() {
+            let (w, provider) = (Withdrawn::new(), issuer("provider"));
+            let support = w.says(RecordKind::Assessment, 1_000, LinkKind::Supports, &target_id(&provider));
+            let withdrawal = w.says(RecordKind::Claim, 1_500, LinkKind::Retracts, support.id());
+            let lift = w.says(RecordKind::Claim, 1_800, LinkKind::Retracts, withdrawal.id());
+            let mut store = KnowledgeStore::new();
+            w.put(&mut store, 0, &support, &w.before());
+            w.put(&mut store, 1, &withdrawal, &w.before());
+            w.put(&mut store, 2, &lift, &w.after());
+            let (fourth, k4) = keypair(4);
+            let mut rotated = w.after();
+            let keys = rotated.get_mut(&w.a).unwrap();
+            keys.retained.insert(0, k4);
+            keys.retired.insert(w.keys[2].1, 1_900);
+            assert!(w.read(&store, &rotated, &provider).verdict.is_accepted(), "the key that lifted was replaced as planned");
+            let again = SignedRecord::sign(withdrawal, &sig::SecretKey::ed25519(&fourth), Some(FLEET)).unwrap();
+            store.put_signed(again, Some(FLEET), &rotated, &TrustedExternalIssuers::new()).unwrap();
+            let c = w.read(&store, &rotated, &provider);
+            assert_eq!(c.excluded.iter().map(|e| e.why.clone()).collect::<Vec<_>>(), [Exclusion::Retracted { by: IssuerId::for_node(&w.a) }]);
+        }
+
+        /// **A warning is not hidden by signing it again.** A challenge under a key since replaced is signed again under the next one, and that one
+        /// is then called stolen: the first signature is still there, and the challenge counts.
+        #[test]
+        fn a_challenge_signed_again_does_not_go_with_the_second_key() {
+            let (w, provider) = (Withdrawn::new(), issuer("provider"));
+            let challenge = w.says(RecordKind::Assessment, 1_000, LinkKind::Challenges, &target_id(&provider));
+            let mut store = KnowledgeStore::new();
+            w.put(&mut store, 0, &challenge, &w.before());
+            w.put(&mut store, 1, &challenge, &w.before());
+            let c = w.read(&store, &w.after(), &provider);
+            assert!(matches!(c.verdict, Verdict::Rejected { .. }), "{c:?}");
         }
 
         /// **It takes no warning away.** The same withdrawal of a challenge, of what a challenge rests on, and of a provider's word against its

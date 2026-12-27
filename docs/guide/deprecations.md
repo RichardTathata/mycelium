@@ -13448,7 +13448,8 @@ and one key in two fleets, what was signed in the one counted in the other.
   ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
   then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
   withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
-- **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted.
+- **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted. The reader keeps what it
+  held, and [tenure rules](21-mandates.md) read such a stream's origin as unknown.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
   [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
@@ -13482,7 +13483,8 @@ The payloads are what they were, and so are the ids of records and the digests o
 | `KnowledgeRecord::verify(key, signature)` | gone: `verify_issuer`, or `sig::verify` with the domain and the key you hold |
 | `RightsHead::verify`; `mycelium_wasm_host::verify_published_head(&published, &key)`: `bool` | `published.verify(&holder, fleet, &keys)`: `Result<(), RightsHeadRefused>` |
 | a `PublishedRightsHead` literal | `head.sign(&SecretKey::ed25519(&key), fleet)`, `head.unsigned()` |
-| a `Checkpoint` literal | has `key`, the one that signed it |
+| a `Checkpoint` or a `ForkRecord` literal | `Checkpoint` has `key`, the one that signed it; `ForkRecord` has `before_theft` |
+| `AppointmentStream::from_parts(.., forks)` | `(.., forks, replaced)`, from `DurableHeadCheckpoints::replaced` |
 | a `match` on `LedgerRefusal` | one more: `Unsettled` |
 
 `mycelium-wasm-host` turns on `mycelium`'s `tls` feature. That starts no TLS: a node with no `[tls]` runs as before.
