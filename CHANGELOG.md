@@ -273,6 +273,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stem pulled and served its bytes, though it never installed them.
 - **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character
   across a pair of digits, and took `+f` for a byte; a host policy built in code took white space.
+- **The audit sink's mirroring resumes by itself after a failed write to the audit head journal** (2026-12-27, #1088,
+  `docs/guide/deprecations.md` §245). One failed append, on a full disk for instance, stopped it until the node was restarted. The node
+  now starts the journal anew 1 s to 60 s later, with the next audit record, and logs which records to export again.
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after

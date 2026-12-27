@@ -25542,6 +25542,421 @@ async fn a_refused_append_after_a_stall_clears_it_and_flags_the_journal_failed()
     assert_eq!(seqs, vec![0], "nothing after the stall was offered");
 }
 
+/// **#1088: the head journal starts anew after a failed append, without a restart.** The append of seq 1 fails part-way. Seqs 1
+/// and 2 are withheld and counted, and the flag is up. Once the backoff is over, the next record starts a fresh journal: it is
+/// journalled before the sink sees it, the flag is cleared, and the file holds the last entry acknowledged before the failure
+/// and the new one, and nothing of the torn frame. A restart after it signs no seq again. Seen failing first: nothing after
+/// seq 0 was ever offered.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn mirroring_resumes_without_a_restart_after_a_failed_append() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = GossipAgent::new(id.clone(), cfg.clone());
+    a.with_audit_sink(Arc::new(JournalFirstSink(path.clone(), Arc::clone(&seen))));
+    a.start().await.unwrap();
+    let audit = |a: &GossipAgent, t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = |a: &GossipAgent| a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = |a: &GossipAgent| a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit(&a, "t0");
+    poll_until(|| !seen.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit(&a, "t1");
+    audit(&a, "t2");
+    poll_until(|| unmirrored(&a) >= 2, 5_000).await;
+    assert!(failed(&a), "the journal is flagged while it is down");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit(&a, "t3");
+    audit(&a, "t4");
+    poll_until(|| seen.lock().unwrap().len() >= 3, 5_000).await;
+    let (offered, count, still) = (seen.lock().unwrap().clone(), unmirrored(&a), failed(&a));
+    let entries: Vec<u64> = crate::agent::journal::read_journal(&path).unwrap().iter()
+        .map(|b| serde_json::from_slice::<serde_json::Value>(b).unwrap()["seq"].as_u64().unwrap()).collect();
+    a.shutdown().await;
+    drop(a);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    assert_eq!(offered, vec![(0, true), (3, true), (4, true)], "each was in the journal before the sink saw it");
+    assert_eq!((count, still), (2, false), "the two withheld stay counted, and the flag is cleared");
+    assert_eq!(entries, vec![0, 3, 4], "the fresh file begins with the last entry acknowledged before the failure");
+    // Without its store, only the journal can say which seqs were offered.
+    std::fs::remove_dir_all(base.join("data").join(id.to_string()).join("kv")).unwrap();
+
+    let b = GossipAgent::new(id.clone(), cfg);
+    b.with_audit_sink(Arc::new(JournalFirstSink(path, Arc::clone(&seen))));
+    b.start().await.unwrap();
+    audit(&b, "after");
+    poll_until(|| seen.lock().unwrap().len() >= 4, 5_000).await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(seen.lock().unwrap()[3], (5, true), "no seq is signed again");
+}
+
+/// **#1088: the wait before the head journal is started anew** is 1 s, doubles with each failure up to a minute, and is 1 s again
+/// for a journal that has taken an append since.
+#[cfg(feature = "compliance")]
+#[test]
+fn the_wait_for_a_failed_head_journal_doubles_to_a_minute() {
+    use crate::agent::audit::HeadDown;
+    const S: u64 = 1_000_000_000;
+    let waits = |d: &HeadDown, at: u64| (1..=61).find(|s| d.due(at + s * S)).unwrap();
+    let (mut down, mut got) = (HeadDown::again(None, 7), Vec::new());
+    for _ in 0..8 {
+        got.push(waits(&down, 7));
+        down = HeadDown::again(Some(down), 7);
+    }
+    assert_eq!(got, [1, 2, 4, 8, 16, 32, 60, 60]);
+    assert!(!down.due(0), "a clock read before the failure's is no reason to try");
+    assert_eq!(waits(&HeadDown::again(None, 7), 7), 1);
+}
+
+/// A node with a head journal whose next append the test can make fail, and one record (seq 0) offered to its sink.
+#[cfg(all(feature = "compliance", unix))]
+struct HeadNode {
+    agent: GossipAgent,
+    cfg: GossipConfig,
+    id: NodeId,
+    base: std::path::PathBuf,
+    path: std::path::PathBuf,
+    fault: Arc<std::sync::atomic::AtomicBool>,
+    got: Arc<std::sync::Mutex<Vec<crate::SignedAuditRecord>>>,
+}
+
+#[cfg(all(feature = "compliance", unix))]
+impl HeadNode {
+    async fn up(tag: &str) -> Self {
+        let (id, cfg, base, _http) = audit_test_node(tag);
+        let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent = sink_node(&cfg, &id, &got).await;
+        let node = Self { agent, cfg, id, base, path, fault, got };
+        node.seal(1);
+        node.offered_are(1).await;
+        node
+    }
+    fn seal(&self, n: usize) {
+        for _ in 0..n {
+            self.agent.audit(crate::AuditAction::Invoke, "p", "t", crate::AuditOutcome::Success, None).unwrap();
+        }
+    }
+    fn offered(&self) -> Vec<u64> {
+        self.got.lock().unwrap().iter().map(|r| r.record.seq).collect()
+    }
+    async fn offered_are(&self, n: usize) {
+        poll_until(|| self.got.lock().unwrap().len() >= n, 5_000).await;
+    }
+    async fn withheld_are(&self, n: u64) {
+        poll_until(|| self.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= n, 5_000).await;
+    }
+    fn is_flagged(&self) -> bool {
+        self.agent.task_ctx.audit_chain.lock().unwrap().head_journal_failed
+    }
+    /// Stop it, and start it again over the same directory; `lose_the_store` first.
+    async fn again(&mut self, lose_the_store: bool) {
+        self.agent.shutdown().await;
+        if lose_the_store {
+            std::fs::remove_dir_all(self.base.join("data").join(self.id.to_string()).join("kv")).unwrap();
+        }
+        self.agent = sink_node(&self.cfg, &self.id, &self.got).await;
+    }
+    async fn down(self) {
+        self.agent.shutdown().await;
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&self.path.display().to_string());
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// **#1088: a journal that is not there is not started anew**: neither where its directory is missing, as with a volume that was
+/// unmounted, nor where the directory is there without the old file. The fresh one would land on another disk, and once
+/// the volume is back its older journal would let the node sign again what it had offered. The node stays down, and
+/// resumes when the volume is back. Seen failing first: the journal was made in the empty mount point, and after the volume came back
+/// and the store was lost the sink got seq 4 twice.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_is_not_there_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-gone").await;
+    node.seal(2);
+    node.offered_are(3).await;
+    let (dir, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("volume"));
+    std::fs::rename(&dir, &away).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(1);
+    node.withheld_are(2).await;
+    assert!(!dir.exists() && node.is_flagged(), "no directory is made, and it stays down");
+    std::fs::create_dir(&dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.withheld_are(3).await;
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none() && node.is_flagged(), "nor a file in an empty mount point");
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    node.seal(1);
+    node.offered_are(4).await;
+    assert!(!node.is_flagged(), "with the volume it resumes");
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(6).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!(offered, [0, 1, 2, 6, 7, 8], "no seq is offered twice");
+}
+
+/// **#1088: another journal of that name is not this one.** A start without its volume leaves a journal under the mount point; with
+/// the volume unmounted later that one is there, and it is not to be replaced. The node stays down, and resumes when its own
+/// is back. Seen failing first: it started anew over the old one and went on offering, record 4 first.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn another_head_journal_of_that_name_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-other").await;
+    let (dir, under, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("under"), node.base.join("volume"));
+    std::fs::create_dir(&under).unwrap();
+    std::fs::copy(&node.path, under.join("head.journal")).unwrap();
+    let old = std::fs::read(&node.path).unwrap();
+    node.seal(2);
+    node.offered_are(3).await;
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::rename(&under, &dir).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(2);
+    poll_until(|| node.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= 3 || node.offered().len() > 3, 5_000).await;
+    let (offered, flagged) = (node.offered(), node.is_flagged());
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+    let after = std::fs::read(dir.join("head.journal")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.offered_are(offered.len() + 1).await;
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(offered.len() + 3).await;
+    let all = node.offered();
+    node.down().await;
+    assert_eq!((offered, flagged), (vec![0, 1, 2], true), "nothing is offered over another journal");
+    assert_eq!((files, after == old), (vec!["head.journal".into()], true), "and it is as it was, with nothing beside it");
+    assert_eq!(all, [0, 1, 2, 6, 7, 8], "with its own back it resumes, and no seq is offered twice");
+}
+
+/// **#1088: where no record was ever acknowledged, a start names them all.** The first append failed, so the journal is there and
+/// holds nothing. A node's very first start names nothing. Seen failing first: the next start said nothing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn records_that_no_journal_took_are_named_at_the_next_start() {
+    let named = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let (id, cfg, base, _http) = audit_test_node("q1088-none");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let agent = sink_node(&cfg, &id, &got).await;
+    let mut node = HeadNode { agent, cfg, id, base, path, fault, got };
+    node.seal(2);
+    node.withheld_are(2).await;
+    let first = named(log.take());
+    node.again(false).await;
+    let second = named(log.take());
+    node.seal(1);
+    node.offered_are(1).await;
+    node.again(false).await;
+    let third = named(log.take());
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((first, second, third), (vec![], vec!["from=0 to=1".to_string()], vec![]));
+    assert_eq!(offered, [2]);
+}
+
+/// **#1088: a try that hangs at the disk is the only one**, however far it got: the lock on the journal comes after calls that can
+/// hang as well. While it is out no other begins, and what it opens in the end is what the next try takes. One that wakes after
+/// its node has gone writes nothing: the file may be another start's by then. Seen failing first: a second try hung as the first
+/// did, and the one that woke late put its older entry over a newer journal.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_new_start_that_hangs_is_waited_for_and_not_repeated() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::agent::journal::{HeldSync, HELD, REACHED};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-hang-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let hold = Arc::new(HeldSync::new(0));
+    test_hooks::HEAD_JOURNAL_HOLD.pin().insert(path.display().to_string(), Arc::clone(&hold));
+
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(1)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    assert_eq!(hold.load(Ordering::SeqCst), REACHED);
+    hold.store(HELD, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    let second = j.start_anew().await.expect_err("nor yet");
+    assert!(began.elapsed() < Duration::from_secs(1) && second.contains("has not ended"), "no second one hangs beside it: {second}");
+    assert_eq!(hold.swap(0, Ordering::SeqCst), HELD, "nor began");
+    let mut tries = 0;
+    while j.start_anew().await.is_err() {
+        tries += 1;
+        assert!(tries < 100, "what the first try opened is never taken");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    j.record(&agent.task_ctx, &record(2)).await.unwrap();
+
+    // Again, and this time its node goes while it hangs, and another start goes on.
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(3)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    drop(j);
+    let mut next = HeadJournal::open(&path, read_head_journal(&path).unwrap()).unwrap();
+    next.record(&agent.task_ctx, &record(9)).await.unwrap();
+    drop(next);
+    hold.store(0, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_HOLD.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(9), "the one that woke late wrote nothing");
+}
+
+/// **#1088: the node names every record it did not offer**, by the lowest and the highest seq: two seals can reach the drain
+/// swapped, and a node stopped while its journal was down names them when it starts. While the journal is down each record is
+/// counted and only the tries are logged. Seen failing first: with 1, 2 and 4 withheld and 3 the next to come, it named 1 to 2; after a
+/// restart it named nothing; and 500 records withheld were 500 warnings.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn the_records_not_offered_are_named_by_range() {
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let ranges = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let node = HeadNode::up("q1088-range").await;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let drain = node.agent.task_ctx.audit_sink_tx.get().unwrap().clone();
+    let arrive = |seq| drain.try_send(SignedAuditRecord::sign(AuditRecord { node_id: node.id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk)).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    [2, 4, 1].into_iter().for_each(arrive);
+    node.withheld_are(3).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    [3, 5].into_iter().for_each(arrive);
+    node.offered_are(3).await;
+    let swapped = ranges(log.take());
+    drop(drain);
+    node.down().await;
+
+    let mut node = HeadNode::up("q1088-range-restart").await;
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(500);
+    node.withheld_are(500).await;
+    let while_down = log.take().iter().filter(|l| l.contains("head journal")).count();
+    node.again(false).await;
+    let restarted = ranges(log.take());
+    node.seal(1);
+    node.offered_are(2).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((swapped, restarted), (vec!["from=1 to=4".to_string()], vec!["from=1 to=500".to_string()]));
+    assert_eq!(offered, [0, 501]);
+    assert!(while_down <= 2, "{while_down} warnings for 500 records");
+}
+
+/// **#1088: only a refusal is a reason to start the head journal anew.** An append it did not answer leaves its writer as it was,
+/// perhaps still writing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-answer-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let (fault, stall) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    test_hooks::HEAD_JOURNAL_STALL.pin().insert(path.display().to_string(), Arc::clone(&stall));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(1)).await.is_err() && !j.is_down(), "not answered");
+    fault.store(true, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(2)).await.is_err() && j.is_down(), "refused");
+    j.start_anew().await.unwrap();
+    assert!(!j.is_down());
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(3)).await.is_err() && !j.is_down(), "the fresh one, not answered");
+    j.record(&agent.task_ctx, &record(4)).await.unwrap();
+    drop(j);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_STALL.pin().remove(&path.display().to_string());
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(4));
+}
+
+/// **#1088: while the disk is still bad, the journal is tried again and not given up.** Something that cannot be replaced lies
+/// where the fresh file is written, so the first try fails: the record is withheld, the flag stays, and the next try is twice as
+/// far away. Once it is gone, a record after that resumes the mirroring. Seen failing first: nothing resumed.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_cannot_start_anew_is_tried_again() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen-again");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let audit = |t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = || a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = || a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit("t0");
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit("t1");
+    poll_until(|| unmirrored() >= 1, 5_000).await;
+    let in_the_way = path.with_extension("journal.compact");
+    std::fs::create_dir_all(in_the_way.join("x")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t2");
+    poll_until(|| unmirrored() >= 2, 5_000).await;
+    std::fs::remove_dir_all(&in_the_way).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t3");
+    poll_until(|| unmirrored() >= 3, 5_000).await;
+    let before = (failed(), got.lock().unwrap().len());
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t4");
+    poll_until(|| got.lock().unwrap().len() >= 2, 5_000).await;
+    let seqs: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
+    let after = failed();
+    a.shutdown().await;
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(before, (true, 1), "1.1 s after a try that failed is too soon for the next");
+    assert_eq!((seqs, after), (vec![0, 4], false), "and 2.2 s after it is not");
+}
+
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen
 /// failing first with the start ignoring the read error: the node started.
 #[cfg(all(feature = "compliance", unix))]
