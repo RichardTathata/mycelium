@@ -30,7 +30,7 @@ pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 /// their own under the same rule ([`SWIM_DATAGRAM_VERSION`](crate::swim::SWIM_DATAGRAM_VERSION)).
 ///
 /// The layout is `codec`'s fixed-width integers and declaration order; the consensus messages inside a `Signal` and the
-/// datagrams are `serde_fixint`'s, the same rules. **Every frame, datagram and consensus message has its bytes pinned** in
+/// datagrams are `serde_fixint`'s, the same rules. **Every frame, datagram and consensus message, and an RPC's caller envelope, has its bytes pinned** in
 /// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code. [`WIRE_DIGEST`] is
 /// that file's.
 ///
@@ -51,7 +51,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// Which bytes this build means by version 13: the first 12 hex digits of the SHA-256 of `tests/fixtures/wire/13.txt`. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "4a3fe2c455f2";
+pub const WIRE_DIGEST: &str = "24ce8b1dfd0e";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {

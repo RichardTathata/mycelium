@@ -3,7 +3,8 @@
 - `call/envelope` replaces the two signatures of `src/agent/gateway_caller.rs`; the payload is the former second one without its
   prefix, and with the kind of call, the claimed resource and a digest of the mandates, the client's signature and the exchanged token at its end. The token's own signature is gone. `sys/caller-context-id/` is gone: with one form there is nothing for a
   marker to say, and a marker any member can delete had decided whether the weaker form was taken.
-- The signer's keys are read once per set of trusted keys (`GatewayKeys`), and compared with the trusted set at each use.
+- The signer's keys are read once, in the node's one `sig::KeyCache`; which of them count is asked at each use.
+- The envelope's bytes are in `tests/fixtures/wire/13.txt` with the rest of what version 13 carries.
 - #753 after the certificate record became the first frame of each connection: a call that comes straight is served. A call to a
   provider that joined through a third node was refused in about half the rounds, with no artificial delay. A test that held the
   provider's judging back showed it first, and hid how common it was.

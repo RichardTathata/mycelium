@@ -177,7 +177,7 @@ be merged.
 A node speaks one version of the mesh's frames. When a frame's bytes may change, and when that takes a new number, is
 written at `WIRE_VERSION` in `mycelium-core/src/framing.rs`: read it first.
 
-1. Change `tests/fixtures/wire/generate.py`, which lays out every frame, datagram and consensus message without using
+1. Change `tests/fixtures/wire/generate.py`, which lays out every frame, datagram, consensus message and caller envelope without using
    Mycelium's code, and run it. It prints the digest for `WIRE_DIGEST`, beside `WIRE_VERSION`. The encoding is not
    self-describing: a field's order and type are the format.
 2. Change the code until the tests that read `tests/fixtures/wire/13.txt` pass:

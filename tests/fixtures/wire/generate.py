@@ -8,14 +8,16 @@ tests compare what they write and read with the file.
     python3 tests/fixtures/wire/generate.py --check    # compare, write nothing
 
 `frame/…` is a whole TCP frame, `datagram/…` a whole UDP datagram, `consensus/…` the payload of a consensus signal with the
-decision envelope as it is inside one, `consensus-signed` that payload under `[tls]`, and `bulk-ticket/…` the payload of an
-`invoke.bulk` signal. **Not here:** what the other signals carry (an RPC's payload and the caller envelope before it, which
-`src/agent/gateway_caller.rs` pins), and the values kept in the store.
+decision envelope as it is inside one, `consensus-signed` that payload under `[tls]`, `bulk-ticket/…` the payload of an
+`invoke.bulk` signal, and `caller-envelope/…` what follows an RPC's 8-byte nonce: the statement of who is calling, then the
+application's payload. **Not here:** what the other signals carry, and the values kept in the store.
 
 When these bytes may change is at `WIRE_VERSION` in `mycelium-core/src/framing.rs`. A run prints the file's digest, which
 `WIRE_DIGEST` beside it must equal. `2.46.0.txt` is a capture, not written here.
 """
+import base64
 import hashlib
+import json
 import struct
 import sys
 from pathlib import Path
@@ -144,6 +146,26 @@ TICKETS = {
     'https': u64(0x0102030405060708) + struct.pack('<H', 8443) + TICKET_MARK + u8(1) + b'echo',
 }
 
+# ── An RPC's caller envelope: NUL and `GWC`, version 1, a big-endian 2-byte length, compact JSON, the application's payload ──
+
+def called(**fields):
+    says = {'v': 1, 'p': 'node:127.0.0.1:7000', 'via': '127.0.0.1:7000', 's': [], 't': 1_800_000_000_000,
+            'n': 117_964_800_000_000_001, 'o': '127.0.0.1:7001'} | fields
+    written = json.dumps(says, separators=(',', ':'), ensure_ascii=False).encode()
+    return b'\0GWC' + u8(1) + struct.pack('>H', len(written)) + written + b'go'
+
+
+# The gateway's signature as a record carries it. What it signs is pinned in tests/fixtures/sig-v3/call__envelope.json.
+CARRIED = base64.b64encode(u8(1) + b'\xaa' * 8 + b'\xbb' * 64).decode()
+CALLER_ENVELOPES = {
+    'unsigned': called(),
+    'signed': called(sig=CARRIED),
+    'every-field': called(
+        p='oidc:https://idp.example/ålice', s=['mesh:write', 'tool:*'], sig=CARRIED, m={'grant': {'action': 'tool:pay'}},
+        r='account/7', cs={'k': 'a2V5', 'sig': 'c2ln'}, cn={'t': 1_799_999_999_999, 'i': '00000000000000ff', 'c': 3},
+        ot='eyJ.a.b', cm={'seq': 1}),
+}
+
 
 def main():
     lines = ['# Written by generate.py beside this file. `<name> <hex>`.']
@@ -152,6 +174,7 @@ def main():
     lines += [f'consensus/{n} {b.hex()}' for n, b in CONSENSUS.items()]
     lines += [f'consensus-signed {SIGNED.hex()}']
     lines += [f'bulk-ticket/{n} {b.hex()}' for n, b in TICKETS.items()]
+    lines += [f'caller-envelope/{n} {b.hex()}' for n, b in CALLER_ENVELOPES.items()]
     out, path = '\n'.join(lines) + '\n', Path(__file__).resolve().parent / f'{WIRE}.txt'
     if '--check' in sys.argv[1:]:
         if not path.exists() or path.read_text() != out:

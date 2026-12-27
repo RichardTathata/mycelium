@@ -1501,13 +1501,18 @@ fn frame_envelope_with_id(
     if env_bytes.len() > MAX_ENVELOPE_BYTES {
         return None;
     }
-    let len = u16::try_from(env_bytes.len()).ok()?;
-    let mut buf = BytesMut::with_capacity(FRAME_MAGIC.len() + 2 + env_bytes.len() + app.len());
+    Some((put_frame(&env_bytes, app)?, id))
+}
+
+/// Magic ‖ u16 length, big-endian ‖ envelope ‖ application payload: what follows an RPC's nonce, and what [`split_frame`] reads.
+fn put_frame(envelope: &[u8], app: Bytes) -> Option<Bytes> {
+    let len = u16::try_from(envelope.len()).ok()?;
+    let mut buf = BytesMut::with_capacity(FRAME_MAGIC.len() + 2 + envelope.len() + app.len());
     buf.put_slice(&FRAME_MAGIC);
     buf.put_u16(len);
-    buf.put_slice(&env_bytes);
+    buf.put_slice(envelope);
     buf.put(app);
-    Some((buf.freeze(), id))
+    Some(buf.freeze())
 }
 
 /// The **self envelope** a gateway node wraps around its own RPCs
@@ -1720,6 +1725,14 @@ pub(crate) fn verifying_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<[u8; 32]> 
     }
 }
 
+/// [`verifying_keys_for`] as the signing envelope's verifier takes them, each read once and kept (`sig::KeyCache`). Which
+/// keys count is asked at every call. Not `CoreCtx::trusted_public_keys`: that one leaves out this node's own key when it
+/// is newer than its certificate record, and a gateway calls tools on its own node.
+#[cfg(feature = "tls")]
+pub(crate) fn verifying_public_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<sig::PublicKey> {
+    verifying_keys_for(ctx, node).iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
+}
+
 /// Verify the caller context carried by `req`, if any.
 ///
 /// `Ok(None)`: no context — the sender acts for itself. `Ok(Some(_))`: a verified context.
@@ -1762,10 +1775,9 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     let attestation = if let Some(tls) = ctx.tls.get() {
         let Some(carried) = env.sig.as_deref() else { return Err(CallerError::Unsigned) };
         let carried = sig::Signature::from_base64(carried).map_err(|r| CallerError::Malformed(r.to_string()))?;
-        let trusted = verifying_keys_for(ctx, &via);
+        let keys = verifying_public_keys_for(ctx, &via);
         #[cfg(test)]
-        let trusted = if TEST_KEYS_NOT_LEARNED.pin().contains(&format!("{} {via}", ctx.node_id)) { vec![] } else { trusted };
-        let keys = ctx.caller_replay.keys.of(&via, trusted);
+        let keys = if TEST_KEYS_NOT_LEARNED.pin().contains(&format!("{} {via}", ctx.node_id)) { vec![] } else { keys };
         let signer = sig::verify(&sig::domain::CALL_ENVELOPE, tls.fleet(), &keys, &envelope_payload(&env, req.kind(), &req.payload()), &carried)
             .map_err(|r| match r {
                 sig::Refusal::NoKey | sig::Refusal::KeyKind | sig::Refusal::KeyHint => CallerError::UnknownSigner,
@@ -1948,61 +1960,11 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
 #[derive(Default)]
 pub(crate) struct ReplayWindows {
     by_gateway: papaya::HashMap<NodeId, std::sync::Arc<parking_lot::Mutex<ReplayWindow>>>,
-    /// Each gateway's trusted keys, read once.
-    #[cfg(feature = "tls")]
-    keys: GatewayKeys,
     /// Envelopes dropped as replays — repeated, or made for another node.
     /// `GET /stats` `caller_envelopes_replayed`.
     pub(crate) replayed: std::sync::atomic::AtomicU64,
     /// Admissions since the last sweep.
     since_sweep: std::sync::atomic::AtomicU64,
-}
-
-/// Each gateway's trusted keys as [`sig::PublicKey`]s. Reading one costs about as much as verifying a signature, so
-/// they are read when the set trusted for the gateway changes, not for each call. This holds no trust of its own: every
-/// use hands in the keys trusted now.
-#[cfg(feature = "tls")]
-#[derive(Default)]
-struct GatewayKeys(papaya::HashMap<NodeId, ReadKeys>);
-
-/// The keys trusted for a node when they were read, and what was read.
-#[cfg(feature = "tls")]
-type ReadKeys = (Vec<[u8; 32]>, std::sync::Arc<[sig::PublicKey]>);
-
-#[cfg(feature = "tls")]
-impl GatewayKeys {
-    /// `trusted`, the keys this node trusts for `node` now, read. One that is no usable key is left out.
-    fn of(&self, node: &NodeId, trusted: Vec<[u8; 32]>) -> std::sync::Arc<[sig::PublicKey]> {
-        let map = self.0.pin();
-        let known = map.get(node);
-        if let Some((from, read)) = known
-            && *from == trusted
-        {
-            return std::sync::Arc::clone(read);
-        }
-        let read: std::sync::Arc<[sig::PublicKey]> = trusted
-            .iter()
-            .filter_map(|t| match known.iter().flat_map(|(_, k)| k.iter()).find(|k| k.as_bytes() == t) {
-                Some(k) => Some(k.clone()),
-                None => sig::PublicKey::from_bytes(sig::Suite::Ed25519, t).ok(),
-            })
-            .collect();
-        // Last write wins: two writers read the keys trusted at two moments, and the next use compares again.
-        if trusted.is_empty() {
-            map.remove(node);
-        } else {
-            map.insert(node.clone(), (trusted, std::sync::Arc::clone(&read)));
-        }
-        read
-    }
-
-    /// Forget the gateways `keep` does not name; a later call reads their keys again.
-    fn retain(&self, keep: impl Fn(&NodeId) -> bool) {
-        let gone: Vec<NodeId> = self.0.pin().keys().filter(|node| !keep(node)).cloned().collect();
-        for node in gone {
-            self.0.pin().remove(&node);
-        }
-    }
 }
 
 /// How many admissions pass between sweeps of empty windows.
@@ -2092,8 +2054,6 @@ impl ReplayWindows {
                 self.by_gateway.pin().remove_if(&via, |_, cur| std::sync::Arc::ptr_eq(cur, &window)).ok();
             }
         }
-        #[cfg(feature = "tls")]
-        self.keys.retain(|via| self.by_gateway.pin().contains_key(via));
     }
 
     /// How many gateways have a window (tests).
@@ -2245,12 +2205,7 @@ pub(crate) fn edit_envelope(framed: &Bytes, edit: impl FnOnce(&mut serde_json::V
     let mut v: serde_json::Value = serde_json::from_slice(&envelope).expect("an envelope");
     edit(&mut v);
     let env = serde_json::to_vec(&v).expect("serialises");
-    let mut buf = BytesMut::new();
-    buf.put_slice(&FRAME_MAGIC);
-    buf.put_u16(env.len() as u16);
-    buf.put_slice(&env);
-    buf.put(app);
-    buf.freeze()
+    put_frame(&env, app).expect("fits")
 }
 
 #[cfg(test)]
@@ -2914,24 +2869,86 @@ mod tests {
         }
     }
 
-    /// **A gateway's keys are read once, and never trusted for having been read.** The same trusted set gives the same
-    /// values back; a changed one is read anew, so a key no longer trusted verifies nothing.
+    /// **A key is read once, and never trusted for having been read.** One envelope, signed once, is judged as the keys of the
+    /// gateway it names change: refused before its key is trusted, taken after, refused once another key replaces it, taken
+    /// when it is back, refused for good once revoked. An envelope of the second key is judged beside it. And a gateway that
+    /// calls itself is taken under the key it holds now, also while its certificate record still names the one before.
     #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn a_gateways_kept_key_follows_what_is_trusted_now() {
+        let a = agent(true);
+        a.start().await.unwrap();
+        let ctx = &a.task_ctx;
+        let gateway = NodeId::new("127.0.0.1", 1).unwrap();
+        let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let own = frame_with_context(ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"go")).unwrap();
+        let from_gateway = |seed: u8| edit_envelope(&own, |v| {
+            v["via"] = gateway.to_string().into();
+            let env: Envelope = serde_json::from_value(v.clone()).unwrap();
+            let payload = envelope_payload(&env, "k", b"go");
+            v["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, ctx.tls.get().unwrap().fleet(), &sig::SecretKey::ed25519(&key(seed)), &payload).unwrap().to_base64().into();
+        });
+        let sent = [(1, from_gateway(1)), (2, from_gateway(2))];
+        let stand = |node: &NodeId, anchored: &[u8], revoked: &[u8]| {
+            let raw = |seeds: &[u8]| seeds.iter().map(|s| key(*s).verifying_key().to_bytes()).collect::<std::collections::HashSet<_>>();
+            ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), revoked: raw(revoked), counted: Default::default() });
+        };
+        /// What changed, the keys with a certificate, the revoked ones, and those whose envelope is taken.
+        type Step = (&'static str, &'static [u8], &'static [u8], &'static [u8]);
+        let steps: [Step; 7] = [
+            ("before trust", &[], &[], &[]),
+            ("after trust", &[1], &[], &[1]),
+            ("a second key beside it", &[1, 2], &[], &[1, 2]),
+            ("replaced", &[2], &[], &[2]),
+            ("back", &[1, 2], &[], &[1, 2]),
+            ("revoked", &[1, 2], &[1], &[2]),
+            ("the last one revoked", &[1, 2], &[1, 2], &[]),
+        ];
+        // No await from here: a fold of the certificate records would judge this gateway, which has none.
+        for (step, anchored, revoked, counts) in steps {
+            stand(&gateway, anchored, revoked);
+            for again in 0..2 {
+                let answers = sent.iter().map(|(seed, f)| (*seed, verify(ctx, &request_from(&gateway, "k", f.clone())).map(|c| c.is_some())));
+                let want: Vec<_> = [1u8, 2].map(|s| (s, if counts.contains(&s) { Ok(true) } else { Err(CallerError::UnknownSigner) })).into();
+                assert_eq!(answers.collect::<Vec<_>>(), want, "{step}, read {again}");
+            }
+        }
+        stand(a.node_id(), &[1], &[]);
+        let own_answer = verify(ctx, &request_from(a.node_id(), "k", own.clone())).map(|c| c.is_some());
+        a.shutdown().await;
+        assert_eq!(own_answer, Ok(true), "its own envelope, before the record of its new key is judged");
+    }
+
+    /// **What an RPC's caller envelope puts on the wire is the bytes pinned** in `tests/fixtures/wire/13.txt`, written without
+    /// this code; and what is read from them is written again as it was. Every field is in one of the three, so one that is
+    /// added, renamed or moved shows here (the literal below names them all).
     #[test]
-    fn a_gateways_keys_are_read_once_and_follow_the_trusted_set() {
-        let keys = GatewayKeys::default();
-        let gateway = NodeId::new("127.0.0.1", 9621).unwrap();
-        let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]).verifying_key().to_bytes();
-        let bytes = |read: &[sig::PublicKey]| read.iter().map(|k| k.as_bytes().to_vec()).collect::<Vec<_>>();
-        let first = keys.of(&gateway, vec![key(1), [0; 32]]);
-        assert_eq!(bytes(&first), [key(1)], "a key that is none is left out");
-        assert!(Arc::ptr_eq(&first, &keys.of(&gateway, vec![key(1), [0; 32]])), "read once");
-        assert_eq!(bytes(&keys.of(&gateway, vec![key(2)])), [key(2)], "a rotated key replaces the old one");
-        assert!(keys.of(&gateway, vec![]).is_empty(), "nothing trusted, nothing verifies");
-        assert_eq!(keys.0.len(), 0, "and nothing is kept");
-        keys.of(&gateway, vec![key(2)]);
-        keys.retain(|_| false);
-        assert_eq!(keys.0.len(), 0, "a gateway that is swept is forgotten");
+    fn every_caller_envelope_is_the_pinned_bytes() {
+        let signature = mycelium_core::sig::forge::carry(mycelium_core::sig::Suite::Ed25519, [0xaa; 8], &[0xbb; 64]).to_base64();
+        let bare = || Envelope {
+            v: CALLER_CONTEXT_VERSION, p: "node:127.0.0.1:7000".into(), via: "127.0.0.1:7000".into(), s: vec![], t: 1_800_000_000_000,
+            n: 117_964_800_000_000_001, o: "127.0.0.1:7001".into(), sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None,
+            x: Default::default(),
+        };
+        let full = Envelope {
+            p: "oidc:https://idp.example/ålice".into(), s: vec!["mesh:write".into(), "tool:*".into()], sig: Some(signature.clone()),
+            m: Some(serde_json::json!({"grant": {"action": "tool:pay"}})), r: Some("account/7".into()),
+            cs: Some(super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() }),
+            cn: Some(super::super::client_sig::ClientNonce { t: 1_799_999_999_999, i: "00000000000000ff".into(), c: 3 }),
+            ot: Some("eyJ.a.b".into()), cm: Some(serde_json::json!({"seq": 1})), ..bare()
+        };
+        let sent = [("unsigned", bare()), ("signed", Envelope { sig: Some(signature), ..bare() }), ("every-field", full)];
+        let pinned = mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "caller-envelope/");
+        assert_eq!(pinned.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), sent.each_ref().map(|(name, _)| *name));
+        for ((name, env), (_, bytes)) in sent.iter().zip(&pinned) {
+            let written = put_frame(&serde_json::to_vec(env).unwrap(), Bytes::from_static(b"go")).unwrap();
+            assert_eq!(String::from_utf8_lossy(&written), String::from_utf8_lossy(bytes), "{name}");
+            assert_eq!(&written[..], &bytes[..], "{name}");
+            let Frame::Framed { envelope, app } = split_frame(&Bytes::from(bytes.clone())) else { panic!("{name}: not a frame") };
+            let read: Envelope = serde_json::from_slice(&envelope).unwrap();
+            assert!(read.x.is_empty(), "{name}: a field this node does not know");
+            assert_eq!((serde_json::to_vec(&read).unwrap(), &app[..]), (envelope.to_vec(), &b"go"[..]), "{name}");
+        }
     }
 
     /// **A causal field in the envelope is never read; one in the payload is under the signature** (adopter-surface
@@ -2985,17 +3002,11 @@ mod tests {
         };
         let t0 = 10_000_000;
         assert!(w.admit(&caller(&gone, t0, 1), t0, 0).is_ok());
-        #[cfg(feature = "tls")]
-        for via in [&gone, &live] {
-            w.keys.of(via, vec![ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes()]);
-        }
         let later = t0 + CALLER_CONTEXT_MAX_AGE_MS + 1;
         for id in 0..REPLAY_SWEEP_EVERY {
             assert!(w.admit(&caller(&live, later, id), later, 0).is_ok());
         }
         assert_eq!(w.gateways(), 1, "the departed gateway's window was swept; the live one kept");
-        #[cfg(feature = "tls")]
-        assert!(w.keys.0.len() == 1 && w.keys.0.pin().contains_key(&live), "and its keys with it");
         assert!(matches!(w.admit(&caller(&live, later, 7), later, 0), Err(CallerError::Replayed { .. })), "and still remembers");
     }
 

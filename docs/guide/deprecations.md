@@ -12762,10 +12762,10 @@ other's envelopes. Clients and both SDKs are not affected: a client's own signat
 
 - ***Check:*** `caller_envelopes_replayed` on `GET /stats` stays where it was. In this repository,
   `cargo test --lib --features tls,metrics,a2a,llm -- a_caller_envelope_is_for_one_provider_and_one_fleet
-  every_field_of_the_statement_is_signed_for_one_provider_in_one_fleet a_gateways_keys_are_read_once a_call_relayed_under a_gateways_first_call
+  every_field_of_the_statement_is_signed_for_one_provider_in_one_fleet a_gateways_kept_key every_caller_envelope a_call_relayed_under a_gateways_first_call
   a_call_refused_for_an_unknown_signer
   what_travels_beside a_call_sent_again_takes`.
-- **Code:** `src/agent/gateway_caller.rs` (`envelope_payload`, `beside`, `attest`, `verify_at`, `GatewayKeys`, `call_until_known`).
+- **Code:** `src/agent/gateway_caller.rs` (`envelope_payload`, `beside`, `attest`, `verify_at`, `verifying_public_keys_for`, `call_until_known`).
 
 ## 276. A node speaks wire version 13 and no other, and a consensus message counts in its own fleet only (3.0.0)
 

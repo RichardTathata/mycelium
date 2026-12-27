@@ -313,9 +313,10 @@ parsers" reads as a list of vulnerabilities; this one overstated the risk, so ea
 
 **The wire's bytes are pinned, and one version is spoken.** `tests/fixtures/wire/13.txt` holds every TCP frame, UDP datagram and
 consensus message, written by `generate.py` beside it, which uses no Mycelium code. It also holds a real decision envelope,
-leased and permanent, and the bulk ticket; the caller envelope and the store's values are pinned elsewhere. `WIRE_DIGEST` must be
-the file's. Four tests read it, one where each is encoded: `every_frame_is_the_pinned_bytes` (`codec.rs`), `every_datagram_is_the_pinned_bytes` (`swim.rs`),
-`every_consensus_message_is_the_pinned_bytes` (`src/consensus.rs`), `every_bulk_ticket_is_the_pinned_bytes` (`src/agent/bulk.rs`). The first three fail on a variant that is not in the file. When the
+leased and permanent, the bulk ticket, and an RPC's caller envelope; the store's values are pinned elsewhere. `WIRE_DIGEST` must be
+the file's. Five tests read it, one where each is encoded: `every_frame_is_the_pinned_bytes` (`codec.rs`), `every_datagram_is_the_pinned_bytes` (`swim.rs`),
+`every_consensus_message_is_the_pinned_bytes` (`src/consensus.rs`), `every_bulk_ticket_is_the_pinned_bytes` (`src/agent/bulk.rs`),
+`every_caller_envelope_is_the_pinned_bytes` (`src/agent/gateway_caller.rs`). The first three fail on a variant that is not in the file. When the
 bytes may change is at `WIRE_VERSION` (`framing.rs`).
 
 **Refusal of 2.x** has two tests. `src/wire_refusal_tests.rs` sends a live node the bytes a released 2.46.0 sent

@@ -149,7 +149,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A consensus message counts in its own fleet only** (2026-12-26, `deprecations.md` §276). Votes, promises and proposals are
   signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
   key and the same address. A member can still send a genuine message of its own fleet again.
-- **Every frame, datagram and consensus message has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
+- **Every frame, datagram, consensus message and caller envelope has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
   script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
   `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
   door; `gossip_wire_unreadable_total`) and logged at most once a minute.

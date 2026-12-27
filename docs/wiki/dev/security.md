@@ -142,8 +142,10 @@ sections of this page describe signatures a later change converts. The rules a c
   providers of an older release, and a provider asked for the full one only where it held the gateway's marker. A member that
   deleted the marker brought the weak form back. A rule that turns on the presence of a record any member can delete fails
   open; the marker is gone with the form it guarded.
-- **Keep the keys read for an author, and compare with the keys trusted now at each use** (`GatewayKeys` in
-  `src/agent/gateway_caller.rs`): the cache saves the reading and holds no trust.
+- **Keep the keys read for an author, and compare with the keys trusted now at each use** (`CoreCtx::sig_keys`,
+  a `sig::KeyCache`): the cache saves the reading and holds no trust. One cache serves the node. The caller envelope takes its
+  keys through `gateway_caller::verifying_public_keys_for`, which adds this node's own current key to what
+  `CoreCtx::trusted_public_keys` gives: a gateway calls its own tools, and its new key is in use before its record is judged.
 - **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
   what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
   reader needs a forged-record test of its own.
