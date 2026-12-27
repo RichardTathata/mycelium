@@ -81,7 +81,7 @@ pub struct Walk {
     pub want: u8,
 }
 impl Node {
-    fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.x == [0; K]
     }
     fn told(&self) -> Told {
@@ -133,6 +133,9 @@ pub enum Action {
     Land(u8, u8, u8),
     /// A mirror takes the role though a better one is there: it does not see it.
     Rash(u8),
+    /// A node whose log refuses leaves the role to another. Whom it sees that could take it, a view does not keep for each role; to
+    /// leave is safe at any time, so it may.
+    Lean(u8),
     /// A primary whose log refuses steps down for a mirror that is gone since, or whose advertisement was of an earlier
     /// moment.
     LateStep(u8),
@@ -189,6 +192,7 @@ pub fn outside(a: &Action) -> bool {
             | Action::LateEnd(_)
             | Action::Land(..)
             | Action::Rash(_)
+            | Action::Lean(_)
             | Action::LateStep(_)
             | Action::Wait(_)
             | Action::Sick(_)
@@ -421,8 +425,8 @@ impl StoreModel {
         let known = s.n[i as usize].view;
         let n = &mut s.n[i as usize];
         n.ended = NOBODY;
-        // a mirror, one that reads its log, or one that is about to serve with a history, may hold what was finished since
-        let more = known.iter().flatten().any(|v| matches!(v.0, Follow | Opening) || matches!(v.0, Candidate | Fill) && !v.1) && self.m != Fault::OldLog;
+        // one that reads its log, or a mirror or one that is about to serve that holds something, may hold what was finished since
+        let more = known.iter().flatten().any(|v| v.0 == Opening || v.0 == Follow && n.empty() || matches!(v.0, Follow | Candidate | Fill) && !v.1) && self.m != Fault::OldLog;
         n.role = if ((n.empty() || more) && self.m != Fault::NoFill) || (n.hurt && self.m != Fault::HurtServes) { Fill } else { Serve };
         self.anew(s, i);
         if s.n.iter().filter(|n| n.role == Serve).count() == 3 {
@@ -471,12 +475,13 @@ impl StoreModel {
     }
     /// The mirrors `i` sees that have not said their pass has ended, and those that fill with a history: they will follow.
     fn waiting(&self, s: &State, i: u8) -> bool {
-        Self::seen(s, i, Follow).any(|j| s.n[j as usize].role == Follow && s.n[j as usize].ended != i)
+        let holds = |j: u8| s.n[i as usize].view[j as usize].is_some_and(|v| !v.1);
+        let empty = s.n[i as usize].empty();
+        Self::seen(s, i, Follow).any(|j| (empty || holds(j)) && s.n[j as usize].role == Follow && s.n[j as usize].ended != i)
             || (self.m != Fault::OldLog
                 && Self::seen(s, i, Fill).any(|j| {
                     let n = &s.n[j as usize];
-                    let history = s.n[i as usize].view[j as usize].is_some_and(|v| !v.1);
-                    history && (n.role == Fill || n.role == Follow && n.ended != i)
+                    holds(j) && (n.role == Fill || n.role == Follow && n.ended != i)
                 }))
             || (self.m != Fault::OpeningUnseen && Self::seen(s, i, Opening).any(|j| s.n[j as usize].role == Opening))
     }
@@ -486,7 +491,9 @@ impl StoreModel {
     }
     fn hides(&self, s: &mut State, i: u8) {
         let me = s.n[i as usize];
-        if !self.short(s, i) && Self::seen(s, i, Follow).any(|j| s.n[j as usize].role == Follow && (0..K).any(|k| s.n[j as usize].x[k] > me.x[k]))
+        // a store that holds something does not wait for a mirror that said it was empty, and cannot know if it is no more
+        let told = |j: u8| !me.empty() && me.view[j as usize].is_some_and(|v| v.1);
+        if !self.short(s, i) && Self::seen(s, i, Follow).any(|j| !told(j) && s.n[j as usize].role == Follow && (0..K).any(|k| s.n[j as usize].x[k] > me.x[k]))
             || (!self.short(s, i)
                 && Self::seen(s, i, Opening).any(|j| s.n[j as usize].role == Opening && (0..K).any(|k| s.n[j as usize].x[k] > me.x[k])))
         {
@@ -505,7 +512,7 @@ impl StoreModel {
                 Candidate => me == Candidate,
                 _ => true,
             })
-        .then_some((role, !matches!(role, Follow | Opening) && empty, !matches!(role, Follow | Opening) && sick, matches!(role, Fill | Candidate) && hurt))
+        .then_some((role, role != Opening && !(role == Follow && me == Serve) && empty, !matches!(role, Follow | Opening) && sick, matches!(role, Fill | Candidate) && hurt))
     }
     /// Two reductions: views nobody asks about are dropped, and, once no crash is left, late values that can raise nobody.
     fn quotient(&self, s: &mut State) {
@@ -520,6 +527,11 @@ impl StoreModel {
         for n in &mut s.n {
             let me = n.role;
             for v in &mut n.view {
+                if let Some((Follow, empty, ..)) = v
+                    && me == Serve
+                {
+                    *empty = false; // asked before a node serves, and not after
+                }
                 if let Some((r, ..)) = *v
                     && (matches!(r, Follow | Opening) && me == Follow || r == Candidate && me != Candidate)
                 {
@@ -749,6 +761,9 @@ impl Model for StoreModel {
                     }
                 }
                 Fill => {
+                    if n.sick && !n.hurt {
+                        out.push(Action::Lean(i));
+                    }
                     if Self::seen(s, i, Serve).next().is_some()
                         || self.best(s, i, Fill).is_some_and(|j| self.rank(s, j, believed(n.view[j as usize])) < self.rank(s, i, n.told()))
                     {
@@ -1003,6 +1018,11 @@ impl Model for StoreModel {
                 n.walk = Walk::default();
                 s.n[i as usize].view[j as usize] = Self::looks(s, i, j); // the answer is newer than the view, and is used once
             }
+            Action::Lean(i) => {
+                let n = &mut s.n[i as usize];
+                n.role = Follow;
+                n.ended = NOBODY;
+            }
             Action::Fall(i) => {
                 if Self::seen(s, i, Serve).next().is_some() {
                     cov(13);
@@ -1146,7 +1166,7 @@ impl Model for StoreModel {
             for i in 0..s.n.len() {
                 // a node that had its log, and one that had not
                 let opened = s.n[i].role == Serve && last.n[i].role != Serve && !matches!(a, Action::Limit(_));
-                let seen = |j: usize| last.n[i].view[j].is_some_and(|v| v.0 == Follow || v.0 == Fill && !v.1);
+                let seen = |j: usize| last.n[i].view[j].is_some_and(|v| matches!(v.0, Follow | Fill) && !v.1);
                 if opened
                     && s.n.iter().enumerate().any(|(j, o)| o.role == Follow && s.n[i].empty() && !o.empty() || matches!(o.role, Follow | Fill) && seen(j) && (0..K).any(|k| o.x[k] > s.n[i].x[k]))
                 {

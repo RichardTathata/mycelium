@@ -46,10 +46,16 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 - **A node that comes back makes one pass before it opens**, whatever its log holds, if a node is in sight that may know more: a
   mirror, one that reads its log, or one that stands for the role with a history. A log is some seconds old by then, and what was
   finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
-  their pass on that message, so it costs messages and no looks. One that does not answer is waited for up to the fill limit, and
-  named. One that it has not heard of it cannot wait for.
-- **A mirror rests as long as its pass took, but not beside one that fills.** The rest is for callers, and one that fills has none. A
-  long pass that could not give all, since that log refused for a while, would otherwise go again after the fill limit.
+  their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
+- **The wait has two limits.** Ten looks in which nothing new came: what a mirror takes, or that it is slow to take it, is no
+  progress, as this node is as ready without. And for a node with a history 30 looks in all, though it is still given something:
+  it can serve, and the rest comes while it does. Then it opens, and names who is missing. A node with a history does not
+  wait for a mirror that says it is empty. An empty one does: that mirror may have been given something since.
+- **One whose log refuses leaves the role to another.** Beside a node that lost nothing, holds something and can take in work, it
+  says so at once and is a mirror. Beside none it serves what it has.
+- **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
+  the present one holds. It is forgotten after 12 looks of silence, as a node without a log whose clock was set back draws a lower
+  term for its present life.
 - **What that pass costs.** Each question covers up to 4,096 entries and waits for the answer to the one before. Stores in step with
   100,000 items take 25 round trips, 4.7 MB and about 10 ms of computing: some 25 ms at 1 ms a round trip, and **1.3 s at 50 ms, plus
   the time to carry the bytes, at every restart**; ten times that with a million items. Nobody serves meanwhile. Questions of one pass
@@ -88,7 +94,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 
 `world` runs two or three machines through messages that are late, doubled or lost, logs that refuse, hangs and crashes, and
 after each event asks the model to reach the same state in at most 8 of its own steps. **It does not see rules about time:** in
-the model any limit may run out at any moment. Those are tested one by one in `role/tests.rs`. Leases, and what a pass
+the model any limit may run out at any moment. Those are tested one by one in `role/tests.rs`. So it
+cannot see a limit that never comes, by which a primary filled for ever: `the_limit_holds_for_the_last_question_too` holds that,
+and `what_a_mirror_takes_does_not_keep_the_doors_shut` and `a_store_with_a_history_opens_after_the_total_limit` the two limits. Leases, and what a pass
 promises, are checked in the harness itself.
 
 A write is applied and told to the machine in one step, at any later time: that is what a driver does, and what let the tie see

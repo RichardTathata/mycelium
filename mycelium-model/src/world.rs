@@ -96,6 +96,8 @@ struct Station {
     began: Option<(usize, u64, [u8; K], [u8; K])>,
     /// The life its pass was last seen to have ended with.
     ended: Option<Term>,
+    /// Every life that a pass of its present life was seen to have ended with.
+    ended_with: Vec<Term>,
     lives: u64,
 }
 
@@ -178,6 +180,7 @@ impl World {
                 copy: None,
                 began: None,
                 ended: None,
+                ended_with: Vec::new(),
                 lives: 0,
             })
             .collect();
@@ -307,10 +310,14 @@ impl World {
         a.n.iter().zip(&b.n).all(|(x, y)| (x.role, x.x, x.sick, x.hung, x.hurt, ended(a, x)) == (y.role, y.x, y.sick, y.hung, y.hurt, ended(b, y)))
     }
 
-    /// Each mirror in the sight of `i` has given all it had to the present life of `i`.
-    fn had_ended(s: &State, i: usize) -> bool {
-        let view = s.n[i].view;
-        (0..s.n.len()).all(|j| !view[j].is_some_and(|v| matches!(v.0, Role::Follow | Role::Opening) || v.0 == Role::Fill && !v.1) || (s.n[j].full & 1 << i) != 0)
+    /// Each mirror in the sight of `i` that may know more has said that a pass with the present life of `i` had ended.
+    fn had_ended(&self, s: &State, i: usize) -> bool {
+        let (view, term) = (s.n[i].view, self.nodes[i].ids.term());
+        (0..s.n.len()).all(|j| match view[j] {
+            Some((Role::Opening, ..)) => false,
+            Some((role @ (Role::Follow | Role::Fill), empty, ..)) => empty && (role == Role::Fill || !s.n[i].empty()) || self.nodes[j].ended_with.contains(&term),
+            _ => true,
+        })
     }
 
     /// The model has to follow: by `exact` first, if the event is one of the outside's, and then in its own steps.
@@ -345,8 +352,8 @@ impl World {
                         Action::Late(i, k, e) => goal.n[i as usize].x[k as usize] >= e && s.n[i as usize].x[k as usize] < e,
                         Action::See(..) => false,
                         // or its mirrors had ended with this very life, and one follows another since it said so
-                        Action::Limit(i) => late[i as usize] || Self::had_ended(s, i as usize),
-                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::LateStep(_) | Action::Wait(_) => true,
+                        Action::Limit(i) => late[i as usize] || self.had_ended(s, i as usize),
+                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
                     if !mine {
@@ -534,6 +541,7 @@ impl World {
                 }
             }
             self.nodes[i].ended = ended;
+            self.nodes[i].ended_with.extend(ended);
         }
         Ok(())
     }
@@ -772,6 +780,7 @@ impl World {
         node.hurt = self.setup.logs[i] == 'd';
         (node.open_doors, node.copy, node.saw) = (false, None, [None; N]);
         (node.began, node.ended) = (None, None);
+        node.ended_with.clear();
         node.lives += 1;
         node.leases = Table::default();
         node.under_way.clear();

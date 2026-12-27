@@ -36,3 +36,14 @@ Added 2026-12-27, from the third review:
 - **Sort what is left by why, and do not call it noise.** Of the runs that still offered finished work, a sample of six looked harmless.
   Sorting all of them by "had it heard of the other?" found one that had, and behind it a rest between passes that could outlast the
   fill limit. The same for losses that nobody named: two of fifteen were a damaged node that was whole again before the next look.
+
+Added 2026-12-27, from the fourth review:
+
+- **What lets anything happen at any time cannot say that something never does.** The model's limit may come at any moment, so a
+  machine whose limit never came looked right. Each rule about time needs a test of its own.
+- **Seeds from 0 are one sample, taken again and again.** 80,000 runs passed in each CI run, and a node that opened beside a mirror it
+  had just heard of was found at seed 9,003,470. CI takes a fresh range now, and prints it.
+- **Progress is what the one that waits needs, not that somebody is busy.** A slow mirror that took page after page kept a whole
+  primary shut for 451 looks.
+- **"It was empty" is old news.** A store with a history need not wait for a mirror that says so. An empty store has to: opened beside
+  it, it would hide what the mirror was given since. The tie found that in the first version of the rule.

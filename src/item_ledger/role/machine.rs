@@ -18,6 +18,9 @@ use std::time::Duration;
 pub const FIRST_HEARING_MS: u64 = 2_000;
 /// A store that fills serves after this many looks without progress, whoever is missing.
 pub const FILL_LOOKS: u64 = 10;
+/// And one that has a history of its own after this many in all, though it is still given something: it can serve, and what it
+/// is given then comes while it does.
+pub const FILL_TOTAL_LOOKS: u64 = 30;
 /// A primary that is not seen for this many looks in a row is gone; one that was never seen may only be late.
 pub const GONE_LOOKS: u32 = 2;
 pub const NEVER_SEEN_LOOKS: u32 = 10;
@@ -192,11 +195,21 @@ enum Way<B> {
 #[derive(Debug)]
 struct Fill {
     since_ms: u64,
-    /// One that is missing asked for a page.
+    /// Something came that this store did not hold. What a mirror takes is no progress: this store is as ready without.
     progress_ms: u64,
+    /// It held something when it began.
+    history: bool,
     first: Option<FirstLook>,
     /// The mirrors asked once more: each with its call, and whether it said yes.
     asked: Peers<(u64, bool)>,
+}
+
+impl Fill {
+    /// When it opens, whoever is missing.
+    fn limit_ms(&self, look_ms: u64) -> u64 {
+        let given = self.progress_ms + FILL_LOOKS * look_ms;
+        if self.history { given.min(self.since_ms + FILL_TOTAL_LOOKS * look_ms) } else { given }
+    }
 }
 
 #[derive(Debug)]
@@ -284,10 +297,12 @@ struct Telling {
 /// - **Look before serving.** A configured node with a history listens for its first peer, [`FIRST_HEARING_MS`] at most. An
 ///   `Auto` node waits for a view that holds still.
 /// - **Fill before serving.** A node that takes the role sees who is there. If one of them may know more, it serves only when
-///   each has ended a pass with its present term and has said so once more when asked; or after [`FILL_LOOKS`] without progress,
-///   and then it names who is missing. It tells them at once, so that this takes the time of the messages and not of looks. **Also
-///   with a history:** a log that is some seconds old offers what was finished since. It keeps its term when it starts to
-///   serve: another would void those passes. A mirror that has not taken in the primary it followed waits for that one too.
+///   each has ended a pass with its present term and has said so once more when asked; or after [`FILL_LOOKS`] in which nothing
+///   new came, and then it names who is missing. It tells them at once, so that this takes the time of the messages and not of
+///   looks. **Also with a history:** a log that is some seconds old offers what was finished since. Then there is a limit in all
+///   too, [`FILL_TOTAL_LOOKS`]. It keeps its term when it starts to serve: another would void those passes. A mirror that has
+///   not taken in the primary it followed waits for that one too.
+/// - **One whose log refuses leaves the role** to one that lost nothing, holds something and can take in work, if it sees one.
 /// - **A store that lost part of its log does not serve.** One that lost nothing and holds something does not follow it, but
 ///   takes the role, and the damaged one follows that one and brings what it has left. Until there is such a one it waits,
 ///   and only the operator can say otherwise. Who serves names what it cannot make up for ([`Status::lost_at`]).
@@ -340,6 +355,9 @@ pub struct Machine<B> {
     said_to_me: Peers<(Claim, u64)>,
     /// The others that serve and should give way to this node, and for how many looks they have been seen.
     lower: Peers<u32>,
+    /// The highest term heard of each other node, and at which look. What is below it is of an earlier life, and late. **Forgotten
+    /// after [`SILENT_LOOKS`]:** a node without a log whose clock was set back draws a lower term for its present life.
+    terms: Peers<(Term, u64)>,
     watch: RivalWatch,
     blind: bool,
     counters: Counters,
@@ -376,6 +394,7 @@ impl<B: Body> Machine<B> {
             lacks: None,
             lost_at: Vec::new(),
             advertised: Peers::default(),
+            terms: Peers::default(),
             said_to_me: Peers::default(),
             lower: Peers::default(),
             watch: RivalWatch::default(),
@@ -486,7 +505,7 @@ impl<B: Body> Machine<B> {
         Status {
             stand: self.stand(),
             since_ms: self.since_ms,
-            limit_at_ms: if let Role::Filling(f) = &self.role { self.hurt.is_none().then_some(f.progress_ms + FILL_LOOKS * self.config.look_ms) } else { None },
+            limit_at_ms: if let Role::Filling(f) = &self.role { self.hurt.is_none().then_some(f.limit_ms(self.config.look_ms)) } else { None },
             expected: self.view.iter().filter(|(n, _)| waiting_for.contains(n)).map(|(_, c)| c.held).sum(),
             waiting_for,
             held: here.ledger.live_len() as u64,
@@ -520,8 +539,14 @@ impl<B: Body> Machine<B> {
     fn look(&mut self, here: &Here<'_, B>, look: Look, out: &mut Vec<Effect<B>>) {
         let Look { others, sees_itself, .. } = &look;
         self.looks += 1;
+        let looks_now = self.looks;
         self.view.clear();
-        for (node, claim, _) in others.iter().filter(|(n, ..)| *n != self.config.node && may(n, Act::Claim)) {
+        self.terms.retain(|_, (_, heard)| looks_now - *heard <= SILENT_LOOKS);
+        let me = self.config.node.clone();
+        for (node, claim, _) in others.iter().filter(|(n, ..)| *n != me && may(n, Act::Claim)) {
+            if self.is_of_an_earlier_life(node, claim) {
+                continue;
+            }
             self.view.set(node, claim.clone());
             self.advertised.set(node, self.looks);
         }
@@ -557,6 +582,18 @@ impl<B: Body> Machine<B> {
             Role::Filling(_) => self.look_filling(here, &look, out),
             Role::Serving { .. } => self.look_serving(here, &look, out),
             Role::Mirror(_) => self.look_mirror(here, out),
+        }
+    }
+
+    fn is_of_an_earlier_life(&mut self, node: &NodeId, claim: &Claim) -> bool {
+        let Some(term) = claim.term else { return false };
+        let looks = self.looks;
+        match self.terms.get(node) {
+            Some((highest, _)) if term < *highest => true,
+            _ => {
+                self.terms.set(node, (term, looks));
+                false
+            }
         }
     }
 
@@ -626,13 +663,16 @@ impl<B: Body> Machine<B> {
         self.lists.clear();
         self.telling.clear(); // it was said in the life before
         self.since_ms = here.now_ms;
+        if self.hurt.is_none() && self.leaves_it_to_another(here, out) {
+            return;
+        }
         let empty = here.ledger.is_empty();
         if self.hurt.is_none() && self.lacks.is_none() && !empty {
             // It takes in first what is left of a damaged one that fills: that one may have taken in something at the last.
             self.lacks = self.view.iter().find(|(_, c)| !c.whole && c.stand == Stand::Filling).map(|(n, _)| n.clone());
         }
         // A node that comes back holds what its log has. A mirror that is there may have more: what was finished since.
-        let knows_more = self.view.iter().any(|(_, c)| may_know_more(c));
+        let knows_more = self.view.iter().any(|(_, c)| may_know_more(c, !empty));
         let at_once = if empty { self.config.start_empty } else { !knows_more };
         if self.hurt.is_none() && self.lacks.is_none() && at_once {
             return self.serve(here, out);
@@ -641,7 +681,7 @@ impl<B: Body> Machine<B> {
         // With a history it is known whom to wait for: whoever is in sight.
         let settled = settled || !empty;
         let first = (!settled).then(FirstLook::default);
-        self.role = Role::Filling(Fill { since_ms: here.now_ms, progress_ms: here.now_ms, first, asked: Peers::default() });
+        self.role = Role::Filling(Fill { since_ms: here.now_ms, progress_ms: here.now_ms, history: !empty, first, asked: Peers::default() });
         if settled {
             self.look_filling(here, look, out);
         }
@@ -670,8 +710,8 @@ impl<B: Body> Machine<B> {
     /// The mirrors and the nodes that read their log, as this node sees them, that have not compared with its present life; and
     /// the primary it had not taken in when that one was gone.
     fn waiting_for(&self) -> Vec<NodeId> {
-        let fills = matches!(self.role, Role::Filling(_));
-        let waits = |c: &Claim| if fills { may_know_more(c) } else { matches!(c.stand, Stand::Mirror | Stand::Opening) };
+        let history = if let Role::Filling(f) = &self.role { Some(f.history) } else { None };
+        let waits = |c: &Claim| if let Some(history) = history { may_know_more(c, history) } else { matches!(c.stand, Stand::Mirror | Stand::Opening) };
         let seen = self.view.iter().filter(|(_, c)| waits(c)).map(|(n, _)| n);
         let gone = self.lacks.iter().filter(|n| !self.view.get(n).is_some_and(waits));
         seen.chain(gone).filter(|n| !self.compared.has(n)).cloned().collect()
@@ -690,9 +730,13 @@ impl<B: Body> Machine<B> {
         if self.hurt.is_some() {
             return; // one that lost nothing serves, or the operator accepts the loss
         }
+        if self.leaves_it_to_another(here, out) {
+            return;
+        }
         let seen: Vec<NodeId> = self.view.iter().map(|(n, _)| n.clone()).collect();
         let Role::Filling(fill) = &mut self.role else { return };
-        let late = here.now_ms >= fill.progress_ms + FILL_LOOKS * self.config.look_ms;
+        let late = here.now_ms >= fill.limit_ms(self.config.look_ms);
+        let silent: Vec<NodeId> = fill.asked.iter().filter(|(_, a)| !a.1).map(|(n, _)| n.clone()).collect();
         fill.asked.clear(); // the answers to an earlier look's question are of an earlier view
         if let Some(first) = &mut fill.first {
             if !first.ready(ms(here.now_ms - fill.since_ms), ms(look.settle_ms), look.heard, seen) {
@@ -700,11 +744,13 @@ impl<B: Body> Machine<B> {
             }
             fill.first = None;
         }
-        if self.all_have_ended(here) {
+        // the limit first: one that has ended may not answer the last question either
+        let mut missing = self.waiting_for();
+        if !late && self.all_have_ended(here) {
             return self.ask_once_more(here, out);
         }
-        let missing = self.waiting_for();
         if late {
+            missing.extend(silent.into_iter().filter(|n| !missing.contains(n)).collect::<Vec<_>>());
             self.counters.fill_limit_reached += 1;
             out.push(Effect::Warn(Warning::FillLimit { missing }));
             return self.serve(here, out);
@@ -719,13 +765,37 @@ impl<B: Body> Machine<B> {
 
     /// Filling: everybody in sight who may know more has given it to this life.
     fn all_have_ended(&self, here: &Here<'_, B>) -> bool {
+        let history = matches!(&self.role, Role::Filling(f) if f.history);
         let ended = |n: &NodeId| self.view.get(n).is_some_and(|c| c.has_ended(&self.config.node, here.ids.term()));
-        self.lacks.iter().all(ended) && self.view.iter().all(|(n, c)| !may_know_more(c) || ended(n))
+        self.lacks.iter().all(ended) && self.view.iter().all(|(n, c)| !may_know_more(c, history) || ended(n))
+    }
+
+    /// The others that lost nothing, hold something and can take in work.
+    fn that_can_serve(&self) -> Vec<NodeId> {
+        let can = |c: &Claim| c.accepts && c.is_sound() && matches!(c.stand, Stand::Mirror | Stand::Candidate | Stand::Filling);
+        self.view.iter().filter(|(_, c)| can(c)).map(|(n, _)| n.clone()).collect()
+    }
+
+    /// A node whose log refuses changes can take in no work. If another that lost nothing can, and holds something, the role is for
+    /// that one: this node tells it at once, and is a mirror. Beside none it serves what it has.
+    fn leaves_it_to_another(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) -> bool {
+        let others = if here.log_accepts { Vec::new() } else { self.that_can_serve() };
+        if others.is_empty() {
+            return false;
+        }
+        self.follow(here, None, out);
+        let claim = self.claim(here);
+        for to in others {
+            self.next += 1;
+            out.push(Effect::Send { call: self.next, to, request: Request::State { claim: claim.clone(), list: false }, wait_ms: self.config.wait_ms });
+        }
+        true
     }
 
     /// They have said so in an advertisement or a message of some moment. Before the doors open each says it once more.
     fn ask_once_more(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
-        let mirrors: Vec<NodeId> = self.view.iter().filter(|(_, c)| c.stand == Stand::Mirror).map(|(n, _)| n.clone()).collect();
+        let history = matches!(&self.role, Role::Filling(f) if f.history);
+        let mirrors: Vec<NodeId> = self.view.iter().filter(|(_, c)| c.stand == Stand::Mirror && may_know_more(c, history)).map(|(n, _)| n.clone()).collect();
         if mirrors.is_empty() {
             return self.serve(here, out);
         }
@@ -881,6 +951,7 @@ impl<B: Body> Machine<B> {
         let looks = self.looks;
         // passed over by `leader`: it is there, and will not serve
         let damaged = self.best(Stand::Filling).is_some();
+        let leaves_it = !here.log_accepts && !self.that_can_serve().is_empty();
         let Role::Mirror(f) = &mut self.role else { return };
         if f.drawing {
             return;
@@ -891,7 +962,7 @@ impl<B: Body> Machine<B> {
             // out of sight is not gone: ask it, and an answer counts
             let ask = f.of.is_some() && matches!(f.phase, Phase::Idle);
             let enough = if f.seen_one { GONE_LOOKS } else { NEVER_SEEN_LOOKS } + if better { BETTER_MIRROR_LOOKS } else { 0 };
-            if f.missing >= enough {
+            if f.missing >= enough && !leaves_it {
                 f.drawing = true;
                 let of = f.of.clone();
                 self.lacks = of.filter(|of| !self.knew(of));
@@ -1014,10 +1085,7 @@ impl<B: Body> Machine<B> {
                 // each direction by itself: a log that refuses stops only what would be written to it
                 f.ended = f.term.filter(|_| copy.gave && !f.foreign);
                 f.needs_pass = !(copy.gave && copy.took) || f.foreign;
-                // The rest is for the callers of one that serves. One that fills has none, and waits for this pass.
-                let fills = f.of.as_ref().and_then(|of| self.view.get(of)).is_some_and(|c| c.stand == Stand::Filling);
-                let rest = if fills { self.config.look_ms } else { f.took_ms.max(COMPARE_LOOKS * self.config.look_ms) };
-                f.due_ms = if f.foreign { 0 } else { here.now_ms + rest };
+                f.due_ms = if f.foreign { 0 } else { here.now_ms + f.took_ms.max(COMPARE_LOOKS * self.config.look_ms) };
                 f.took = copy.took;
                 self.remember(&copy);
                 self.ask_primary(here, out); // and so tell it
@@ -1289,6 +1357,12 @@ impl<B: Body> Machine<B> {
         }
         fill.asked.iter_mut().filter(|(_, a)| a.0 == id).for_each(|(_, a)| *a = (id, true));
         if fill.asked.iter().all(|(_, a)| a.1) {
+            // one that knows more may have come into sight since they were asked
+            if !self.all_have_ended(here) {
+                let Role::Filling(fill) = &mut self.role else { return };
+                return fill.asked.clear();
+            }
+            let Role::Filling(fill) = &self.role else { return };
             let nodes: Vec<NodeId> = fill.asked.iter().map(|(n, _)| n.clone()).collect();
             nodes.iter().for_each(|n| self.compared.set(n, looks));
             self.gave_all.extend(nodes.into_iter().filter(|n| self.view.get(n).is_some_and(|c| c.whole)));
@@ -1304,16 +1378,11 @@ impl<B: Body> Machine<B> {
         // It is there and works, however long its pass takes.
         self.lists.get_mut(&from).into_iter().for_each(|l| l.heard = looks);
         self.compared.get_mut(&from).into_iter().for_each(|heard| *heard = looks);
-        let missing = matches!(request, Request::Compare { .. } | Request::Values { .. }) && self.waiting_for().contains(&from);
-        if let Role::Filling(fill) = &mut self.role
-            && missing
-        {
-            fill.progress_ms = here.now_ms;
-        }
         match request {
             Request::State { claim, list } => {
                 let mut number = None;
-                if may(&from, Act::Claim) && claim.term.is_some() {
+                let early = self.is_of_an_earlier_life(&from, &claim);
+                if may(&from, Act::Claim) && claim.term.is_some() && !early {
                     self.said_to_me.set(&from, (claim.clone(), looks));
                     self.view.set(&from, claim.clone()); // newer than its advertisement
                     if primary && matches!(self.role, Role::Serving { .. }) {
@@ -1325,7 +1394,7 @@ impl<B: Body> Machine<B> {
                         self.told_of_an_end(here, out);
                     }
                 }
-                if primary && may(&from, Act::Claim) {
+                if primary && may(&from, Act::Claim) && !early {
                     if matches!(self.role, Role::Serving { .. }) && claim.has_ended(&self.config.node, here.ids.term()) {
                         self.compared.set(&from, self.looks);
                     }
@@ -1374,6 +1443,9 @@ impl<B: Body> Machine<B> {
         if changes.is_empty() {
             out.extend(that_hold(here, leases).map(Effect::Lease));
             return out.push(Effect::Answer { token, reply });
+        }
+        if let Role::Filling(fill) = &mut self.role {
+            fill.progress_ms = here.now_ms;
         }
         self.next += 1;
         self.writing.insert(self.next, (ids_of(&changes), from.0, from.1));
@@ -1427,10 +1499,13 @@ impl<B: Body> Machine<B> {
 }
 
 /// It may hold what a store that fills does not: it mirrored one that served, reads its log, or was about to serve with one. Of two
-/// that fill the lower one follows, so the other does not wait in vain.
-fn may_know_more(c: &Claim) -> bool {
+/// that fill the lower one follows, so the other does not wait in vain. `history`: the store that fills held something when it
+/// began. Then it does not wait for a mirror that says it holds nothing. An empty one does: that mirror may have been given
+/// something since, and an empty store beside it would hide that.
+fn may_know_more(c: &Claim, history: bool) -> bool {
     match c.stand {
-        Stand::Mirror | Stand::Opening => true,
+        Stand::Opening => true, // what it holds is not known yet
+        Stand::Mirror => !c.empty || !history,
         Stand::Candidate | Stand::Filling => !c.empty,
         Stand::Serving => false,
     }
