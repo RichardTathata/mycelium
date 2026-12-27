@@ -233,6 +233,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. With it: a seat claim whose
   own attempt another proposer committed holds the seat (#1125), and `set_capability_authz_via_consensus` applies a policy
   that was decided after it had answered `Timeout`, when it is called again (#1127).
+  What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the calls that wait on consensus 45 s,
+  above the gateway's own bound of 37 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does
