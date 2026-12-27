@@ -327,6 +327,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
   `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
   **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
+- **Judging the identities of a fleet no longer costs the square of the number of node names in the store** (#1215). One tiny record
+  under each of 8,000 made-up names kept a judging busy for seconds. The store is read once for all of them; also for the list of ended
+  keys (`GET /gateway/identity/revoked`) and the heads of the transparency log.
 - **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
   signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
   machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
