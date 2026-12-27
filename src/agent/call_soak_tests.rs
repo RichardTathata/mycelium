@@ -929,11 +929,11 @@ fn established(a: &super::gateway_authority::Assessment) -> bool {
     a.binding.as_ref().is_some_and(|b| b.state == super::action_evaluator::MandateState::Established)
 }
 
-/// A window record for `term`, signed by `key`, as the mint writes it.
-fn window_record(key: &ed25519_dalek::SigningKey, term: &str, until_ms: u64) -> Vec<u8> {
-    let window = CallWindow { v: 1, scope: format!("call:{term}"), term: term.into(), valid_until_ms: until_ms };
-    let signature = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, mycelium_core::tls::sign_bytes(key, &call_issuer::window_message(&window)));
-    serde_json::to_vec(&SignedCallWindow { window, signature }).unwrap()
+/// This node's window record for `term`, as the mint writes it.
+fn window_record(ctx: &super::TaskCtx, gateway: &str, term: &str, until_ms: u64) -> Vec<u8> {
+    let window = CallWindow { gateway: gateway.into(), term: term.into(), valid_until_ms: until_ms };
+    let sig = super::gateway_caller::sign_as(ctx, &mycelium_core::sig::domain::CALL_WINDOW, &call_issuer::window_payload(&window)).unwrap();
+    serde_json::to_vec(&SignedCallWindow { window, sig }).unwrap()
 }
 
 /// **Exit 18's bytes: the worst-case envelope against the 8 KiB cap.** One envelope carrying everything a call can:
@@ -1160,7 +1160,7 @@ async fn the_memory_a_held_call_window_takes_is_measured_on_each_node() {
     for i in 0..H {
         let t = term(i);
         let cp = serde_json::to_vec(&call_issuer::test_sign_checkpoint(n.ctx(), &t, 1, now, false)).unwrap();
-        let win = window_record(&key, &t, until);
+        let win = window_record(n.ctx(), &gateway, &t, until);
         let (ck, wk) = (call_checkpoint_key(&gateway, &t), call_window_key(&gateway, &t));
         record_bytes += ck.len() + cp.len() + wk.len() + win.len();
         super::state_machine::write_owned_kv(n.ctx(), &ck, cp);

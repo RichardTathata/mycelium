@@ -33,14 +33,12 @@
 use super::journal::Journal;
 use super::TaskCtx;
 use crate::node_id::NodeId;
-use base64::Engine as _;
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Domain separator of a use marker's and a release's signature.
-const USE_RECORD_TAG: &[u8] = b"mycelium.grant/use/1\n";
 /// The journal's stream identity (one per destination: a replay of another journal cannot answer for this one).
 const STREAM: &str = "grant/uses";
 /// How long this door remembers a use: a grant's window is at most `GRANT_TTL_CAP_SECS`, so a grant that was
@@ -76,13 +74,11 @@ pub(crate) enum UseKind {
     Release,
 }
 
-/// The value at a marker key since CR2: a door's signed statement that it admitted a call under a grant (`use`), or
+/// The value at a marker key: a door's signed statement that it admitted a call under a grant (`use`), or
 /// that the use it names ran nothing (`release`). JSON, as the other `grant/` records are. The body names the grant
 /// (its holder segment and term — the key's), the door (the key's `{point}`), the door's node and the use.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UseRecord {
-    /// Format version: 1.
-    pub(crate) v: u8,
     pub(crate) kind: UseKind,
     /// `{holder segment}/{term}` — the grant, as the key names it.
     pub(crate) grant: String,
@@ -95,44 +91,35 @@ pub(crate) struct UseRecord {
     pub(crate) use_id: String,
     pub(crate) at_ms: u64,
     /// The end of the grant's own window, as the door that admitted the call read it (identity-and-lifecycle I4;
-    /// #794's round-3 review, D3). Signed with the rest when present: the door's collector keeps its marker at least
-    /// this long from its own signed body, with no need of its ledger or journal. Absent (`0`) only on a record from a
-    /// build before this field — never released — which the collector keeps and counts.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    /// #794's round-3 review, D3). Signed with the rest: the door's collector keeps its marker at least
+    /// this long from its own signed body, with no need of its ledger or journal.
     pub(crate) until_ms: u64,
-    /// The signing key (base64) and the Ed25519 signature (base64) over [`UseRecord::message`]. Empty on a node with
-    /// no identity, which signs nothing anywhere.
-    #[serde(default)]
-    pub(crate) signer: String,
-    #[serde(default)]
-    pub(crate) sig: String,
+    /// The door's node's signature over [`UseRecord::payload`], as `grant/use` in its fleet, in the form a record carries it
+    /// (`sig::Signature`). Absent on a node with no identity, which signs nothing anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sig: Option<String>,
 }
 
 impl UseRecord {
-    fn message(&self) -> Vec<u8> {
-        let mut m = USE_RECORD_TAG.to_vec();
-        m.push(match self.kind {
-            UseKind::Use => b'u',
-            UseKind::Release => b'r',
-        });
+    /// What the signature covers: one byte, `1` for a use and `2` for a release; the grant, the door, the node and the use,
+    /// each a little-endian `u32` length and its bytes; `at_ms` and `until_ms`, little-endian.
+    pub(crate) fn payload(&self) -> Vec<u8> {
+        let mut out = vec![match self.kind {
+            UseKind::Use => 1,
+            UseKind::Release => 2,
+        }];
         for field in [&self.grant, &self.door, &self.node, &self.use_id] {
-            m.extend_from_slice(&(field.len() as u64).to_le_bytes());
-            m.extend_from_slice(field.as_bytes());
+            super::gateway_caller::put_field(&mut out, field.as_bytes());
         }
-        m.extend_from_slice(&self.at_ms.to_le_bytes());
-        // Appended only when present, so a record without the field signs the bytes it always signed.
-        if self.until_ms != 0 {
-            m.extend_from_slice(b"until");
-            m.extend_from_slice(&self.until_ms.to_le_bytes());
-        }
-        m
+        out.extend_from_slice(&self.at_ms.to_le_bytes());
+        out.extend_from_slice(&self.until_ms.to_le_bytes());
+        out
     }
 
     /// A record of `kind` for the use `use_id` at this node's door, signed with the node's key when it has one.
     pub(crate) fn signed(ctx: &TaskCtx, kind: UseKind, marker_key: &str, use_id: &str, until_ms: u64) -> Option<Self> {
         let (grant, door) = split_marker_key(marker_key)?;
         let mut r = Self {
-            v: 1,
             kind,
             grant: grant.to_string(),
             door: door.to_string(),
@@ -140,20 +127,16 @@ impl UseRecord {
             use_id: use_id.to_string(),
             at_ms: ctx.hlc.decision_now_ms(),
             until_ms,
-            signer: String::new(),
-            sig: String::new(),
+            sig: None,
         };
-        if let Some(tls) = ctx.tls.get() {
-            let sk = tls.signing_key();
-            r.sign_with(&sk);
-        }
+        r.sig = super::gateway_caller::sign_as(ctx, &sig::domain::GRANT_USE, &r.payload());
         Some(r)
     }
 
-    pub(crate) fn sign_with(&mut self, sk: &ed25519_dalek::SigningKey) {
-        let b64 = base64::engine::general_purpose::STANDARD;
-        self.signer = b64.encode(sk.verifying_key().to_bytes());
-        self.sig = b64.encode(crate::tls::sign_bytes(sk, &self.message()));
+    /// Signed again with `key` as a record of `fleet` (tests).
+    #[cfg(test)]
+    pub(crate) fn sign_with(&mut self, key: &ed25519_dalek::SigningKey, fleet: sig::FleetId) {
+        self.sig = Some(sig::sign(&sig::domain::GRANT_USE, fleet, &sig::SecretKey::ed25519(key), &self.payload()).unwrap().to_base64());
     }
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
@@ -164,23 +147,20 @@ impl UseRecord {
     /// for the node the body names? A node with no identity trusts no signature and signs none: there, its **own**
     /// unsigned record passes, and nothing else does.
     fn verifies_at(&self, ctx: &TaskCtx, marker_key: &str) -> bool {
-        if self.v != 1 || split_marker_key(marker_key) != Some((self.grant.as_str(), self.door.as_str())) {
+        if split_marker_key(marker_key) != Some((self.grant.as_str(), self.door.as_str())) {
             return false;
         }
         let Ok(node) = self.node.parse::<NodeId>() else { return false };
         if ctx.tls.get().is_none() {
-            return node == ctx.node_id && self.signer.is_empty() && self.sig.is_empty();
+            return node == ctx.node_id && self.sig.is_none();
         }
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let (Ok(signer), Ok(sig)) = (b64.decode(&self.signer), b64.decode(&self.sig)) else { return false };
-        let Ok(signer) = <[u8; 32]>::try_from(signer.as_slice()) else { return false };
-        super::gateway_caller::verifying_keys_for(ctx, &node).contains(&signer) && crate::tls::verify_bytes(&signer, &self.message(), &sig)
+        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried))
     }
 }
 
 /// **This node's own use marker or release at `marker_key`** (identity-and-lifecycle I4's collector: a door collects
 /// only what it signed): the record's `at_ms` when it parses, names the key's grant and door, names this node and
-/// verifies under this node's key; `None` for anything else — another door's record, a forged one, a legacy marker.
+/// verifies under this node's key; `None` for anything else — another door's record, a forged one.
 pub(crate) fn own_record_at(ctx: &TaskCtx, marker_key: &str, bytes: &[u8]) -> Option<(u64, u64)> {
     let r: UseRecord = serde_json::from_slice(bytes).ok()?;
     (r.node.parse::<NodeId>().ok()? == ctx.node_id && r.verifies_at(ctx, marker_key)).then_some((r.at_ms, r.until_ms))
@@ -191,11 +171,6 @@ fn split_marker_key(key: &str) -> Option<(&str, &str)> {
     let rest = key.strip_prefix("grant/")?;
     let (grant, door) = rest.rsplit_once("/used/")?;
     (!grant.is_empty() && !door.is_empty() && !door.contains('/')).then_some((grant, door))
-}
-
-/// A marker as every release before CR2 wrote it: the decimal milliseconds of the use.
-fn is_legacy_marker(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.len() <= 20 && bytes.iter().all(u8::is_ascii_digit)
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -233,10 +208,8 @@ enum Entry {
 pub(crate) enum Odd {
     /// A tombstone at the key: read as used.
     Tombstone,
-    /// A value that is neither form, or a new-form marker that does not verify: read as used.
+    /// A value that is no use record, or a marker that does not verify: read as used.
     Unverifiable,
-    /// A marker in the form before CR2 (a timestamp): honoured as used, for one release.
-    Legacy,
     /// A verified release made by another node's door: read as used here.
     ReleaseElsewhere,
     /// A release that does not verify — signed by a key the reader does not trust for the node it names, or naming
@@ -254,13 +227,12 @@ pub(crate) enum Odd {
 }
 
 impl Odd {
-    pub(crate) const ALL: [Odd; 8] = [Odd::Tombstone, Odd::Unverifiable, Odd::Legacy, Odd::ReleaseElsewhere, Odd::ReleaseForged, Odd::ReleaseReplayed, Odd::Superseded, Odd::NotStored];
+    pub(crate) const ALL: [Odd; 7] = [Odd::Tombstone, Odd::Unverifiable, Odd::ReleaseElsewhere, Odd::ReleaseForged, Odd::ReleaseReplayed, Odd::Superseded, Odd::NotStored];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Odd::Tombstone => "tombstone",
             Odd::Unverifiable => "unverifiable",
-            Odd::Legacy => "legacy",
             Odd::ReleaseElsewhere => "release_elsewhere",
             Odd::ReleaseForged => "release_forged",
             Odd::ReleaseReplayed => "release_replayed",
@@ -279,7 +251,7 @@ pub(crate) struct GrantUseLedger {
     uses: Mutex<HashMap<String, OwnUse>>,
     /// The map's size after its last prune, doubled: the next size at which it is pruned.
     prune_at: AtomicU64,
-    odd: [AtomicU64; 8],
+    odd: [AtomicU64; 7],
     /// Journal entries that did not decode at open; skipped.
     pub(crate) undecoded: AtomicU64,
     /// Test seam: run once between a use's journal append and its marker write — where another member's write to
@@ -391,7 +363,6 @@ pub(crate) fn reads_used(ctx: &TaskCtx, marker_key: &str) -> bool {
     let odd = match held {
         None => return false,
         Some(None) => Odd::Tombstone,
-        Some(Some(bytes)) if is_legacy_marker(&bytes) => Odd::Legacy,
         Some(Some(bytes)) => match serde_json::from_slice::<UseRecord>(&bytes) {
             Err(_) => Odd::Unverifiable,
             Ok(rec) => {
@@ -532,8 +503,21 @@ pub(crate) async fn release_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &s
 }
 
 #[cfg(test)]
-mod journal_format_tests {
-    use super::Entry;
+mod format_tests {
+    use super::{Entry, UseRecord};
+
+    /// **What a use and a release sign is what the vectors state**, made without this code. The states are the record's own
+    /// JSON without its signature, so its fields' names are pinned with it.
+    #[test]
+    fn a_use_records_payload_is_the_vectors() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sig-v3/grant__use.json")).unwrap();
+        for vector in file["vectors"].as_array().unwrap() {
+            let record: UseRecord = serde_json::from_value(vector["states"].clone()).unwrap();
+            assert_eq!(serde_json::to_value(&record).unwrap(), vector["states"]);
+            let ours: String = record.payload().iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
+        }
+    }
 
     /// **The grant-use journal's entry format is pinned** (#794's round-3 review): a use before `until_ms` existed, a
     /// use with it, and a release, read back from the checked-in golden file and written out to the same bytes. A

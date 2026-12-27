@@ -220,10 +220,10 @@ async fn the_door_that_made_a_use_reads_its_journal_and_only_its_own_release_giv
     check!(admitted(&first), "{}", describe(&first));
     check!(gave_back.as_deref() == Some("client_key_unknown"), "the release was not made: {gave_back:?}");
     check!(release_record.is_some(), "RELEASE: the key holds no use record after the release");
-    let blank = UseRecord { v: 0, kind: UseKind::Use, grant: String::new(), door: String::new(), node: String::new(), use_id: String::new(), at_ms: 0, until_ms: 0, signer: String::new(), sig: String::new() };
+    let blank = UseRecord { kind: UseKind::Use, grant: String::new(), door: String::new(), node: String::new(), use_id: String::new(), at_ms: 0, until_ms: 0, sig: None };
     let release_record = release_record.unwrap_or_else(|| blank.clone());
     check!((release_record.kind, release_record.node.as_str(), release_record.door.as_str()) == (UseKind::Release, a.node_id().to_string().as_str(), "gateway"), "RELEASE: not a signed release naming the door and its node: {release_record:?}");
-    check!(!release_record.sig.is_empty() && release_record.grant.ends_with(released.2.mandate.term.as_str()), "signed, naming the grant: {release_record:?}");
+    check!(release_record.sig.is_some() && release_record.grant.ends_with(released.2.mandate.term.as_str()), "signed, naming the grant: {release_record:?}");
     check!(later_use.is_some(), "the later use left no marker");
     let later_use = later_use.unwrap_or(blank);
     check!(later_use.kind == UseKind::Use, "the later use's marker is not a use: {later_use:?}");
@@ -349,11 +349,11 @@ async fn a_marker_the_store_refuses_admits_nothing_and_a_release_is_written_only
 /// - *Forged*: `C` signs, with its own key, a release naming `A` and `A`'s use (`release_forged`).
 /// - *A member's own pair*: over `A`'s use `C` writes its own signed marker, then its own signed release of it — both
 ///   verify, as `C`'s (`release_elsewhere`).
-/// - *The old form*: a marker as a gateway before CR2 wrote it, a timestamp, is honoured as used (`legacy`).
+/// - *The old form*: a marker as a gateway before CR2 wrote it, a timestamp, reads used, as any value
+///   that is no record does (`unverifiable`).
 ///
 /// Seen failing first, one build per plant (the PR lists them): the read as it was before CR2; a value that does not
-/// verify read as absent; a verified release honoured at any door; a release honoured without verifying it; the
-/// old form not recognised.
+/// verify read as absent; a verified release honoured at any door; a release honoured without verifying it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     // Every scenario is read before the test fails, so a fault shows each reading it moves, not only the first.
@@ -485,7 +485,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     assert!(admitted(&forged_used), "{}", describe(&forged_used));
     let mut forgery = record_at(&ca, &k_forged).expect("A's marker");
     forgery.kind = UseKind::Release;
-    forgery.sign_with(&c_key);
+    forgery.sign_with(&c_key, cc.tls.get().unwrap().fleet());
     member_writes(k_forged.clone(), Some(Bytes::from(forgery.to_bytes()))).await;
     let forged_b = at(&cb, &forged).await;
     let forged_a = at(&ca, &forged).await;
@@ -510,7 +510,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     mycelium_core::ops::kv_set(&cc, Arc::from(k_old.as_str()), Bytes::from_static(b"1794000000000"));
     assert!(until(|| held(&cb, &k_old).is_some(), within).await, "the old-form marker reached B");
     let old_b = at(&cb, &old_form).await;
-    check!(refused_as_used(&old_b), "OLD FORM: a pre-CR2 marker is honoured as used: {}", describe(&old_b));
+    check!(refused_as_used(&old_b), "OLD FORM: a pre-CR2 marker reads unused: {}", describe(&old_b));
 
     let counted_b: Vec<(&str, u64)> = Odd::ALL.iter().map(|o| (o.label(), cb.grant_uses.counted(*o))).collect();
 
@@ -534,7 +534,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     check!(journal_after.is_some_and(|u| !u.released), "JOURNAL: the use was not read back from the journal after the restart");
     check!(refused_as_used(&tomb_after_restart), "TOMBSTONE, the same gateway after a restart: {}", describe(&tomb_after_restart));
     check!(refused_as_used(&replay_after_restart), "REPLAY, the same gateway after a restart: {}", describe(&replay_after_restart));
-    let expected = vec![("tombstone", 2), ("unverifiable", 1), ("legacy", 1), ("release_elsewhere", 2), ("release_forged", 1), ("release_replayed", 0), ("superseded", 0), ("not_stored", 0)];
+    let expected = vec![("tombstone", 2), ("unverifiable", 2), ("release_elsewhere", 2), ("release_forged", 1), ("release_replayed", 0), ("superseded", 0), ("not_stored", 0)];
     check!(counted_b == expected, "COUNTED at the second gateway: each odd reading once — two tombstones, the replayed release and the member's own both made elsewhere: {counted_b:?}, expected {expected:?}");
     assert!(moved.is_empty(), "{} reading(s) moved:\n{}", moved.len(), moved.join("\n"));
 }

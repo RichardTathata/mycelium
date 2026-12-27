@@ -27,9 +27,9 @@
 //! Any admitted member can write any key, so neither record is trusted for where it sits:
 //! - `checkpoint` is a `SignedRevocationCheckpoint`, used only when its authority and scope are its key's and it is
 //!   signed by that gateway's node key (`take_kv_copy` at a provider; [`verified_checkpoint`] here);
-//! - `window` is a [`CallWindow`] signed by the issuer's node key under the domain tag `mycelium:call-window:v1\n`
-//!   ([`window_message`], pinned in a golden), used only when its `scope` and `term` are its key's and the signature
-//!   is under the node key of the gateway its key's segment names ([`verified_window`]).
+//! - `window` is a [`CallWindow`] signed as `call/window` by the issuer's node key, in its fleet ([`window_payload`]), used
+//!   only when its `gateway` and `term` are its key's and the signature is under a node key of that gateway
+//!   ([`verified_window`]).
 //!
 //! A record that fails reads as **absent**. The only reader of `window` is the collector, and its absence moves the
 //! floor later, never earlier: a forged record can only delay collection, never hasten it.
@@ -63,22 +63,19 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use base64::Engine as _;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use super::gateway_authority::{arguments_digest, call_checkpoint_key, grant_holder_from_segment, grant_holder_segment, mandate_operation, possession_request, PresentedCallMandate, CALL_KEY_PREFIX};
 use super::gateway_caller::node_principal;
 use super::TaskCtx;
+use mycelium_core::sig;
 use crate::knowledge::issuer::{verify_signed_by, Authenticity, MemberKeySource, MemberKeys, TrustedExternalIssuers};
 use crate::knowledge::IssuerId;
 use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
 use crate::mandate::grant::{possession_message, SignedMandateGrant, CALL_SCOPE_PREFIX, GRANT_TTL_CAP_SECS};
 use crate::mandate::{Mandate, PrincipalId, TermId};
 use crate::node_id::NodeId;
-
-/// The domain tag a `window` record's signature is made under.
-pub(crate) const CALL_WINDOW_DOMAIN: &[u8] = b"mycelium:call-window:v1\n";
 
 /// The most calls a gateway holds in memory as issued — for the re-assertion and the revoke — at once: the
 /// provider's own cap on the windows it holds ([`MAX_CALL_WINDOWS`](super::gateway_authority::MAX_CALL_WINDOWS)).
@@ -103,33 +100,25 @@ pub(crate) const REASSERT_QUEUE: usize = 4_096;
 /// floor from, since a checkpoint carries no window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CallWindow {
-    /// `1`.
-    pub(crate) v: u8,
-    /// `call:{term}`.
-    pub(crate) scope: String,
+    /// The gateway that issued the mandate, `node:{id}`, as the key names it.
+    pub(crate) gateway: String,
     pub(crate) term: String,
     pub(crate) valid_until_ms: u64,
 }
 
-/// A [`CallWindow`] and the issuer's signature over [`window_message`], base64.
+/// A [`CallWindow`] and the issuer's signature over [`window_payload`], as a record carries it (`sig::Signature`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct SignedCallWindow {
     pub(crate) window: CallWindow,
-    pub(crate) signature: String,
+    pub(crate) sig: String,
 }
 
-/// The bytes a `window` record's signature covers: the domain tag, then `v`, `scope`, `term` and `valid_until_ms`,
-/// each a little-endian `u32` length and its bytes (`valid_until_ms` as eight little-endian bytes). Pinned in
-/// `the_window_records_signed_message_is_pinned`.
-pub(crate) fn window_message(w: &CallWindow) -> Vec<u8> {
-    fn lp(out: &mut Vec<u8>, b: &[u8]) {
-        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        out.extend_from_slice(b);
-    }
-    let mut out = CALL_WINDOW_DOMAIN.to_vec();
-    out.push(w.v);
-    lp(&mut out, w.scope.as_bytes());
-    lp(&mut out, w.term.as_bytes());
+/// What a `window` record's signature covers: the gateway and the term, each a little-endian `u32` length and its bytes, and
+/// `valid_until_ms` as eight little-endian bytes.
+pub(crate) fn window_payload(w: &CallWindow) -> Vec<u8> {
+    let mut out = Vec::new();
+    super::gateway_caller::put_field(&mut out, w.gateway.as_bytes());
+    super::gateway_caller::put_field(&mut out, w.term.as_bytes());
     out.extend_from_slice(&w.valid_until_ms.to_le_bytes());
     out
 }
@@ -172,17 +161,16 @@ fn signed_by(gateway: &str, message: &[u8], signature: &[u8], members: &impl Mem
     })
 }
 
-/// **A `window` record, verified at read**: its body's `scope` and `term` are the key's and it is signed by the node
-/// key of the gateway its key names. `None` for anything else — absent.
-pub(crate) fn verified_window(key: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<CallWindow> {
+/// **A `window` record, verified at read**: its body's `gateway` and `term` are the key's and it is signed, in this fleet, by
+/// a node key of that gateway. `None` for anything else — absent.
+pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<CallWindow> {
     let (gateway, term) = call_key_names(key)?;
-    let signed: SignedCallWindow = serde_json::from_slice(bytes).ok()?;
-    let w = signed.window;
-    if w.v != 1 || w.term != term || w.scope != format!("{CALL_SCOPE_PREFIX}{term}") {
+    let SignedCallWindow { window: w, sig } = serde_json::from_slice(bytes).ok()?;
+    if w.gateway != gateway || w.term != term {
         return None;
     }
-    let signature = base64::engine::general_purpose::STANDARD.decode(signed.signature.as_bytes()).ok()?;
-    signed_by(&gateway, &window_message(&w), &signature, members).then_some(w)
+    let node = gateway.strip_prefix("node:")?.parse().ok()?;
+    super::gateway_caller::signed_by_node(ctx, &sig::domain::CALL_WINDOW, &node, &window_payload(&w), &sig).then_some(w)
 }
 
 /// **A `checkpoint` record, verified at read**: its authority and scope are the key's and it is signed by that
@@ -228,9 +216,6 @@ pub(crate) struct CallIssuer {
     pub(crate) call_records_collected: AtomicU64,
     pub(crate) call_records_unverifiable: AtomicU64,
     pub(crate) grant_records_collected: AtomicU64,
-    /// This door's own markers with no grant window in their signed body — from a build before the field, never
-    /// released — kept, not collected (#794's round-3 review, D3).
-    pub(crate) markers_without_window: AtomicU64,
     /// I4, PR 3: this gateway's cancel receipts, by class (`CancelClass::label`).
     pub(crate) cancel_receipts: papaya::HashMap<&'static str, u64>,
     /// I4, PR 3: cancel-forwards this node refused as a provider, by reason (`cancel_not_from_issuer`, …).
@@ -346,9 +331,9 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
     let proof = mycelium_core::tls::sign_bytes(&sk, &possession_message(&m, &possession_request(&operation, &resource, &arguments_digest(&arguments))));
     let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&sk, &m.canonical_bytes()).to_vec(), mandate: m };
     let checkpoint = serde_json::to_vec(&first).ok()?;
-    let window = CallWindow { v: 1, scope: format!("{CALL_SCOPE_PREFIX}{term}"), term: term.clone(), valid_until_ms: until_ms };
+    let window = CallWindow { gateway: gateway.as_str().to_string(), term: term.clone(), valid_until_ms: until_ms };
     let window = serde_json::to_vec(&SignedCallWindow {
-        signature: base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&sk, &window_message(&window))),
+        sig: super::gateway_caller::sign_as(ctx, &sig::domain::CALL_WINDOW, &window_payload(&window))?,
         window,
     })
     .ok()?;
@@ -463,7 +448,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
         Some(i) => i,
         None => {
             let window_key = call_window_key(&gateway, term);
-            let Some(w) = mycelium_core::ops::kv_get(ctx, &window_key).and_then(|b| verified_window(&window_key, &b, &members)) else {
+            let Some(w) = mycelium_core::ops::kv_get(ctx, &window_key).and_then(|b| verified_window(ctx, &window_key, &b)) else {
                 return Err(RevokeRefusal::UnknownTerm);
             };
             let held = mycelium_core::ops::kv_get(ctx, &cp_key).and_then(|b| verified_checkpoint(&cp_key, &b, &members));
@@ -643,7 +628,7 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         }
         let leaf = |name: &str| records.iter().find(|(k, _, _)| k.ends_with(&format!("/{name}")));
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
-        let floor = match leaf("window").and_then(|(k, b, _)| verified_window(k, b, &members)) {
+        let floor = match leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)) {
             Some(w) => Some(floor_of(w.valid_until_ms)),
             None => leaf("checkpoint")
                 .and_then(|(k, b, _)| verified_checkpoint(k, b, &members))
@@ -661,7 +646,7 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         // Only the two records this gateway writes, and each only if it is this gateway's: a value another member
         // wrote at one of the keys is left alone — read so by the pass, or written there since.
         for (key, bytes, stamp) in &records {
-            let ours = (key.ends_with("/window") && verified_window(key, bytes, &members).is_some())
+            let ours = (key.ends_with("/window") && verified_window(ctx, key, bytes).is_some())
                 || (key.ends_with("/checkpoint") && verified_checkpoint(key, bytes, &members).is_some());
             if ours {
                 if delete(key, *stamp) {
@@ -727,11 +712,6 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         for (key, bytes, stamp) in records.iter().filter(|(k, _, _)| k.contains("/used/")) {
             let Some((at_ms, until_ms)) = super::grant_use::own_record_at(ctx, key, bytes) else { continue };
             // The window from the door's own signed body (#794's round-3 review, D3): no ledger or journal needed.
-            // A body without it comes only from a build before the field, never released: kept, and counted.
-            if until_ms == 0 {
-                ctx.call_issuer.markers_without_window.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
             if now_ms > at_ms.saturating_add(retention_ms).max(until_ms).saturating_add(skew2) && delete(key, *stamp) {
                 out.grant_records += 1;
             }
@@ -990,20 +970,15 @@ pub(crate) mod test_hooks {
 mod tests {
     use super::*;
 
-    /// **The `window` record's signed message is pinned** (the plan's golden): the domain tag, `v`, then each field
-    /// length-prefixed. A change to the encoding breaks every window record a gateway has written.
+    /// **What a `window` record signs is what the vectors state**, made without this code.
     #[test]
-    fn the_window_records_signed_message_is_pinned() {
-        let w = CallWindow { v: 1, scope: "call:c7".into(), term: "c7".into(), valid_until_ms: 0x0102_0304_0506_0708 };
-        let hex: String = window_message(&w).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            hex,
-            "6d7963656c69756d3a63616c6c2d77696e646f773a76310a\
-             01\
-             0700000063616c6c3a6337\
-             020000006337\
-             0807060504030201"
-        );
+    fn a_window_records_payload_is_the_vectors() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sig-v3/call__window.json")).unwrap();
+        for vector in file["vectors"].as_array().unwrap() {
+            let window: CallWindow = serde_json::from_value(vector["states"].clone()).unwrap();
+            let ours: String = window_payload(&window).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
+        }
     }
 
     /// The key shapes the collector and the re-assertion read: only `call/{node segment}/{term}/{leaf}`.

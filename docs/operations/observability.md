@@ -117,14 +117,14 @@ curl -s http://node:8080/stats | jq
   backing-off pin's writer alone (logged `…no forwarding targets and its pin's writer is in its reconnect backoff…`),
   which floods nothing ([tuning](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)).
 - `grant_use` — what this node's doors found at a grant's use-marker key (`grant/…/used/{door}`) that was
-  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`, `legacy`,
+  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`,
   `release_elsewhere`, `release_forged`, `release_replayed` — **each read as used, so none re-arms a grant** —
   and `superseded`, this door's own marker or release write that lost to a newer value (the call refused
   `grant_use_superseded`, or the grant left spent), and `not_stored`, its marker write refused by the node's
   store at `max_store_entries` (the call refused `grant_use_not_stored`). In memory; zero after a restart. On a fleet at one version
   a non-zero `tombstone`, `unverifiable`, `release_forged` or `release_replayed` means a member wrote a marker
   key that is not its own; `release_elsewhere` is ordinary when a client retries a refused call at another
-  gateway than the one that released it; `legacy` is expected only while doors older than 2.41 run. With
+  gateway than the one that released it. With
   `metrics`: `mycelium_grant_use_reads_total{reading}`. See [deprecations §106](../guide/deprecations.md).
 - `grant_decisions_refused` — grant decisions the decision and revoke routes (`POST /gateway/grants/{agent}/{request}`,
   `…/revoke`) refused on authority grounds before the evaluator ran, by refusal code (`not_the_decider`,
