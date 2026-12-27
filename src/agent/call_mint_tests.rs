@@ -644,6 +644,9 @@ async fn after_a_restart_a_call_is_cancelled_from_either_of_its_records() {
         let (_framed, term) = n.framed(&me, "quick").await;
         let (cp, win) = (call_checkpoint_key(&n.gateway(), &term), call_window_key(&n.gateway(), &term));
         let ends = call_issuer::verified_window(ctx, &win, &n.kv(&win).unwrap()).unwrap().valid_until_ms;
+        // The mint's own write wakes the re-assertion. One that read the call as held just before it is forgotten would write its
+        // checkpoint back over what the case puts there.
+        assert!(until(|| call_issuer::test_hooks::reassertion_drained(ctx, 1), Duration::from_secs(10)).await, "the mint's re-assertion is done");
         call_issuer::test_forget_issued(ctx, &term);
         if case.starts_with("the window written") || case.starts_with("both") {
             super::state_machine::write_owned_kv(ctx, &win, window_record(&other, n.fleet(), &n.gateway(), &term, n.now()));
