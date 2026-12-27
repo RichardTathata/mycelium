@@ -63,7 +63,8 @@
 //! # What is not here
 //!
 //! The CA's endorsement of a node's key and its revocation of one, a node's revocation of its own, the consensus
-//! messages and the federation's statements (`mycelium::federation`) are signed in this form. Each other kind moves here in a
+//! messages, a gateway's caller envelope with its window, a grant's use, the federation's statements (`mycelium::federation`) and
+//! AgentFacts (`mycelium-agentfacts`) are signed in this form. Each other kind moves here in a
 //! change of its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};

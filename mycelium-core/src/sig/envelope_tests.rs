@@ -916,3 +916,24 @@ fn a_fleets_id_reads_from_the_text_it_is_written_as() {
         assert_eq!(other.parse::<FleetId>(), Err(NotAFleetId), "{other:?}");
     }
 }
+
+/// The kept keys have a bound: at it the cache starts again, and still answers with the key that was asked for. A string of
+/// bytes that is no key is kept as that.
+#[test]
+fn the_kept_keys_are_bounded() {
+    let cache = KeyCache::default();
+    let key = |seed: u8| SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes();
+    assert_eq!(cache.ed25519(&[0; 32]), None);
+    for n in 1..KeyCache::MAX {
+        let mut raw = [0xee; 32];
+        raw[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        cache.0.pin().insert(raw, None);
+    }
+    assert_eq!(cache.0.pin().len(), KeyCache::MAX, "the premise: full");
+    assert_eq!(cache.ed25519(&[0; 32]), None);
+    assert_eq!(cache.0.pin().len(), KeyCache::MAX, "a key it holds makes no room");
+    for (seed, kept) in [(1, 1), (2, 2), (1, 2)] {
+        let read = cache.ed25519(&key(seed)).expect("a key");
+        assert_eq!((read.as_bytes(), cache.0.pin().len()), (&key(seed)[..], kept));
+    }
+}

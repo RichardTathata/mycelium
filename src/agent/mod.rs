@@ -3141,9 +3141,8 @@ impl GossipAgent {
     }
 
     /// Sign `msg` with this node's Ed25519 **identity** key — the same key behind TLS and gossip
-    /// `SignedData`. `None` if no `tls` identity is configured. Public so companion crates (e.g.
-    /// WS-F AgentFacts emission) can **self-certify** documents under the node identity without
-    /// reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
+    /// `SignedData`. `None` if no `tls` identity is configured. Public so a caller can **self-certify** a
+    /// document of its own form under the node identity without reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
     ///
     /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
     /// pass a message that says what it is — a domain prefix of its own, or a self-describing
@@ -3154,8 +3153,7 @@ impl GossipAgent {
     /// caller should produce. KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
     /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
-    /// parse as one of those is the caller's to avoid. AgentFacts signs canonical JSON, whose first
-    /// byte is `{`, so it is safe by shape as well as by rule.
+    /// parse as one of those is the caller's to avoid.
     ///
     /// **Refuses a message that begins `mycelium/sig/`** (`None`): that is how the signing envelope's bytes begin, so
     /// this never makes a signature that [`sig::verify`](crate::sig::verify) accepts. To sign an application's data so
@@ -3178,6 +3176,18 @@ impl GossipAgent {
         let name = crate::sig::AppName::new(name).ok_or(SignAppError::Name)?;
         let tls = self.task_ctx.tls.get().ok_or(SignAppError::NoIdentity)?;
         crate::sig::sign_app(tls.fleet(), &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
+    }
+
+    /// Sign `payload` with this node's identity key as a record that **states the fleet it comes from**, for readers that
+    /// may be in none: AgentFacts' two kinds, [`FACTS_DOCUMENT`](crate::sig::domain::FACTS_DOCUMENT) and
+    /// [`FACTS_FIELD`](crate::sig::domain::FACTS_FIELD), are the only ones [`Origin`](crate::sig::Origin) allows. The fleet
+    /// is this node's ([`fleet_id`](Self::fleet_id)), and the record must carry it. **`payload` is signed as given**: nothing
+    /// here checks that it is AgentFacts, or that it is about this node. `None` without a `tls` identity. For the
+    /// `mycelium-agentfacts` companion, which builds and reads the payloads.
+    #[cfg(feature = "tls")]
+    pub fn sign_origin(&self, domain: &crate::sig::Domain<crate::sig::Origin>, payload: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::sig::sign(domain, crate::sig::OriginFleet(tls.fleet()), &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).ok()
     }
 
     /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and
@@ -3214,6 +3224,13 @@ impl GossipAgent {
             }
         }
         keys
+    }
+
+    /// [`trusted_identity_keys`](Self::trusted_identity_keys) as the signing envelope's verifier takes them
+    /// ([`sig::verify`](crate::sig::verify)), each read once and kept.
+    #[cfg(feature = "tls")]
+    pub fn trusted_public_keys(&self, node: &NodeId) -> Vec<crate::sig::PublicKey> {
+        self.trusted_identity_keys(node).iter().filter_map(|raw| self.task_ctx.sig_keys.ed25519(raw)).collect()
     }
 
     /// **Carry a revocation made by the fleet's CA into the fleet**: `text` is the file `mycelium tls revoke` wrote

@@ -9,6 +9,9 @@ ECDSA with an RFC 6979 nonce; ML-DSA in its deterministic variant), so a run rep
     python3 tests/fixtures/sig-v3/generate.py            # write
     python3 tests/fixtures/sig-v3/generate.py --check    # compare, write nothing
 
+It also writes `../agentfacts/vector.json`: AgentFacts records as a node serves and stores them, with their RFC 8785 payloads
+written out by hand below.
+
 `refused-keys/ed25519.json` holds public keys a reader refuses. OpenSSL makes neither those nor the two Ed25519 signatures
 below that a lax verifier accepts, so the few lines of curve arithmetic they need are here.
 
@@ -68,13 +71,14 @@ OID_ML_DSA_65 = der(0x06, bytes.fromhex('608648016503040312'))
 OID_EC = der(0x06, bytes.fromhex('2a8648ce3d0201')) + der(0x06, bytes.fromhex('2a8648ce3d030107'))
 KEYS = {
     'ed25519': pkcs8(OID_ED25519, der(0x04, ED_SEED)),
+    'ed25519-other': pkcs8(OID_ED25519, der(0x04, b'\x66' * 32)),  # somebody else's, for AgentFacts
     'ml-dsa-65': pkcs8(OID_ML_DSA_65, der(0x80, ML_DSA_SEED)),
     'p256': pkcs8(OID_EC, der(0x30, der(0x02, b'\1') + der(0x04, P256_SCALAR))),
 }
 SIGN_OPTIONS = {
-    'ed25519': [], 'ml-dsa-65': ['-pkeyopt', 'deterministic:1'], 'p256': ['-digest', 'sha256', '-pkeyopt', 'nonce-type:1'],
+    'ed25519': [], 'ed25519-other': [], 'ml-dsa-65': ['-pkeyopt', 'deterministic:1'], 'p256': ['-digest', 'sha256', '-pkeyopt', 'nonce-type:1'],
 }
-RAW_KEY_LENGTH = {'ed25519': 32, 'ml-dsa-65': 1952, 'p256': 65}
+RAW_KEY_LENGTH = {'ed25519': 32, 'ed25519-other': 32, 'ml-dsa-65': 1952, 'p256': 65}
 
 
 class Signer:
@@ -349,6 +353,87 @@ def vector_file(signer: Signer, domain: str, suite: int, scope: int) -> dict:
     }
 
 
+# ── AgentFacts, as served ───────────────────────────────────────────────────────────────────
+
+NODE = '127.0.0.1:9000'
+# Each text is as Rust's serde_json writes it; each payload is its RFC 8785 form. The two write 2.0 and 1e-6 differently.
+DOCUMENT = ('{"@context":"https://projectnanda.org/agentfacts/v0","capabilities":[{"id":"nlp/summarize","inputSchema":'
+            '{"maximum":%s,"multipleOf":%s},"name":"nlp/summarize"}],"certification":{"alg":"ed25519","publicKey":"%s",'
+            '"scheme":"self-certified"},"endpoints":{"adaptive_resolver":[],"static":[]},"id":"did:mycelium:127.0.0.1:9000",'
+            '"issuedAt":1789000000000,"ttl":300}')
+FIELD_VALUE = '{"budget":%s,"rate":%s,"zone":"eu-west"}'
+AS_WRITTEN, AS_SIGNED = ('2.0', '1e-6'), ('2', '0.000001')
+
+
+def agentfacts(signer: Signer) -> dict:
+    out = agentfacts_of(signer, 'ed25519')
+    # The same node and fleet stated by another key's holder: good signatures, which only a key known beforehand refuses.
+    other = agentfacts_of(signer, 'ed25519-other', value='"not this node\'s"')
+    out['another_signer'] = {'document': json.loads(other['document_served']), 'board': json.loads(other['board_served'])}
+    return out
+
+
+def agentfacts_of(signer: Signer, half: str, value: str | None = None) -> dict:
+    public = signer.public(half)
+    key, key_b64 = hashlib.sha256(b'mycelium/key/v3\0' + bytes([ED]) + public).digest(), base64.b64encode(public).decode()
+
+    def signature(domain: str, payload: str, fleet: bytes = FLEET_ID) -> str:
+        raw = signer.sign(half, lay_out(ED, domain, ORIGIN, fleet, key, payload.encode()))
+        return base64.b64encode(bytes([ED]) + key[:8] + raw).decode()
+
+    def payload_of(node: str) -> str:
+        return '{"f":"load","n":"%s","t":1789000000000,"v":%s}' % (node, value or FIELD_VALUE % AS_SIGNED)
+
+    payload, field_payload = DOCUMENT % (*AS_SIGNED, key_b64), payload_of(NODE)
+    text = DOCUMENT % (*AS_WRITTEN, key_b64)
+    served = '{"document":%s,"domain":"facts/document","fleet":"%s","public_key_b64":"%s","signature_b64":"%s"}' % (
+        text, FLEET_ID.hex(), key_b64, signature('facts/document', payload))
+    written, field_signature = value or FIELD_VALUE % AS_WRITTEN, signature('facts/field', field_payload)
+    stored = '{"field":"load","value":%s,"issued_at_ms":1789000000000,"node":"%s","fleet":"%s","signature":"%s"}' % (
+        written, NODE, FLEET_ID.hex(), field_signature)
+    on_board = '{"field":"load","fleet":"%s","issued_at_ms":1789000000000,"node":"%s","signature":"%s","value":%s}' % (
+        FLEET_ID.hex(), NODE, field_signature, written)
+    document, field = json.loads(served), json.loads(stored)
+    shaped = json.loads(field_payload)  # a document with a field's members
+
+    def plain(message: str) -> bytes:
+        return signer.sign(half, message.encode())
+
+    old_field = {'field': 'load', 'value': json.loads(written), 'issued_at_ms': 1789000000000,
+                 'signature': list(plain('{"f":"load","t":1789000000000,"v":%s}' % (FIELD_VALUE % AS_SIGNED)))}
+    old_document = {'alg': 'ed25519', 'document': json.loads(text), 'public_key_b64': key_b64,
+                    'signature_b64': base64.b64encode(plain(payload)).decode()}
+    other_node, other_fleet = '127.0.0.1:9001', OTHER_FLEET_ID.hex()
+    refused = [
+        {'name': 'a document of a 2.x node', 'body': old_document, 'expect': 'not_this_form'},
+        {'name': "a field's signature on a document", 'body': {**document, 'document': shaped, 'signature_b64': field_signature}, 'expect': 'signature'},
+        {'name': 'a document said to be of another fleet', 'body': {**document, 'fleet': other_fleet}, 'expect': 'signature'},
+        {'name': 'a changed document', 'body': {**document, 'document': {**document['document'], 'ttl': 301}}, 'expect': 'signature'},
+        {'name': 'a document said to be a field', 'body': {**document, 'domain': 'facts/field'}, 'expect': 'another_kind'},
+        {'name': 'a field of a 2.x node', 'at_node': NODE, 'body': old_field, 'expect': 'not_this_form'},
+        {'name': "a field at another node's place", 'at_node': other_node, 'body': field, 'expect': 'another_node'},
+        {'name': "a field rewritten to another node's", 'at_node': other_node, 'body': {**field, 'node': other_node}, 'expect': 'signature'},
+        {'name': 'a field said to be of another fleet', 'at_node': NODE, 'body': {**field, 'fleet': other_fleet}, 'expect': 'signature'},
+        {'name': "a document's signature on a field", 'at_node': NODE,
+         'body': {**field, 'signature': signature('facts/document', field_payload)}, 'expect': 'signature'},
+        {'name': 'a changed value', 'at_node': NODE, 'body': {**field, 'value': 'x'}, 'expect': 'signature'},
+    ]
+    return {
+        '_doc': 'What a 3.0 node signs for AgentFacts (docs/reference/signatures.md): an edge document as agent-facts.json serves it, '
+                'a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC '
+                '8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and '
+                'the node whose place it stands at. `another_signer` holds a document and a board that state this node and this fleet, signed by '
+                'another key: they verify, and only a reader that knows the node\'s key refuses them. Written by tests/fixtures/sig-v3/generate.py.',
+        'secret_hex': ED_SEED.hex(), 'public_key_b64': key_b64, 'fleet': FLEET_ID.hex(), 'node': NODE,
+        'document_served': served, 'document_payload': payload, 'field_stored': stored, 'field_payload': field_payload,
+        'board_served': '{"domain":"facts/field","nodes":[{"fields":[%s],"node":"%s","public_key_b64":"%s"}]}' % (on_board, NODE, key_b64),
+        'document_of_2x': old_document, 'field_of_2x': old_field, 'refused': refused,
+    }
+
+
+FACTS = HERE.parent / 'agentfacts' / 'vector.json'
+
+
 def main() -> int:
     check = sys.argv[1:] == ['--check']
     if sys.argv[1:] and not check:
@@ -360,6 +445,7 @@ def main() -> int:
         for domain, suite, scope in DOMAINS:
             text = json.dumps(vector_file(signer, domain, suite, scope), indent=1) + '\n'
             want[domain.replace('/', '__') + '.json'] = text
+        want['../agentfacts/vector.json'] = json.dumps(agentfacts(signer), indent=1) + '\n'
         want['refused-keys/ed25519.json'] = json.dumps(refused_keys(signer.public('ed25519')), indent=1) + '\n'
     if not check:
         for name, text in want.items():
@@ -368,6 +454,7 @@ def main() -> int:
         print(f'{len(want)} files written')
         return 0
     have = {str(p.relative_to(HERE)): p.read_text() for p in HERE.glob('**/*.json')}
+    have['../agentfacts/vector.json'] = FACTS.read_text() if FACTS.exists() else ''
     wrong = sorted(n for n in want.keys() | have.keys() if want.get(n) != have.get(n))
     print('\n'.join(f'differs: {n}' for n in wrong) or f'{len(want)} files reproduced')
     return 1 if wrong else 0

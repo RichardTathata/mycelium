@@ -9,6 +9,7 @@ is right.
 > [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
 > [grants and revocation checkpoints](#what-a-mandate-signs),
 > the three `federation/` domains, `consensus/message`,
+> the two `facts/` domains,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -199,6 +200,73 @@ signer's address and the signature. The reader allows the keys it trusts for the
 proposal whose signer is not the node it names. The bytes hold no scope and no time, so a member can send a genuine message
 again ([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)).
 
+### What an AgentFacts payload holds
+
+Both payloads are JSON in its RFC 8785 form (JCS): members in order, no spaces, one spelling for each number. A payload with a
+number of magnitude 2^53 or more is refused, on both sides.
+
+| Domain | Payload |
+|---|---|
+| `facts/document` | the served `document` |
+| `facts/field` | `{"f": field, "n": node, "t": issued_at_ms, "v": value}` |
+
+The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercase hex digits.
+
+## Checking AgentFacts from outside the fleet
+
+To check that a record is whole, a reader needs no key, certificate or setting of the fleet: what it fetched holds everything.
+To know **whose** it is, it needs the node's public key from the fleet's operator ([below](#what-a-good-signature-says)).
+
+| | `/.well-known/agent-facts.json` | each field of `/.well-known/agent-facts/domain.json` |
+|---|---|---|
+| domain | `domain`, which must be `facts/document` | the board's `domain`, which must be `facts/field` |
+| fleet id | `fleet` | the field's `fleet` |
+| public key | `public_key_b64`, 32 bytes | the `public_key_b64` of the `nodes` entry that lists the field |
+| carried signature | `signature_b64` | the field's `signature` |
+| payload | `document`, in RFC 8785 form | `{"f": field, "n": node, "t": issued_at_ms, "v": value}`, in RFC 8785 form |
+
+1. Refuse a record without `fleet`: its node does not run 3.x and must be upgraded. For a field, refuse one whose
+   `node` is not that of its `nodes` entry.
+2. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
+   form.
+3. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
+   `SHA-256("mycelium/key/v3" 00 ‖ 01 ‖ public key)`, and the hint must be its first 8 bytes.
+4. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
+5. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
+6. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
+7. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
+   `issued_at_ms` and no end: set a bound of your own. An older record, still genuine, can be served to you again.
+8. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
+
+```python
+def signed_bytes(domain: str, fleet: str, public_key: bytes, payload: bytes) -> bytes:
+    key_id = hashlib.sha256(b"mycelium/key/v3\0\x01" + public_key).digest()
+    name = domain.encode()
+    return (b"mycelium/sig/v3\0" + bytes([1, len(name)]) + name + b"\x02" + bytes.fromhex(fleet)
+            + key_id + len(payload).to_bytes(8, "little") + payload)
+```
+
+### What a good signature says
+
+The holder of that key signed this record, and nothing in it has changed since. No more:
+
+**Only the key tells who signed.** Anybody can make a key and sign a document or a field that names your node and states your
+fleet's id, and every check above passes. `public_key_b64`, `fleet` and, on a board, which node a key belongs to are what the
+sender says. A reader that must know whose facts it reads gets each node's public key from the fleet's operator beforehand and
+refuses a record signed by any other; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
+is not built.
+
+- **A stolen key** signs what verifies here, whatever the fleet has revoked, until the reader stops trusting that key: the operator
+  has to tell you.
+- **A document's `id` is not checked against its key**, and neither is a board's `node`.
+- A field signed before its node changed keys does not verify with the board's one key until the node publishes it again.
+
+[`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json) has a document, a board, their
+payloads, changed ones with the name each is refused under, and a document and a board by another key that state this node and
+fleet. The Python and TypeScript SDKs have no public function for
+this; their tests (`mycelium-py/tests/test_sig_v3.py`, `mycelium-ts/tests/sig_v3.test.ts`) check that file by the steps above
+and can be copied. In Rust, use `mycelium-agentfacts`: `SignedFacts::from_served` and `SignedField::from_served`.
+
 ## Names set aside
 
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
@@ -257,6 +325,9 @@ The holder's proof of possession is over the SHA-256 of the first payload; it is
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
 `app/{name}` in the node's fleet (`GossipAgent::fleet_id`), and [`sig::verify_app`](../../mycelium-core/src/sig.rs) checks them. The name is 1 to 64 of `a-z`, `0-9`,
 `.` and `-`, and the prefix is always added, so an application cannot make a record of the substrate.
+
+**One exception:** `GossipAgent::sign_origin` signs in the two `facts/` domains, as this node in its own fleet, and it signs the payload
+it is given. An application that calls it can make a document or a field of any content, a document naming another node included.
 
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
 it never makes a signature this format would accept. A software consent key refuses them too. `tls::sign_bytes` does not:
