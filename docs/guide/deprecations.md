@@ -12794,10 +12794,11 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | your value, decided by another proposal | `Timeout` | `AlreadyDecided` |
 | another value was decided, after your proposal had carried it | `AlreadyDecided`, which reads "decided for your value" | `Superseded` |
 | a single try for a lock (`try_lock`, `distributed_lock`, the gateway's lock route), contended | `Timeout` in about 0.2 s | waits for other acquirers at most 1 s in all |
-| `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends |
+| `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
-| a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, about 5 s later; the earlier lease still ends when it did |
+| a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
+| the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
 
 **What you do.** `ConsensusConfig` is `#[non_exhaustive]` ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)), so the new
 field breaks no code. A caller with a deadline of its own tells the proposal:
@@ -12828,6 +12829,7 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
 
 **Will the compiler tell me?** No.
 
-- ***Check:*** `cargo test --lib --features tls -- settle_tests members_that_elect_at_once_learn_who_leads`.
+- ***Check:*** `cargo test --lib --features tls -- settle_tests members_that_elect_at_once_learn_who_leads a_leader_whose_renewal_was_not_decided_is_told`;
+  `f2_a_renewal_adopts_a_higher_foreign_acceptance`, which pinned the `Observed` of 2.46 and pins the `Timeout` now.
 - **Code:** `src/consensus.rs` (`settle`, `stand_back`, `ConsensusConfig::rival_wait`), `src/agent/lock_service.rs` (`lock`); `_CONSENSUS_TIMEOUT`
   in `mycelium-py/src/mycelium/agent.py`, `CONSENSUS_TIMEOUT_MS` in `mycelium-ts/src/agent.ts`.
