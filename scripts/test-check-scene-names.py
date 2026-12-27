@@ -77,6 +77,14 @@ CODE_CASES = [
 ]
 
 
+# Verification policy rule 3: each case prints `@@case@@ <suite>::<case>` as it starts; --list names them all.
+SUITE = "scripts/test-check-scene-names.py"
+
+
+def case(name):
+    print(f"@@case@@ {SUITE}::{name}", flush=True)
+
+
 def code_case(lines, anchor, old, new):
     """Run the check over a scratch root holding the scene, the catalogue and the anchors, with one rename."""
     header = json.loads(lines[0])
@@ -97,13 +105,19 @@ def code_case(lines, anchor, old, new):
 
 
 def main():
+    if sys.argv[1:] == ["--list"]:
+        for name in ["baseline"] + [c[0] for c in CASES + CODE_CASES]:
+            print(f"@@case-list@@ {SUITE}::{name}")
+        return 0
     failures = 0
+    case("baseline")
     base = subprocess.run(CHECK + [str(SCENE)], capture_output=True, text=True)
     if base.returncode != 0:
         print(f"FAIL baseline: the real scene fails the check:\n{base.stdout}{base.stderr}")
         failures += 1
     lines = [l for l in SCENE.read_text(encoding="utf-8").splitlines() if l.strip()]
     for name, mutate, expect in CASES:
+        case(name)
         with tempfile.TemporaryDirectory(prefix="mycelium-scene-names-") as d:
             planted = Path(d) / SCENE.name
             planted.write_text("\n".join(mutate(list(lines))) + "\n", encoding="utf-8")
@@ -114,6 +128,7 @@ def main():
         else:
             print(f"ok   {name}")
     for name, anchor, old, new, expect in CODE_CASES:
+        case(name)
         r = code_case(lines, anchor, old, new)
         if r.returncode != 1 or expect not in r.stdout:
             print(f"FAIL {name}: expected exit 1 naming {expect!r}; got {r.returncode}:\n{r.stdout}{r.stderr}")

@@ -4,10 +4,10 @@
 # recorder exits non-zero, leaving no trace, when a walkthrough step is missing, a read changes the pool, a claimed
 # fact is still readable, a fact is claimed twice, or consumed differs from posted), drawn by its own renderer, and
 # checks the trace names the commit built.
-# Prototype B: it checks the authored first-stem-fleet scene's names against the library code, records
+# Prototype B: it records
 # first_stem_fleet (--record; the recorder exits non-zero unless the floor is met, a provider stops and another
-# stem restores it, with every walkthrough step seen in order), and runs the generic renderer's seek test over the
-# scene and the recording.
+# stem restores it, with every walkthrough step seen in order), and runs the generic renderer's seek test over
+# the recording.
 # Then it builds the site twice from the one mkdocs.yml, each strictly (a missing snippet region, a broken link or a
 # missing anchor fails it): with MkDocs and Material, the fallback, and with Zensical, the record, which it uploads
 # as the `docs-prototype-site` artifact. Recorded traces are generated here and never committed: the artifact is
@@ -23,8 +23,6 @@ on:
       - 'mkdocs.yml'
       - 'mycelium-blackboard/examples/microgrid*'
       - 'mycelium-wasm-host/examples/first_stem_fleet.rs'
-      - 'scripts/check-scene-names.py'
-      - 'scripts/test-check-scene-names.py'
       - 'scripts/check-docs-site.mjs'
       - '.github/workflows/docs-prototype.yml'
       # The libraries a recording runs (plan D20: a library change re-runs the recording).
@@ -69,14 +67,8 @@ jobs:
       # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, a claimed fact
       # leaves the readable pool, no fact handed out twice, consumed equals posted) run against this commit's
       # library, config and dependencies.
-      # Prototype B, before anything is built: the authored scene draws, seeks and lays out (node, no browser), and
-      # every rule id, reason, key path and capability it names is in the code (a grep; the test plants each kind).
-      - name: Test the generic renderer on the authored scene
-        run: node docs/assets/viz/generic.test.mjs docs/examples/scenes/first-stem-fleet.scene.jsonl
-      - name: Check the authored scene's names against the code
-        run: |
-          python3 scripts/check-scene-names.py
-          python3 scripts/test-check-scene-names.py
+      # The authored scene's names and drawing, the player on a synthetic run and the link extension are tested in
+      # ci.yml's docs-tools job.
       - name: Record the microgrid trace
         run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
       - name: Show the trace's walkthrough steps
@@ -101,8 +93,6 @@ jobs:
       - name: Install the pinned docs tools
         run: python3 -m pip install -r docs/requirements-docs.txt
       # The outlinks extension (docs/ext/outlinks.py) is on PYTHONPATH for both builds.
-      - name: Test the outlinks extension (unit, and a strict build with each generator)
-        run: PYTHONPATH=docs/ext python3 -m pytest docs/ext -v -p no:cacheprovider
       - name: Build the site with MkDocs and Material, strictly (the fallback)
         env:
           NO_MKDOCS_2_WARNING: "1"

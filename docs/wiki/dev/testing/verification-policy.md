@@ -96,7 +96,9 @@ review: an id quoted in an assertion, an `-rA` summary, a skip reason holding a 
   wrapped example that fails to compile counts as executed: its step is red, so the run is red anyway. An example run
   from inside a script or as a process (`compare_stem_observations`, `reason_node`, `reheal_node`, `wiki_chat`,
   `three_node_demo`, `confined_fleet_node`) is not a case of its own — its suite's cases are observed, the example
-  only by the static check below. The **Docker suites**
+  only by the static check below. The **documentation site's tools** (`docs/ext`'s pytest suite, `test-check-scene-names.py`, the
+  two renderers' node suites, one case each) run in `ci.yml`'s `docs-tools` job, which lists its own pytest suite as `docs`; what
+  needs a recorded run stays in `docs-prototype.yml`, which runs only for some paths and is read by no gate (#1156). The **Docker suites**
   (`cluster-suites.yml`: the 13 integration scenarios, overlay S11–S13, the ten federation legs, the
   confined-fleet phases, the stem-examples demos) run in a workflow this job never reads, so that workflow
   checks its own: before it starts Docker, each job lists its suite's cases on the host — derived from the
@@ -104,8 +106,8 @@ review: an id quoted in an assertion, an `-rA` summary, a skip reason holding a 
   script's phase list (`test-confined-fleet.sh`) or from the Makefile's `STEM_DEMOS` (`make -s
   list-stem-examples`) — in a listing named for the job, and its `case-coverage` job runs `ci-test-coverage.py
   --scripts-only --require <the five jobs>` over the run's logs. Every listing is named (`@@test-universe@@
-  begin <source>`) and each required one must be present and non-empty — `rust-python`, `typescript` and
-  `scripts` here, one per suite job there — so one dropped listing fails the check rather than hiding behind
+  begin <source>`) and each required one must be present and non-empty — `rust-python`, `typescript`,
+  `scripts` and `docs` here, one per suite job there — so one dropped listing fails the check rather than hiding behind
   the others. It also fails if a job it does not wait for is unfinished. The exceptions file serves both
   workflows: a `script` exception is judged (used, or stale) only where its suite is listed, a Rust, Python or
   TypeScript one only in this job. Tests that never run in CI by

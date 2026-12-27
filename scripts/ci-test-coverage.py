@@ -110,8 +110,8 @@ TRACKED: list[str] = []
 LISTED_BLOCKS: list[tuple[str, int]] = []   # (source, entries listed) per complete universe block (begin…end)
 # Each listing names its source — `@@test-universe@@ begin <source>` — and the check requires each expected source
 # present and non-empty, so a dropped listing cannot hide behind the others (a bare `begin` is read, as before,
-# but satisfies no requirement). The CI workflow's three; the Docker workflow passes its own with --require.
-REQUIRED_SOURCES = ["rust-python", "typescript", "scripts"]
+# but satisfies no requirement). The CI workflow's four; the Docker workflow passes its own with --require.
+REQUIRED_SOURCES = ["rust-python", "typescript", "scripts", "docs"]
 
 
 def scan(text: str, executed: set, universe: set):

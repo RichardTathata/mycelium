@@ -48,6 +48,33 @@ jobs:
       - run: python3 scripts/test-check-identifiers.py
       - run: python3 scripts/check-pilot-kit.py
 
+  docs-tools:
+    # The documentation site's own tests: its link extension (docs/ext), the names the authored scene uses, and the two
+    # renderers on synthetic and authored input. Here and not in docs-prototype.yml, which runs only for some paths and
+    # which the coverage gate does not read (#1156). What needs a recorded run stays there.
+    name: Documentation tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python3 -m pip install -r docs/requirements-docs.txt
+      - name: List every test
+        run: |
+          echo "@@test-universe@@ begin docs"
+          PYTHONPATH=docs/ext python3 -m pytest docs/ext --collect-only -q -p no:cacheprovider
+          echo "@@test-universe@@ end"
+      # Unit tests, and a strict build with each generator.
+      - run: PYTHONPATH=docs/ext python3 -m pytest docs/ext -v -p no:cacheprovider
+      - run: python3 scripts/check-scene-names.py
+      - run: python3 scripts/test-check-scene-names.py
+      - run: node docs/assets/flow-player.test.mjs
+      - run: node docs/assets/viz/generic.test.mjs
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -1602,6 +1629,9 @@ jobs:
           python3 scripts/test-check-no-history.py --list
           python3 scripts/test-check-lock-order.py --list
           python3 scripts/test-check-identifiers.py --list
+          python3 scripts/test-check-scene-names.py --list
+          node docs/assets/flow-player.test.mjs --list
+          node docs/assets/viz/generic.test.mjs --list
           python3 scripts/test-ci-test-coverage.py --list
           ./scripts/with-pyyaml.sh scripts/test-check-test-inventory.py --list
           bash scripts/test-ci-retest.sh --list
@@ -1785,7 +1815,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
     needs: [test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
-            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy,
+            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, docs-tools, clippy,
             audit, test-universe, a2a-sdk, strands-fleet, eve-fleet, ops-console, oidc-exchange-live]
     permissions:
       actions: read

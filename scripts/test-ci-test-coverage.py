@@ -158,10 +158,14 @@ test a::ran ... ok
 PASS tests/agent.test.ts
     ✓ sets a key (3 ms)
 @@case@@ scripts/test-x.sh::one
+@@case@@ scripts/test-y.sh::docs
 """
 FULL_RUST = """@@test-universe@@ begin rust-python
      Running unittests src/lib.rs (target/debug/deps/mycelium_core-ffffffffffffffff)
 a::ran: test
+@@test-universe@@ end
+@@test-universe@@ begin docs
+@@case-list@@ scripts/test-y.sh::docs
 @@test-universe@@ end
 """
 FULL_TS = """@@test-universe@@ begin typescript
@@ -179,6 +183,8 @@ def named_blocks() -> list[str]:
     expect(failures, "every listing present", run_cov([], [FULL_RUN, FULL_RUST, FULL_TS, FULL_SCRIPTS]), 0)
     expect(failures, "the TypeScript listing missing", run_cov([], [FULL_RUN, FULL_RUST, FULL_SCRIPTS]), 1, "typescript")
     expect(failures, "the scripts listing missing", run_cov([], [FULL_RUN, FULL_RUST, FULL_TS]), 1, "scripts")
+    expect(failures, "the documentation tools' listing missing",
+           run_cov([], [FULL_RUN, FULL_RUST.replace("begin docs", "begin"), FULL_TS, FULL_SCRIPTS]), 1, "docs")
     expect(failures, "the TypeScript listing bare (old form), so not the named one",
            run_cov([], [FULL_RUN, FULL_RUST, FULL_TS.replace("begin typescript", "begin"), FULL_SCRIPTS]), 1, "typescript")
     return failures

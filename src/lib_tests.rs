@@ -2602,6 +2602,7 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
 /// C runs on a certificate that names its host alone. Before, B trusted C's retained key set, which a member could write
 /// into: with `require_identity_proofs` off, a key A put into C's identity signed as C. Now no key signs as C at B,
 /// neither A's nor C's own. Seen failing first with the legacy class open under a first CA: B trusted C's own key.
+/// The forgery is sent until B's reader has it: one that was lost on the way does not land either (#1117).
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
@@ -2613,14 +2614,12 @@ async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
     let anchored = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.anchored.is_some());
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
     let ka = a_sk.verifying_key().to_bytes();
-    send_signed_as(&a, &nc, &a_sk, "poison/legacy-as-c", b"by-ka");
-    let plant = plant_lands(&a, &b, "poison/legacy-plant").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let (trusted, landed) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some());
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/legacy-as-c", b"by-ka").await;
+    let (trusted, landed, a_losses) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some(), a_loss_counts(&a));
     let in_history = b.task_ctx.history_keys(&nc).contains(&ka);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(plant, "plant: A's own writes arrive at B");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
     assert!(!anchored && trusted.is_empty(), "TRUSTED: {trusted:?}");
     assert!(!landed, "IMPERSONATION: a key A wrote into C's identity signs as C at B");
     assert!(!held && !in_history, "nor does A's key enter C's held or history set");
@@ -3027,15 +3026,14 @@ async fn a_sealed_record_signed_by_a_revoked_key_is_not_exempt() {
     let key = format!("sys/identity-signed/{nc}");
     let forged = sealed_record(&[ka, k1, k0], &k0_sk);
     let refused_before = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
-    forge_unsigned_as(&a, &nc, key.clone(), Bytes::from(forged.clone()), false);
-    let _ = c.kv().set("exempt/plant", b"by-k1".to_vec());
-    let plant = within_3s(|| b.kv().get("exempt/plant").is_some()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let received = unsigned_forgery_reaches(&a, &b, &nc, &key, Bytes::from(forged.clone()), false).await;
+    let a_losses = a_loss_counts(&a);
     let exempt = b.kv().get(&key).is_some_and(|v| v.as_ref() == forged.as_slice());
     let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused_before;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(seen && plant, "B saw the revocation, and C's write under its new key arrived");
+    assert!(seen, "B saw the revocation");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
     assert!(!exempt, "REVOKED KEY: a sealed record signed by C's revoked key was exempt at B");
     assert!(refused, "and it was counted as signed by a revoked key (kv_revoked_key_refused)");
 }

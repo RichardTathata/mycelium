@@ -9,6 +9,11 @@ import { readFileSync } from 'node:fs';
 import * as R from './viz/microgrid.js';
 import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget } from './flow-player.js';
 
+// The coverage gate reads one case for the suite (scripts/ci-test-coverage.py); --list names it and runs nothing.
+const CASE = 'docs/assets/flow-player.test.mjs::suite';
+if (process.argv[2] === '--list') { console.log(`@@case-list@@ ${CASE}`); process.exit(0); }
+console.log(`@@case@@ ${CASE}`);
+
 let failures = 0;
 function test(name, fn) {
   try { fn(); console.log(`ok   ${name}`); } catch (e) { failures++; console.log(`FAIL ${name}\n     ${e.message}`); }
