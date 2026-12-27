@@ -173,9 +173,9 @@ pub struct KeyStanding {
     #[cfg(feature = "tls")]
     judged: papaya::HashMap<[u8; 32], u64>,
     /// Certificate records whose certificate and endorsement a connection has checked, by digest: the roots generation, and
-    /// when the certificate ends, ms ([`Self::is_proven`]).
+    /// for how long its dates let that stand ([`Self::is_proven`]).
     #[cfg(feature = "tls")]
-    proven: papaya::HashMap<[u8; 32], (u64, u64)>,
+    proven: papaya::HashMap<[u8; 32], (u64, crate::tls::CertSpan)>,
     /// Mesh TLS handshakes refused by the fleet's own certificate checks, one counter per
     /// [`HandshakeRefusal`](crate::bounds::HandshakeRefusal) — closure plan C5's follow-up to #936. Held here because
     /// both certificate verifiers already hold this node's `KeyStanding` (and the agent's is `CoreCtx::key_standing`), so
@@ -248,20 +248,20 @@ impl KeyStanding {
         !self.judging.is_empty() && self.judging.pin().contains_key(&node)
     }
 
-    /// Whether the record with this digest was found to be the CA's under roots generation `generation`, and has not ended.
+    /// Whether the record with this digest was found to be the CA's under roots generation `generation`, and is valid now.
     #[cfg(feature = "tls")]
     pub(crate) fn is_proven(&self, digest: &[u8; 32], generation: u64, now_ms: u64) -> bool {
-        self.proven.pin().get(digest).is_some_and(|(g, ends)| *g == generation && now_ms < *ends)
+        self.proven.pin().get(digest).is_some_and(|(g, span)| *g == generation && span.holds(now_ms))
     }
 
     /// Remember that it was. Only the CA's own records get here, so nobody else can fill this; it is emptied when full.
     #[cfg(feature = "tls")]
-    pub(crate) fn proven(&self, digest: [u8; 32], generation: u64, ends_ms: u64) {
+    pub(crate) fn proven(&self, digest: [u8; 32], generation: u64, span: crate::tls::CertSpan) {
         let proven = self.proven.pin();
         if proven.len() >= MAX_JUDGED_RECORDS {
             proven.clear();
         }
-        proven.insert(digest, (generation, ends_ms));
+        proven.insert(digest, (generation, span));
     }
 
     /// Whether the record with this digest is to be judged under roots generation `generation`: `false` once it has been,
@@ -441,16 +441,17 @@ mod tests {
         assert!(empty.is_distrusted(&unjudged, &[5u8; 32]), "closed with nothing judged at all");
     }
 
-    /// A record found to be the CA's is not looked at again **under the same roots, until its certificate ends**: after a change of
-    /// roots, or past that time, it is.
+    /// A record found to be the CA's is not looked at again **under the same roots, while its certificate is valid**: after a change
+    /// of roots, past its end, or with a clock before its beginning, it is.
     #[cfg(feature = "tls")]
     #[test]
-    fn a_proven_record_is_proven_for_its_roots_and_until_it_ends() {
+    fn a_proven_record_is_proven_for_its_roots_and_while_it_is_valid() {
         let k = KeyStanding::default();
-        k.proven([1; 32], 4, 1_000);
-        assert!(k.is_proven(&[1; 32], 4, 999));
-        assert!(!k.is_proven(&[1; 32], 5, 999), "under other roots");
-        assert!(!k.is_proven(&[1; 32], 4, 1_000), "once its certificate has ended");
-        assert!(!k.is_proven(&[2; 32], 4, 999), "another record");
+        k.proven([1; 32], 4, crate::tls::CertSpan::between(10_000, 20_000, 15_000));
+        assert!(k.is_proven(&[1; 32], 4, 10_000) && k.is_proven(&[1; 32], 4, 20_999));
+        assert!(!k.is_proven(&[1; 32], 5, 15_000), "under other roots");
+        assert!(!k.is_proven(&[1; 32], 4, 21_000), "once its certificate has ended");
+        assert!(!k.is_proven(&[1; 32], 4, 9_999), "before it begins");
+        assert!(!k.is_proven(&[2; 32], 4, 15_000), "another record");
     }
 }

@@ -72,9 +72,9 @@
 //! configured transport.
 
 use crate::node_id::NodeId;
-use crate::signal::{SignalScope, signal_kind};
+use crate::signal::signal_kind;
 #[cfg(feature = "gateway")]
-use crate::signal::Signal;
+use crate::signal::{Signal, SignalScope};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{Arc, atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::oneshot;
@@ -82,6 +82,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::TaskCtx;
+#[cfg(feature = "gateway")]
 use super::emit_signal;
 use super::rpc::PendingReply;
 
@@ -451,7 +452,8 @@ pub(crate) async fn bulk_call_ctx(
 
     let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
 
-    emit_signal(ctx, Arc::from(signal_kind::INVOKE_BULK), SignalScope::Individual(target.clone()), ticket);
+    let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms);
     #[cfg(test)]
     super::rpc::after_emit::run(&ctx.node_id);
 

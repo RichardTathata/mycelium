@@ -46,6 +46,14 @@ curl -s http://node:8080/stats | jq
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
+- `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
+  `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
+  `oversize`, `rate_limited`, `relay_late`, `left_to_relays`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
+  one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
+  or `signal_handler_drops` when the handler's queue was full.
+- `connections_closed_by_peer` — connections the peer closed under this node's writers. What was written just before may not
+  have been read; this node cannot tell, so no frame is counted lost. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
@@ -112,19 +120,19 @@ curl -s http://node:8080/stats | jq
   Remedy: pin the pair with `GossipAgent::connect_peer` — see
   [tuning §RPC-heavy pairs](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn).
   Since 2.44.0 (deprecations §226) it also counts a frame whose direct route's writer is **backing off** (logged
-  `…direct route is in its reconnect backoff; flooding via relay`: the peer is down, refusing this node, or reachable
-  only through relays, and pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
+  `…direct route is in its reconnect backoff; flooding via relay`: this node's dials to the peer time out, or it is still a member after refusing them for as long as
+  a dead one takes to be declared dead; pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
   backing-off pin's writer alone (logged `…no forwarding targets and its pin's writer is in its reconnect backoff…`),
   which floods nothing ([tuning](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)).
 - `grant_use` — what this node's doors found at a grant's use-marker key (`grant/…/used/{door}`) that was
-  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`, `legacy`,
+  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`,
   `release_elsewhere`, `release_forged`, `release_replayed` — **each read as used, so none re-arms a grant** —
   and `superseded`, this door's own marker or release write that lost to a newer value (the call refused
   `grant_use_superseded`, or the grant left spent), and `not_stored`, its marker write refused by the node's
   store at `max_store_entries` (the call refused `grant_use_not_stored`). In memory; zero after a restart. On a fleet at one version
   a non-zero `tombstone`, `unverifiable`, `release_forged` or `release_replayed` means a member wrote a marker
   key that is not its own; `release_elsewhere` is ordinary when a client retries a refused call at another
-  gateway than the one that released it; `legacy` is expected only while doors older than 2.41 run. With
+  gateway than the one that released it. With
   `metrics`: `mycelium_grant_use_reads_total{reading}`. See [deprecations §106](../guide/deprecations.md).
 - `grant_decisions_refused` — grant decisions the decision and revoke routes (`POST /gateway/grants/{agent}/{request}`,
   `…/revoke`) refused on authority grounds before the evaluator ran, by refusal code (`not_the_decider`,

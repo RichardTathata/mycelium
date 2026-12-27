@@ -78,7 +78,8 @@ def run() -> None:
     # Step 1 — all three nodes call elect_leader concurrently
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futures = {h: pool.submit(_elect, h) for h in agents}
-        leaders = {h: f.result(timeout=30) for h, f in futures.items()}
+        # Above the 45 s the SDK gives an election, so that its answer is what is reported.
+        leaders = {h: f.result(timeout=50) for h, f in futures.items()}
 
     # All must agree on the same leader
     unique_leaders = set(leaders.values())

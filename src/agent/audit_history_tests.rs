@@ -392,6 +392,7 @@ async fn a_theft_leaves_the_nodes_own_word_and_a_restart_takes_up_no_forgery() {
     seal(&a, "honest/0");
     seal(&a, "honest/1");
     look(&a.task_ctx);
+    let before_the_rotation = mycelium_core::sim_seam::wall_now_ms();
     let (thief, stolen) = (a.task_ctx.tls.get().unwrap().signing_key(), a.identity_public_key().unwrap());
     a.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
     let last = a.audit_stream(&id).last().unwrap().record.clone();
@@ -399,8 +400,8 @@ async fn a_theft_leaves_the_nodes_own_word_and_a_restart_takes_up_no_forgery() {
     let since = mycelium_core::sim_seam::wall_now_ms();
     a.revoke_identity_key(stolen, since).unwrap();
     let after_theft = a.audit_verify(&id);
-    // Planted at the head's next slot: under the stolen key, linked, dated before the theft.
-    let forged = AuditRecord { node_id: id.clone(), seq: last.seq + 1, hlc: at(since - 1), principal: "thief".into(), action: AuditAction::Admin, target: "forged".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: last.content_hash() };
+    // Planted at the head's next slot: under the stolen key, linked, dated before the theft and before the rotation, which retired the key.
+    let forged = AuditRecord { node_id: id.clone(), seq: last.seq + 1, hlc: at(before_the_rotation), principal: "thief".into(), action: AuditAction::Admin, target: "forged".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: last.content_hash() };
     assert!(a.kv().set(crate::audit_key(&id, last.seq + 1), SignedAuditRecord::sign(forged, a.fleet_id().unwrap(), &thief).unwrap().encode()));
     a.shutdown().await;
     drop(a);

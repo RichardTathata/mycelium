@@ -757,6 +757,13 @@ class LockGuard:
         await self.arelease()
 
 
+#: The timeout of a request when the caller sets none. Compared by identity, so a caller's own ``30.0`` is a choice.
+_DEFAULT_TIMEOUT = 30.0
+#: The timeout of a call that waits on consensus, when the caller sets none. The gateway answers within 36 s with the
+#: node's defaults, and an election within 37: three ballots of two 5 s phases, and what it waits for other proposers.
+_CONSENSUS_TIMEOUT = 45.0
+
+
 class MyceliumAgent:
     """HTTP gateway client for a Mycelium mesh node.
 
@@ -767,7 +774,9 @@ class MyceliumAgent:
     Args:
         host: Gateway host (usually ``"127.0.0.1"``).
         port: HTTP port the Mycelium node is listening on.
-        timeout: Default request timeout in seconds.
+        timeout: Default request timeout in seconds. Unless you set it, the calls that wait on consensus
+            (:meth:`consistent_set`, :meth:`distributed_lock`, :meth:`elect_leader`,
+            :meth:`cross_group_propose`) have 45 s and every other call 30 s.
         token: Gateway bearer token; defaults to ``MYCELIUM_GATEWAY_TOKEN`` when unset.
         scheme: ``"http"`` (default) or ``"https"`` — a gateway serving TLS (``gateway_tls``, or a
             TLS-terminating proxy) is reached with ``scheme="https"``. Verification stays on.
@@ -779,7 +788,7 @@ class MyceliumAgent:
         self,
         host:    str = "127.0.0.1",
         port:    int = 7946,
-        timeout: float = 30.0,
+        timeout: float = _DEFAULT_TIMEOUT,
         *,
         token:   Optional[str] = None,
         scheme:  str = "http",
@@ -787,6 +796,8 @@ class MyceliumAgent:
     ) -> None:
         self._base_url = base_url(host, port, scheme)
         self._timeout  = timeout
+        # A caller's own timeout stands for every call, the general default's number included.
+        self._consensus_timeout = _CONSENSUS_TIMEOUT if timeout is _DEFAULT_TIMEOUT else timeout
         # One persistent keep-alive client pool for every request/response call
         # (a fresh client per call exhausts macOS ephemeral ports at Group-scale
         # write rates — see mycelium/_pool.py). SSE streams stay dedicated but
@@ -1954,7 +1965,7 @@ class MyceliumAgent:
         value lost: read the key); and :class:`ProtectedKeyError` for a key in an owned namespace, as
         :meth:`set` does."""
         body = {"key": key, "value_b64": base64.b64encode(value).decode()}
-        with self._pool.sync() as c:
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
             r = c.post("/gateway/overlay/consistent/set", json=body)
             _raise_if_protected(r, key=key)
             _raise_if_superseded(r)
@@ -1989,7 +2000,7 @@ class MyceliumAgent:
         """
         # Whole seconds (0.2.10): the route reads `Option<u64>` and refused a fraction 422.
         body = {"name": name, "ttl_secs": whole_seconds(ttl_secs, name="ttl_secs")}
-        with self._pool.sync() as c:
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
             resp = c.post("/gateway/overlay/lock/acquire", json=body)
             _raise_if_superseded(resp)
             data = resp.raise_for_status().json()
@@ -2002,7 +2013,7 @@ class MyceliumAgent:
     def elect_leader(self, group: str) -> str:
         """Elect a leader for ``group`` via consensus. Returns the winner's ``"IP:PORT"``."""
         body = {"group": group}
-        with self._pool.sync() as c:
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
             resp = c.post("/gateway/overlay/elect", json=body)
             _raise_if_superseded(resp)
             data = resp.raise_for_status().json()
@@ -2050,7 +2061,7 @@ class MyceliumAgent:
                 for g in groups
             ],
         }
-        with self._pool.sync() as c:
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
             resp = c.post("/gateway/consensus/cross_group_propose", json=body)
             _raise_if_protected(resp, slot=slot)
             _raise_if_superseded(resp)
