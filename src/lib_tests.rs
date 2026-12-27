@@ -5168,7 +5168,7 @@ async fn the_built_in_llm_provider_fails_closed_with_no_evaluator_like_every_oth
     let call = |kind: &'static str, app: &'static [u8]| {
         let a = Arc::clone(&a);
         async move {
-            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
             let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.expect("a reply");
             String::from_utf8_lossy(&reply).into_owned()
         }
@@ -5243,14 +5243,26 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     let twice = |kind: &'static str, app: &'static [u8]| {
         let a = Arc::clone(&a);
         async move {
-            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
             let call = || crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed.clone(), Duration::from_millis(800));
             (call().await.is_ok(), call().await.is_ok())
         }
     };
     let llm = twice("llm.invoke", br#"{"prompt":"review/echo","input":"x","context":{}}"#).await;
     let explain = twice(crate::agent::emergent::EXPLAIN_RPC_KIND, &[0u8; 8]).await;
-    let _ = twice("replay.serve", b"go").await;
+    let served = twice("replay.serve", b"go").await;
+    // Refused for another reason than a replay, a call is answered with the reason, and through the stream not handed on.
+    let refused = |kind: &'static str| {
+        let a = Arc::clone(&a);
+        async move {
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+            let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
+            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await;
+            let answer: serde_json::Value = answer.map(|b| serde_json::from_slice(&b).unwrap()).unwrap_or_default();
+            answer["reason"].as_str().map(str::to_string)
+        }
+    };
+    let refused = (refused("replay.serve").await, refused(crate::agent::emergent::EXPLAIN_RPC_KIND).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let client = reqwest::Client::new();
@@ -5265,67 +5277,25 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert_eq!(llm, (true, false), "REPLAY: llm.invoke answered the replay (first, replay)");
     assert_eq!(explain, (true, false), "REPLAY: the explain responder answered the replay (first, replay)");
+    assert_eq!(refused, (Some("unsigned".into()), Some("unsigned".into())), "UNANSWERED: the serve stream, the explain responder");
+    assert_eq!(served, (false, false), "REPLAY: the serve stream answered the replay (nobody answers the first here)");
     assert_eq!(streamed, 1, "REPLAY: the serve stream handed the same envelope on twice");
     assert_eq!(stats["caller_envelopes_replayed"], 3, "{stats}");
-    assert_eq!(stats["caller_envelopes_without_id"], 0, "{stats}");
+    assert!(stats.get("caller_envelopes_without_id").is_none(), "{stats}");
 }
 
-/// **Only a gateway's own fresh id marker is honoured** (post-360 row E's re-review). The marker was a bare
-/// `b"1"` written once: any member could plant it for a gateway on an older release, and a gateway rolled back
-/// kept it for good — either way that gateway's id-less envelopes were dropped at every provider, silently and
-/// permanently. It is now the gateway's signed, dated statement, re-asserted every minute, and a provider
-/// honours it only when a key it trusts for that gateway signed it within the freshness window plus two
-/// refresh periods. Here C holds, for A: a marker B signed (planted) — ignored; A's own, dated past the
-/// lifetime (lapsed — a rolled-back A) — ignored; A's own, fresh — honoured. Seen failing first with any marker
-/// honoured: the planted one was.
+/// **A gateway's statement of who is calling is for one provider and one fleet.** A frames a call for B. B serves it
+/// once. C is handed the same frame: refused, unanswered. C is handed the frame without its target: refused.
+/// B is handed a statement A's own key signed in another fleet: refused.
+///
+/// Seen failing first: C served the frame without a target.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn only_a_gateways_own_fresh_id_marker_is_honoured() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes("e-marker", false).await;
-    let key = crate::agent::gateway_caller::id_marker_key(a.node_id());
-    let ok = within_3s(|| c.kv().get(&key).is_some()).await;
-    let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, &nc, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
-    let stripped = crate::agent::gateway_caller::strip_envelope_id(&framed);
-    let at_c = || {
-        let mut buf = bytes::BytesMut::new();
-        bytes::BufMut::put_u64_le(&mut buf, 42);
-        bytes::BufMut::put(&mut buf, stripped.clone());
-        let req = crate::RpcRequest::from(crate::signal::Signal {
-            kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(nc.clone()),
-            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7,
-        });
-        c.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
-    };
-    let fresh = at_c();
-    let now = c.task_ctx.hlc.decision_now_ms();
-    let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
-    let b_sk = b.task_ctx.tls.get().unwrap().signing_key();
-    let _ = c.kv().set(key.clone(), crate::agent::gateway_caller::id_marker_bytes(a.node_id(), &b_sk, now).to_vec());
-    let planted = at_c();
-    let lifetime = crate::agent::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS + c.task_ctx.config.max_clock_drift_ms
-        + 2 * crate::agent::gateway_caller::ID_MARKER_REFRESH_MS;
-    let _ = c.kv().set(key.clone(), crate::agent::gateway_caller::id_marker_bytes(a.node_id(), &a_sk, now - lifetime - 1).to_vec());
-    let lapsed = at_c();
-    a.shutdown().await; b.shutdown().await; c.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(ok, "A's marker reached C");
-    assert_eq!(fresh, Err("id_stripped"), "A's own fresh marker is honoured");
-    assert_eq!(planted, Ok(()), "PLANTED: a marker B signed for A was honoured");
-    assert_eq!(lapsed, Ok(()), "LAPSED: A's marker past its lifetime was honoured");
-}
-
-/// **A captured envelope is refused at another provider, and with its id stripped once its gateway
-/// publishes the id marker** (post-360 row E's review, findings 1 and 7). A frames an envelope for
-/// B; C, which serves the same kinds, is handed it: misaddressed, dropped. With the id stripped, C
-/// refuses it as a replay once A's `sys/caller-context-id/` marker has reached it; without the marker
-/// — a gateway on 2.34 or earlier — it verifies in the v1 form, is served, and is counted
-/// (`caller_envelopes_without_id`), which is the one-release window. Seen failing first: C served
-/// both.
-#[cfg(feature = "tls")]
-#[tokio::test]
-async fn a_captured_envelope_is_refused_at_another_provider_and_stripped() {
-    let (a, b, c, nb, nc, dir) = three_signed_nodes("e-captured", false).await;
-    let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, &nb, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
+    use crate::agent::gateway_caller::{frame_with_context, without_envelope_fields};
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("one-provider", false).await;
+    let framed = frame_with_context(&a.task_ctx, &nb, "k", "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+    let framed_again = frame_with_context(&a.task_ctx, &nb, "k", "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
     let at = |x: &GossipAgent, to: &NodeId, f: bytes::Bytes| {
         let mut buf = bytes::BytesMut::new();
         bytes::BufMut::put_u64_le(&mut buf, 42);
@@ -5336,25 +5306,21 @@ async fn a_captured_envelope_is_refused_at_another_provider_and_stripped() {
         });
         x.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
     };
-    let marker = crate::agent::gateway_caller::id_marker_key(a.node_id());
-    let marked = within_3s(|| c.kv().get(&marker).is_some()).await;
-    let elsewhere = at(&c, &nc, framed.clone());
     let at_b = at(&b, &nb, framed.clone());
-    let stripped = crate::agent::gateway_caller::strip_envelope_id(&framed);
-    let marked_refusal = at(&c, &nc, stripped.clone());
-    // A gateway on 2.34 or earlier publishes no marker: remove A's at C.
-    let removed = c.kv().delete(marker.clone());
-    let unmarked = at(&c, &nc, stripped.clone());
-    let without_id = c.task_ctx.caller_replay.without_id.load(Ordering::Relaxed);
+    let again = at(&b, &nb, framed.clone());
+    let elsewhere = at(&c, &nc, framed.clone());
+    let fleet = |b: [u8; 32]| crate::agent::gateway_caller::resigned_in(&framed_again, "k", a.task_ctx.tls.get().unwrap(), mycelium_core::sig::FleetId::from_bytes(b).unwrap());
+    let other_fleet = at(&b, &nb, fleet([7; 32]));
+    let same_fleet = at(&b, &nb, fleet(*a.task_ctx.tls.get().unwrap().fleet().as_bytes()));
+    let no_target = at(&c, &nc, without_envelope_fields(&framed, &["o"]));
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(marked, "A's id marker reached C");
-    assert_eq!(at_b, Ok(()), "plant: B, the provider it was signed for, serves it");
-    assert_eq!(elsewhere, Err("misaddressed"), "REPLAY: C served an envelope signed for B");
-    assert_eq!(marked_refusal, Err("id_stripped"), "REPLAY: C served A's envelope with the id stripped");
-    assert!(removed, "the marker was removed at C");
-    assert_eq!(unmarked, Ok(()), "without the marker an id-less envelope is a pre-row-E gateway's");
-    assert_eq!(without_id, 1, "and is counted");
+    assert_eq!(no_target, Err("malformed"), "C served a statement that names no provider");
+    assert_eq!(at_b, Ok(()), "plant: B, the provider it was made for, serves it");
+    assert_eq!(again, Err("replayed"));
+    assert_eq!(elsewhere, Err("misaddressed"), "C served a statement made for B");
+    assert_eq!(other_fleet, Err("bad_signature"), "B served a statement made in another fleet");
+    assert_eq!(same_fleet, Ok(()), "plant: signed the same way in this fleet, it is served");
 }
 
 /// **The counters of refused KV frames are on `GET /stats`, per node** (#611's review, finding 8). The counters
@@ -9519,7 +9485,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
         // A real `Envelope`: v/p/via/s/t, with the two optional base64 credential fields. A seed
         // that is merely frame-shaped would never get past `serde_json`, so the envelope layer's
         // assertions would never run and the pass would silently test only the framing.
-        let envelope = br#"{"v":1,"p":"token:node-1/dispatch","via":"127.0.0.1:7001","s":["kv:write"],"t":1700000000000,"k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","sig":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+        let envelope = br#"{"v":1,"p":"token:node-1/dispatch","via":"127.0.0.1:7001","s":["kv:write"],"t":1700000000000,"n":7,"o":"127.0.0.1:7002","sig":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}"#;
         let mut valid_frame = vec![0x00, b'G', b'W', b'C', 1];
         valid_frame.extend_from_slice(&(envelope.len() as u16).to_be_bytes());
         valid_frame.extend_from_slice(envelope);
@@ -9545,7 +9511,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
     // about, because the target goes on passing either way.
     {
         let frame_seed = {
-            let envelope = br#"{"v":1,"p":"token:node-1/dispatch","via":"127.0.0.1:7001","s":["kv:write"],"t":1700000000000,"k":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","sig":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+            let envelope = br#"{"v":1,"p":"token:node-1/dispatch","via":"127.0.0.1:7001","s":["kv:write"],"t":1700000000000,"n":7,"o":"127.0.0.1:7002","sig":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}"#;
             let mut f = vec![0x00, b'G', b'W', b'C', 1];
             f.extend_from_slice(&(envelope.len() as u16).to_be_bytes());
             f.extend_from_slice(envelope);
@@ -19542,7 +19508,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     // provider half of the client's mandate, which the gateway's refusal otherwise keeps from being reached.
     let client_envelope = move || async move {
         let framed = crate::agent::gateway_caller::frame_with_context_and_mandate(
-            &c.agent.task_ctx, &c.me, C7_CALLER, &[], Bytes::from(text.as_bytes().to_vec()),
+            &c.agent.task_ctx, &c.me, "skill.invoke", C7_CALLER, &[], Bytes::from(text.as_bytes().to_vec()),
             Some(&client_mandate("skill.invoke", &c.skill(), skill_args)), Some(&c.skill()),
         ).expect("fits");
         as_text(crate::agent::rpc::rpc_call_framed(&c.agent.task_ctx, c.me.clone(), Arc::from("skill.invoke"), framed, Duration::from_secs(5)).await)
