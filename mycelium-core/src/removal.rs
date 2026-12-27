@@ -120,8 +120,9 @@ impl RevocationKind {
     }
 }
 
-/// How a node ended one of its keys: the **earliest** cut-off its counted revocations name, whatever order they came in.
-/// Cut-offs are HLC stamps.
+/// How a node ended one of its keys: the **earliest** cut-off its counted revocations name, whatever order they came in. Cut-offs are
+/// HLC stamps. A node keeps the revocations of a limited number of signers for each key, so after the CA ended one of those signers
+/// this can be later than the earliest that still stands: `docs/design/revocation-authority.md` §2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEnd {
     /// The last stamp the key may have signed, over revocations of either kind.

@@ -271,7 +271,8 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
 - **Parse before verifying.** A path that disagrees with its body is dropped with no signature check.
 - **Each record is checked once.** What the signature and the certificates said is remembered by the hash of the path and the bytes,
   under the roots of the time, so a record seen again costs a hash.
-- **At most 64 records per node are checked for the first time in one fold**, those a known key signed before the others. The next
+- **A fold checks a limited number of a node's records for the first time**, those a known key signed before the others: 64 under the lock
+  that one judging holds, and where the node's pile is larger than 256, a quarter of it before that lock is taken (`ca_ended::slice`). The next
   fold goes on where this one stopped. So a pile of junk delays a genuine record, and does not hide it
   (`identity_records_over_cap` counts what was put off).
 - **At most 16 anchored keys per node,** newest first issue first.

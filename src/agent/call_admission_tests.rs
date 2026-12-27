@@ -273,7 +273,7 @@ impl Node {
             *minted.borrow_mut() = cm.clone();
             cm
         };
-        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), &self.gateway(), &[], Bytes::from(call.payload.clone()), grant, call.claim.as_deref(), None, None, self.now(), Some(&mint)).expect("fits");
+        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), call.kind, &self.gateway(), &[], Bytes::from(call.payload.clone()), grant, call.claim.as_deref(), None, None, self.now(), Some(&mint)).expect("fits");
         (framed, id.get(), minted.into_inner())
     }
     /// Send a framed call to this node's own serve loop and return its reply.
@@ -691,11 +691,11 @@ fn the_causes_of_a_call_mandate_refusal_are_a_closed_list() {
     for c in CallCause::ALL {
         match c {
             CallCause::Revoked | CallCause::NoEnvelope | CallCause::NoCallMandate | CallCause::UnsignedEnvelope | CallCause::NoAuthority => {}
-            CallCause::Malformed | CallCause::NoEnvelopeId | CallCause::OtherEnvelope | CallCause::Refused | CallCause::NotVerified => {}
+            CallCause::Malformed | CallCause::OtherEnvelope | CallCause::Refused | CallCause::NotVerified => {}
         }
     }
     let labels: Vec<&str> = CallCause::ALL.iter().map(|c| c.label()).collect();
-    assert_eq!(labels, ["revoked", "no_envelope", "no_call_mandate", "unsigned_envelope", "no_authority", "malformed", "no_envelope_id", "other_envelope", "refused", "not_verified"]);
+    assert_eq!(labels, ["revoked", "no_envelope", "no_call_mandate", "unsigned_envelope", "no_authority", "malformed", "other_envelope", "refused", "not_verified"]);
 }
 
 /// **Only the node authors that answer** (F4): a bridged server's reply in its shape becomes an ordinary tool error,

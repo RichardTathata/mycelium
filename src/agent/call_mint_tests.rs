@@ -885,7 +885,7 @@ async fn an_envelope_past_the_cap_with_its_call_mandate_is_refused_by_name_and_w
         let framed = if mint {
             frame_minting(n.ctx(), &me, &n.gateway(), &[], MCP, payload.clone(), Some(&m), None, None, None, n.now()).0
         } else {
-            super::gateway_caller::frame_envelope_at(n.ctx(), &me, &n.gateway(), &[], payload.clone(), Some(&m), None, None, None, n.now())
+            super::gateway_caller::frame_envelope_at(n.ctx(), &me, MCP, &n.gateway(), &[], payload.clone(), Some(&m), None, None, None, n.now())
         };
         framed.map(|f| f.len() - payload.len())
     };

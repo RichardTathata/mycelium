@@ -721,3 +721,228 @@ async fn a_passed_on_record_that_is_lost_comes_with_the_next_pull() {
     assert!(met && dropped && at_r && unknown, "setup: {met} {dropped} {at_r} {unknown}");
     assert!(healed, "LOST: neither X's key nor its write reached C with a pull");
 }
+
+/// Serve `kind` at `p`: each call that passes the receive boundary is counted and answered with `answer`.
+#[cfg(feature = "gateway")]
+fn serve_counted(p: &GossipAgent, kind: &'static str, answer: &'static [u8]) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (counted, ctx, mut rx) = (std::sync::Arc::clone(&ran), std::sync::Arc::clone(&p.task_ctx), p.service().rpc_rx(kind));
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            super::rpc::rpc_respond_ctx(&ctx, &req, bytes::Bytes::from_static(answer));
+        }
+    });
+    ran
+}
+
+/// A call by `g` for alice, as every door that dispatches makes it: what came back, or the error's name.
+#[cfg(feature = "gateway")]
+async fn call_for_alice(g: &GossipAgent, to: &NodeId, kind: &'static str, within: Duration) -> String {
+    let alice = super::gateway_caller::ResolvedPrincipal { principal: "oidc:idp/alice".into(), scopes: vec![], subject_token: None };
+    match super::gateway_caller::gateway_rpc_call(&g.task_ctx, Some(&alice), to.clone(), kind.into(), bytes::Bytes::from_static(b"go"), within).await {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+/// **A gateway's first call to a provider that has just joined is served** (#753). The provider joins through a third node,
+/// and the gateway calls the moment it knows it for one it may send to: the call can cross the third node before the
+/// provider has pulled the gateway's certificate record.
+///
+/// Seen failing first: refused `unknown_signer` in about half the rounds.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateways_first_call_to_a_provider_that_has_just_joined_is_served() {
+    let dir = fresh("first-call");
+    let mk = |boot: Vec<NodeId>| {
+        let (id, mut cfg) = over(&dir.join("tls"));
+        cfg.bootstrap_peers = boot;
+        cfg.reconnect_backoff_secs = 1;
+        (id.clone(), GossipAgent::new(id, cfg))
+    };
+    let (ir, r) = mk(vec![]);
+    let (_, g) = mk(vec![ir.clone()]);
+    r.start().await.unwrap();
+    g.start().await.unwrap();
+    let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
+    let mut answers = Vec::new();
+    let mut joined = Vec::new();
+    for _ in 0..6 {
+        let (ip, p) = mk(vec![ir.clone()]);
+        let ran = serve_counted(&p, "first.call", b"served");
+        p.start().await.unwrap();
+        let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
+        let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
+        answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
+        joined.push(p);
+    }
+    for n in joined.into_iter().chain([g, r]) {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!(answers, vec![(true, "served".to_string(), 1); 6]);
+}
+
+/// **What sending a call again may do, and what it may not** (#753). A provider that comes to trust the gateway's key a
+/// moment later serves the call, once. One that never does, as for a key the gateway revoked, refuses it still, soon, and
+/// runs nothing. And a handler that **ran** the call and answers with the refusal's own bytes does not get it twice: the
+/// same signed envelope is sent again, which a provider admits once, and the gateway answers that it does not know.
+///
+/// Seen failing first: the first was refused.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = fresh("sent-again");
+    let [(ig, g), (ip, p)] = pair(&dir, false);
+    let (ran, forged) = (serve_counted(&p, "late.key", b"served"), serve_counted(&p, "forged.refusal", UNKNOWN_SIGNER));
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
+        && g.connected_peers().contains(&ip)).await;
+    let not_learned = format!("{ip} {ig}");
+    let hook = &super::gateway_caller::TEST_KEYS_NOT_LEARNED;
+
+    hook.pin().insert(not_learned.clone());
+    let learns = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        hook.pin().remove(&not_learned);
+    };
+    let (late, ()) = tokio::join!(call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)), learns);
+    let ran_late = ran.load(SeqCst);
+
+    let as_forged = call_for_alice(&g, &ip, "forged.refusal", Duration::from_secs(3)).await;
+    let ran_forged = forged.load(SeqCst);
+
+    hook.pin().insert(not_learned.clone());
+    let t = Instant::now();
+    let never = call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)).await;
+    let took = t.elapsed();
+    let ran_never = ran.load(SeqCst) - ran_late;
+    hook.pin().remove(&not_learned);
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!((late.as_str(), ran_late), ("served", 1), "a key learned a moment later");
+    assert_eq!((as_forged.as_str(), ran_forged), ("Rpc(Timeout)", 1), "RUN TWICE, or reported as not run");
+    assert!(never.contains("unknown_signer") && ran_never == 0 && took < Duration::from_secs(5), "{never} after {took:?}, ran {ran_never}");
+}
+
+/// A receiver beside `kind`'s own that answers the refusal's bytes to the first `n` copies of a call, whatever became of
+/// the call, and nothing to the others.
+#[cfg(feature = "gateway")]
+fn refuse_first(p: &GossipAgent, kind: &'static str, n: usize) {
+    let (ctx, mut rx) = (std::sync::Arc::clone(&p.task_ctx), p.mesh().signal_rx(kind));
+    tokio::spawn(async move {
+        let mut seen = 0;
+        while let Some(copy) = rx.recv().await {
+            seen += 1;
+            if seen <= n {
+                super::rpc::rpc_respond_ctx(&ctx, &crate::RpcRequest::from(copy), bytes::Bytes::from_static(UNKNOWN_SIGNER));
+            }
+        }
+    });
+}
+
+/// `rpc_rx`'s refusal of a call whose signer is not known.
+#[cfg(feature = "gateway")]
+const UNKNOWN_SIGNER: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
+
+/// **What a call that is sent again costs its caller** (#753). A refusal that is false, beside a handler that runs the call,
+/// does not lose the handler's answer: the gateway listens for the answer to every copy it sent. A key the provider learns two
+/// seconds later is still in time. And a copy that is never answered holds the caller to the call's own timeout, not to
+/// one of its own.
+///
+/// Seen failing first: the caller waited out its timeout and never got the answer; the late key was too late.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_sent_again_takes_the_first_real_answer_within_its_own_timeout() {
+    let dir = fresh("first-answer");
+    let [(ig, g), (ip, p)] = pair(&dir, false);
+    let (ran, late) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), serve_counted(&p, "late.key", b"served"));
+    {
+        let (ran, ctx, mut rx) = (std::sync::Arc::clone(&ran), std::sync::Arc::clone(&p.task_ctx), p.service().rpc_rx("slow.answer"));
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                super::rpc::rpc_respond_ctx(&ctx, &req, bytes::Bytes::from_static(b"served"));
+            }
+        });
+    }
+    refuse_first(&p, "slow.answer", 1);
+    refuse_first(&p, "four.refusals", 4);
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
+        && g.connected_peers().contains(&ip)).await;
+    let answered = call_for_alice(&g, &ip, "slow.answer", Duration::from_secs(20)).await;
+
+    let t = Instant::now();
+    let silent = call_for_alice(&g, &ip, "four.refusals", Duration::from_secs(2)).await;
+    let took = t.elapsed();
+
+    let (not_learned, hook) = (format!("{ip} {ig}"), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(not_learned.clone());
+    let learns = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        hook.pin().remove(&not_learned);
+    };
+    let (learned, ()) = tokio::join!(call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)), learns);
+    let (ran, late) = (ran.load(std::sync::atomic::Ordering::SeqCst), late.load(std::sync::atomic::Ordering::SeqCst));
+    let still_registered = g.task_ctx.rpc_pending.lock().unwrap().len();
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!(still_registered, 0, "every copy's claim on a reply ends with the call");
+    let mut wrong = Vec::new();
+    for (what, got, want) in [("a false refusal", (answered.as_str(), ran), ("served", 1)), ("a key learned after 2 s", (learned.as_str(), late), ("served", 1))] {
+        if got != want {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    if silent != "Rpc(Timeout)" || took > Duration::from_millis(2_900) {
+        wrong.push(format!("a copy never answered: {silent} after {took:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// **A copy refused twice is one refusal** (#753). Two receivers of the kind refuse the first copy, the second of them once
+/// the second copy runs. The gateway goes on waiting for the copy that runs, and sends no third.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_refusal_of_an_earlier_copy_says_nothing_of_the_newest() {
+    let dir = fresh("refused-twice");
+    let [(_, g), (ip, p)] = pair(&dir, false);
+    let copies = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (copies, ctx, mut rx) = (std::sync::Arc::clone(&copies), std::sync::Arc::clone(&p.task_ctx), p.mesh().signal_rx("refused.twice"));
+        tokio::spawn(async move {
+            let answer = |req: &crate::RpcRequest, what: &'static [u8]| super::rpc::rpc_respond_ctx(&ctx, req, bytes::Bytes::from_static(what));
+            let first = crate::RpcRequest::from(rx.recv().await.expect("the first copy"));
+            answer(&first, UNKNOWN_SIGNER);
+            let second = crate::RpcRequest::from(rx.recv().await.expect("the second copy"));
+            copies.store(2, std::sync::atomic::Ordering::SeqCst);
+            answer(&first, UNKNOWN_SIGNER);
+            // Past the wait after which a third copy would be sent.
+            if tokio::time::timeout(Duration::from_millis(1_000), rx.recv()).await.is_ok() {
+                copies.store(3, std::sync::atomic::Ordering::SeqCst);
+            }
+            answer(&second, b"served");
+        });
+    }
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && g.connected_peers().contains(&ip)).await;
+    let answer = call_for_alice(&g, &ip, "refused.twice", Duration::from_secs(20)).await;
+    let copies = copies.load(std::sync::atomic::Ordering::SeqCst);
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!((answer.as_str(), copies), ("served", 2));
+}

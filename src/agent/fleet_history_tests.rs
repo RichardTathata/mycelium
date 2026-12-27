@@ -558,7 +558,7 @@ async fn alice_calls(
     from: &Arc<GossipAgent>, target: &NodeId, kind: &str, resource: Option<&str>, app: Vec<u8>, within: Duration,
 ) -> Result<bytes::Bytes, super::super::rpc::RpcError> {
     let framed = super::super::gateway_caller::frame_with_context_and_mandate(
-        &from.task_ctx, target, ALICE, &["mcp:invoke".to_string()], bytes::Bytes::from(app), None, resource,
+        &from.task_ctx, target, kind, ALICE, &["mcp:invoke".to_string()], bytes::Bytes::from(app), None, resource,
     )
     .expect("an envelope");
     super::super::rpc::rpc_call_framed(&from.task_ctx, target.clone(), Arc::from(kind), framed, within).await

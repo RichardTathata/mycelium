@@ -1067,8 +1067,8 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
 /// record, has not arrived — and refuses the gateway's caller context `unknown_signer` at its receive boundary,
 /// before anything runs (`gateway_caller::verify`). That refusal gives the gateway's claim of a single-use grant
 /// back, as `client_key_unknown` does, so the same grant runs once the provider has learned the key. Two nodes: the
-/// gateway A carries the authority; B serves the tool natively and enforces nothing of its own. The plant: B's
-/// standing for A anchored to no key, so `trusted_keys(A)` is empty at B; B's own fold of the store restores it.
+/// gateway A carries the authority; B serves the tool natively and enforces nothing of its own. The plant: B has
+/// not learned A's key while the first call is sent and sent again.
 /// Seen failing first with `unknown_signer` absent from `pre_execution_refusal` (the retry refused: the grant already
 /// used at the gateway).
 #[tokio::test]
@@ -1085,7 +1085,7 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
     let provided = || crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("tools/{TOOL}/")).iter().any(|(k, _)| k.ends_with(&b.node_id().to_string()))
         && mycelium_core::ops::kv_get(&a.task_ctx, &format!("sys/caller-context/{}", b.node_id())).is_some();
     assert!(until(provided, Duration::from_secs(15)).await, "A learned that B serves the tool");
-    // B's standing for A anchored, by its certificate record, before the plant (so the restore below re-derives it).
+    // B's standing for A anchored, by its certificate record: the plant alone keeps the first call out.
     let anchored = || b.task_ctx.key_standing.get(&a_id).is_some_and(|s| s.anchored.as_ref().is_some_and(|k| !k.is_empty()));
     assert!(until(anchored, Duration::from_secs(15)).await, "B anchored A's key from its certificate record");
     let key = forecaster_key_in(&a, &certs, &dir_a.join("client"));
@@ -1094,15 +1094,13 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
     let (asked, grant) = ask_and_issue(http_a, &args).await;
     let resource = asked["resource"].as_str().unwrap().to_string();
 
-    // The plant: B holds no key it trusts for A, and no new connection of A's brings A's record again.
-    a.task_ctx.identity_ledger.withhold_record.store(true, Ordering::SeqCst);
-    b.task_ctx.key_standing.set(&a_id, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), ended: Default::default() });
-    let untrusted = b.trusted_identity_keys(&a_id).is_empty();
+    // The plant: B has not learned A's key, for longer than A sends the call again.
+    let not_learned = format!("{} {a_id}", b.node_id());
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().insert(not_learned.clone());
     let first = mcp_call(http_a, &args, Some(presented(&grant, &resource, &args, &key))).await;
     let ran_first = ran.load(Ordering::SeqCst);
-    // B learns A's key: its own fold of the store re-anchors it.
-    crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let trusted = !b.trusted_identity_keys(&a_id).is_empty();
+    // B learns A's key.
+    crate::agent::gateway_caller::TEST_KEYS_NOT_LEARNED.pin().remove(&not_learned);
     let again = mcp_call(http_a, &args, Some(presented(&grant, &resource, &args, &key))).await;
     let ran_again = ran.load(Ordering::SeqCst);
     b.shutdown().await;
@@ -1110,10 +1108,8 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
     for d in [&dir_a, &dir_b] {
         let _ = std::fs::remove_dir_all(d);
     }
-    assert!(untrusted, "the plant: B trusts no key for A");
     assert!(first.to_string().contains("unknown_signer"), "the provider refused the gateway's caller context, by name: {first}");
     assert_eq!(ran_first, 0, "nothing ran");
-    assert!(trusted, "B trusts A's key again after its fold");
     assert!(again.get("result").is_some(), "SPENT: the retry under the same grant was refused: {again}");
     assert_eq!(ran_again, 1, "the tool ran once");
 }

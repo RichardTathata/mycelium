@@ -694,7 +694,7 @@ async fn junk_holds_up_no_carried_record_and_hides_none() {
     let file = by_ca(&dir, &node, &stolen, RevocationKind::Stolen, T + 2_000);
     let good = crate::SignedCaRevocation::from_pem(&file).unwrap();
     // Into B's store alone, before anything genuine: garbage under both prefixes, and records that parse.
-    let put_b = |path: String, value: Vec<u8>| drop(mycelium_core::ops::kv_set(&b.task_ctx, path.into(), value.into()));
+    let put_b = |path: String, value: Vec<u8>| { let _ = mycelium_core::ops::kv_set(&b.task_ctx, path.into(), value.into()); };
     let ours = ended_by(&dir, &node, (&key(2), &stolen), &old, 1, 2);
     let mut forged = SignedRevocation::decode(&ours.1).unwrap();
     for i in 0..4_300u64 {
@@ -729,33 +729,45 @@ async fn junk_holds_up_no_carried_record_and_hides_none() {
     assert!(arrived, "HIDDEN: behind the junk");
 }
 
-/// **Where more records wait than one fold checks, the next fold follows by itself**, and not at the next change or the next round: all
-/// of them are written in one go here, the genuine ones somewhere among them, and nothing is written after.
+/// **Where more records wait than one fold checks, the next fold follows by itself**, and not at the next change or the next round: a
+/// pile is written in one go, the genuine record somewhere in it, and nothing after. A pile of the node's own revocations and one of
+/// the CA's, each by itself, since either would carry the other along.
 ///
 /// Seen failing first: the genuine record waited for a fold that nothing asked for.
 #[tokio::test]
 async fn the_records_that_wait_are_checked_without_another_event() {
     let dir = fresh("slices");
     let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
-    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
-    let (old, next, other) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099), record_of(&dir, &node, &key(3), T, 2099));
-    let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
-    let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &other, RevocationKind::Stolen, T)).unwrap();
-    let mut all = vec![own.clone(), (word.path(), word.encode())];
-    for i in 0..400u32 {
-        let mut forged = SignedRevocation::decode(&own.1).unwrap();
-        let by = record_of(&dir, &node, &SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[7; 28]].concat().try_into().unwrap()), T + 9_000, 2099);
-        (forged.revocation.revoker_certificate, forged.revoker_record) = (mycelium_core::tls::sha256(&by), by);
-        let mut r = word.clone();
-        r.revocation.reason = Some(format!("junk {i}"));
-        all.extend([(forged.path(), forged.encode().to_vec()), (r.path(), r.encode())]);
+    let mut found = Vec::new();
+    for by_the_ca in [false, true] {
+        let node: NodeId = if by_the_ca { "127.0.0.1:9100" } else { "127.0.0.1:9101" }.parse().unwrap();
+        let old = record_of(&dir, &node, &key(1), T, 2099);
+        let mut pile = Vec::new();
+        if by_the_ca {
+            let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &old, RevocationKind::Stolen, T)).unwrap();
+            pile.push((word.path(), word.encode()));
+            for i in 0..600 {
+                let mut r = word.clone();
+                r.revocation.reason = Some(format!("junk {i}"));
+                pile.push((r.path(), r.encode()));
+            }
+        } else {
+            let next = record_of(&dir, &node, &key(2), T + 1_000, 2099);
+            let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
+            pile.push(own.clone());
+            for i in 0..600u32 {
+                let mut forged = SignedRevocation::decode(&own.1).unwrap();
+                let by = record_of(&dir, &node, &SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[7; 28]].concat().try_into().unwrap()), T + 9_000, 2099);
+                (forged.revocation.revoker_certificate, forged.revoker_record) = (mycelium_core::tls::sha256(&by), by);
+                pile.push((forged.path(), forged.encode().to_vec()));
+            }
+        }
+        // One thread, and no pause between: the node sees them all at once.
+        for (path, value) in pile {
+            let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into());
+        }
+        found.push((by_the_ca, within(40, || end_of(&a, &node, &key(1)).is_some()).await));
     }
-    // One thread, and no pause between: the node sees them all at once.
-    for (path, value) in all {
-        let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into());
-    }
-    let mut found = [(1, false), (3, false)];
-    let _ = within(30, || { for f in &mut found { f.1 = end_of(&a, &node, &key(f.0)).is_some(); } found.iter().all(|f| f.1) }).await;
     // Junk for a node that is none, and then a delete marker over each piece.
     let ledger = &a.task_ctx.identity_ledger;
     let memory = || (ledger.judged_records.nodes_for_test(), ledger.ca_ended.refused.nodes_for_test());
@@ -775,7 +787,7 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(remembered, (1, 1), "setup: what was checked is remembered for the node");
     assert_eq!(forgotten, (0, 0), "KEPT: what is known of records of a node nothing names any more");
-    assert_eq!(found, [(1, true), (3, true)], "WAITS: for an event that does not come (the node's own record, the CA's)");
+    assert_eq!(found, [(false, true), (true, true)], "WAITS: for an event that does not come (the CA's, found)");
 }
 
 /// **A steady flood of junk keeps the node busy half the time at most, and hides nothing.** Two hundred records a second that parse
@@ -790,7 +802,7 @@ async fn a_flood_of_junk_takes_half_the_time_and_hides_nothing() {
     let node: NodeId = "127.0.0.1:9100".parse().unwrap();
     let word = |k: u8| crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &record_of(&dir, &node, &key(k), T, 2099), RevocationKind::Stolen, T)).unwrap();
     let (first, last) = (word(1), word(2));
-    let write = |r: &crate::SignedCaRevocation| drop(mycelium_core::ops::kv_set(&a.task_ctx, r.path().into(), r.encode().into()));
+    let write = |r: &crate::SignedCaRevocation| { let _ = mycelium_core::ops::kv_set(&a.task_ctx, r.path().into(), r.encode().into()); };
     let worked = || a.task_ctx.identity_ledger.watcher_busy_ns.load(std::sync::atomic::Ordering::Relaxed);
     // Past the start's own work.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -822,6 +834,95 @@ async fn a_flood_of_junk_takes_half_the_time_and_hides_nothing() {
     // A pass that is under way when the flood ends has not rested yet.
     assert!(share < 0.65, "BUSY: {:.0} % of the time", share * 100.0);
     assert!(both, "HIDDEN: a genuine record in the flood, or the one at its end");
+}
+
+/// **What one pass checks for the first time grows with the pile it reads**, so a pile is through after few passes, however large: each
+/// pass reads all of it. For the node's own revocations and for the CA's. A connection's reader, which others wait for, checks no more
+/// than the fixed number, whatever the pile.
+///
+/// Seen failing first: sixty-four in each pass, and ten passes.
+#[tokio::test]
+async fn a_pass_checks_more_the_larger_the_pile() {
+    let dir = fresh("slice");
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    // Stopped again: each pass below is this test's own.
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let old = record_of(&dir, &node, &key(1), T, 2099);
+    let own = ended_by(&dir, &node, (&key(2), &record_of(&dir, &node, &key(2), T + 1_000, 2099)), &old, 1, 2);
+    let mut found = Vec::new();
+    for by_the_ca in [false, true] {
+        let ledger = &a.task_ctx.identity_ledger;
+        let known = || if by_the_ca { ledger.ca_ended.refused.of(&node).len() } else { ledger.judged_records.of(&node).len() };
+        let set = |path: String, value: Vec<u8>| { let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into()); };
+        let prefix = if by_the_ca { mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX } else { REVOCATION_PREFIX };
+        for i in 0..3_000 {
+            set(format!("{prefix}{node}/{i:064x}/x"), vec![1; 8]);
+        }
+        revocation::refresh_through_for_test(&a.task_ctx);
+        assert_eq!(known(), 3_000, "none of these costs a signature");
+        let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &old, RevocationKind::Stolen, T)).unwrap();
+        for i in 0..640u32 {
+            if by_the_ca {
+                let mut r = word.clone();
+                r.revocation.reason = Some(format!("junk {i}"));
+                set(r.path(), r.encode());
+            } else {
+                let mut r = SignedRevocation::decode(&own.1).unwrap();
+                let by = record_of(&dir, &node, &SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[7; 28]].concat().try_into().unwrap()), T + 9_000, 2099);
+                (r.revocation.revoker_certificate, r.revoker_record) = (mycelium_core::tls::sha256(&by), by);
+                set(r.path(), r.encode().to_vec());
+            }
+        }
+        revocation::judge_node(&a.task_ctx, &node);
+        let by_a_reader = known() - 3_000;
+        let mut passes = 0;
+        while known() < 3_640 && passes < 20 {
+            revocation::refresh_through_for_test(&a.task_ctx);
+            passes += 1;
+        }
+        found.push((by_a_reader, passes));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [(64, 1), (64, 1)], "SLOW: (checked by a reader, passes for the rest)");
+}
+
+/// **Each kind of record gets its turn**: while one kind changes without a pause, a client certificate and a revocation by the CA are
+/// taken up all the same.
+///
+/// Seen failing first: the task served the first of its channels that had something, and so never the later ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_that_never_rests_starves_no_other() {
+    let dir = fresh("turns");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    let a = Arc::new(a);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Something to read, so that a pass takes longer than the pause of what follows.
+    for i in 0..3_000 {
+        let _ = mycelium_core::ops::kv_set(&a.task_ctx, format!("{REVOCATION_PREFIX}127.0.0.1:9100/{i:064x}/x").into(), vec![1u8; 8].into());
+    }
+    let noise = std::thread::spawn({
+        let (a, stop) = (Arc::clone(&a), Arc::clone(&stop));
+        move || {
+            for i in 0u64.. {
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let _ = mycelium_core::ops::kv_set(&a.task_ctx, "sys/identity-noise/x".into(), i.to_be_bytes().to_vec().into());
+                std::thread::sleep(std::time::Duration::from_micros(20));
+            }
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let scans = || a.task_ctx.client_certs.scans.load(std::sync::atomic::Ordering::Relaxed);
+    let before = scans();
+    let _ = mycelium_core::ops::kv_set(&a.task_ctx, format!("{}00/00", super::client_cert::CLIENT_CERT_PREFIX).into(), vec![1u8].into());
+    let served = within(5, || scans() > before).await;
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    noise.join().unwrap();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(served, "STARVED: a client certificate waits for as long as other records change");
 }
 
 /// A record of the CA that could not be written to the journal is written at a later round, so a restart finds it.

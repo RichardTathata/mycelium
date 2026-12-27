@@ -1456,17 +1456,8 @@ impl GossipAgent {
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
                 // store holds this node's value), so a tombstone hides the node for at most one period, not until a
                 // restart.
-                //
-                // Post-360 row E: every envelope this node frames carries an id, so a provider may refuse
-                // an id-less one in this node's name as a replay with the id stripped. The marker is this
-                // node's signed, dated statement, re-asserted so a provider honours it only while it is
-                // fresh; it is never tombstoned — at shutdown it lapses on its own, after this node's last
-                // envelopes can no longer be replayed.
-                #[cfg(feature = "tls")]
-                let id_key: Arc<str> = Arc::from(super::gateway_caller::id_marker_key(&ctx.node_id).as_str());
-                // One ticker for both (ID_MARKER_REFRESH_MS is CALLER_CONTEXT_MARKER_REFRESH_MS, 60 s).
                 let mut ticker = mycelium_core::sim_seam::interval_ms(
-                    "caller-context-markers", super::gateway_caller::marker_refresh_ms(&ctx),
+                    "caller-context-marker", super::gateway_caller::marker_refresh_ms(&ctx),
                     tokio::time::MissedTickBehavior::Skip,
                 );
                 loop {
@@ -1474,10 +1465,6 @@ impl GossipAgent {
                         _ = srx.wait_for(|v| *v) => return,
                         _ = ticker.tick() => {
                             super::gateway_caller::publish_caller_context_marker(&ctx);
-                            #[cfg(feature = "tls")]
-                            if let Some(v) = super::gateway_caller::id_marker_value(&ctx) {
-                                let _ = kv_set(&ctx, Arc::clone(&id_key), v);
-                            }
                         }
                     }
                 }
@@ -1974,32 +1961,42 @@ impl GossipAgent {
                         _ = mycelium_core::sim_seam::sleep_ms("identity/watcher-rest", rest_ms) => {}
                     }
                 }
-                enum Woke { Identity, Revocation, CaRevocation, ClientCert, Commitment }
-                let (woke, open) = tokio::select! { biased;
+                // Which kind woke it, and then every other that has something: were only the first served, a kind that changes
+                // without a pause would starve those after it.
+                let (mut identity, mut revocation, mut by_ca, mut client, mut commitment) = (false, false, false, false, false);
+                let open = tokio::select! { biased;
                     _ = shutdown_rx.wait_for(|v| *v) => break,
-                    res = rx.changed() => (Woke::Identity, res.is_ok()),
-                    res = rev_rx.changed() => (Woke::Revocation, res.is_ok()),
-                    res = ca_rx.changed() => (Woke::CaRevocation, res.is_ok()),
-                    _ = ctx.identity_ledger.more.notified() => (Woke::CaRevocation, true),
-                    res = client_rx.changed() => (Woke::ClientCert, res.is_ok()),
-                    res = commit_rx.changed() => (Woke::Commitment, res.is_ok()),
+                    res = rx.changed() => { identity = true; res.is_ok() }
+                    res = rev_rx.changed() => { revocation = true; res.is_ok() }
+                    res = ca_rx.changed() => { by_ca = true; res.is_ok() }
+                    _ = ctx.identity_ledger.more.notified() => { by_ca = true; true }
+                    res = client_rx.changed() => { client = true; res.is_ok() }
+                    res = commit_rx.changed() => { commitment = true; res.is_ok() }
                 };
                 if !open {
                     break;
                 }
+                for (due, rx) in [(&mut identity, &mut rx), (&mut revocation, &mut rev_rx), (&mut by_ca, &mut ca_rx), (&mut client, &mut client_rx), (&mut commitment, &mut commit_rx)] {
+                    if rx.has_changed().unwrap_or(false) {
+                        rx.mark_unchanged();
+                        *due = true;
+                    }
+                }
                 let began = mycelium_core::sim_seam::mono_now_ns();
-                match woke {
-                    Woke::Identity => resync(),
-                    Woke::Revocation => {
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        super::revocation::refresh(&ctx);
-                    }
-                    Woke::CaRevocation => super::revocation::refresh(&ctx),
-                    Woke::ClientCert => super::client_cert::refresh(&ctx),
-                    Woke::Commitment => {
-                        super::ca_commit::scan(&ctx);
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                    }
+                // Those that take no signature of the pile first. `resync` ends with what the other two do.
+                if client {
+                    super::client_cert::refresh(&ctx);
+                }
+                if commitment {
+                    super::ca_commit::scan(&ctx);
+                }
+                if (commitment || revocation) && !identity {
+                    super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                }
+                if identity {
+                    resync();
+                } else if revocation || by_ca {
+                    super::revocation::refresh(&ctx);
                 }
                 let took = mycelium_core::sim_seam::mono_since(began);
                 rest_ms = took.as_millis() as u64;

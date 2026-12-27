@@ -718,6 +718,11 @@ pub async fn run_explain_responder(
                 let req = super::rpc::RpcRequest::from(sig);
                 if let Err(e) = super::gateway_caller::verify_received(&ctx, &req) {
                     tracing::warn!(sender = %req.sender(), "explain: caller context refused: {e}");
+                    // Answered as `rpc_rx` answers it: an asker whose key is not known here yet asks again (#753). A
+                    // replay is not.
+                    if !e.unanswered() {
+                        super::rpc::rpc_respond_ctx(&ctx, &req, super::rpc::caller_refusal_body(&e));
+                    }
                     continue;
                 }
                 let since = req.payload().get(..8)
