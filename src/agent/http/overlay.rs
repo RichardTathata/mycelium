@@ -429,9 +429,17 @@ pub(super) async fn gw_overlay_elect(
             if converge {
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
-            // The live leader: a leadership whose lease lapsed or that was released is no leader.
-            if let Some(raw) = crate::consensus::live_committed_value(
-                    &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc))
+            // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
+            // its way when another member's acceptor has said that the slot is decided, so it is waited for as the library does.
+            let read = || crate::consensus::live_committed_value(
+                &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc));
+            let mut raw = read();
+            for _ in 0..40 {
+                if raw.is_some() { break; }
+                mycelium_core::sim_seam::sleep_ms("elect/converge", 25).await;
+                raw = read();
+            }
+            if let Some(raw) = raw
                 && let Ok(s) = std::str::from_utf8(&raw) {
                     return Json(json!({ "ok": true, "leader": s.to_string() })).into_response();
                 }

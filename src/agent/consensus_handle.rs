@@ -777,7 +777,8 @@ impl ConsensusHandle {
                 }
             }
             ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
-                read_slot(self)
+                // Another member's acceptor can say that the slot is decided before the decision's record is here (#882).
+                self.await_converged_slot(&read_slot).await
                     .map(|(leader, epoch)| Leadership { leader, epoch, basis: LeadershipBasis::Observed })
                     .ok_or(ConsistencyError::Superseded),
             ConsensusResult::Timeout { ballots_tried, .. } =>

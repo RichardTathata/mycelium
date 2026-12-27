@@ -12797,6 +12797,7 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
+| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader |
 | a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
 | the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
 
@@ -12810,7 +12811,7 @@ config.rival_wait = deadline.saturating_duration_since(Instant::now());   // Dur
 
 `rival_wait` bounds the waits for other proposers, not the ballots. `elect_leader`, `consistent_set` and their gateway routes take no
 such setting. **Raise a proxy's deadline, or that of an HTTP client you wrote, to 10 s or more in front of them** where it is lower: that
-covers members that contend and all answer, whose slowest call took 6.9 s when measured. To cover members that do not answer, the bound
+covers members that contend and all answer, whose slowest call took 7.5 s when measured on a loaded machine. To cover members that do not answer, the bound
 with the defaults is 36 s, where it was 30 s, and one more for an election: three ballots of two phases, 5 s each, then 1 s of standing
 back and the 5 s wait. A node whose own disk has stalled takes longer ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)).
 

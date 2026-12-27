@@ -734,8 +734,8 @@ A proposer that loses a ballot to another stands back, for at most half a second
 has no ballot left reads the slot, and waits up to `phase1_timeout` (5 s by default) to hear what the other decided. So of
 several callers of `elect_leader` or `consistent_set`, one wins and the rest are told who, or what, did.
 
-`Timeout` (`504` from the gateway) is what is left when nobody was decided in that time. It is rare, and takes about 5 s to
-arrive. A leader whose renewal was not decided hears it too, and leads until its earlier lease ends. It means nobody is known to have won. It does not mean your value lost. **Trying again is right**: for an election
+`Timeout` (`504` from the gateway) is what is left when nobody was decided in that time. It is rare, less so on overloaded
+machines, and takes about 5 s to arrive. A leader whose renewal was not decided hears it too, and leads until its earlier lease ends. It means nobody is known to have won. It does not mean your value lost. **Trying again is right**: for an election
 or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
 `rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
 `wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
