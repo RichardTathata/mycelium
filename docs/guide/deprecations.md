@@ -12570,7 +12570,12 @@ connection) a frame for it no longer floods but waits for this node's next dial,
 `individual_flood_fallbacks` rises less when a node restarts. **A peer that turns away this node alone** — it refuses its dials, or
 closes its connections, as one at `max_connections` or `max_connections_per_source` does — is taken for gone too: this node's
 calls to it, which went by relay in 2.x, fail for up to about 30 s before they do (39 of 99 answered, against 99 of 100), and the time
-can start again when the writer is replaced (#1198). Under TLS it is one dial, two to three seconds. Every health tick pulls state from at least one member.
+can start again when the writer is replaced (#1198). Under TLS too (a refused port 29.3 s, a peer that closes after the handshake 29.8 s);
+only one that cuts the handshake off, as at its cap, costs a single dial, 2.5 s. Every health tick pulls state from at least one member.
+
+**How soon the first call is answered.** Within 15 ms after a quiet restart, and within about a second and a half if
+frames met the node down meanwhile. If the stopping node cut a TLS handshake off, the next dial waits 2.25 to 2.75 s and the first call
+with it (2.3 to 2.7 s measured): a caller with a shorter timeout loses it, and nothing is counted, since nothing was dropped.
 
 **A peer that closes each connection soon after it accepts it**, or restarts again within `reconnect_backoff_secs` of its
 last restart, is redialled at once the first time and after about a second from then on.

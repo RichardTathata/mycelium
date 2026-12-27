@@ -637,6 +637,8 @@ async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
         cfg.bootstrap_peers = boot;
         cfg.reconnect_backoff_secs = 1;
         cfg.health_check_interval_secs = tick;
+        // No jitter, or a first tick at random within half a minute brings a pull inside the test's time.
+        cfg.health_check_max_jitter_ms = 1;
         cfg.peer_eviction_intervals = 30;
         (id.clone(), GossipAgent::new(id, cfg))
     };

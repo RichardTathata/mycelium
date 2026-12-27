@@ -78,7 +78,9 @@ does not depend on membership).
   one that is still a member after that refuses only this node, and its frames flood too. **So a peer that turns away this
   node alone** — its port refuses, or it closes each connection, as one at `max_connections` or `max_connections_per_source`
   does — **costs this node's calls to it that time before they go by relay** (#1198), and the time starts again when the
-  writer is replaced. Under TLS such a peer cuts the handshake off, and passes for gone for one dial only, two to three seconds. A pin is still a route when
+  writer is replaced. Under TLS a peer at its cap cuts the handshake off, and passes for gone for one dial only, two
+  to three seconds; one that refuses the port, or closes after the handshake as it refuses this node's certificate, for the whole time.
+  A call made just after a handshake was cut off by a node that was stopping waits for the next dial, two to three seconds. A pin is still a route when
   this node has no forwarding targets at all. A
   backing-off writer does not close on idle, so sparse traffic keeps redialling. A dial that is refused loses the
   frames that waited when it began; one that times out or is refused in the handshake loses every frame taken while it dialled

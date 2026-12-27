@@ -34,9 +34,17 @@ pub(crate) async fn node(port: u16, boot: &[NodeId], tune: impl Fn(&mut GossipCo
     cfg.bind_port = port;
     cfg.bootstrap_peers = boot.to_vec();
     tune(&mut cfg);
-    let a = Arc::new(GossipAgent::new(id(port), cfg));
-    a.start().await.expect("the node starts");
-    a
+    // A node that stopped a moment ago in this process can still hold its SWIM port: a probe it was making for another member is
+    // a task of its own, and keeps the socket until it ends, 275 ms measured. A process that ends takes it along.
+    let free = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let a = Arc::new(GossipAgent::new(id(port), cfg.clone()));
+        match a.start().await {
+            Ok(()) => return a,
+            Err(e) if format!("{e:?}").contains("AddrInUse") && tokio::time::Instant::now() < free => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(e) => panic!("the node starts: {e:?}"),
+        }
+    }
 }
 
 /// `on` answers [`ECHO`] with the request's payload, counting each request its handler saw.

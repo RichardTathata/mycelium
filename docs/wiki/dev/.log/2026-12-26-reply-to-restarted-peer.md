@@ -47,6 +47,10 @@ Traps met on the way:
 - A pull on every tick can make a test vacuous that proves a push by its speed at a one-second tick
   (`a_new_record_is_passed_on_ahead_of_the_writes_behind_it`): the node it watches ticks once a minute now. After changing what a
   tick does, plant the faults such tests are for.
+- **A call that is not answered and not counted may be waiting.** CI lost one of 64 with every counter at nothing. A stopping node had
+  cut off a dial that carried a write; the next dial waits 2.25 to 2.75 s, and the first call waited behind it. Cut on purpose, 6 of 6
+  first calls took 2.33 to 2.42 s; by itself it came once in 816 restarts. A test of a first call prints the call's story now.
+- `shutdown()` returns while a probe the node was relaying still holds its SWIM port (275 ms). Only a restart in one process meets it.
 - A test that counts log lines through a thread's subscriber is flaky in a parallel run: `tracing` caches each call site's
   interest for the process. Test what decides to log.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.

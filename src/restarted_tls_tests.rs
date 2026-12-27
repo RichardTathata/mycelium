@@ -3,7 +3,7 @@
 //! dials again with a frame in hand. The two meet in each test here.
 
 use crate::late_joiner_tests::{restarts, window_of_a_minute};
-use crate::restarted_peer_tests::{call, connected, doors, fleet, id, node, others, serve, until, SIZES};
+use crate::restarted_peer_tests::{connected, doors, fleet, id, node, others, until, SIZES};
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, GossipConfig};
 use bytes::Bytes;
@@ -40,6 +40,56 @@ async fn write_reaches(from: &GossipAgent, key: String, to: &[&Arc<GossipAgent>]
     until(within, || to.iter().all(|a| a.kv().get(&key).is_some())).await.then(|| t.elapsed().as_millis())
 }
 
+/// The calls a node's handler was given, and when.
+type Given = Arc<std::sync::Mutex<Vec<(Bytes, Instant)>>>;
+
+const FIRST: &str = "t.first-call";
+
+fn answer(on: &Arc<GossipAgent>) -> Given {
+    let (given, mut rx) = (Given::default(), on.service().rpc_rx(FIRST));
+    let (on, g) = (Arc::clone(on), Arc::clone(&given));
+    tokio::spawn(async move {
+        while let Some(r) = rx.recv().await {
+            g.lock().unwrap().push((r.payload(), Instant::now()));
+            on.service().rpc_respond(&r, r.payload());
+        }
+    });
+    given
+}
+
+/// How long a first call may take. A writer whose handshake was cut off by the stopping node waits two of the control lane's yield
+/// ticks before it dials again (`writer::gap_after`), 2.25 to 2.75 s at the defaults, and a call made meanwhile waits with it. Nothing is
+/// dropped, so nothing is counted. The rest is for a loaded host's handshake.
+const FIRST_CALL: Duration = Duration::from_secs(10);
+
+/// Past this a first call waited behind such a dial, or something is wrong: its story is printed though it was answered.
+const SLOW: Duration = Duration::from_secs(3);
+
+/// A call from `from` to `to`: its time, or its story if it was not answered: how it ended, whether and when the handler was given
+/// it (it is looked for well past its time), what the caller's writer was doing before and after, and what both nodes counted.
+async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Given, what: String) -> Result<u128, String> {
+    let peer = to.node_id().clone();
+    let state = || {
+        let w = from.peer_writers.pin().get(&peer).map(|e| format!("connected {}, backing off {}, gone {}, queued {}, dropped {}",
+            e.connected.load(Ordering::SeqCst), e.backing_off.load(Ordering::SeqCst), e.link.found_gone(),
+            e.tx.max_capacity() - e.tx.capacity(), e.dropped.load(Ordering::SeqCst)));
+        format!("writer [{}]; peers {} and {}; caller's drops {:?}, closed by peers {}; callee's drops {:?}, connected back {}",
+            w.unwrap_or("none".into()), from.peers().len(), to.peers().len(), doors(from),
+            from.task_ctx.transport_bounds.individual_drops.closed_by_peer(), doors(to), connected(to, from.node_id()))
+    };
+    let (before, body, t) = (state(), Bytes::from(what.clone()), Instant::now());
+    let answer = from.service().rpc_call(peer.clone(), FIRST, body.clone(), FIRST_CALL).await;
+    let took = t.elapsed();
+    let after = state();
+    let ran = || given.lock().unwrap().iter().find(|(b, _)| *b == body).map(|(_, at)| at.duration_since(t));
+    let Err(e) = answer else {
+        if took > SLOW { println!("SLOW {what}: answered after {took:?}; the handler was given it at {:?}; before: {before}; after: {after}", ran()); }
+        return Ok(took.as_millis());
+    };
+    until(Duration::from_secs(12), || ran().is_some()).await;
+    Err(format!("{what}: {e:?} after {took:?}; the handler was given it at {:?}; before: {before}; at the timeout: {after}; at the end: {}", ran(), state()))
+}
+
 /// What happens to the last node, and to the others while it is down.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Down {
@@ -47,7 +97,7 @@ enum Down {
     Quiet,
     /// They write meanwhile, so every writer to it has been refused and backs off.
     BackingOff,
-    /// Every writer's last dial was accepted and closed in the handshake, as a node that is stopping does.
+    /// A writer's dial was accepted and closed in the handshake, as a node that is stopping does.
     HandshakeCut,
     /// The first node takes a new identity key meanwhile.
     Rotation,
@@ -59,10 +109,8 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
     let tune = over(tls_dir("restart"));
     let (mut nodes, ports) = fleet(n, tune).await;
     let last = id(ports[n - 1]);
-    let served = Arc::new(AtomicUsize::new(0));
-    serve(&nodes[0], &served);
-    let first = nodes[0].node_id().clone();
-    let (mut wrong, mut slowest) = (Vec::new(), 0);
+    let given_first = answer(&nodes[0]);
+    let (mut wrong, mut slowest, mut slowest_call) = (Vec::new(), 0, 0);
     for round in 0..rounds {
         let gone = nodes.pop().unwrap();
         gone.shutdown().await;
@@ -73,7 +121,12 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
             s.bind(last.to_socket_addr()).unwrap();
             let (l, met) = (s.listen(64).unwrap(), Arc::new(AtomicUsize::new(0)));
             let count = Arc::clone(&met);
-            (tokio::spawn(async move { while let Ok((s, _)) = l.accept().await { drop(s); count.fetch_add(1, Ordering::SeqCst); } }), met)
+            // For less than any gap between two dials, so it cuts no writer off twice; then its port refuses, as a stopped node's does.
+            (tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_millis(1500), async {
+                    while let Ok((s, _)) = l.accept().await { drop(s); count.fetch_add(1, Ordering::SeqCst); }
+                }).await;
+            }), met)
         });
         if down == Down::Rotation { nodes[0].rotate_identity(Duration::from_millis(100)).await.expect("the key is rotated"); }
         if down != Down::Quiet {
@@ -87,7 +140,7 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
                         let _ = a.mesh().emit("t.beat", crate::signal::SignalScope::Individual(last.clone()), Bytes::from_static(b"beat"));
                     }
                 }
-                nodes.iter().all(|a| a.writer_backing_off(&last)) && cut.as_ref().is_none_or(|(_, met)| met.load(Ordering::SeqCst) >= n - 1)
+                nodes.iter().all(|a| a.writer_backing_off(&last)) && cut.as_ref().is_none_or(|(_, met)| met.load(Ordering::SeqCst) >= 1)
             }).await, "precondition: every writer to the stopped node backs off");
         }
         if let Some((l, _)) = cut {
@@ -95,14 +148,20 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
             let _ = l.await;
         }
         let back = node(ports[n - 1], &others(&ports, n - 1), tune).await;
-        serve(&back, &served);
+        let given_back = answer(&back);
         let rest: Vec<&Arc<GossipAgent>> = nodes.iter().collect();
         let before = (doors(&nodes[0]), doors(&back));
         for step in 0..4 {
             let what = (round + step) % 4;
             let (name, took) = match what {
-                0 => ("the first call to it", call(&nodes[0], &last, Duration::from_secs(4)).await.then_some(0)),
-                1 => ("the first call from it", call(&back, &first, Duration::from_secs(4)).await.then_some(0)),
+                0 | 1 => {
+                    let (from, to, given, way) = if what == 0 { (&nodes[0], &back, &given_back, "to") } else { (&back, &nodes[0], &given_first, "from") };
+                    match first_call(from, to, given, format!("{n} nodes, round {round}, step {step}, the first call {way} it")).await {
+                        Ok(ms) => slowest_call = slowest_call.max(ms),
+                        Err(story) => wrong.push(story),
+                    }
+                    continue;
+                }
                 2 => ("its first write", write_reaches(&back, format!("its/{round}"), &rest, AT_ONCE).await),
                 // A write to a peer in its backoff is dropped, and the next pull brings it.
                 _ => ("the first write to it", write_reaches(&nodes[0], format!("to/{round}"), &[&back], Duration::from_secs(20)).await),
@@ -121,6 +180,7 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
         }).await, "the fleet of {n} never formed again");
     }
     for a in nodes { a.shutdown().await; }
+    println!("MEASURED {down:?}, {n} nodes: slowest first call {slowest_call} ms");
     (wrong, slowest)
 }
 
@@ -150,7 +210,7 @@ async fn a_restart_under_tls_met_by_writers_that_back_off_loses_nothing_first() 
     after_restarts_at_every_size(4, Down::BackingOff).await;
 }
 
-/// **The same when every writer was cut off in its handshake last**: a node that stops accepts a dial and closes it.
+/// **The same when the writers were cut off in the handshake last**: a node that stops accepts a dial and closes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_restart_met_by_writers_cut_off_in_the_handshake_loses_nothing_first() {
     after_restarts_at_every_size(4, Down::HandshakeCut).await;

@@ -520,8 +520,8 @@ WARN Individual-scoped frame's direct route is in its reconnect backoff; floodin
 
 The pair is already pinned or peered, so pinning again changes nothing. Ask why this node cannot reach the peer
 directly. The peer may be down: a dead pinned peer costs a bounded flood per frame until the pin is dropped
-(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this node with a
-reason, a certificate refusal on its side, or be at `max_connections` or `max_connections_per_source`, which floods only after
+(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this
+node's certificate, or be at `max_connections` or `max_connections_per_source`, which floods only after
 the wait below. Or the path may be
 asymmetric: relays reach the peer and this node does not. Such a frame also makes the writer redial, at gaps that grow to
 about a second, and the counter stops when a dial succeeds. When a relay took the frame, the writer is given a `Ping` to
@@ -534,7 +534,9 @@ fails too. Once the peer would have been declared dead (29 s at the
 defaults, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
 `max_connections_per_source` closes this node's connections, and this node's calls to it fail for that long** ([what is
 proven](what-is-proven.md#requests-and-replies-reach-a-restarted-peer)); the time
-can start again when the writer is replaced. Under TLS it is one dial, two to three seconds. Raise the cap on that peer.
+can start again when the writer is replaced. Under TLS a peer at its cap cuts the handshake off and costs one dial, two to three
+seconds; one that refuses the port, or closes after the handshake because it refuses this node's certificate, costs the whole
+time there too. Raise the cap on that peer, or mend the certificate.
 
 Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
 waits there can run that long after its caller gave up.

@@ -3745,8 +3745,9 @@ Items found while building a row that the row does not own. Each names its home,
     read. The first call to a peer whose *host* was away, when every node's dials timed out: each leaves the frame to the
     others (`left_to_relays`) until one connects. And a peer that turns away only this node (#1198): one whose port refuses it,
     or that closes its connections, as at `max_connections` or `max_connections_per_source`. This node's calls to it, which went by
-    relay in 2.x, fail for up to about 30 s before they do; the time can start again when the writer is replaced. Under TLS it is
-    one dial. **In a fleet larger than the forwarding set** (eight at that size; #1194): a call to a peer in no
+    relay in 2.x, fail for up to about 30 s before they do; the time can start again when the writer is replaced. Under TLS too;
+    only a peer that cuts the handshake off, as at its cap, costs one dial. And, under TLS in a fleet of four, the first
+    call to a node back behind a port that stayed open while it was away (a proxy that accepts and closes), which #1198 is to mend. **In a fleet larger than the forwarding set** (eight at that size; #1194): a call to a peer in no
     node's set, a newcomer above all, floods to nodes that cannot hand it over, and ends uncounted. With one relay and
     providers joining one by one, 30 of 60 first calls were lost, all from the eighth provider on (2026-12-26). The evidence, with its bounds:
     [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).
