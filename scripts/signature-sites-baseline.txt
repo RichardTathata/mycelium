@@ -170,6 +170,6 @@
 2 src/mandate/history_source.rs mycelium_core::tls::sign_bytes
 1 src/mandate/protected.rs mycelium_core::tls::sign_bytes
 1 src/membership.rs ed25519_dalek::Signer::sign
-1 tests/fixtures/sig-v3/generate.py .sign  # makes the envelope's vectors, with OpenSSL
+3 tests/fixtures/sig-v3/generate.py .sign  # makes the vectors, with OpenSSL: the envelope's, and AgentFacts records in this form and in the refused 2.x one
 1 tests/fixtures/sig-v3/generate.py openssl  # makes the envelope's vectors, with OpenSSL
 1 tests/gateway_mandate_external.rs ed25519_dalek::Signer::sign
