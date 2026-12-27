@@ -344,8 +344,8 @@ peer's gossip port. The count climbs for as long as that node runs and is config
 
 **If the versions agree and messages still cannot be read**, `GET /stats` `wire_unreadable` rises, by door in
 `wire_unreadable_by_door`, and the log names a peer at most once a minute. Compare `wire_digest` on the two nodes, on `/stats`
-or in the line `Gossip agent started`: two builds with different digests mean different bytes by one version, and need to be
-the same build. Equal digests leave a damaged or hand-made message. A consensus message that cannot be read raises no
+or in the line `Gossip agent started`: two builds with different digests mean different bytes by one version, or sign
+different ones (then a signed record is refused `bad_signature` and nothing is unreadable), and need to be the same build. Equal digests leave a damaged or hand-made message. A consensus message that cannot be read raises no
 counter and shows as proposals that time out: compare the digests then too. A call whose caller envelope cannot be read is
 answered, `malformed`, so it is not counted here either: the gateway's client has the refusal and the provider's log the reason.
 

@@ -12,8 +12,8 @@ decision envelope as it is inside one, `consensus-signed` that payload under `[t
 `invoke.bulk` signal, and `caller-envelope/…` what follows an RPC's 8-byte nonce: the statement of who is calling, then the
 application's payload. **Not here:** what the other signals carry, and the values kept in the store.
 
-When these bytes may change is at `WIRE_VERSION` in `mycelium-core/src/framing.rs`. A run prints the file's digest, which
-`WIRE_DIGEST` beside it must equal. `2.46.0.txt` is a capture, not written here.
+When these bytes may change is at `WIRE_VERSION` in `mycelium-core/src/framing.rs`. A run prints a digest of the file and of
+every signed layout in `../sig-v3/`, for the signatures in it are filler; `WIRE_DIGEST` beside `WIRE_VERSION` must equal it. `2.46.0.txt` is a capture, not written here.
 """
 import base64
 import hashlib
@@ -181,7 +181,8 @@ def main():
             sys.exit(f'{path} is not what generate.py writes')
     else:
         path.write_text(out)
-    print('WIRE_DIGEST', hashlib.sha256(out.encode()).hexdigest()[:12])
+    signed = ''.join(v['signed_bytes_hex'] for p in sorted((path.parents[1] / 'sig-v3').glob('*.json')) for v in json.loads(p.read_text())['vectors'])
+    print('WIRE_DIGEST', hashlib.sha256((out + signed).encode()).hexdigest()[:12])
 
 
 main()

@@ -74,11 +74,21 @@ async fn a_2_46_nodes_frame_and_datagram_are_refused_counted_and_kept_nowhere() 
     b.shutdown().await;
 }
 
-/// **The digest a node shows is its fixture's**, so a change of the wire's bytes shows as one.
+/// **The digest a node shows is its fixtures'**, so a change of the wire's bytes, or of what a signature on it covers, shows as
+/// one: the signatures in `13.txt` are filler, so a changed signed layout moves nothing there.
 #[test]
 fn the_digest_is_the_pinned_bytes() {
     use sha2::Digest;
-    let digest = sha2::Sha256::digest(mycelium_core::wire_fixture::THIS_RELEASE.as_bytes());
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sig-v3");
+    let mut files: Vec<_> = std::fs::read_dir(vectors).unwrap().map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    let mut pinned = mycelium_core::wire_fixture::THIS_RELEASE.to_string();
+    for file in &files {
+        let file: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        pinned.extend(file["vectors"].as_array().unwrap().iter().map(|v| v["signed_bytes_hex"].as_str().unwrap()));
+    }
+    assert!(files.len() > 30, "the signing envelope's vectors: {}", files.len());
+    let digest = sha2::Sha256::digest(pinned.as_bytes());
     let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
     assert_eq!(mycelium_core::framing::WIRE_DIGEST, short, "WIRE_DIGEST in mycelium-core/src/framing.rs");
 }

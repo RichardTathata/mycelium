@@ -31,8 +31,8 @@ pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 ///
 /// The layout is `codec`'s fixed-width integers and declaration order; the consensus messages inside a `Signal` and the
 /// datagrams are `serde_fixint`'s, the same rules. **Every frame, datagram and consensus message, and an RPC's caller envelope, has its bytes pinned** in
-/// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code. [`WIRE_DIGEST`] is
-/// that file's.
+/// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code. [`WIRE_DIGEST`]
+/// covers it, and the layouts that are signed.
 ///
 /// # Changing a frame
 ///
@@ -48,10 +48,11 @@ pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 /// Versions 2 to 12 were 2.x's. 2.46.0 speaks 12 and refuses 13 the same way.
 pub const WIRE_VERSION: u8 = 13;
 
-/// Which bytes this build means by version 13: the first 12 hex digits of the SHA-256 of `tests/fixtures/wire/13.txt`. In the
+/// Which bytes this build means by version 13: the first 12 hex digits of the SHA-256 of `tests/fixtures/wire/13.txt`
+/// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "24ce8b1dfd0e";
+pub const WIRE_DIGEST: &str = "93a202adfc23";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {

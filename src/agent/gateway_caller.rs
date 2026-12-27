@@ -2871,7 +2871,8 @@ mod tests {
 
     /// **A key is read once, and never trusted for having been read.** One envelope, signed once, is judged as the keys of the
     /// gateway it names change: refused before its key is trusted, taken after, refused once another key replaces it, taken
-    /// when it is back, refused for good once revoked. An envelope of the second key is judged beside it. And a gateway that
+    /// when it is back, refused for good once revoked. An envelope of the second key is judged beside it. Neither the gateway's key
+    /// nor this node's own is taken in an envelope that names the other. And a gateway that
     /// calls itself is taken under the key it holds now, also while its certificate record still names the one before.
     #[cfg(feature = "tls")]
     #[tokio::test]
@@ -2882,13 +2883,13 @@ mod tests {
         let gateway = NodeId::new("127.0.0.1", 1).unwrap();
         let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
         let own = frame_with_context(ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"go")).unwrap();
-        let from_gateway = |seed: u8| edit_envelope(&own, |v| {
-            v["via"] = gateway.to_string().into();
+        let named = |via: &NodeId, key: &ed25519_dalek::SigningKey| edit_envelope(&own, |v| {
+            v["via"] = via.to_string().into();
             let env: Envelope = serde_json::from_value(v.clone()).unwrap();
             let payload = envelope_payload(&env, "k", b"go");
-            v["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, ctx.tls.get().unwrap().fleet(), &sig::SecretKey::ed25519(&key(seed)), &payload).unwrap().to_base64().into();
+            v["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, ctx.tls.get().unwrap().fleet(), &sig::SecretKey::ed25519(key), &payload).unwrap().to_base64().into();
         });
-        let sent = [(1, from_gateway(1)), (2, from_gateway(2))];
+        let sent = [(1, named(&gateway, &key(1))), (2, named(&gateway, &key(2)))];
         let stand = |node: &NodeId, anchored: &[u8], revoked: &[u8]| {
             let raw = |seeds: &[u8]| seeds.iter().map(|s| key(*s).verifying_key().to_bytes()).collect::<std::collections::HashSet<_>>();
             ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), revoked: raw(revoked), counted: Default::default() });
@@ -2913,9 +2914,15 @@ mod tests {
                 assert_eq!(answers.collect::<Vec<_>>(), want, "{step}, read {again}");
             }
         }
-        stand(a.node_id(), &[1], &[]);
+        // Each key counts for its own node only: both are trusted here, and each envelope names the other's node.
+        stand(&gateway, &[1], &[]);
+        let own_key = ctx.tls.get().unwrap().signing_key();
+        let swapped = [(a.node_id(), named(a.node_id(), &key(1))), (&gateway, named(&gateway, &own_key))]
+            .map(|(via, f)| verify(ctx, &request_from(via, "k", f)).map(|c| c.is_some()));
+        stand(a.node_id(), &[3], &[]);
         let own_answer = verify(ctx, &request_from(a.node_id(), "k", own.clone())).map(|c| c.is_some());
         a.shutdown().await;
+        assert_eq!(swapped, [Err(CallerError::UnknownSigner), Err(CallerError::UnknownSigner)], "this node named under the gateway's key; the gateway under this node's");
         assert_eq!(own_answer, Ok(true), "its own envelope, before the record of its new key is judged");
     }
 
