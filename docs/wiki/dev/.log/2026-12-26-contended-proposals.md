@@ -19,8 +19,16 @@ answered `Timeout` without looking whether the slot had been decided meanwhile, 
   lands for an earlier try is renewed and not waited out as a stranger's lease.
 - **Found on the way:** a refusal inside the loop compared the live decision with the value the proposal carried by then. A
   proposer that had adopted a rival's value was told `AlreadyDecided`, "decided for your value", when the rival won.
-- **#1125** (a seat claim whose own attempt a rival committed) and **#1127** (a policy decided after a `Timeout`) are cured
-  by the same reading; the second also needs `consensus::decided_from_here` when it is called again.
+- **The review of #1199 found four faults in this, all fixed fail-first.** (1) A lock's guard counted its deadline from the
+  try that committed; a later try can commit an earlier one's envelope, so the guard outlived the lease by 11 s and a second
+  node held the lock. Every guard is now made by `Acquiring` (`src/agent/consensus_handle.rs`), whose deadline is that of the
+  decided envelope, and `lock` renews a short one. (2) A leader whose renewal was not decided found its own earlier term
+  and was told `AlreadyDecided`, so `Ok`: a decision that stood before the proposal began is no answer to it
+  (`Ending::stood`). (3) An old policy called again replaced a newer one. (4) An acquire that gave up could leave its own
+  lock held by nobody. The model now has the tries of one lock call and the read after each (`SlotModel::two_tries`).
+- **#1125** (a seat claim whose own attempt a rival committed) and **#1127** (a policy decided after a `Timeout`) **stay
+  open.** The first form of this work closed them on the evidence of the slot's record, which carries no votes and which any
+  member can write. What confers authority now takes only votes this node counted (`ConsensusConfig::counted_here`).
 
 **Measured on a shared, loaded machine.** 120 elections by every member at once, rounds with no leader:
 

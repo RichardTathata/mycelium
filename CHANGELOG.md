@@ -230,9 +230,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ConsensusConfig::rival_wait` (new) bounds both waits for a caller with less time. The caller's own proposal, committed by
   another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
   try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
-  `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. With it: a seat claim whose
-  own attempt another proposer committed holds the seat (#1125), and `set_capability_authz_via_consensus` applies a policy
-  that was decided after it had answered `Timeout`, when it is called again (#1127).
+  `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
+  releases a lock decided for it meanwhile. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  votes this node counted. What a caller with a short deadline does: `deprecations.md` §278.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does

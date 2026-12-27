@@ -2652,7 +2652,8 @@ on the frame's own receipt*.
   2026-12-26: a proposer that loses a ballot stands back for its rival, at most 500 ms; one whose ballots are spent reads
   the slot, and waits for the decision after any refusal, in the vote as well as before it (the extension). Of 480
   elections by every member at once, 1 had no leader with three members and 9 with five, where it was 42 and 70 of 120;
-  the lock race of this row's test failed 0 of 640 loaded runs, where it was 6
+  the lock race of this row's test failed 0 of 640 loaded runs, where it was 6. #1125 and #1127 stay open: a record that
+  names a decision carries no votes, and neither a seat nor a policy rests on one
   (`members_that_elect_at_once_learn_who_leads`; [the record](../wiki/dev/.log/2026-12-26-contended-proposals.md)).
 - the Strands fleet demo — `IncompleteSession`: `msg/3` was missing when its count arrived, a race in the demo; passed
   on rerun.

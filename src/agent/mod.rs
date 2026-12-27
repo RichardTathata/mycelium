@@ -3554,9 +3554,10 @@ impl GossipAgent {
     /// at each resolver — **consensus carries the policy, it is not an admission coordinator**.
     ///
     /// Requires `start_consensus_listener` on every voter (multi-node quorum). Returns the
-    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied on `Committed`, and on `AlreadyDecided` when
-    /// the decision is an envelope this node proposed and its own acceptor accepted. So a policy decided after its
-    /// proposer was told `Timeout` is applied by calling again with the same roles (#1127).
+    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`, and that only when this
+    /// node counted the votes: a decision record carries none, so one that says this policy was decided is not enough to
+    /// put it in force. A policy decided after its proposer was told `Timeout` is therefore `AlreadyDecided` when this is
+    /// called again, and **not applied** (#1127).
     #[cfg(feature = "consensus")]
     pub async fn set_capability_authz_via_consensus(
         &self,
@@ -3569,13 +3570,9 @@ impl GossipAgent {
         let slot = format!("capauthz/{ns}/{name}");
         // A cluster-wide authorisation policy is an exclusive outcome (P2): marked safety-sensitive and decided
         // where the fleet decides those.
+        let config = crate::consensus::ConsensusConfig { counted_here: true, ..config };
         let result = self.consensus().exclusive_propose(&slot, policy.clone(), config).await;
-        let apply = match &result {
-            crate::consensus::ConsensusResult::Committed { .. } => true,
-            crate::consensus::ConsensusResult::AlreadyDecided { .. } => crate::consensus::decided_from_here(&self.task_ctx, &slot, &policy),
-            _ => false,
-        };
-        if apply {
+        if matches!(result, crate::consensus::ConsensusResult::Committed { .. }) {
             // Apply the agreed policy to the key resolvers enforce on (D4), signed by this node (ER35 PR B): a signed
             // policy reaches every resolver door, an unsigned one `resolve` only. Idempotent under LWW.
             let _ = self.kv().set(capauthz::capauthz_key(ns, name), capauthz::policy_record(&self.task_ctx, ns, name, roles));

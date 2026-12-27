@@ -267,6 +267,8 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
         // The lease's margin is derived from the ballots alone, so a claim waits for no other proposer: it reads the slot
         // once its ballots are spent, and does not stand back between them.
         rival_wait: std::time::Duration::ZERO,
+        // A seat is authority: only votes this node counted establish it.
+        counted_here: true,
         ballot_retry_jitter_ms: CLAIM_RETRY_JITTER_MS,
         ..ConsensusConfig::default()
     };
@@ -355,9 +357,9 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
                 return Claim::Seat(SeatClaim::new(c.key.clone(), slot, seat, top.env.token, expires), env);
             }
             ConsensusResult::Superseded { .. } => {} // another attempt took it
-            // This attempt's value holds the seat, and nothing here says that this node's own acceptor accepted it.
+            // This attempt's value holds the seat by a record that carries no votes (#1125).
             ConsensusResult::AlreadyDecided { .. } => {
-                return Claim::NotEstablished(format!("seat {seat} is decided for this attempt, but not by a proposal this node made"));
+                return Claim::NotEstablished(format!("seat {seat} is recorded as decided for this attempt, and this node did not count the votes (the seat stays held until its lease ends)"));
             }
             ConsensusResult::Timeout { ballots_tried, .. } => {
                 return Claim::NotEstablished(format!(

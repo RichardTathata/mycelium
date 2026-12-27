@@ -59,6 +59,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::consensus_handle::Acquiring;
 use super::{ConsensusHandle, ConsistencyError, LockGuard, TaskCtx};
 
 /// Ergonomic distributed-lock service. When to use it, and the leased-lock discipline, are in the module docs of
@@ -97,7 +98,12 @@ impl LockService {
     /// returned at once. `wait == 0` is exactly [`try_lock`](Self::try_lock).
     ///
     /// `ttl` is the acquired lock's lease (see the leased-lock discipline in `agent/lock_service.rs`); it is
-    /// independent of `wait` (how long you are willing to queue for it).
+    /// independent of `wait` (how long you are willing to queue for it). **After contention less than `ttl` may be left**,
+    /// because the try that was decided can be an earlier one: with under half of it left the lease is renewed first, once
+    /// and within `wait`. [`LockGuard::deadline`] is what is left.
+    ///
+    /// **Giving up, or dropping this future, releases the lock if this node sees it decided for this acquire.** One that
+    /// another node carries through after that is held by nobody until its lease ends, `ttl` at most.
     pub async fn lock(
         &self,
         name: &str,
@@ -105,25 +111,32 @@ impl LockService {
         wait: Duration,
     ) -> Result<LockGuard, ConsistencyError> {
         let deadline = tokio::time::Instant::now() + wait;
+        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
         // Each acquire already spends ~1 s converging; a short extra backoff on contention avoids
         // two waiters lock-stepping on the same slot without inflating latency.
         let mut backoff = Duration::from_millis(200);
         let consensus = self.consensus();
-        // One value for every try: they are one acquire (`ConsensusHandle::acquire`).
-        let value = consensus.lock_value();
+        // One value for every try: they are one acquire.
+        let mut acquiring = consensus.acquiring(name);
         let mut left = wait;
         loop {
-            match consensus.acquire(name, &value, ttl, left).await {
-                Ok(guard) => return Ok(guard),
+            match consensus.acquire(&mut acquiring, ttl, left).await {
+                Ok(guard) => {
+                    let guard = if guard.left() < ttl / 2 { renewed(&consensus, &mut acquiring, guard, ttl, remaining()).await } else { guard };
+                    if guard.is_expired() {
+                        return Err(ConsistencyError::Timeout { ballots_tried: 0 }); // released, with `guard`
+                    }
+                    acquiring.granted();
+                    return Ok(guard);
+                }
                 // Held elsewhere, or contended with nobody decided (#882) — try again, up to the deadline.
                 Err(refused) if refused.contended || matches!(refused.error, ConsistencyError::Superseded) => {
-                    let now = tokio::time::Instant::now();
-                    if now >= deadline {
+                    let nap = backoff.min(remaining());
+                    if nap.is_zero() {
                         return Err(refused.error);
                     }
-                    let nap = backoff.min(deadline.saturating_duration_since(now));
                     tokio::time::sleep(nap).await;
-                    left = deadline.saturating_duration_since(now + nap);
+                    left = remaining();
                     backoff = (backoff * 2).min(Duration::from_secs(2));
                 }
                 // No quorum answered, or the topology refuses it: another try is not what is missing.
@@ -154,6 +167,19 @@ impl LockService {
         let out = f(&guard).await;
         drop(guard); // explicit: release before returning
         Ok(out)
+    }
+}
+
+/// `guard` with its lease renewed, or `guard` as it is when that takes longer than `wait` or half of what the guard has left.
+async fn renewed(consensus: &ConsensusHandle, acquiring: &mut Acquiring, guard: LockGuard, ttl: Duration, wait: Duration) -> LockGuard {
+    let within = wait.min(guard.left() / 2);
+    if within.is_zero() { return guard; }
+    tokio::select! { biased;
+        renewed = consensus.acquire(acquiring, ttl, within) => match renewed {
+            Ok(newer) => { guard.renewed_by_another(); newer }
+            Err(_) => guard,
+        },
+        _ = mycelium_core::sim_seam::sleep_ms("lock/renew", within.as_millis() as u64) => guard,
     }
 }
 

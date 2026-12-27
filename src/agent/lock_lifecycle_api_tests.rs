@@ -483,23 +483,20 @@ async fn a_spent_proposal_waits_for_the_rivals_decision_as_long_as_it_may() {
     b.shutdown().await;
 }
 
-/// **A seat claim whose own attempt a rival committed holds the seat it holds** (#1125). Its ballots spent, the claim read
-/// the seat as undecided and the permit as `Indeterminate`, while the seat's record named this attempt and kept every
-/// other from it for the window. Seen failing first: `NotEstablished("no quorum decided seat 0 (4 ballots) …")`.
+/// **A seat claim whose own attempt a rival committed is not established** (#1125, open): the decision's record names this
+/// attempt and carries no votes, so any member that heard the attempt could have written it. The seat stays held until its
+/// lease ends, and the claim says why.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_seat_claim_whose_own_attempt_a_rival_committed_holds_the_seat() {
+async fn a_seat_claim_whose_own_attempt_a_rival_committed_rests_on_no_record() {
     use crate::agent::fleet_history::{claim_seat, seat_slot, Claim};
     let (a, b, _la, _lb) = linked_pair().await;
     let counter = crate::FleetCounter::new(crate::HistoryScope::FleetConsensus, "c-own", 1, 60_000);
     let slot = seat_slot(&counter.key, "gateway", "actor", 0);
     let (ctx, attempt) = (Arc::clone(&a.task_ctx), format!("{}:attempt", a.node_id()));
-    let (claim, decided, left) = rival_commits_after(&a, &b, &slot, 3, async move { claim_seat(&ctx, &counter, "gateway", "actor", &attempt).await }).await;
+    let (claim, _, left) = rival_commits_after(&a, &b, &slot, 3, async move { claim_seat(&ctx, &counter, "gateway", "actor", &attempt).await }).await;
     assert_eq!(left, 0, "the claim's later ballots were not all refused");
-    match claim {
-        Claim::Seat(_, env) => assert_eq!(*env, decided, "the seat is held by the decision a rival committed"),
-        other => panic!("the seat names this attempt and the claim says {other:?}"),
-    }
+    assert!(matches!(&claim, Claim::NotEstablished(why) if why.contains("did not count the votes")), "{claim:?}");
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -536,50 +533,157 @@ async fn lock_tries_again_after_a_contended_timeout_and_try_lock_does_not() {
 async fn a_later_try_of_one_lock_call_takes_what_an_earlier_try_was_decided_for() {
     let (a, _l) = solo().await;
     let c = a.consensus();
-    let (value, ttl) = (c.lock_value(), Duration::from_secs(60));
+    let (mut acquiring, ttl) = (c.acquiring("late"), Duration::from_secs(60));
     let term = Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 };
-    let earlier = Envelope::new("lock/late", value.clone(), term, 1, a.node_id().clone(), a.task_ctx.hlc.tick());
+    let earlier = Envelope::new("lock/late", acquiring.value().clone(), term, 1, a.node_id().clone(), a.task_ctx.hlc.tick());
     deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from("lock/late"), ballot: 9, envelope: earlier.encode() }, "probe/late").await;
     let stranger = c.distributed_lock("late", ttl).await;
     assert!(matches!(stranger, Err(crate::ConsistencyError::Superseded)), "{stranger:?}");
-    let guard = c.acquire("late", &value, ttl, Duration::ZERO).await.map_err(|r| r.error).expect("its own lock");
+    let guard = c.acquire(&mut acquiring, ttl, Duration::ZERO).await.map_err(|r| r.error).expect("its own lock");
+    acquiring.granted();
     assert!(guard.token > earlier.token, "renewed under a token of its own");
     drop(guard);
     a.shutdown().await;
 }
 
-/// **A policy decided after its proposer was told `Timeout` is applied by calling again** (#1127), and one decided while
-/// the call still runs is applied by that call. `b` holds `a`'s proposal and then carries it. Seen failing first:
-/// the second call answered `AlreadyDecided` and nothing was ever written where resolvers read.
+/// **A policy is put in force by votes this node counted, and by no record** (#1127, open). `b` carries `a`'s policy through
+/// after `a` was told `Timeout`; `a`, calling again, is told `AlreadyDecided`, and applies nothing. Nor does an old policy
+/// called again replace a newer one: that failed first, on the engine that applied it for the record.
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_decided_after_a_timeout_is_applied_by_the_next_call() {
+async fn a_policy_is_applied_only_for_votes_counted_here() {
     let (a, b, _la, _lb) = linked_pair().await;
-    let roles = || vec!["operator".to_string()];
-    let applied = |n: &GossipAgent| n.kv().get("sys/capauthz/late/policy").is_some();
+    let read = |key: &str| a.kv().get(key).map(|v| String::from_utf8_lossy(&v).to_string());
     let hold = crate::consensus::hold_proposals(b.node_id(), "capauthz/late/policy");
     let brief = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_secs(2), ..ConsensusConfig::default() };
+    let roles = || vec!["operator".to_string()];
     let first = a.set_capability_authz_via_consensus("late", "policy", roles(), brief).await;
     assert!(matches!(first, ConsensusResult::Timeout { .. }), "{first:?}");
-    assert!(hold.reached() >= 1 && !applied(&a), "a proposed it, and nothing is applied");
+    assert!(hold.reached() >= 1, "b never held it");
     let carried = b.consensus().exclusive_propose("capauthz/late/policy", Bytes::from_static(b"b's own"), ConsensusConfig::default()).await;
     assert!(matches!(carried, ConsensusResult::Superseded { .. }), "b did not carry a's policy: {carried:?}");
     drop(hold);
     assert!(until(|| matches!(top(&a, "capauthz/late/policy"), SlotView::Top(_)), 10_000).await);
     let again = a.set_capability_authz_via_consensus("late", "policy", roles(), ConsensusConfig::default()).await;
     assert!(matches!(again, ConsensusResult::AlreadyDecided { .. }), "{again:?}");
-    assert!(applied(&a), "NEVER APPLIED: the decided policy is not where resolvers read it");
+    assert_eq!(read("sys/capauthz/late/policy"), None, "a policy in force for a record that carries no votes");
 
-    // The control: decided, but proposed by b. a did not make it, so a does not sign it.
-    let theirs = b.set_capability_authz_via_consensus("theirs", "policy", roles(), ConsensusConfig::default()).await;
-    assert!(matches!(theirs, ConsensusResult::Committed { .. }), "{theirs:?}");
-    assert!(until(|| matches!(top(&a, "capauthz/theirs/policy"), SlotView::Top(_)), 10_000).await);
-    a.task_ctx.kv_state.store.pin().remove("sys/capauthz/theirs/policy");
-    let asked = a.set_capability_authz_via_consensus("theirs", "policy", roles(), ConsensusConfig::default()).await;
-    assert!(matches!(asked, ConsensusResult::AlreadyDecided { .. }), "{asked:?}");
-    assert!(!crate::consensus::decided_from_here(&a.task_ctx, "capauthz/theirs/policy", &a.consensus().consensus_get("capauthz/theirs/policy").unwrap()), "b's proposal read as a's");
+    let decided = a.set_capability_authz_via_consensus("n", "p", vec!["old".into()], ConsensusConfig::default()).await;
+    assert!(matches!(decided, ConsensusResult::Committed { .. }), "{decided:?}");
+    assert!(read("sys/capauthz/n/p").unwrap().contains("old"), "the control: votes counted here put it in force");
+    a.set_capability_authz("n", "p", vec!["new".into()]);
+    let again = a.set_capability_authz_via_consensus("n", "p", vec!["old".into()], ConsensusConfig::default()).await;
+    assert!(matches!(again, ConsensusResult::AlreadyDecided { .. }), "{again:?}");
+    assert!(read("sys/capauthz/n/p").unwrap().contains("new"), "OVERWRITTEN: an old policy called again replaced a newer one");
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// **A guard never outlives the lease that was decided.** The tries of one `lock` call carry one value, so a later try's
+/// phase 1 can adopt the first one's undecided envelope and commit it, with the first one's window. `b` accepts `a`'s first
+/// envelope and its votes are lost; `a` then loses two ballots and tries again. Seen failing first: the deadline counted
+/// from the later try, 11.4 s past the lease's end, and `b` took the lock while `a`'s guard was good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_later_trys_guard_never_outlives_the_lease_that_was_decided() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (a, b, _la, _lb) = linked_pair().await;
+    let ttl = Duration::from_secs(18);
+    for (name, wait) in [("no-time-to-renew", Duration::ZERO), ("renewed", Duration::from_secs(60))] {
+        let slot = format!("lock/{name}");
+        let (bctx, held) = (Arc::clone(&b.task_ctx), slot.clone());
+        a.task_ctx.kv_state.frame_filter.pin().insert(77, Arc::new(move |v: &crate::store::FrameView<'_>|
+            matches!(v, crate::store::FrameView::Signal { kind, .. } if *kind == crate::consensus::consensus_kind::VOTE)
+                && bctx.consensus_accepted.pin().get(held.as_str()).is_some_and(|s| s.accepted.is_some() && s.promised == s.accepted.as_ref().unwrap().0)));
+        let c = a.consensus();
+        // `lock` with a wait of its own; without one, the two tries by hand, which leave no time to renew.
+        let task = tokio::spawn(async move {
+            if !wait.is_zero() { return c.locks().lock(name, ttl, wait).await; }
+            let mut acquiring = c.acquiring(name);
+            let first = c.acquire(&mut acquiring, ttl, Duration::ZERO).await;
+            assert!(first.is_err(), "the first try was decided: nothing is tested");
+            let guard = c.acquire(&mut acquiring, ttl, Duration::ZERO).await.map_err(|r| r.error)?;
+            acquiring.granted();
+            Ok(guard)
+        });
+        assert!(until(|| b.task_ctx.consensus_accepted.pin().get(slot.as_str()).is_some_and(|s| s.accepted.is_some()), 10_000).await, "b accepted");
+        let left = refuse_claims(&a, &slot, 2);
+        assert!(until(|| left.load(SeqCst) == 0, 30_000).await, "refused");
+        crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+        a.task_ctx.kv_state.frame_filter.pin().remove(&77);
+        let guard = task.await.unwrap().expect("acquired");
+        let left = guard.deadline().saturating_duration_since(std::time::Instant::now());
+        let over = (wall() + left.as_millis() as u64) as i64 - guard.expires_at_ms().unwrap() as i64;
+        assert!(over <= 100, "{name}: TWO HOLDERS: the guard is good for {over} ms after its lease ends");
+        if wait.is_zero() {
+            assert!(left < ttl * 2 / 3, "{name}: the second try decided an envelope of its own, so nothing is tested: {left:?}");
+        } else {
+            assert!(left > ttl / 2, "{name}: {left:?} is left of {ttl:?}, and there was time to renew it");
+            assert!(matches!(top(&a, &slot), SlotView::Top(t) if !t.ended && t.env.token == guard.token), "the renewed lease was released with the guard it replaced");
+        }
+        drop(guard);
+        assert!(matches!(top(&a, &slot), SlotView::Top(t) if t.ended), "{name}: not released");
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A leader whose renewal was not decided is told so**, by the library and by the gateway's route's engine call: its own
+/// earlier term still stands, and is no answer. Seen failing first: `Ok`, with itself as the leader, also when the other
+/// member had not answered at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_whose_renewal_was_not_decided_is_told() {
+    let (a, b, _la, _lb) = linked_pair().await;
+    for n in [&a, &b] { n.mesh().join_group("g"); }
+    assert!(until(|| [&a, &b].iter().all(|n| n.mesh().group_members("g").len() == 2), 10_000).await, "the roster");
+    let term = crate::LeaderTerm::Lease(Duration::from_secs(60));
+    let first = a.consensus().elect_leader_with("g", term).await.expect("elected");
+    assert_eq!(first.leader, *a.node_id());
+    let left = refuse_claims(&a, "leader/g", 3);
+    let again = a.consensus().elect_leader_with("g", term).await;
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+    assert_eq!(left.load(std::sync::atomic::Ordering::SeqCst), 0, "not refused: nothing is tested");
+    assert!(matches!(again, Err(crate::ConsistencyError::Timeout { .. })), "CONTENDED: its lease was not extended and it was told {again:?}");
+    let _hold = crate::consensus::hold_proposals(b.node_id(), "leader/g");
+    let cut_off = ConsensusConfig { committed_lease_secs: Some(60), max_ballots: 1, phase1_timeout: Duration::from_secs(1), ..ConsensusConfig::default() };
+    let said = a.consensus().group_propose("g", "leader/g", Bytes::from(a.node_id().to_string()), cut_off).await;
+    assert!(matches!(said, ConsensusResult::Timeout { .. }), "CUT OFF: {said:?}");
+    // The control: nothing in the way, it renews.
+    drop(_hold);
+    let renewed = a.consensus().elect_leader_with("g", term).await.expect("renewed");
+    assert!(renewed.basis == crate::LeadershipBasis::Decided && renewed.epoch > first.epoch, "{renewed:?}");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **An acquire that ends without a guard releases what it was decided**, whether it gave up or its caller went away. Its
+/// first try's envelope is decided after that try; it cannot renew it. Seen failing first: `Superseded`, by its own lock,
+/// which nobody then held for the whole lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_acquire_that_gives_up_or_is_dropped_releases_its_own_lock() {
+    let (a, _l) = solo().await;
+    let c = a.consensus();
+    let ttl = Duration::from_secs(60);
+    for name in ["gave-up", "dropped"] {
+        let slot = format!("lock/{name}");
+        let mut acquiring = c.acquiring(name);
+        let term = Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 };
+        let earlier = Envelope::new(&slot, acquiring.value().clone(), term, 1, a.node_id().clone(), a.task_ctx.hlc.tick());
+        deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from(slot.as_str()), ballot: 9, envelope: earlier.encode() }, &format!("probe/{name}")).await;
+        if name == "gave-up" {
+            refuse_claims(&a, &slot, 3);
+            let last = c.acquire(&mut acquiring, ttl, Duration::ZERO).await.map_err(|r| (r.error, r.contended));
+            crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+            assert!(matches!(last, Err((crate::ConsistencyError::Timeout { .. }, true))), "a renewal that was not decided: {last:?}");
+        }
+        assert!(matches!(top(&a, &slot), SlotView::Top(t) if !t.ended), "decided for this acquire");
+        drop(acquiring);
+        assert!(matches!(top(&a, &slot), SlotView::Top(t) if t.ended), "{name}: HELD BY NOBODY for the whole lease");
+    }
+    // The control: another acquire's lock is not released.
+    let held = c.distributed_lock("held", ttl).await.expect("acquired");
+    drop(c.acquiring("held"));
+    assert!(matches!(top(&a, "lock/held"), SlotView::Top(t) if !t.ended && t.env.token == held.token), "released another's lock");
+    a.shutdown().await;
 }
 
 /// **#1116's negative: an earlier acquire's lease from this same node is not this acquire's.** A live decision whose
@@ -622,10 +726,12 @@ async fn a_forged_record_of_this_acquires_value_is_not_a_grant_without_its_own_a
     assert!(matches!(top(&a, slot), SlotView::Top(t) if !t.ended && t.env == forged), "the forged record is the live top");
     let started = mycelium_core::sim_seam::mono_instant();
     let ttl = Duration::from_secs(60);
-    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, None, started, ttl).await;
+    // Its drop would release the forged decision, which names this acquire's value: another concern than the grant's.
+    let acquiring = || { let mut one = a.consensus().acquiring_of("forged-own", value.clone()); one.granted(); one };
+    let granted = acquiring().guard_after_refusal(None, started, ttl).await;
     assert!(granted.is_none(), "a forged record was granted with no local acceptance: {granted:?}");
     // With a local acceptance of another envelope of the same value (another token), the record is not this acquire's.
-    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, Some(4243), started, ttl).await;
+    let granted = acquiring().guard_after_refusal(Some(4243), started, ttl).await;
     assert!(granted.is_none(), "a record whose token is not this node's own acceptance was granted: {granted:?}");
     a.shutdown().await;
 }

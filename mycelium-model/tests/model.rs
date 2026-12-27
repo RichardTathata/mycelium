@@ -87,6 +87,14 @@ fn a_proposer_that_stands_back_decides_one_value_and_can_propose_again() {
         &[slot::DECIDED, slot::REDECIDED, slot::WAITED_AND_DECIDED]);
 }
 
+/// **One lock call of two tries, and the read of the slot after each** (#882): a later try's phase 1 may adopt the earlier
+/// one's envelope, and a rival's may carry either through. No second holder, and no guard past the lease that was decided.
+#[test]
+fn a_lock_call_of_two_tries_has_one_holder_inside_the_decided_lease() {
+    explore("two tries of one lock call", SlotModel::two_tries(), 520_647,
+        &[slot::DECIDED, slot::EARLIER_TRY_GRANTED, slot::CARRIED_AND_GRANTED, slot::REUSED_AFTER_LAPSE, slot::SECOND_HOLDER]);
+}
+
 /// Slot reuse after a lapsed lease, every message its own step.
 #[test]
 fn a_slot_is_reused_after_a_lapsed_lease_and_each_life_has_one_value() {
@@ -324,6 +332,17 @@ fn planted_a_stand_back_without_a_bound_can_never_propose_again() {
     assert!(decided(last).is_empty(), "nothing is decided: {last:?}");
     assert!(last.nodes.iter().enumerate().any(|(n, s)| matches!(s.phase, slot::Phase::Between { waited: false, .. })
         && s.acc.promised_to.is_some_and(|to| usize::from(to) != n)), "one proposer waits for the other: {last:?}");
+}
+
+/// **Planted: a guard's deadline counted from the last try.** The lease that was decided is an earlier try's and ends first:
+/// a second node is granted the lock while the first still acts as its holder. The engine did this until #1199's review.
+#[test]
+fn planted_a_deadline_from_the_last_try_grants_a_second_holder() {
+    let model = SlotModel::two_tries().with_the_deadline_from_the_last_try();
+    counterexample(model.clone(), slot::GUARD_INSIDE_LEASE);
+    let path = counterexample(model.clone(), slot::ONE_HOLDER);
+    let last = path.last_state();
+    assert_eq!(last.nodes.iter().filter(|n| slot::holding(n, model.margin)).count(), 2, "two nodes hold at once: {last:?}");
 }
 
 /// **Planted: a lease ended with no margin** — the engine as it stands, until CR11. A second holder is granted

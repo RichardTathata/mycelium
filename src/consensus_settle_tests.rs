@@ -55,10 +55,20 @@ async fn a_spent_proposal_is_told_committed_only_for_its_own_live_decision() {
     }
     // The same record, with nothing accepted here during this proposal: a member that heard the proposal can write it.
     assert!(matches!(e.settle(timeout(), &spent(&own, false), Duration::ZERO).await, Err(ConsensusResult::AlreadyDecided { ballot: 3, .. })), "UNCLAIMED");
-    // A renewal that did not get through: the earlier term still stands, and this one was not committed.
+    // A renewal that did not get through: the earlier term still stands, and this one was not committed. It is told so.
     let renewal = envelope(b"mine", &me, 1, 11);
     assert_eq!(renewal.identity(), own.identity(), "a renewal keeps the identity, so the identity cannot tell them apart");
+    let mut end = Ending { claimed: true, spent: Some((LastAttempt::Contended, 1)), ..Ending::new(Duration::MAX) };
+    end.proposes(&e, SLOT, &renewal, true, 1);
+    assert!(matches!(e.settle(timeout(), &end, Duration::ZERO).await, Err(ConsensusResult::Timeout { .. })), "NOT RENEWED: the term it wanted to extend was read as an answer");
+    // Nor when it stopped at that term because it had come to carry another's value.
+    let stopped = Err(ConsensusResult::AlreadyDecided { slot: Arc::from(SLOT), ballot: 3 });
+    assert!(matches!(e.settle(stopped, &end, Duration::ZERO).await, Err(ConsensusResult::Timeout { .. })), "NOT RENEWED: stopped at its own earlier term");
+    // The earlier term arrived only after the renewal was proposed: decided meanwhile, and not this proposal's.
     assert!(matches!(e.settle(timeout(), &spent(&renewal, true), Duration::ZERO).await, Err(ConsensusResult::AlreadyDecided { .. })), "RENEWED");
+    // A caller that takes only votes counted here is not told committed for a record.
+    let counted = Ending { counted_here: true, ..spent(&own, true) };
+    assert!(matches!(e.settle(timeout(), &counted, Duration::ZERO).await, Err(ConsensusResult::AlreadyDecided { .. })), "NOT COUNTED HERE");
 
     // Another value was decided above it: the older record is still held, and is not what the slot says.
     plant(&e, 5, &envelope(b"theirs", &rival, 5, 20));

@@ -98,8 +98,16 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   to `phase1_timeout`. `ConsensusConfig::rival_wait` bounds both waits together. The single tries of a lock
   (`distributed_lock`, `try_lock`, the gateway's lock route) wait at most 1 s in all; a free lock nobody else wants, and one
   that is held, cost no wait. `LockService::lock` waits, and tries again after a contended `Timeout`, within its own
-  `wait`. An own decision that is over, or that a later one replaced, is never reported as committed. A lease renewal that
-  was not decided is `AlreadyDecided` while the earlier term stands: the value holds, until the earlier term ends.
+  `wait`. An own decision that is over, or that a later one replaced, is never reported as committed. **A lease renewal that
+  was not decided is `Timeout`**, although the earlier term still stands: a leader that is told so keeps its lease's end.
+- **`Committed` rests on one of two things**: this node counted the votes, or its own acceptor accepted the proposal and a
+  gossiped record says that another proposer carried it through. A record carries no votes and is not signed, so a member
+  that heard the proposal could have written it. `elect_leader_receipt` answers `Decided` for counted votes only
+  (`Observed` otherwise), and a fleet-history seat and `set_capability_authz_via_consensus` take effect for counted votes
+  only. The locks grant for either; the fencing token at the resource is what makes a lock exclusive.
+- **A lock's guard ends with the lease that was decided.** `LockService::lock` may win by an earlier try's envelope, whose
+  lease began earlier; it renews it when under half is left. An acquire that gives up, or whose future is dropped, releases
+  a lock it sees decided for itself. One that another node carries through later is held by nobody until its lease ends.
 - **A lock acquire that did not commit is read against the slot** (#1116): on `Timeout`, `Superseded` or
   `AlreadyDecided`, `distributed_lock` (so `try_lock` and `LockService::lock`) and `POST /gateway/overlay/lock/acquire`
   grant the lock when this node's own acceptor accepted this acquire's envelope and the slot's live decision is that
