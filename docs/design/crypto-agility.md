@@ -1,6 +1,8 @@
 # Crypto agility — algorithm-tagged signatures and keys, and room for ML-DSA (ADR draft, post-quantum plan PQ2)
 
-**Status:** **draft, proposed 2026-12-08** — not adopted, nothing built. The design row PQ2 of
+**Status:** **draft, proposed 2026-12-08** — not adopted, nothing built. **§3 and §5 are overtaken:** wire 13 is
+3.0's, a node speaks no other version beside it, and a signature names its suite in the
+[signing envelope](../reference/signatures.md), so there is no dual-accept order. The design row PQ2 of
 [`docs/plans/post-quantum.md`](../plans/post-quantum.md); its state is *design*, not *buildable*. It becomes buildable
 when the maintainer adopts this record and PQ3's upstream blockers (§7) have a date. Figures marked *estimate* are
 arithmetic from the algorithms' published sizes, not measurements; the first PR measures them.

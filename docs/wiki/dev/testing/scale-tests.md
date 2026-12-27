@@ -26,7 +26,7 @@ out (errno 110). Everything below follows from this.
   restart` and re-run once.
 
 The v1 mitigation is `GOSSIP_MAX_ACTIVE_CONNECTIONS` (O(N×K)); the v2 structural fix was
-SWIM (below). Anti-entropy has been `O(divergence)` since wire v12 (Merkle buckets) and
+SWIM (below). Anti-entropy has been `O(divergence)` since Merkle buckets and
 frame-chunked since 2026-07-02 ([runtime-invariants](../architecture/runtime-invariants.md)).
 
 **Beyond the ceiling: go multi-host.** Every mitigation above is a *single-host* tweak — the

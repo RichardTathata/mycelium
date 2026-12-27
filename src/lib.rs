@@ -914,6 +914,14 @@ mod resource_bounds_tests;
 #[cfg(test)]
 mod consensus_drop_tests;
 
+/// A consensus message is bound to its fleet.
+#[cfg(all(test, feature = "consensus", feature = "tls"))]
+mod consensus_fleet_tests;
+
+/// A node of another wire version is refused at its first frame.
+#[cfg(test)]
+mod wire_refusal_tests;
+
 /// #874 PR 1: what a phase-2 vote costs, measured (`docs/design/consensus-votes-individual.md` § Measured).
 #[cfg(all(test, feature = "consensus"))]
 mod consensus_vote_cost_tests;

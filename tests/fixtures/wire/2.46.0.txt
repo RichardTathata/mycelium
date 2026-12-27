@@ -1,0 +1,6 @@
+# What a 2.46.0 node sends, taken from the released macOS binary with two sockets listening as its peer:
+# `mycelium -i --port 49884 --peers <the sockets>`, then `set from-2.46 v`. `<name> <hex>`.
+# Read by src/wire_refusal_tests.rs. 3.0 reads none of it; the bytes are kept so the refusal is tested on real ones.
+# The write is one whole TCP frame: length, version byte 0x0c, `Data`. The ping is one whole UDP datagram: version byte 0x02.
+write 000000390c0000000045bd8bc58caffafc7765ad2ae6e81423050000007be330b3a201090000000000000066726f6d2d322e3436010000000000000076
+ping 020000000001000000000000000f000000000000003132372e302e302e313a343938383401000000000000000f000000000000003132372e302e302e313a3439383834000000000000000000000000

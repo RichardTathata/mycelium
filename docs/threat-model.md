@@ -50,13 +50,13 @@ An attacker who controls one node process (RCE, stolen host) gains:
   role claim, its own audit records, consensus votes. Cannot forge *other* nodes'
   signatures (those keys never leave their hosts) — and cannot **re-purpose** a consensus
   signature as an identity proof: the identity proof is signed under `mycelium.identity/proof/1`
-  and a consensus payload under `mycelium.consensus/msg/1`, so neither reads as the other. Before
+  and a consensus message in the signing envelope, as `consensus/message` of its fleet, so neither reads as the other. Before
   2.32.0 both were bare, and a victim's signed consensus answer, carrying proposer-chosen bytes,
   could be published as the victim's identity proof (CHANGELOG, 2.32.0). Since the release after
   2.32.0 (post-360 plan row F) KV `SignedData` is signed under `mycelium.kv/update/1` too, and the
   2.32.0 allowance for bare identity proofs and consensus signatures is closed; a bare KV signature was
   accepted for one release, counted (`deprecations.md` §35), and since row F2 is refused at every
-  verifier, counted (`kv_untagged_signatures_refused`, §40). Role claims, audit records and revocation
+  verifier. Role claims, audit records and revocation
   events (`src/agent/revocation.rs`) are still
   signed over untagged canonical bytes — a residual recorded in `docs/operations/what-is-proven.md`;
   none can begin with another domain's tag, so the tagged verifiers stay closed to them.
@@ -121,7 +121,7 @@ peer can inject KV entries (bounded by LWW timestamps), claim any NodeId in a
 
 *Mitigations:* `tls` makes the domain cryptographically closed — mTLS on every
 connection (cluster-CA-signed certs), so a node without the shared CA cannot
-join; signed consensus payloads and signed KV writes (`SignedData`, wire v10)
+join; signed consensus payloads and signed KV writes (`SignedData`)
 make undetected mutation require a node's private key.
 
 *Residual:* a valid cluster member is trusted to gossip; mTLS authenticates

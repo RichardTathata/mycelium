@@ -43,7 +43,7 @@ this page is the index + the gate.
   no signature churn). → [cert-rotation.md](cert-rotation.md)
 - ☐ **Rotation rehearsed** — you have run a hot cert/identity rotation with no disruption at least once
   in staging. → [cert-rotation.md](cert-rotation.md)
-- ☐ **KV write signing** decided — Ed25519-signed gossip frames (`SignedData`, wire v10+) if writes
+- ☐ **KV write signing** decided — Ed25519-signed gossip frames (`SignedData`) if writes
   must be attributable/tamper-evident on the wire.
 - ☐ **Sealed-identity coverage checked** — `require_identity_proofs` is on by default (post-360 row S),
   so every node must publish `sys/identity-signed/{node}` (key history and proof in **one** entry)
@@ -296,10 +296,11 @@ this page is the index + the gate.
 
 ## 6 · Evolution & supply chain
 
-- ☐ **Wire-version policy understood** — current `WIRE_VERSION = 12`, `PREV_WIRE_VERSION = 11`;
-  `read_frame` accepts both for rolling upgrades. A mixed-version cluster during upgrade is supported;
-  a two-version jump is not. → procedure: [deployment.md § Rolling upgrades](deployment.md#rolling-upgrades);
-  policy: `mycelium-core/src/framing.rs` (top).
+- ☐ **Wire-version policy understood** — a node speaks one wire version and refuses every other. A release with the same
+  one is rolled out node by node; one with another needs the whole fleet stopped. Read which in the release's notes
+  first. → procedure: [deployment.md § Rolling upgrades](deployment.md#rolling-upgrades);
+  policy: `WIRE_VERSION` in `mycelium-core/src/framing.rs`.
+- ☐ **No node of another version is left running** — `GET /stats` `wire_version_refused` stays at 0.
 - ☐ **`cargo audit` clean** — CI gates it with `--deny warnings` on every tracked lockfile: a vulnerability, or an
   unmaintained, unsound or yanked advisory, fails the job unless the job names it with a date and a reason. Today one is named, *unmaintained* with no defect
   advisory, on its lockfile's line in `.github/workflows/ci.yml`:
