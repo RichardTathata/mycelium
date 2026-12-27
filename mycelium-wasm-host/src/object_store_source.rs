@@ -512,6 +512,7 @@ mod tests {
                 stage_dir: Some(dir.join("stem-stage")),
                 max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
                 max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
+                least_pull_bytes_per_sec: crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC,
             };
             let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
             let mut hosted = false;

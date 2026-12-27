@@ -228,6 +228,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after
   another, each waiting five seconds for a holder that did not answer. It fetches beside the rounds now, four at a time, with a limit on
   the whole stage (`--stage-limit-gib`, `StemOptions::max_stage_total_bytes`, 256 GiB), and a holder whose bytes are short or wrong is passed over.
+  A pull slower than 256 KiB a second is given up: lower `--stage-least-kib-per-sec` on a site with a slow line.
 - **A copy of a catalogue line at another key counts for nothing** (2026-12-27): it outlived the line's withdrawal, and made its
   librarian write on every pass.
 - **A member's unsigned proposal no longer keeps an accepted one of the same bytes in the shadow lane** (2026-12-27).

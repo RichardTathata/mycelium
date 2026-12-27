@@ -97,6 +97,10 @@ pub struct StemOptions {
     /// [`DEFAULT_MAX_STAGE_TOTAL_BYTES`](crate::DEFAULT_MAX_STAGE_TOTAL_BYTES), 256 GiB). Files no line this stem would install
     /// names are removed to make room; a pull that still does not fit is refused.
     pub max_stage_total_bytes: u64,
+    /// The least speed at which an artifact may arrive, in bytes a second (default
+    /// [`DEFAULT_LEAST_PULL_BYTES_PER_SEC`](crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC), 256 KiB). A slower pull is given up, so that a holder
+    /// cannot keep a place for ever. Lower it for a site on a slow line.
+    pub least_pull_bytes_per_sec: u64,
 }
 
 impl Default for StemOptions {
@@ -111,6 +115,7 @@ impl Default for StemOptions {
             stage_dir:        None,
             max_stage_bytes:  crate::DEFAULT_MAX_STAGE_BYTES,
             max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
+            least_pull_bytes_per_sec: crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC,
         }
     }
 }
@@ -444,11 +449,12 @@ impl Stem {
                 let (source, mesh): (Arc<dyn ArtifactSource + Send + Sync>, Option<Arc<DiskStagedSource>>) = match &opts.source {
                     StemSource::Mesh { timeout } => {
                         let stage_dir = opts.stage_dir.clone().unwrap_or_else(|| default_stage_dir(h.placement_root.as_deref(), agent.node_id()));
-                        let fetcher = Arc::new(MeshRangedFetcher::resolving(Arc::clone(&agent), librarian_filter(), *timeout));
+                        let fetcher = Arc::new(MeshRangedFetcher::resolving(Arc::clone(&agent), librarian_filter(), *timeout).with_least_bytes_per_sec(opts.least_pull_bytes_per_sec));
                         let staged = Arc::new(DiskStagedSource::open(fetcher, &stage_dir)
                             .map_err(|e| StemError(format!("stage {}: {e}", stage_dir.display())))?
                             .with_max_stage_bytes(opts.max_stage_bytes)
-                            .with_max_total_bytes(opts.max_stage_total_bytes));
+                            .with_max_total_bytes(opts.max_stage_total_bytes)
+                            .with_least_bytes_per_sec(opts.least_pull_bytes_per_sec));
                         (Arc::clone(&staged) as Arc<dyn ArtifactSource + Send + Sync>, Some(staged))
                     }
                     StemSource::Library(dir) => (Arc::new(
@@ -464,7 +470,8 @@ impl Stem {
                         let staged = Arc::new(DiskStagedSource::open(fetcher, &stage_dir)
                             .map_err(|e| StemError(format!("stage {}: {e}", stage_dir.display())))?
                             .with_max_stage_bytes(opts.max_stage_bytes)
-                            .with_max_total_bytes(opts.max_stage_total_bytes));
+                            .with_max_total_bytes(opts.max_stage_total_bytes)
+                            .with_least_bytes_per_sec(opts.least_pull_bytes_per_sec));
                         (Arc::clone(&staged) as Arc<dyn ArtifactSource + Send + Sync>, Some(staged))
                     }
                     #[cfg(not(feature = "object_store"))]
@@ -1450,6 +1457,7 @@ mod tests {
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
             max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
+            least_pull_bytes_per_sec: crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC,
         }
     }
 
@@ -2329,6 +2337,7 @@ mod tests {
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
             max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
+            least_pull_bytes_per_sec: crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC,
         };
 
         // The installer: pulls from the librarian, hosts, and — once its cache holds the bytes —
@@ -2400,6 +2409,7 @@ mod tests {
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
             max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
+            least_pull_bytes_per_sec: crate::DEFAULT_LEAST_PULL_BYTES_PER_SEC,
         };
         // Three stems, started so that the fleet is **deterministic**: with `self_elect_p: 1.0`
         // (no herd damping) three stems started together can all elect in one round — three hosts

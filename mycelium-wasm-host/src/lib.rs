@@ -72,7 +72,7 @@ pub use confine::{confine_key, confine_kind, ConfinementError, COMPONENT_KV_PREF
 pub use host::{HostState, Instance, Request, Response, WasmHost, WasmHostError, DEFAULT_MEMORY_LIMIT_BYTES};
 pub use http_source::{
     BlobFetcher, DiskStagedSource, HttpLibrarySource, PrefetchingSource, RangedBlobFetcher,
-    StageOutcome, DEFAULT_HTTP_CONNECT_TIMEOUT, DEFAULT_HTTP_READ_TIMEOUT, DEFAULT_MAX_IN_MEMORY_BYTES, DEFAULT_MAX_STAGE_BYTES, DEFAULT_MAX_STAGE_TOTAL_BYTES,
+    StageOutcome, DEFAULT_HTTP_CONNECT_TIMEOUT, DEFAULT_HTTP_READ_TIMEOUT, DEFAULT_MAX_IN_MEMORY_BYTES, DEFAULT_MAX_STAGE_BYTES, DEFAULT_LEAST_PULL_BYTES_PER_SEC, DEFAULT_MAX_STAGE_TOTAL_BYTES,
     DEFAULT_RANGE_CHUNK_BYTES,
 };
 pub use librarian::{

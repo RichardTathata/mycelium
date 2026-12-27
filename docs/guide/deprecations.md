@@ -12901,8 +12901,8 @@ and then renews it for as long as before
 runs with it, where it refused to start; its gateway tokens, `[oidc]` and `[authority]` are refused as before. A line
 takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 to 300 bytes.
 
-**A stem's staging** runs beside its rounds and has a limit in all, `--stage-limit-gib` (256), and in code
-`StemOptions::max_stage_total_bytes`.
+**A stem's staging** runs beside its rounds and has a limit in all, `--stage-limit-gib` (256), and a least speed,
+`--stage-least-kib-per-sec` (256): **lower that one on a site with a slow line.** In code, `StemOptions::max_stage_total_bytes` and `least_pull_bytes_per_sec`.
 
 **Not covered.** Until it expires, a line its publisher has withdrawn, or an acceptance its reviewer has narrowed, can be offered again by a member
 ([what-is-proven](../operations/what-is-proven.md#catalogue-line-cannot-be-replayed)). A node judges the expiry by its own clock.

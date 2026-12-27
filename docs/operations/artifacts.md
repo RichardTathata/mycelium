@@ -433,8 +433,9 @@ holder that does not answer holds up no install. Until its bytes are here a line
 
 Anybody in the fleet can say that they hold an artifact. A holder that answers with fewer bytes than were asked for, or with wrong ones, is not asked
 for that artifact again for five minutes, and is asked last for any other (`mycelium_artifact_holder_wrong_bytes_total`, and a warning that names it).
-One that does not answer is asked last. A pull that takes longer than 30 seconds, and a second more for each 256 KiB, is given up and tried again: over a
-line slower than about 2 Mbit/s a large artifact does not arrive, so put a library near such a host.
+One that does not answer is asked last. A pull that comes in slower than 256 KiB a second, after its first 30 seconds, is given up and tried again.
+**On a site with a slow line lower that** with `--stage-least-kib-per-sec`: 256 KiB a second is about 2 Mbit/s, and four pulls share the line. The lower it is,
+the longer a holder that means harm can keep one of the four places.
 
 The stage has a limit in all, 256 GiB unless `--stage-limit-gib` says otherwise. When an artifact would not fit, the stem removes files from the stage, one
 at a time, until it does. It removes only files it fetched itself (`.staged` lists them) and that no line it could install has named for five minutes, and none if that would not

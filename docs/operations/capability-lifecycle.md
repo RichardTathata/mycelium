@@ -159,6 +159,7 @@ when the unit file has a `[[serve]]` section.
 | `--library <dir \| url>` | none: pull over the mesh (5 s per fetch; a blob past the frame cap in 4 MiB ranges) | read artifact bytes from this directory, or from an object store by URL (`s3://`, `gs://`, `file://`; feature `object_store`, credentials from the environment) |
 | `--stage-dir <dir>` | `<placement_root>/stage-<node>` | where a mesh or store pull stages what it fetches, verified, before the runtime reads it; one directory per process — opening it removes an earlier run's half-written parts |
 | `--stage-limit-gib <n>` | `256` | the most a stem's stage holds in all; files no line it would install names are removed to make room, and what still does not fit is refused. A librarian's mirror is not limited |
+| `--stage-least-kib-per-sec <n>` | `256` | a pull that comes in slower is given up, so that a holder cannot keep a place for ever. Lower it on a site with a slow line |
 | `--librarian <manifest>` | off | also take the librarian role over `--library` and this manifest file; needs `--library` and `--publisher` |
 | `--manifest-source <url>` | off | with `--librarian`: read the manifest from the store at this URL instead of the file; with a URL `--library`, the librarian also mirrors what the manifest names to its stage |
 | `--publisher pair:<hex>` | none | the manifest's publisher key (with `--librarian`) |

@@ -149,6 +149,8 @@ pub struct MeshRangedFetcher {
     providers:       Vec<NodeId>,
     provider_filter: Option<CapFilter>,
     timeout:         Duration,
+    /// Beyond `timeout`, a piece may take as long as it does at this speed.
+    least_bytes_per_sec: u64,
     holders:         Mutex<Holders>,
 }
 
@@ -193,12 +195,24 @@ impl Holders {
 impl MeshRangedFetcher {
     /// Pull from a fixed provider list.
     pub fn new(agent: Arc<GossipAgent>, providers: Vec<NodeId>, timeout: Duration) -> Self {
-        Self { agent, providers, provider_filter: None, timeout, holders: Mutex::new(Holders::default()) }
+        Self { agent, providers, provider_filter: None, timeout, least_bytes_per_sec: crate::http_source::DEFAULT_LEAST_PULL_BYTES_PER_SEC, holders: Mutex::new(Holders::default()) }
     }
 
     /// Discover holders through the capability ring (e.g. `librarian_filter()`).
     pub fn resolving(agent: Arc<GossipAgent>, filter: CapFilter, timeout: Duration) -> Self {
-        Self { agent, providers: Vec::new(), provider_filter: Some(filter), timeout, holders: Mutex::new(Holders::default()) }
+        Self { agent, providers: Vec::new(), provider_filter: Some(filter), timeout, least_bytes_per_sec: crate::http_source::DEFAULT_LEAST_PULL_BYTES_PER_SEC, holders: Mutex::new(Holders::default()) }
+    }
+
+    /// The least speed at which a holder may give a piece, as [`DiskStagedSource::with_least_bytes_per_sec`](crate::DiskStagedSource::with_least_bytes_per_sec)
+    /// has it for the whole pull.
+    pub fn with_least_bytes_per_sec(mut self, least: u64) -> Self {
+        self.least_bytes_per_sec = least.max(1);
+        self
+    }
+
+    /// How long to wait for `len` bytes of an artifact.
+    fn wait_for(&self, len: u64) -> Duration {
+        self.timeout.saturating_add(Duration::from_millis(len.saturating_mul(1_000) / self.least_bytes_per_sec))
     }
 
     /// The peers to ask for `id`, in order: the one that answers for it, then the others; those that failed lately last, and not at all
@@ -216,8 +230,8 @@ impl MeshRangedFetcher {
         c
     }
 
-    async fn ask(&self, provider: &NodeId, kind: &str, payload: Vec<u8>) -> Option<Bytes> {
-        let Ok(reply) = self.agent.service().rpc_call(provider.clone(), kind, payload, self.timeout).await else {
+    async fn ask(&self, provider: &NodeId, kind: &str, payload: Vec<u8>, wait: Duration) -> Option<Bytes> {
+        let Ok(reply) = self.agent.service().rpc_call(provider.clone(), kind, payload, wait).await else {
             self.holders.lock().unwrap().ask_last(provider, mycelium::sim_seam::mono_now_ns());
             return None;
         };
@@ -244,7 +258,7 @@ impl crate::http_source::BlobFetcher for MeshRangedFetcher {
 impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
     async fn size(&self, id: &ArtifactId) -> Result<Option<u64>, String> {
         for provider in self.candidates(id) {
-            if let Some(reply) = self.ask(&provider, ARTIFACT_SIZE_KIND, id.as_bytes().to_vec()).await
+            if let Some(reply) = self.ask(&provider, ARTIFACT_SIZE_KIND, id.as_bytes().to_vec(), self.timeout).await
                 && let Ok(arr) = <[u8; 8]>::try_from(reply.as_ref())
             {
                 let size = u64::from_be_bytes(arr);
@@ -269,7 +283,7 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
         };
         let candidates = match one { Some(holder) => vec![holder], None => self.candidates(id) };
         for provider in candidates {
-            if let Some(reply) = self.ask(&provider, ARTIFACT_RANGE_KIND, range_request(id, offset, len)).await {
+            if let Some(reply) = self.ask(&provider, ARTIFACT_RANGE_KIND, range_request(id, offset, len), self.wait_for(len)).await {
                 let mut known = self.holders.lock().unwrap();
                 if due.map_or(reply.len() as u64 > len, |due| reply.len() as u64 != due) {
                     known.wrong_bytes(&provider, id, mycelium::sim_seam::mono_now_ns());
@@ -437,6 +451,9 @@ mod tests {
         let f = fresh();
         pulled(&f, &x, &[&x], PullEnd::Stopped);
         assert_eq!(f.candidates(&a), [y.clone(), x.clone()]);
+        // A piece may take its time at the least speed, a question only the timeout.
+        let slow = fresh().with_least_bytes_per_sec(64 * 1024);
+        assert_eq!((fresh().wait_for(MESH_RANGE_CHUNK_BYTES).as_secs(), slow.wait_for(MESH_RANGE_CHUNK_BYTES).as_secs(), slow.wait_for(0).as_secs()), (17, 65, 1));
         // It said a size that was refused, and gave nothing.
         let f = fresh();
         pulled(&f, &y, &[], PullEnd::WrongBytes);

@@ -399,6 +399,7 @@ pub struct DiskStagedSource {
     max_total_bytes: u64,
     /// [`PULL_GRACE`], but in a test.
     pull_grace: std::time::Duration,
+    least_bytes_per_sec: u64,
     /// What this stage pulled itself, as [`STAGED_HERE`] lists it.
     ours: Mutex<std::collections::HashSet<ArtifactId>>,
     /// What the pulls now running have been given of it.
@@ -473,9 +474,11 @@ pub const DEFAULT_MAX_STAGE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 /// (`StemOptions::max_stage_total_bytes`, `mycelium-stem --stage-limit-gib`).
 pub const DEFAULT_MAX_STAGE_TOTAL_BYTES: u64 = 4 * DEFAULT_MAX_STAGE_BYTES;
 
-/// How long a pull may take: this long, and a second for each [`PULL_BYTES_PER_SEC`] of the artifact.
+/// The least speed of a pull by default, in bytes a second (`StemOptions::least_pull_bytes_per_sec`,
+/// `mycelium-stem --stage-least-kib-per-sec`).
+pub const DEFAULT_LEAST_PULL_BYTES_PER_SEC: u64 = 256 * 1024;
+/// How long a pull may take: this long, and as long as the artifact takes at the least speed.
 const PULL_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
-const PULL_BYTES_PER_SEC: u64 = 256 * 1024;
 /// In the stage: the artifacts this stage pulled itself, a hex address a line. Only these are ever removed to make room.
 const STAGED_HERE: &str = ".staged";
 
@@ -514,6 +517,7 @@ impl DiskStagedSource {
             max_stage_bytes: DEFAULT_MAX_STAGE_BYTES,
             max_total_bytes: u64::MAX,
             pull_grace: PULL_GRACE,
+            least_bytes_per_sec: DEFAULT_LEAST_PULL_BYTES_PER_SEC,
             reserved: std::sync::atomic::AtomicU64::new(0),
         })
     }
@@ -530,6 +534,17 @@ impl DiskStagedSource {
     pub fn with_max_total_bytes(mut self, max_total_bytes: u64) -> Self {
         self.max_total_bytes = max_total_bytes;
         self
+    }
+
+    /// The least speed at which a pull may come in, [`DEFAULT_LEAST_PULL_BYTES_PER_SEC`] unless this sets another: lower for a site on a
+    /// slow line. A slower pull is given up. 0 is read as 1.
+    pub fn with_least_bytes_per_sec(mut self, least: u64) -> Self {
+        self.least_bytes_per_sec = least.max(1);
+        self
+    }
+
+    fn pull_limit_ms(&self, total: u64) -> u64 {
+        (self.pull_grace.as_millis() as u64).saturating_add(total.saturating_mul(1_000) / self.least_bytes_per_sec)
     }
 
     /// What this stage pulled itself and still holds.
@@ -667,7 +682,7 @@ impl DiskStagedSource {
                 let want = self.chunk_bytes.min(total - fetched);
                 let piece = match self.fetcher.fetch_range(id, fetched, want).await.map_err(|e| (Some(PullEnd::Stopped), e))? {
                     Some(p) => p,
-                    None => return Err((Some(PullEnd::Stopped), "the store stopped holding the artifact mid-pull".into())),
+                    None => return Err((Some(PullEnd::Stopped), "no holder gave the next piece: they stopped holding the artifact, or gave it slower than --stage-least-kib-per-sec allows".into())),
                 };
                 if piece.is_empty() {
                     return Err((Some(PullEnd::Stopped), format!("empty range at {fetched}/{total}")));
@@ -687,10 +702,10 @@ impl DiskStagedSource {
             }
             Pulled::Ok(())
         };
-        let limit_ms = self.pull_grace.as_millis() as u64 + total / PULL_BYTES_PER_SEC * 1_000;
+        let limit_ms = self.pull_limit_ms(total);
         let result = mycelium::sim_seam::timeout_nth(["stage/pull"; 2], seq, limit_ms, &std::sync::atomic::AtomicBool::new(false), pull)
             .await
-            .unwrap_or_else(|| Err((Some(PullEnd::Stopped), format!("{total} bytes did not come in {} s", limit_ms / 1_000))));
+            .unwrap_or_else(|| Err((Some(PullEnd::Stopped), format!("{total} bytes did not come in {} s, which is slower than {} KiB a second; on a slow line lower --stage-least-kib-per-sec", limit_ms / 1_000, self.least_bytes_per_sec / 1024))));
         if let Some(how) = match &result { Ok(()) => Some(PullEnd::Good), Err((how, _)) => *how } {
             self.fetcher.pull_ended(id, how);
         }
@@ -1183,7 +1198,7 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl RangedBlobFetcher for Stuck {
-            async fn size(&self, _id: &ArtifactId) -> Result<Option<u64>, String> { Ok(Some(PULL_BYTES_PER_SEC)) }
+            async fn size(&self, _id: &ArtifactId) -> Result<Option<u64>, String> { Ok(Some(DEFAULT_LEAST_PULL_BYTES_PER_SEC)) }
             async fn fetch_range(&self, _id: &ArtifactId, offset: u64, _l: u64) -> Result<Option<Bytes>, String> {
                 if offset > 0 { std::future::pending::<()>().await }
                 Ok(Some(Bytes::from_static(b"x")))
@@ -1199,6 +1214,9 @@ mod tests {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), staged.try_stage(&ArtifactId::of(b"x"), 0)).await;
         assert_eq!(outcome, Ok(StageOutcome::Failed));
         assert!(from.elapsed().as_millis() >= 1_100, "a second for its size, and the grace");
+        // A site on a slow line gives it more time.
+        let slow = DiskStagedSource::open(Arc::clone(&store) as Arc<_>, &dir).unwrap().with_least_bytes_per_sec(16 * 1024);
+        assert_eq!((slow.pull_limit_ms(0), slow.pull_limit_ms(DEFAULT_LEAST_PULL_BYTES_PER_SEC)), (30_000, 46_000));
         assert_eq!(*store.0.lock().unwrap(), [PullEnd::Stopped], "and the fetcher is told");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
