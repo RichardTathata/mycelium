@@ -1100,9 +1100,6 @@ impl<B: Body> Machine<B> {
     fn left(&mut self, here: &Here<'_, B>, reply: Option<Reply<B>>, out: &mut Vec<Effect<B>>) {
         if let Role::Serving { way: Way::Leaving { call, early, tries, .. }, .. } = &mut self.role {
             *call = None;
-            if matches!(reply, Some(Reply::No(Refusal::Log))) {
-                return; // it may accept at the next look, which sends it again
-            }
             if matches!(reply, Some(Reply::Values(_))) && !*early {
                 *tries = LEAVE_TRIES; // that was all
             }

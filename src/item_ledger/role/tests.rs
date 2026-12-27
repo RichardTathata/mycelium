@@ -2227,6 +2227,26 @@ fn a_damaged_former_primary_is_named_and_a_damaged_mirror_is_not() {
     assert_eq!(net.nodes[1].warned.iter().filter(|w| matches!(w, Warning::Lost { .. })).count(), 1, "once");
 }
 
+/// It brings what it has left, and that pass ends, while another mirror is still waited for. It is named all the same: what it had
+/// left is not what it had.
+#[test]
+fn a_damaged_former_primary_is_named_though_it_gave_what_was_left() {
+    for slow in [1, 2] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(1);
+        net.put(0, 1);
+        net.run(4);
+        net.reopen(0, Part::Primary, Some("damaged-0000000000000003"), |_| {});
+        net.carries = Box::new(move |from, _, _| from != slow);
+        net.run(6);
+        net.carries = Box::new(|_, _, _| true);
+        net.run(8);
+        let serves = net.stands().iter().position(|s| *s == Serving).unwrap();
+        assert_ne!(serves, 0);
+        assert_eq!(net.status(serves).lost_at, [net.nodes[0].id.clone()], "{slow} was slow, {serves} serves");
+    }
+}
+
 /// Many large items are out with workers when a primary steps down. A mirror that holds them gets the leases alone; one that is
 /// behind gets the items it lacks, a message at a time.
 #[test]
@@ -2236,10 +2256,10 @@ fn a_step_down_sends_only_the_items_that_a_mirror_lacks_and_one_message_at_a_tim
         c.limits = Limits::new(4, 4096);
     });
     net.run(1);
-    let mut out: Vec<ItemRef> = (0..50).map(|_| net.put(0, 1000)).collect();
+    let mut out: Vec<ItemRef> = (0..50).map(|_| net.put(0, 1500)).collect();
     net.run(4);
     net.carries = Box::new(|_, to, r| to != 2 || !matches!(r, Request::Values { changes, .. } if !changes.is_empty()));
-    out.extend((0..6).map(|_| net.put(0, 1000)));
+    out.extend((0..6).map(|_| net.put(0, 1500)));
     net.drain();
     assert_eq!((net.nodes[1].ledger.live_len(), net.nodes[2].ledger.live_len()), (56, 50));
     out.iter().for_each(|at| net.grant(0, *at, 900_000));
@@ -2247,7 +2267,7 @@ fn a_step_down_sends_only_the_items_that_a_mirror_lacks_and_one_message_at_a_tim
     // the list itself goes on being held up: the step-down has to bring them
     let lists = |to: usize, r: &Request<Blob>| to == 2 && matches!(r, Request::Values { changes, leases, .. } if !changes.is_empty() && leases.is_empty());
     net.carries = Box::new(move |_, to, r| !lists(to, r));
-    let (mut items, mut most) = (0, 0);
+    let (mut items, mut most, mut fullest) = (0, 0, 0);
     while net.stands()[0] == Serving {
         net.now += LOOK;
         for i in 0..3 {
@@ -2262,6 +2282,7 @@ fn a_step_down_sends_only_the_items_that_a_mirror_lacks_and_one_message_at_a_tim
                 if let Some(q) = net.queue.front().filter(|q| told(q)) {
                     let Request::Values { changes, .. } = &q.3 else { unreachable!() };
                     items += changes.len();
+                    fullest = fullest.max(changes.len());
                 }
                 if !deliver(&mut net, |_, _| true) {
                     break;
@@ -2271,6 +2292,7 @@ fn a_step_down_sends_only_the_items_that_a_mirror_lacks_and_one_message_at_a_tim
     }
     net.drain();
     assert_eq!((most, items), (1, 6), "one at a time, and the six that it lacked");
+    assert_eq!(fullest, 2, "4096 bytes hold two of 1500");
     assert!(out.iter().all(|at| net.nodes[2].leases.0.contains_key(at) && net.nodes[1].leases.0.contains_key(at)));
 }
 
