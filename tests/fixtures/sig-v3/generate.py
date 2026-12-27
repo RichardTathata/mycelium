@@ -71,13 +71,14 @@ OID_ML_DSA_65 = der(0x06, bytes.fromhex('608648016503040312'))
 OID_EC = der(0x06, bytes.fromhex('2a8648ce3d0201')) + der(0x06, bytes.fromhex('2a8648ce3d030107'))
 KEYS = {
     'ed25519': pkcs8(OID_ED25519, der(0x04, ED_SEED)),
+    'ed25519-other': pkcs8(OID_ED25519, der(0x04, b'\x66' * 32)),  # somebody else's, for AgentFacts
     'ml-dsa-65': pkcs8(OID_ML_DSA_65, der(0x80, ML_DSA_SEED)),
     'p256': pkcs8(OID_EC, der(0x30, der(0x02, b'\1') + der(0x04, P256_SCALAR))),
 }
 SIGN_OPTIONS = {
-    'ed25519': [], 'ml-dsa-65': ['-pkeyopt', 'deterministic:1'], 'p256': ['-digest', 'sha256', '-pkeyopt', 'nonce-type:1'],
+    'ed25519': [], 'ed25519-other': [], 'ml-dsa-65': ['-pkeyopt', 'deterministic:1'], 'p256': ['-digest', 'sha256', '-pkeyopt', 'nonce-type:1'],
 }
-RAW_KEY_LENGTH = {'ed25519': 32, 'ml-dsa-65': 1952, 'p256': 65}
+RAW_KEY_LENGTH = {'ed25519': 32, 'ed25519-other': 32, 'ml-dsa-65': 1952, 'p256': 65}
 
 
 class Signer:
@@ -283,32 +284,40 @@ AS_WRITTEN, AS_SIGNED = ('2.0', '1e-6'), ('2', '0.000001')
 
 
 def agentfacts(signer: Signer) -> dict:
-    public = signer.public('ed25519')
+    out = agentfacts_of(signer, 'ed25519')
+    # The same node and fleet stated by another key's holder: good signatures, which only a key known beforehand refuses.
+    other = agentfacts_of(signer, 'ed25519-other', value='"not this node\'s"')
+    out['another_signer'] = {'document': json.loads(other['document_served']), 'board': json.loads(other['board_served'])}
+    return out
+
+
+def agentfacts_of(signer: Signer, half: str, value: str | None = None) -> dict:
+    public = signer.public(half)
     key, key_b64 = hashlib.sha256(b'mycelium/key/v3\0' + bytes([ED]) + public).digest(), base64.b64encode(public).decode()
 
     def signature(domain: str, payload: str, fleet: bytes = FLEET_ID) -> str:
-        raw = signer.sign('ed25519', lay_out(ED, domain, ORIGIN, fleet, key, payload.encode()))
+        raw = signer.sign(half, lay_out(ED, domain, ORIGIN, fleet, key, payload.encode()))
         return base64.b64encode(bytes([ED]) + key[:8] + raw).decode()
 
     def payload_of(node: str) -> str:
-        return '{"f":"load","n":"%s","t":1789000000000,"v":%s}' % (node, FIELD_VALUE % AS_SIGNED)
+        return '{"f":"load","n":"%s","t":1789000000000,"v":%s}' % (node, value or FIELD_VALUE % AS_SIGNED)
 
     payload, field_payload = DOCUMENT % (*AS_SIGNED, key_b64), payload_of(NODE)
     text = DOCUMENT % (*AS_WRITTEN, key_b64)
     served = '{"document":%s,"domain":"facts/document","fleet":"%s","public_key_b64":"%s","signature_b64":"%s"}' % (
         text, FLEET_ID.hex(), key_b64, signature('facts/document', payload))
-    value, field_signature = FIELD_VALUE % AS_WRITTEN, signature('facts/field', field_payload)
+    written, field_signature = value or FIELD_VALUE % AS_WRITTEN, signature('facts/field', field_payload)
     stored = '{"field":"load","value":%s,"issued_at_ms":1789000000000,"node":"%s","fleet":"%s","signature":"%s"}' % (
-        value, NODE, FLEET_ID.hex(), field_signature)
+        written, NODE, FLEET_ID.hex(), field_signature)
     on_board = '{"field":"load","fleet":"%s","issued_at_ms":1789000000000,"node":"%s","signature":"%s","value":%s}' % (
-        FLEET_ID.hex(), NODE, field_signature, value)
+        FLEET_ID.hex(), NODE, field_signature, written)
     document, field = json.loads(served), json.loads(stored)
     shaped = json.loads(field_payload)  # a document with a field's members
 
     def plain(message: str) -> bytes:
-        return signer.sign('ed25519', message.encode())
+        return signer.sign(half, message.encode())
 
-    old_field = {'field': 'load', 'value': json.loads(value), 'issued_at_ms': 1789000000000,
+    old_field = {'field': 'load', 'value': json.loads(written), 'issued_at_ms': 1789000000000,
                  'signature': list(plain('{"f":"load","t":1789000000000,"v":%s}' % (FIELD_VALUE % AS_SIGNED)))}
     old_document = {'alg': 'ed25519', 'document': json.loads(text), 'public_key_b64': key_b64,
                     'signature_b64': base64.b64encode(plain(payload)).decode()}
@@ -331,7 +340,8 @@ def agentfacts(signer: Signer) -> dict:
         '_doc': 'What a 3.0 node signs for AgentFacts (docs/reference/signatures.md): an edge document as agent-facts.json serves it, '
                 'a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC '
                 '8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and '
-                'the node whose place it stands at. Written by tests/fixtures/sig-v3/generate.py.',
+                'the node whose place it stands at. `another_signer` holds a document and a board that state this node and this fleet, signed by '
+                'another key: they verify, and only a reader that knows the node\'s key refuses them. Written by tests/fixtures/sig-v3/generate.py.',
         'secret_hex': ED_SEED.hex(), 'public_key_b64': key_b64, 'fleet': FLEET_ID.hex(), 'node': NODE,
         'document_served': served, 'document_payload': payload, 'field_stored': stored, 'field_payload': field_payload,
         'board_served': '{"domain":"facts/field","nodes":[{"fields":[%s],"node":"%s","public_key_b64":"%s"}]}' % (on_board, NODE, key_b64),

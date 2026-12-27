@@ -14,7 +14,6 @@
 //! own whole-doc VC. **Push intra-domain (here); pull at the edge** (the M16-A endpoint).
 
 use std::collections::BTreeMap;
-use std::sync::RwLock;
 
 use mycelium::sig::{self, domain, FleetId, OriginFleet, PublicKey};
 use mycelium::{GossipAgent, NodeId};
@@ -55,7 +54,7 @@ pub struct SignedField {
 }
 
 impl SignedField {
-    /// A field from the JSON a domain board served, for a puller to [`verify`](Self::verify). Refused, saying what to do,
+    /// A field from the JSON a domain board served, for a puller to [verify](Self::verified_as_stated). Refused, saying what to do,
     /// when it is not one or is in the form a 2.x node signs; counted ([`refused_records`](crate::refused_records)).
     pub fn from_served(body: &Value) -> Result<Self, FactsRefused> {
         let old = body.is_object() && body.get("fleet").is_none() && body.get("node").is_none();
@@ -69,40 +68,43 @@ impl SignedField {
         json!({ "f": field, "n": node, "t": issued_at_ms, "v": value })
     }
 
-    /// Verify that this is a field **of `node`**, signed by `pubkey` (the node's identity verifying key) in the fleet the
-    /// field states. Take `node` from where the field stood: the entry of the domain board, the path. A field that does not
-    /// verify is counted ([`refused_records`](crate::refused_records)).
+    /// The value of this field **of `node`**, if one of `pubkeys` signed it **in the fleet the field states**: for a puller
+    /// outside the fleet, which has the entry's `node` and `public_key_b64` from the domain board. Counted if refused
+    /// ([`refused_records`](crate::refused_records)).
     ///
-    /// `true` says the bytes verified, not that `value` is them: JCS writes `2` and `2.0` alike, so a value rewritten
-    /// from `2` to `2.0` still verifies. Act on [`verified_value`](Self::verified_value).
-    pub fn verify(&self, node: &str, pubkey: &[u8; 32]) -> bool {
-        self.verify_any(node, std::slice::from_ref(pubkey))
-    }
-
-    /// Verify against any key in a node's retained set (current key + rotation history). `true` if
-    /// the signature checks out under *some* key the node has published — so a field signed before
-    /// an identity rotation still verifies (the WS5 retained-key-set posture). Empty set ⇒ `false`.
+    /// **It says that a holder of that key signed this, and no more.** Whoever makes a key can write any node and any fleet, so
+    /// a reader that must know whose field this is passes the key its operator gave it, not the one beside the field. A reader
+    /// inside a fleet uses [`verified_in`](Self::verified_in).
     ///
-    /// As with [`verify`](Self::verify), `true` does not say `value` is the bytes that verified: act on
-    /// [`verified_value`](Self::verified_value).
-    pub fn verify_any(&self, node: &str, pubkeys: &[[u8; 32]]) -> bool {
-        self.verified_value(node, pubkeys).is_ok()
-    }
-
-    /// The value parsed from the bytes the signature covers (#933's review): what a reader
-    /// acts on, and what [`read_verified_fields`] and [`domain_facts`] return. It equals `value` except where two values
-    /// share those bytes: JCS writes `2` and `2.0` alike, so a field reads back `2` for either. Refused as
-    /// [`verify`](Self::verify) refuses, with the reason.
-    ///
-    /// The fleet is the one the field states. A reader inside a fleet also compares [`fleet`](Self::fleet) with its own, as
-    /// [`read_verified_fields`] does.
-    pub fn verified_value(&self, node: &str, pubkeys: &[[u8; 32]]) -> Result<Value, FactsRefused> {
+    /// The value is the one parsed from the bytes the signature covers (#933's review). It equals `value` except where two
+    /// values share those bytes: JCS writes `2` and `2.0` alike, so a field reads back `2` for either.
+    pub fn verified_as_stated(&self, node: &str, pubkeys: &[[u8; 32]]) -> Result<Value, FactsRefused> {
         let keys: Vec<PublicKey> = pubkeys.iter().filter_map(|k| PublicKey::from_bytes(sig::Suite::Ed25519, k).ok()).collect();
-        // With no usable key there is nothing to judge the field against, so it is not counted.
+        self.judged(&keys, || self.check(node, &keys))
+    }
+
+    /// The value of this field, if it is the field `name` of `node` **in the reader's `own` fleet**, signed by one of `keys`,
+    /// which the reader trusts for that node ([`GossipAgent::trusted_public_keys`]). `node` and `name` are from the key it was
+    /// stored under, `facts/{node}/{name}`. What [`read_verified_fields`] and [`domain_facts`] ask of each field; the value and
+    /// the count are as [`verified_as_stated`](Self::verified_as_stated)'s.
+    pub fn verified_in(&self, own: &FleetId, node: &str, name: &str, keys: &[PublicKey]) -> Result<Value, FactsRefused> {
+        self.judged(keys, || {
+            if fleet_of(&self.fleet) != Some(*own) {
+                return Err(FactsRefused::AnotherFleet);
+            }
+            if self.field != name {
+                return Err(FactsRefused::AnotherField);
+            }
+            self.check(node, keys)
+        })
+    }
+
+    /// What `check` answers, a refusal counted. With no usable key there is nothing to judge the field against, so that is not.
+    fn judged(&self, keys: &[PublicKey], check: impl FnOnce() -> Result<Value, FactsRefused>) -> Result<Value, FactsRefused> {
         if keys.is_empty() {
             return Err(FactsRefused::Signature(sig::Refusal::NoKey));
         }
-        self.check(node, &keys).inspect_err(|why| count_refused(Refused::Field, *why))
+        check().inspect_err(|why| count_refused(Refused::Field, *why))
     }
 
     fn check(&self, node: &str, keys: &[PublicKey]) -> Result<Value, FactsRefused> {
@@ -114,25 +116,6 @@ impl SignedField {
         sig::verify(&domain::FACTS_FIELD, OriginFleet(fleet), keys, &bytes, &self.signature).map_err(FactsRefused::Signature)?;
         let mut tuple: Value = serde_json::from_slice(&bytes).map_err(|_| FactsRefused::TooDeep)?;
         Ok(tuple["v"].take())
-    }
-
-    /// This field as read in fleet `own` at `facts/{node}/{name}`, where `keys` are the ones trusted for `node`: with the
-    /// value its verified bytes say, or `None`, counted, if it is not that node's field of that name in that fleet.
-    fn verified_at(self, own: &FleetId, node: &str, name: &str, keys: &[PublicKey]) -> Option<Self> {
-        let judged = if fleet_of(&self.fleet) != Some(*own) {
-            Err(FactsRefused::AnotherFleet)
-        } else if self.field != name {
-            Err(FactsRefused::AnotherField)
-        } else {
-            self.check(node, keys)
-        };
-        match judged {
-            Ok(value) => Some(Self { value, ..self }),
-            Err(why) => {
-                count_refused(Refused::Field, why);
-                None
-            }
-        }
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -181,44 +164,18 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
     if agent.kv().set(key, sf.encode()) { Ok(()) } else { Err(FactsSignError::NotQueued) }
 }
 
-/// The verifying keys this node **trusts for `node` now** — `GossipAgent::trusted_identity_keys`
+/// The verifying keys this node **trusts for `node` now** — `GossipAgent::trusted_public_keys`
 /// (post-360 plan row Q): for a node with a certificate record, its anchored keys it has not
 /// revoked; for a legacy node, its retained identity keys minus any revocation. Every verify path
 /// tries the whole set, so a field signed before an identity rotation still verifies while the old
 /// key is trusted. Never the raw `sys/identity/{node}` value, which any member can write and which
 /// knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
 /// writes it: `127.0.0.1:07946` parses to `127.0.0.1:7946`, whose fields are not at that path.
-fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<[u8; 32]> {
+fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
     match node.parse() {
-        Ok(n) if is_canonical(&n, node) => agent.trusted_identity_keys(&n),
+        Ok(n) if is_canonical(&n, node) => agent.trusted_public_keys(&n),
         _ => Vec::new(),
     }
-}
-
-/// Keys already read, by their bytes: reading one costs about as much as verifying a signature, and the domain board is
-/// public. Only keys this node trusts for a member come here, so nobody outside fills it. `None` is one that cannot be used.
-static READ_KEYS: RwLock<BTreeMap<[u8; 32], Option<PublicKey>>> = RwLock::new(BTreeMap::new());
-
-/// How many keys [`READ_KEYS`] holds before it starts again: more than a large fleet's.
-const READ_KEYS_MAX: usize = 8192;
-
-/// `raw` in the form the envelope verifies with, each read once.
-fn read_keys(raw: &[[u8; 32]]) -> Vec<PublicKey> {
-    let mut keys = Vec::with_capacity(raw.len());
-    for bytes in raw {
-        let known = READ_KEYS.read().unwrap_or_else(|e| e.into_inner()).get(bytes).cloned();
-        let key = known.unwrap_or_else(|| {
-            let key = PublicKey::from_bytes(sig::Suite::Ed25519, bytes).ok();
-            let mut held = READ_KEYS.write().unwrap_or_else(|e| e.into_inner());
-            if held.len() >= READ_KEYS_MAX {
-                held.clear();
-            }
-            held.insert(*bytes, key.clone());
-            key
-        });
-        keys.extend(key);
-    }
-    keys
 }
 
 /// Is `text` the one spelling of `node`, the one its own keys are written under?
@@ -233,7 +190,7 @@ fn is_canonical(node: &NodeId, text: &str) -> bool {
 /// reads back as absent, counted ([`refused_records`](crate::refused_records)). `None`-key (identity not yet learned) yields an empty map.
 pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
-    let keys = read_keys(&trusted_keys(agent, node));
+    let keys = trusted_keys(agent, node);
     let Some(fleet) = agent.fleet_id().filter(|_| !keys.is_empty()) else { return out };
     let now = now_ms();
     let prefix = format!("{FACTS_PREFIX}{node}/");
@@ -244,8 +201,8 @@ pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTr
             continue; // stale
         }
         // The value parsed from the bytes that verified, not the value as stored (#933's review).
-        if let Some(sf) = sf.verified_at(&fleet, node, name, &keys) {
-            out.insert(sf.field, sf.value);
+        if let Ok(value) = sf.verified_in(&fleet, node, name, &keys) {
+            out.insert(sf.field, value);
         }
     }
     out
@@ -253,7 +210,8 @@ pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTr
 
 /// One node's slice of the domain-wide CRDT facts board: its identity key plus its **verified**,
 /// fresh signed fields. A puller re-verifies each field as one of `node`'s, against `public_key_b64`
-/// ([`SignedField::verify`]).
+/// ([`SignedField::verified_as_stated`]).
+/// **That `node` has this key is the serving node's word**: nothing signs the pairing.
 #[derive(Clone, Debug, Serialize)]
 pub struct NodeFacts {
     pub node:           String,
@@ -295,13 +253,12 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
         // are verified against the whole trusted set, so pre-rotation signatures still pass.
         let history_first = agent.kv().get(&format!("sys/identity/{node}"))
             .and_then(|b| (b.len() >= 32).then(|| <[u8; 32]>::try_from(&b[..32]).ok()).flatten())
-            .filter(|k| keys.contains(k));
+            .filter(|k| keys.iter().any(|t| t.as_bytes() == k));
         let own = (agent.node_id().to_string() == node).then(|| agent.identity_public_key()).flatten();
-        let Some(current) = history_first.or(own).or_else(|| keys.first().copied()) else { continue };
-        let read = read_keys(&keys);
+        let Some(current) = history_first.or(own).map(Vec::from).or_else(|| keys.first().map(|k| k.as_bytes().to_vec())) else { continue };
         let verified: Vec<SignedField> = fields
             .into_iter()
-            .filter_map(|(name, sf)| sf.verified_at(&fleet, &node, &name, &read))
+            .filter_map(|(name, sf)| sf.verified_in(&fleet, &node, &name, &keys).ok().map(|value| SignedField { value, ..sf }))
             .filter(|sf| {
                 let fits = fits_the_board(&sf.value);
                 if !fits {
@@ -375,7 +332,7 @@ mod tests {
             "document": SignedField::tuple(&sf.node, &sf.field, &sf.value, sf.issued_at_ms), "domain": "facts/document", "fleet": sf.fleet,
             "public_key_b64": base64::engine::general_purpose::STANDARD.encode(key), "signature_b64": sf.signature,
         });
-        let judged = |b: &Value| crate::SignedFacts::from_served(b).and_then(|f| f.verified_document()).err().map(FactsRefused::code);
+        let judged = |b: &Value| crate::SignedFacts::from_served(b).and_then(|f| f.verified_as_stated()).err().map(FactsRefused::code);
         assert_eq!(judged(&body), Some("signature"), "a field verified as a document");
         let mut said = body.clone();
         said["domain"] = json!("facts/field");
@@ -384,9 +341,9 @@ mod tests {
         let signer = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
         let good = field_signed_over(&signer, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
         let document = crate::tests::signed_over(0x07, SignedField::tuple(NODE, "load", &divergent_value(), 7), DIVERGENT_FIELD_JCS.as_bytes());
-        assert!(document.verify());
+        assert!(document.verified_as_stated().is_ok());
         let as_field = SignedField { signature: sig::Signature::from_base64(&document.signature_b64).unwrap(), ..good };
-        assert!(!as_field.verify(NODE, &signer.verifying_key().to_bytes()), "a document verified as a field");
+        assert!(!as_field.verified_as_stated(NODE, &[signer.verifying_key().to_bytes()]).is_ok(), "a document verified as a field");
     }
 
     /// **A field of node X is not read at node Y, though both hold one key**: the signed bytes name the node. The two nodes
@@ -459,15 +416,24 @@ mod tests {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
         let pk = sk.verifying_key().to_bytes();
         let f = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
-        assert!(f.verify(NODE, &pk), "a JCS-signed field did not verify");
-        assert!(f.verify_any(NODE, &[[9u8; 32], pk]), "a JCS-signed field did not verify against the key set");
+        assert!(f.verified_as_stated(NODE, &[pk]).is_ok(), "a JCS-signed field did not verify");
+        assert!(f.verified_as_stated(NODE, &[[9u8; 32], pk]).is_ok(), "a JCS-signed field did not verify against the key set");
         let tampered = SignedField { value: json!({"b": 9e15, "a": 2.0, "c": 1e14}), ..f.clone() };
-        assert!(!tampered.verify(NODE, &pk), "a tampered JCS-signed field verified");
+        assert!(!tampered.verified_as_stated(NODE, &[pk]).is_ok(), "a tampered JCS-signed field verified");
         let restamped = SignedField { issued_at_ms: 8, ..f.clone() };
-        assert!(!restamped.verify(NODE, &pk), "a JCS-signed field verified under another stamp");
+        assert!(!restamped.verified_as_stated(NODE, &[pk]).is_ok(), "a JCS-signed field verified under another stamp");
         // The node and the fleet it states are signed too, and the node is the one it stood at.
-        let judged = |f: &SignedField, node: &str| f.verified_value(node, &[pk]).err().map(FactsRefused::code);
+        let judged = |f: &SignedField, node: &str| f.verified_as_stated(node, &[pk]).err().map(FactsRefused::code);
         assert_eq!(judged(&f, "127.0.0.1:9001"), Some("another_node"));
+        // The reader inside a fleet: its own fleet, the node and the name of the key it read, and its trusted keys.
+        let keys = [PublicKey::from_bytes(sig::Suite::Ed25519, &pk).unwrap()];
+        let (own, elsewhere) = (crate::tests::origin().0, FleetId::from_bytes([1; 32]).unwrap());
+        let inside = |own: &FleetId, node: &str, name: &str, keys: &[PublicKey]| f.verified_in(own, node, name, keys).err().map(FactsRefused::code);
+        assert_eq!(inside(&own, NODE, "load", &keys), None);
+        assert_eq!(inside(&elsewhere, NODE, "load", &keys), Some("another_fleet"), "as stated it verifies");
+        assert_eq!(inside(&own, "127.0.0.1:9001", "load", &keys), Some("another_node"));
+        assert_eq!(inside(&own, NODE, "status", &keys), Some("another_field"));
+        assert_eq!(inside(&own, NODE, "load", &[]), Some("no_key"));
         assert_eq!(judged(&SignedField { node: "127.0.0.1:9001".into(), ..f.clone() }, "127.0.0.1:9001"), Some("signature"));
         assert_eq!(judged(&SignedField { fleet: "ab".repeat(32), ..f.clone() }, NODE), Some("signature"));
         for fleet in ["AB".repeat(32), "ab".repeat(31), "00".repeat(32), String::new()] {
@@ -492,7 +458,7 @@ mod tests {
             let issued_at_ms = now_ms();
             let bytes = serde_json::to_vec(&SignedField::tuple(&me, field, &value, issued_at_ms)).unwrap();
             let sf = own_field(&agent, field, value, issued_at_ms, &bytes);
-            verified.push(sf.verify(&me, &agent.identity_public_key().unwrap()));
+            verified.push(sf.verified_as_stated(&me, &[agent.identity_public_key().unwrap()]).is_ok());
             let _ = agent.kv().set(field_key(&me, field), sf.encode());
         }
         let read = read_verified_fields(&agent, &me, 60_000);
@@ -578,12 +544,12 @@ mod tests {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
         let other = ed25519_dalek::SigningKey::from_bytes(&[0x08; 32]).verifying_key().to_bytes();
         let f = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
-        assert!(!f.verify(NODE, &other), "another key's field verified");
+        assert!(!f.verified_as_stated(NODE, &[other]).is_ok(), "another key's field verified");
         let before = crate::thread_refused_counts();
-        assert!(!f.verify_any(NODE, &[]), "an empty key set verifies nothing");
+        assert!(!f.verified_as_stated(NODE, &[]).is_ok(), "an empty key set verifies nothing");
         assert_eq!(crate::thread_refused_counts(), before, "a field with no key to judge it by was counted as refused");
         let swapped = field_signed_over(&sk, json!(9007199254740993u64), 7, br#"{"f":"load","n":"127.0.0.1:9000","t":7,"v":9007199254740992}"#);
-        assert!(!swapped.verify(NODE, &sk.verifying_key().to_bytes()), "a JCS signature verified a swapped integer");
+        assert!(!swapped.verified_as_stated(NODE, &[sk.verifying_key().to_bytes()]).is_ok(), "a JCS signature verified a swapped integer");
     }
 
     /// **A signed integer rewritten as a float is read as the integer that was signed** (#933's review, M1). RFC 8785
@@ -620,9 +586,9 @@ mod tests {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
         let keys = [sk.verifying_key().to_bytes()];
         let signed = field_signed_over(&sk, json!(10_000_000_000_000_000_000u64), 7, br#"{"f":"load","n":"127.0.0.1:9000","t":7,"v":10000000000000000000}"#);
-        assert_eq!(signed.verified_value(NODE, &keys), Err(FactsRefused::UnsafeNumber), "an integer beyond 2^53 verified");
+        assert_eq!(signed.verified_as_stated(NODE, &keys), Err(FactsRefused::UnsafeNumber), "an integer beyond 2^53 verified");
         let rewritten = SignedField { value: json!(1e19), ..signed };
-        assert_eq!(rewritten.verified_value(NODE, &keys), Err(FactsRefused::UnsafeNumber), "its float rewrite verified");
+        assert_eq!(rewritten.verified_as_stated(NODE, &keys), Err(FactsRefused::UnsafeNumber), "its float rewrite verified");
     }
 
     /// **A field is read in one form, and what is not in it says what to do** (`deprecations.md` §279): a field as a 2.x board
@@ -639,7 +605,7 @@ mod tests {
             let mut v = stored.clone();
             edit(&mut v);
             let before = crate::thread_refused_counts()[1];
-            let read = SignedField::from_served(&v).and_then(|f| f.verified_value(NODE, &[sk.verifying_key().to_bytes()]));
+            let read = SignedField::from_served(&v).and_then(|f| f.verified_as_stated(NODE, &[sk.verifying_key().to_bytes()]));
             (read.err().map(FactsRefused::code), crate::thread_refused_counts()[1] - before)
         };
         let without = |v: &mut Value, m: &str| { v.as_object_mut().unwrap().remove(m); };
@@ -670,7 +636,7 @@ mod tests {
         let file = format!("127_0_0_1_{port}.key");
         std::fs::copy(first.join(&file), second.join(&file)).unwrap();
         let agent = tls_agent_at(port, None, &second).await;
-        let premise = (agent.identity_public_key() == Some(key), agent.fleet_id().unwrap().to_string() == signed.fleet, signed.verify(&me, &key));
+        let premise = (agent.identity_public_key() == Some(key), agent.fleet_id().unwrap().to_string() == signed.fleet, signed.verified_as_stated(&me, &[key]).is_ok());
         let rewritten = SignedField { fleet: agent.fleet_id().unwrap().to_string(), ..signed.clone() };
         let refused = [&signed, &rewritten].map(|f| {
             let _ = agent.kv().set(field_key(&me, "status"), f.encode());
@@ -681,17 +647,6 @@ mod tests {
         for dir in [&first, &second] { let _ = std::fs::remove_dir_all(dir); }
         assert_eq!(premise, (true, false, true), "(one key, one fleet, the field verifies in its own fleet)");
         assert_eq!(refused, [(0, 0, 2), (0, 0, 2)], "(fields read, nodes on the board, refusals counted)");
-    }
-
-    /// Keys kept for the reader: each trusted key in its place whether or not it was read before, and one that cannot be used
-    /// is left out both times.
-    #[test]
-    fn a_kept_key_is_the_key_that_was_read() {
-        let raw = [[0x11; 32], [0x12; 32]].map(|seed| ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes());
-        for _ in 0..2 {
-            let read = read_keys(&[raw[1], [0; 32], raw[0]]);
-            assert_eq!(read.iter().map(|k| k.as_bytes().to_vec()).collect::<Vec<_>>(), [raw[1].to_vec(), raw[0].to_vec()]);
-        }
     }
 
     /// **`try_publish_field` signs the RFC 8785 bytes, and refuses a number it cannot bind, by name and counted** (#1104).
@@ -716,8 +671,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cert_dir);
         assert_eq!(published, Ok(()));
         let stored = stored.expect("stored");
-        assert!(stored.verify_any(&me, &keys));
-        assert!(served.expect("on the board").verify_any(&me, &keys), "a puller drops what the board serves");
+        assert!(stored.verified_as_stated(&me, &keys).is_ok());
+        assert!(served.expect("on the board").verified_as_stated(&me, &keys).is_ok(), "a puller drops what the board serves");
         assert_eq!(refused, [Err(FactsSignError::UnsafeNumber); 3]);
         assert_eq!(after[0], before[0] + 3, "refusals not counted");
         assert!(written.is_none(), "a refused field was written");
@@ -841,7 +796,7 @@ mod tests {
         let fleet = agent.fleet_id().unwrap();
         let signature = sig::sign(&domain::FACTS_FIELD, OriginFleet(fleet), &sig::SecretKey::ed25519(&intruder), &canonical).unwrap();
         let forged = SignedField { field: "owner".into(), value, issued_at_ms, node: me.clone(), fleet: fleet.to_string(), signature };
-        assert!(forged.verify(&me, &intruder.verifying_key().to_bytes()), "the premise: only the key is wrong");
+        assert!(forged.verified_as_stated(&me, &[intruder.verifying_key().to_bytes()]).is_ok(), "the premise: only the key is wrong");
         let _ = agent.kv().set(field_key(&me, "owner"), forged.encode());
         let verified = read_verified_fields(&agent, &me, 60_000).get("owner").cloned();
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -907,8 +862,8 @@ mod tests {
         assert_ne!(new_key, old_key, "rotation produced a fresh key");
 
         // The history entry now carries both keys (current first).
-        let keys = trusted_keys(&agent, &me);
-        assert!(keys.contains(&new_key) && keys.contains(&old_key), "both keys trusted after a rotation");
+        let keys: Vec<Vec<u8>> = trusted_keys(&agent, &me).iter().map(|k| k.as_bytes().to_vec()).collect();
+        assert!(keys.contains(&new_key.to_vec()) && keys.contains(&old_key.to_vec()), "both keys trusted after a rotation");
 
         // The pre-rotation field (still signed by the old key) must still verify against the set.
         assert_eq!(
@@ -952,7 +907,7 @@ mod tests {
         use base64::Engine as _;
         let pk: [u8; 32] = base64::engine::general_purpose::STANDARD
             .decode(&entry.public_key_b64).unwrap().try_into().unwrap();
-        assert!(entry.fields.iter().all(|f| f.verify(&me, &pk)), "every board field verifies");
+        assert!(entry.fields.iter().all(|f| f.verified_as_stated(&me, &[pk]).is_ok()), "every board field verifies");
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
@@ -979,13 +934,13 @@ mod golden {
         let fleet = OriginFleet(fleet_of(text("fleet")).unwrap());
 
         let served = SignedFacts::from_served(&serde_json::from_str(text("document_served")).unwrap()).expect("a served document");
-        assert_eq!(served.verified_bytes().as_deref(), Ok(text("document_payload").as_bytes()), "the document does not verify over the pinned bytes");
+        assert_eq!(served.verified_bytes_as_stated().as_deref(), Ok(text("document_payload").as_bytes()), "the document does not verify over the pinned bytes");
         let signed = sig::sign(&domain::FACTS_DOCUMENT, fleet, &sk, &jcs_canonical(&served.document).unwrap()).unwrap();
         assert_eq!(served.signature_b64, signed.to_base64(), "this release signs the document otherwise");
         assert_eq!(served.to_json(), text("document_served"), "this release serves the document otherwise");
 
         let field = SignedField::decode(text("field_stored").as_bytes()).expect("a stored field");
-        assert_eq!(field.verified_value(text("node"), &[key]), Ok(json!({"budget": 2, "rate": 1e-6, "zone": "eu-west"})));
+        assert_eq!(field.verified_as_stated(text("node"), &[key]), Ok(json!({"budget": 2, "rate": 1e-6, "zone": "eu-west"})));
         let tuple = jcs_canonical(&SignedField::tuple(&field.node, &field.field, &field.value, field.issued_at_ms)).unwrap();
         assert_eq!(std::str::from_utf8(&tuple).unwrap(), text("field_payload"));
         assert_eq!(field.signature, sig::sign(&domain::FACTS_FIELD, fleet, &sk, &tuple).unwrap(), "this release signs the field otherwise");
@@ -998,6 +953,31 @@ mod golden {
         assert_ne!(serde_json::to_vec(&SignedField::tuple(&field.node, &field.field, &field.value, field.issued_at_ms)).unwrap(), tuple);
     }
 
+    /// **A record another key signed verifies as what it states, under this fleet's id and this node's name**: anyone can write
+    /// both. Only a key the reader had before it fetched refuses it.
+    #[test]
+    fn only_a_pinned_key_tells_whose_a_record_is() {
+        let vector = vector();
+        let raw = |b64: &str| <[u8; 32]>::try_from(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+        let pinned = vector["public_key_b64"].as_str().unwrap();
+        let (document, board) = (&vector["another_signer"]["document"], &vector["another_signer"]["board"]);
+        let genuine: Value = serde_json::from_str(vector["document_served"].as_str().unwrap()).unwrap();
+
+        let mut signed = SignedFacts::from_served(document).unwrap();
+        assert_eq!((&signed.fleet, &signed.document["id"]), (&vector["fleet"].as_str().unwrap().to_string(), &genuine["document"]["id"]), "the premise");
+        assert_eq!(signed.verified_as_stated().map(|d| d["id"].clone()), Ok(genuine["document"]["id"].clone()));
+        assert_ne!(signed.public_key_b64, pinned, "what a reader that pins compares");
+        signed.public_key_b64 = pinned.into();
+        assert_eq!(signed.verified_as_stated(), Err(FactsRefused::Signature(sig::Refusal::KeyHint)));
+
+        let entry = &board["nodes"][0];
+        let node = entry["node"].as_str().unwrap();
+        assert_eq!(node, vector["node"].as_str().unwrap(), "the premise");
+        let field = SignedField::from_served(&entry["fields"][0]).unwrap();
+        assert_eq!(field.verified_as_stated(node, &[raw(entry["public_key_b64"].as_str().unwrap())]), Ok(json!("not this node's")));
+        assert_eq!(field.verified_as_stated(node, &[raw(pinned)]), Err(FactsRefused::Signature(sig::Refusal::KeyHint)));
+    }
+
     #[test]
     fn every_changed_vector_is_refused_by_name() {
         let vector = vector();
@@ -1006,8 +986,8 @@ mod golden {
         assert!(cases.len() >= 10);
         for case in cases {
             let refused = match case.get("at_node") {
-                None => SignedFacts::from_served(&case["body"]).and_then(|f| f.verified_document()).err(),
-                Some(node) => SignedField::from_served(&case["body"]).and_then(|f| f.verified_value(node.as_str().unwrap(), &[key])).err(),
+                None => SignedFacts::from_served(&case["body"]).and_then(|f| f.verified_as_stated()).err(),
+                Some(node) => SignedField::from_served(&case["body"]).and_then(|f| f.verified_as_stated(node.as_str().unwrap(), &[key])).err(),
             };
             assert_eq!(refused.map(FactsRefused::code), case["expect"].as_str(), "{}", case["name"]);
         }

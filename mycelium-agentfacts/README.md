@@ -56,7 +56,7 @@ anti-entropy** is the convergent, concurrent-safe merge.
 
 ## Status
 
-- **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verified_document` +
+- **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verified_as_stated` +
   edge endpoint (`mount_agent_facts`, `agent_facts_routes`).
 - **M16-B complete:** per-field signed CRDT layer (`try_publish_field` / `read_verified_fields`),
   proven single-node (LWW + forgery rejection) and **cross-node** (intra-domain gossip + verify).

@@ -151,7 +151,7 @@ converted by a later change. The rules a conversion keeps:
   configuration's own rule which are acceptable now, so there is one rule. A key that cannot be read gets a refusal of its
   own, never the author's *bad signature* — but only when the author has no usable key left, or every forger is told of it.
 - **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
-  id before it verifies (`SignedField::verified_at`). `sig::verify` alone would accept any fleet the record names.
+  id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
   `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
@@ -1345,7 +1345,7 @@ deliberate where it is used:
   `mycelium-commitment`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
   a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
   fixture). A reader that trusts a key only because it is *configured* is safe either way. A reader that would take the
-  key **from the record it verifies** must not use the lax mode; none of the lax readers does. `SignedFacts::verify` (agentfacts)
+  key **from the record it verifies** must not use the lax mode; none of the lax readers does. `SignedFacts::verified_as_stated` (agentfacts)
   reads its own record's key and is strict; trusting that key is the caller's decision.
 
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before

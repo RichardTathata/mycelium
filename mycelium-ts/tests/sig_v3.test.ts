@@ -193,3 +193,17 @@ test("a changed AgentFacts record is refused by the name it states", () => {
   expect(FACTS.refused.length).toBeGreaterThanOrEqual(10);
   for (const c of FACTS.refused) expect([c.name, factsRefusal(c.body, FACTS.public_key_b64, c.at_node)]).toEqual([c.name, c.expect]);
 });
+
+test("only a pinned key tells whose an AgentFacts record is", () => {
+  // Another key's holder states this node and this fleet. Its signatures are good; only a key the reader had before it
+  // fetched refuses them.
+  const { document, board } = FACTS.another_signer;
+  const [entry] = board.nodes;
+  const [field] = entry.fields;
+  expect([document.fleet, field.fleet, entry.node, field.node]).toEqual([FACTS.fleet, FACTS.fleet, FACTS.node, FACTS.node]);
+  expect(document.document.id).toBe(JSON.parse(FACTS.document_served).document.id);
+  expect(factsRefusal(document, document.public_key_b64)).toBeNull();
+  expect(factsRefusal(field, entry.public_key_b64, entry.node)).toBeNull();
+  expect(factsRefusal(document, FACTS.public_key_b64)).toBe("key_hint");
+  expect(factsRefusal(field, FACTS.public_key_b64, entry.node)).toBe("key_hint");
+});

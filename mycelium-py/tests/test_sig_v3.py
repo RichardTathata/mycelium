@@ -200,3 +200,16 @@ def test_an_agentfacts_document_and_a_board_are_checked_from_what_they_state():
 @pytest.mark.parametrize("case", FACTS["refused"], ids=lambda c: c["name"])
 def test_a_changed_agentfacts_record_is_refused_by_name(case):
     assert facts_refusal(case["body"], FACTS["public_key_b64"], case.get("at_node")) == case["expect"]
+
+
+def test_only_a_pinned_key_tells_whose_an_agentfacts_record_is():
+    """Another key's holder states this node and this fleet. Its signatures are good; only a key the reader had before it
+    fetched refuses them."""
+    pinned, other = FACTS["public_key_b64"], FACTS["another_signer"]
+    document, [entry] = other["document"], other["board"]["nodes"]
+    [field] = entry["fields"]
+    assert document["fleet"] == field["fleet"] == FACTS["fleet"] and entry["node"] == field["node"] == FACTS["node"]
+    assert document["document"]["id"] == json.loads(FACTS["document_served"])["document"]["id"]
+    assert facts_refusal(document, document["public_key_b64"]) is None
+    assert facts_refusal(field, entry["public_key_b64"], entry["node"]) is None
+    assert facts_refusal(document, pinned) == facts_refusal(field, pinned, entry["node"]) == "key_hint"

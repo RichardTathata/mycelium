@@ -221,7 +221,7 @@ the certificate records of both keys stay and every verify path tries the whole 
 
 **Philosophy beat:** key hygiene with **no disruption and no re-signing of history** — a retired key
 stays verifiable for what it signed. This is the runnable form of the retained-key-set fix
-(PR #51 / `crdt.rs::verify_any`).
+(PR #51 / `crdt.rs::trusted_keys`).
 
 ### 07 — `consensus`
 

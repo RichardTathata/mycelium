@@ -26,7 +26,7 @@ fn signed_field_verify_survives_hostile_inputs() {
     for length in [1, 63, 64, 65] {
         let field = with([vec![1], vec![0; 8 + length]].concat()).expect("read");
         for key in [[0u8; 32], identity, [7u8; 32]] {
-            assert!(!field.verify("127.0.0.1:9000", &key), "{length} zero bytes verified under {key:?}");
+            assert!(!field.verified_as_stated("127.0.0.1:9000", &[key]).is_ok(), "{length} zero bytes verified under {key:?}");
         }
     }
 }

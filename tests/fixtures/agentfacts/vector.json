@@ -1,5 +1,5 @@
 {
- "_doc": "What a 3.0 node signs for AgentFacts (docs/reference/signatures.md): an edge document as agent-facts.json serves it, a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC 8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and the node whose place it stands at. Written by tests/fixtures/sig-v3/generate.py.",
+ "_doc": "What a 3.0 node signs for AgentFacts (docs/reference/signatures.md): an edge document as agent-facts.json serves it, a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC 8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and the node whose place it stands at. `another_signer` holds a document and a board that state this node and this fleet, signed by another key: they verify, and only a reader that knows the node's key refuses them. Written by tests/fixtures/sig-v3/generate.py.",
  "secret_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
  "public_key_b64": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
  "fleet": "d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575",
@@ -435,5 +435,57 @@
    },
    "expect": "signature"
   }
- ]
+ ],
+ "another_signer": {
+  "document": {
+   "document": {
+    "@context": "https://projectnanda.org/agentfacts/v0",
+    "capabilities": [
+     {
+      "id": "nlp/summarize",
+      "inputSchema": {
+       "maximum": 2.0,
+       "multipleOf": 1e-06
+      },
+      "name": "nlp/summarize"
+     }
+    ],
+    "certification": {
+     "alg": "ed25519",
+     "publicKey": "NLTZBDFWy23PC+sKKUm3VZyUDSvLbb6MU6mzAnjjp0Y=",
+     "scheme": "self-certified"
+    },
+    "endpoints": {
+     "adaptive_resolver": [],
+     "static": []
+    },
+    "id": "did:mycelium:127.0.0.1:9000",
+    "issuedAt": 1789000000000,
+    "ttl": 300
+   },
+   "domain": "facts/document",
+   "fleet": "d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575",
+   "public_key_b64": "NLTZBDFWy23PC+sKKUm3VZyUDSvLbb6MU6mzAnjjp0Y=",
+   "signature_b64": "AUIcwfeIRqYJ8Jrjv+h63MLrAFwmldVODL9FxNDrFldy+1Cb21R+ESXyoJjDQDsHVyUm22CV45aXcjtwFSNPtrIPlqosK+KGBQ=="
+  },
+  "board": {
+   "domain": "facts/field",
+   "nodes": [
+    {
+     "fields": [
+      {
+       "field": "load",
+       "fleet": "d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575",
+       "issued_at_ms": 1789000000000,
+       "node": "127.0.0.1:9000",
+       "signature": "AUIcwfeIRqYJJ0/u6dInPWAxoiPChsNM+w2hNXd9bdI5+a31fcxRIouo7+maQUipNfJ5/HhqWO2KTmXOK/eFaifGRbpA70RwAQ==",
+       "value": "not this node's"
+      }
+     ],
+     "node": "127.0.0.1:9000",
+     "public_key_b64": "NLTZBDFWy23PC+sKKUm3VZyUDSvLbb6MU6mzAnjjp0Y="
+    }
+   ]
+  }
+ }
 }

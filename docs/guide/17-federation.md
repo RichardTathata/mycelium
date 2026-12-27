@@ -98,20 +98,19 @@ let body = reqwest::get(&a_facts_url).await?.text().await?;
 let v: serde_json::Value = serde_json::from_str(&body)?;
 let signed = mycelium_agentfacts::SignedFacts::from_served(&v)?;               // refused: says what to do
 
-let doc = signed.verified_document()?;      // against the key and fleet served with it: what was signed
+let doc = signed.verified_as_stated()?;     // against the key and fleet served with it: what was signed
 let caps = doc["capabilities"].as_array().unwrap();
 if caps.iter().any(|c| c["id"] == "route/optimize") {
     // discovered + verified across a trust boundary → route overflow here
 }
 ```
 
-Tampering is caught, not prevented (the substrate posture): flip any field and `verify()` returns
-`false`.
+Tampering is caught, not prevented (the substrate posture): flip any field and it does not verify.
 
 ```rust
 let mut forged = signed.clone();
 forged.document["jurisdiction"] = serde_json::json!("forged-zone");
-assert!(!forged.verify());   // the signature no longer covers the document
+assert!(forged.verified_as_stated().is_err());   // the signature no longer covers the document
 ```
 
 **Without this crate,** a fetcher builds the signed bytes itself: a plain Ed25519 check of the JSON fails.
@@ -128,6 +127,9 @@ assert!(!forged.verify());   // the signature no longer covers the document
   feature) in `FactsOptions::revocation` so a fetcher can check "is this domain's key set current?"
   and verify inclusion proofs against the live `/gateway/transparency` endpoint — still no new trust
   authority. The substrate-shaped facts stay independent of the feature (pass it in, or don't).
+
+- **Whose key it is, the document cannot say.** Anybody can sign one that names your node and your fleet. A partner that must
+  know gets each node's key from the operator and compares it with `public_key_b64`.
 
 ### The multi-author domain board
 

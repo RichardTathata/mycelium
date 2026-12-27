@@ -181,10 +181,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: AgentFacts are signed in the signing envelope, and every reader outside the fleet moves with it** (`deprecations.md`
   §279). A document and a stored field are two kinds of record, so a field's signature no longer verifies as a document; a field
   names its node, so node X's is not read as node Y's where both hold one key; and both state their fleet. A plain Ed25519 check of
-  the served JSON fails. What an outside reader needs is in the JSON, `public_key_b64` and `fleet`, and
+  the served JSON fails. What the check needs is in the JSON, `public_key_b64` and `fleet`. **Neither says whose facts they are:** a
+  reader that must know gets each node's key from the operator, as before. And
   [the steps](docs/reference/signatures.md#checking-agentfacts-from-outside-the-fleet) are the same in every language. **There is no
   mixed mode:** 3.0 reads nothing 2.x signed, says so, and the reverse fails. `mycelium_agentfacts_records_refused_total` has a
-  `reason`. New: `GossipAgent::sign_origin`, `FactsRefused`, `SignedField::from_served`. **Source breaks**, each named by the
+  `reason`. New: `GossipAgent::{sign_origin, trusted_public_keys}`, `FactsRefused`, `SignedField::{from_served, verified_in}`. **Source breaks**, each named by the
   compiler: §279 lists them.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses

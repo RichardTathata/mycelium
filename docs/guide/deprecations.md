@@ -12800,22 +12800,26 @@ answers *does not verify*, without a reason. So agree one window with everybody 
 
 **What an outside reader does.** Everything it needs is in what it fetched: the key in `public_key_b64`, the fleet id in `fleet`.
 [The steps, with a table for the document and the board](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet). Test
-against [`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json). A reader that must know whose facts
-they are pins the key or the fleet id: ask the operator for it.
+against [`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json). **A reader that must know whose
+facts they are pins each node's key**, which the operator gives it: anybody can sign, with another key, a record that names the same node
+and the same fleet's id. That was so before, and the fleet id does not change it.
 
 | Rust, before | Now |
 |---|---|
 | `SignedFacts::from_served(&body)`: `Option` | `Result<_, FactsRefused>` |
-| `SignedFacts::verified_bytes`, `verified_document`: `Option` | `Result<_, FactsRefused>` |
+| `SignedFacts::verified_document`: `Option`; `verify`: `bool` | `verified_as_stated`: `Result<_, FactsRefused>` |
+| `SignedFacts::verified_bytes`: `Option` | `verified_bytes_as_stated`: `Result<_, FactsRefused>` |
 | `SignedFacts::alg` | gone; `domain` and `fleet` are new |
 | `SignedField::new(field, value, issued_at_ms, signature)` | `SignedField::from_served(&json)` |
-| `SignedField::verify(key)`, `verify_any(keys)`, `verified_value(keys)`: `Option` | the node first: `verify(node, key)`, `verify_any(node, keys)`, `verified_value(node, keys)`: `Result<_, FactsRefused>` |
+| `SignedField::verified_value(keys)`: `Option`; `verify(key)`, `verify_any(keys)`: `bool` | outside the fleet `verified_as_stated(node, keys)`, inside it `verified_in(own_fleet, node, name, keys)`: `Result<_, FactsRefused>` |
 | `SignedField::signature: Vec<u8>` | `mycelium::sig::Signature`; `node` and `fleet` are new |
 | `mycelium_agentfacts_records_refused_total{record}` | `{record, reason}`: sum over `reason` for the old number |
 
-`GossipAgent::sign_origin` is new: it signs these two kinds, as the node in its own fleet.
+*As stated* is in the name because the fleet, and for a document the key, are the record's own claim. `GossipAgent::sign_origin` is new: it
+signs these two kinds, as the node in its own fleet. `GossipAgent::trusted_public_keys` gives a node's keys for `verified_in`.
 
-**Not covered.** An older genuine value of a field, put back at its own key, is read until it is `ttl_secs` old, as before.
+**Not covered.** An older genuine value of a field, put back at its own key, is read until it is `ttl_secs` old, as before. A record
+carries no certificate for its key.
 
 **Who is affected.** Anyone in the index row.
 
@@ -12825,5 +12829,5 @@ they are pins the key or the fleet id: ask the operator for it.
 
 - ***Check:*** `cargo test -p mycelium-agentfacts`; `pytest mycelium-py/tests/test_sig_v3.py`; `npx jest tests/sig_v3.test.ts` in
   `mycelium-ts`.
-- **Code:** `mycelium-agentfacts/src/lib.rs` (`SignedFacts::check`), `src/crdt.rs` (`SignedField::check`, `verified_at`),
+- **Code:** `mycelium-agentfacts/src/lib.rs` (`SignedFacts::check`), `src/crdt.rs` (`SignedField::check`, `verified_in`),
   `src/refused.rs`; `src/agent/mod.rs` (`sign_origin`).

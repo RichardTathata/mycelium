@@ -421,7 +421,9 @@ an absent section.
   nested too deeply to be read back, met while signing.
 - **Outside readers** check a signature with what the routes serve, by
   [these steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet). One that must know whose facts it reads needs
-  the fleet id from you: `mycelium tls show` on the CA certificate prints it.
+  **each node's public key** from you, by a way it trusts: a copy that names your node and your fleet's id, signed by somebody
+  else's key, verifies too. Tell those readers when a node changes its key, and at once when one is stolen: they do not see your
+  revocations. The fleet id (`mycelium tls show`) is no proof.
 - **The federation runbook** is [federation.md](federation.md); this crate is only the *public
   discovery* half of chapter 17.
 
