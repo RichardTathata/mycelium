@@ -177,8 +177,8 @@ stolen_since_ms)` does both steps.
 So in doubt give an early time: the last login or backup you are sure of, or the day before the first thing that looked wrong. An
 earlier time can be given later and then holds. A later one changes nothing.
 
-**What the time does today, and what not yet.** It is signed, kept by every node, and listed. No node yet compares the dates of
-stored values or of history with it ([what-is-proven](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)):
+**What the time does today, and what not yet.** It is signed, kept by every node, and listed. The audit log is judged by it. No node yet compares the dates of
+stored values with it ([what-is-proven](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)):
 
 - values the stolen key wrote into the shared store **stay**, before the time and after it. Look for them and write them again;
 - what the key signed stops verifying, and not only what came after the time. The audit log is judged by the time: a record stands where a node saw it five minutes before that, or

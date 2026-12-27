@@ -12920,7 +12920,7 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 | `sys/revocation/{node}/{key}/{revoker}` | `sys/revocation/{node}/{key}/{revoker}/{retired or stolen}` |
 | a transparency leaf commits to the signed event | to the whole record, with both certificates; a rotation adds one |
 
-**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader compares a record's date with it:
+**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader but the audit log's ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) compares a record's date with it:
 [what-is-proven.md](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet).
 
 **A retired key can still sign two standing records**, a member's removal and a capability policy, where an authority or a policy names a
