@@ -32,7 +32,7 @@ from .agent import (
     SupersededError,
 )
 from .a2a import A2aClient, TaskCanceledError, arguments_digest, mandate_request_bytes
-from .client_sig import ClientSigner, a2a_binding, canonical_json, client_arguments_digest, client_signature_message, grant_decision_message, holds_unsafe_integer, mandate_canonical_bytes, mandate_digest, mcp_binding, possession_message, shown_from_record
+from .client_sig import ClientSigner, a2a_binding, canonical_json, client_arguments_digest, client_signature_payload, grant_decision_payload, holds_unsafe_integer, mandate_canonical_bytes, mandate_digest, mcp_binding, possession_payload, shown_from_record, signed_bytes
 from .mcp import GrantNotIssuedError, McpClient, McpError
 from .artifacts import Artifacts, ArtifactError
 from .federation import Federation, FederationError, DeliveryUnknown
@@ -89,14 +89,15 @@ __all__ = [
     "McpError",
     "mandate_canonical_bytes",
     "mandate_digest",
-    "possession_message",
+    "possession_payload",
     "canonical_json",
     "client_arguments_digest",
     "holds_unsafe_integer",
     "a2a_binding",
-    "client_signature_message",
-    "grant_decision_message",
+    "client_signature_payload",
+    "grant_decision_payload",
     "shown_from_record",
+    "signed_bytes",
     "mcp_binding",
     "mandate_request_bytes",
     "Artifacts",

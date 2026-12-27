@@ -708,7 +708,8 @@ impl ClientIdentity {
 /// (`#{i}`) cannot collide: `#` is not a segment character.
 pub const RESERVED_CLIENT_NAMES: &[&str] = &["legacy"];
 
-/// The schema of the public file `mycelium tls issue --client` writes beside a client's key ([`client_file_name`]).
+/// The schema of the public file `mycelium tls issue --client` writes beside a client's certificate ([`client_file_name`],
+/// [`consent_file_name`]).
 #[cfg(feature = "tls")]
 pub const CLIENT_FILE_SCHEMA: &str = "mycelium.client/1";
 
@@ -717,6 +718,30 @@ pub const CLIENT_FILE_SCHEMA: &str = "mycelium.client/1";
 #[cfg(feature = "tls")]
 pub fn client_file_name(issuer: &str, name: &str) -> String {
     format!("client-{issuer}-{name}.json")
+}
+
+/// The name of the same file for a consent certificate.
+#[cfg(feature = "tls")]
+pub fn consent_file_name(issuer: &str, name: &str) -> String {
+    format!("consent-{issuer}-{name}.json")
+}
+
+/// What that file holds: the principal, and the id of the fleet its certificate is of.
+#[cfg(feature = "tls")]
+pub fn client_file(principal: &str, fleet: crate::sig::FleetId) -> String {
+    format!("{:#}\n", serde_json::json!({ "schema": CLIENT_FILE_SCHEMA, "principal": principal, "fleet_id": fleet.to_string() }))
+}
+
+/// Read the text of such a file: the principal and the fleet it names, or why it is none.
+#[cfg(feature = "tls")]
+pub fn read_client_file(text: &str) -> Result<(String, crate::sig::FleetId), String> {
+    let file: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("it is not JSON: {e}"))?;
+    if file["schema"] != CLIENT_FILE_SCHEMA {
+        return Err(format!("its schema is not {CLIENT_FILE_SCHEMA}"));
+    }
+    let principal = file["principal"].as_str().ok_or("it names no principal")?.to_string();
+    let fleet = file["fleet_id"].as_str().and_then(|id| id.parse::<crate::sig::FleetId>().ok()).ok_or("its fleet_id is not a fleet's id (64 lowercase hex digits)")?;
+    Ok((principal, fleet))
 }
 
 /// Read a client certificate's [`ClientIdentity`]: exactly one `mycelium-client://{issuer}/{name}` URI
@@ -984,36 +1009,6 @@ pub fn with_provisional_consent_grade_closed<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(feature = "tls")]
 pub fn p256_point_on_curve(point: &[u8; 65]) -> bool {
     point[0] == 0x04 && p256::PublicKey::from_sec1_bytes(point).is_ok()
-}
-
-/// **The one P-256 verifier** (identity-and-lifecycle I7, P2): whether `sig` — an ASN.1 DER ECDSA signature, as
-/// CryptoKit's `derRepresentation` and `ring`'s `ECDSA_P256_SHA256_ASN1_SIGNING` write it — is `point`'s over the
-/// SHA-256 of `msg`. It sits beside [`verify_bytes`], which stays Ed25519-only, and is called where a consent record
-/// is checked (a signed grant decision) and nowhere else.
-///
-/// **`false` in every build where [`consent_grade_oid_open`] is false**: a build that neither issues nor reads a
-/// consent certificate (the grade OID provisional) verifies no consent signature either — there is no ungated P-256
-/// verification in this tree. Since the registered arc every build is open. `false` too for a point off the curve. The encoding is not canonical in
-/// the ECDSA sense (`(r, n − s)` verifies where `(r, s)` does); nothing keys on a decision's signature bytes.
-#[cfg(feature = "tls")]
-pub fn verify_consent_p256(point: &[u8; 65], msg: &[u8], sig_der: &[u8]) -> bool {
-    consent_grade_oid_open()
-        && p256_point_on_curve(point)
-        && ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point).verify(msg, sig_der).is_ok()
-}
-
-/// Sign `msg` with the P-256 key in `pkcs8` (DER), as a consent key signs: ASN.1 DER ECDSA over SHA-256. **A test
-/// build's fixture only** (`cfg(test)` or `provisional-consent-grade`): `dev`'s signer is I7's PR 3, and no shipped
-/// build holds this. `None` for a key that does not parse, and for a message that begins as the signing envelope does.
-#[cfg(all(feature = "tls", any(test, feature = "provisional-consent-grade")))]
-#[doc(hidden)]
-pub fn sign_consent_p256_in_test_build(pkcs8: &[u8], msg: &[u8]) -> Option<Vec<u8>> {
-    if crate::sig::is_enveloped(msg) {
-        return None;
-    }
-    let rng = ring::rand::SystemRandom::new();
-    let key = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng).ok()?;
-    key.sign(&rng, msg).ok().map(|s| s.as_ref().to_vec())
 }
 
 /// The DER content octets of [`CONSENT_GRADE_OID`] (base-128 arcs, the first two folded): what the walk compares an
@@ -3053,6 +3048,9 @@ mod imp {
         node_record::endorse(ca_key.pair.secret(), fleet, cert.as_ref(), key).map_err(|e| err(format!("TLS: endorse {node_id}'s key: {e}")))
     }
 
+    fn a_client_file(bytes: &[u8]) -> Result<(), String> {
+        super::read_client_file(&String::from_utf8_lossy(bytes)).map(drop)
+    }
     fn a_certificate(bytes: &[u8]) -> Result<(), String> {
         pem_cert_to_der(&String::from_utf8_lossy(bytes)).map(drop).map_err(|e| e.to_string())
     }
@@ -3795,7 +3793,6 @@ mod imp {
         let cert_path = out_dir.join(format!("client-{issuer}-{name}.cert.pem"));
         let key_path = out_dir.join(format!("client-{issuer}-{name}.key.pem"));
         let about_path = out_dir.join(super::client_file_name(issuer, name));
-        let about = serde_json::json!({ "schema": super::CLIENT_FILE_SCHEMA, "principal": format!("token:{issuer}/{name}"), "fleet_id": fleet.to_string() });
         let pkcs8 = signing_key.to_pkcs8_der().map_err(|e| err(format!("TLS: encode client key: {e}")))?;
         let b64 = STANDARD.encode(pkcs8.as_bytes());
         let mut key_pem = String::from("-----BEGIN PRIVATE KEY-----\n");
@@ -3807,12 +3804,11 @@ mod imp {
         replaceable(&cert_path, a_certificate)?;
         // A client's key is one Ed25519 block in every version (`key_file`), so any private key here is an issue's.
         replaceable(&key_path, |b| if b.starts_with(b"-----BEGIN PRIVATE KEY-----") { Ok(()) } else { Err("it is not a private key".into()) })?;
-        replaceable(&about_path, |b| serde_json::from_slice::<serde_json::Value>(b).ok().filter(|v| v["schema"] == super::CLIENT_FILE_SCHEMA)
-            .map(drop).ok_or_else(|| "it is not a client's file".into()))?;
+        replaceable(&about_path, a_client_file)?;
         list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         write_whole(&key_path, key_pem.as_bytes(), write_private).map_err(|e| err(format!("TLS: write {key_path:?}: {e}")))?;
-        write_whole(&about_path, format!("{about:#}\n").as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
+        write_whole(&about_path, super::client_file(&listed_as, fleet).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
         Ok((cert_path, key_path))
     }
 
@@ -3896,7 +3892,8 @@ mod imp {
     /// **Issue a consent certificate off-node, over a public key alone** (identity-and-lifecycle I7's issue flow, L7,
     /// M-new-1): loads the CA from `ca_dir` (never mints one), reads the developer's P-256 key from `spki_pem`
     /// ([`p256_point_from_spki_pem`](super::p256_point_from_spki_pem): raw X9.63 and any other algorithm refused),
-    /// and writes `consent-{issuer}-{name}.cert.pem` under `out_dir` — **and no key file**: the private half never
+    /// and writes `consent-{issuer}-{name}.cert.pem` under `out_dir`, with the public file beside it that names the principal
+    /// and the fleet ([`consent_file_name`](super::consent_file_name)) — **and no key file**: the private half never
     /// reaches this host, and the CA key never reaches the developer's. `grade` is the operator's statement of what
     /// the enrolment told it (H2); the CLI refuses `service`, which is no consent grade. Issuing again for the same
     /// principal supersedes the earlier consent key once published (P6), within `consent:{issuer}/{name}` only (H1).
@@ -3913,6 +3910,7 @@ mod imp {
         let point = super::p256_point_from_spki_pem(spki_pem).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
         let ca_cfg = TlsConfig { auto_cert_dir: ca_dir.to_path_buf(), ..TlsConfig::default() };
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
+        let fleet = root_profile(ca_cert_der.as_ref(), &format!("{:?}", ca_dir.join("ca-cert.pem")))?.fleet;
         let listed_as = format!("consent:{issuer}/{name}");
         let public = PublicKey::from_bytes(crate::sig::Suite::P256, &point).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
         let mut held = hold_issue_list(ca_dir, Asks::Command)?;
@@ -3920,11 +3918,14 @@ mod imp {
         let cert_der = consent_cert_under(issuer, name, &point, grade, &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("consent-{issuer}-{name}.cert.pem"));
+        let about_path = out_dir.join(super::consent_file_name(issuer, name));
         replaceable(&cert_path, a_certificate)?;
+        replaceable(&about_path, a_client_file)?;
         if !listed {
             list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         }
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
+        write_whole(&about_path, super::client_file(&listed_as, fleet).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
         Ok(cert_path)
     }
 
@@ -5561,8 +5562,11 @@ mod ca_race_tests {
             let out = dir.join(format!("out-{i}"));
             let cert = super::issue_consent_cert(&ca_dir, "fleet", "richard", &pem, grade, &out).expect("issued over the public key alone");
             assert_eq!(cert, out.join("consent-fleet-richard.cert.pem"));
-            let written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
-            assert_eq!(written, vec!["consent-fleet-richard.cert.pem".to_string()], "a certificate and no key file");
+            let mut written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            written.sort();
+            assert_eq!(written, ["consent-fleet-richard.cert.pem", "consent-fleet-richard.json"], "a certificate, the public file, and no key file");
+            let about = super::read_client_file(&std::fs::read_to_string(out.join(super::consent_file_name("fleet", "richard"))).unwrap());
+            assert_eq!(about, Ok(("consent:fleet/richard".to_string(), node.fleet())), "whom it names, and the CA's fleet");
             let der = super::imp::pem_cert_to_der(&std::fs::read_to_string(&cert).unwrap()).unwrap();
             assert!(node.verify_member_cert(der.as_ref()), "the chain verifies: an Ed25519 CA over a P-256 leaf");
             let id = super::consent_identity(der.as_ref()).expect("a consent certificate reads as one");
@@ -5681,26 +5685,6 @@ mod ca_race_tests {
         assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_beside), "a malformed grade is not named retired");
         assert_eq!(super::consent_identity(&malformed_retired), None);
         assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_retired), "a malformed retired grade is not named retired");
-    }
-
-    /// **The one P-256 verifier, and its gate** (I7, P2; #800's review finding 1, at the verifier). An ASN.1 DER ECDSA
-    /// signature by a consent key verifies under its point over the message, and not over another message, under
-    /// another point, for a truncated signature or a point off the curve. With the gate closed — as a shipped build had
-    /// it while the OID was provisional — the same signature verifies under nothing. Seen failing first with the gate check removed
-    /// (verified with the gate closed).
-    #[test]
-    fn the_p256_verifier_verifies_a_consent_signature_and_nothing_with_the_gate_closed() {
-        let (kp, point, _) = p256_key();
-        let (_, other, _) = p256_key();
-        let sig = super::sign_consent_p256_in_test_build(&kp.serialize_der(), b"a decision").expect("signed");
-        assert!(super::verify_consent_p256(&point, b"a decision", &sig));
-        assert!(!super::verify_consent_p256(&point, b"another decision", &sig), "another message");
-        assert!(!super::verify_consent_p256(&other, b"a decision", &sig), "another key");
-        assert!(!super::verify_consent_p256(&point, b"a decision", &sig[..sig.len() - 1]), "a truncated signature");
-        assert!(!super::verify_consent_p256(&[0u8; 65], b"a decision", &sig), "no point");
-        let closed = super::with_provisional_consent_grade_closed(|| super::verify_consent_p256(&point, b"a decision", &sig));
-        assert!(!closed, "VERIFIED: a consent signature with the provisional gate closed");
-        assert!(super::verify_consent_p256(&point, b"a decision", &sig), "the gate reopens after the closure");
     }
 
     /// **A point not on P-256 is refused at issue and at read** (#800's review, finding 4). `04 ‖ 0^64` and a point

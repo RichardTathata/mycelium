@@ -2845,7 +2845,7 @@ mod tests {
         a.start().await.unwrap();
         let receive = |f: Bytes| verify(&a.task_ctx, &request_from(a.node_id(), "k", f)).map(|c| c.is_some()).map_err(|e| e.code());
         let (m, cm) = (serde_json::json!({"grant": {"b": 1.5, "a": "é"}}), serde_json::json!({"grant": {"term": "c1"}, "seq": 1}));
-        let client = (super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() },
+        let client = (super::super::client_sig::ClientSignature { f: "f".into(), k: "a2V5".into(), sig: "c2ln".into() },
             super::super::client_sig::ClientNonce { t: 1, i: "00000000000000ff".into(), c: 1 });
         let now = a.task_ctx.hlc.decision_now_ms();
         let mint = |_: u64| Some(cm.clone());
@@ -2855,7 +2855,7 @@ mod tests {
         let signed = framed(Some(&m), true, Some(&client));
         let with_token = frame_envelope_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"go"), None, None, None, Some("eyJ.a.b"), now).unwrap();
         let put = |f: &Bytes, k: &'static str, v: serde_json::Value| receive(edit_envelope(f, |e| e[k] = v));
-        let cs = serde_json::json!({"k": "a2V5", "sig": "c2ln"});
+        let cs = serde_json::json!({"f": "f", "k": "a2V5", "sig": "c2ln"});
         let cn = serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 1});
         let got = [
             ("m out", receive(without_envelope_fields(&full, &["m"]))),
@@ -2974,7 +2974,7 @@ mod tests {
         let full = Envelope {
             p: "oidc:https://idp.example/ålice".into(), s: vec!["mesh:write".into(), "tool:*".into()], sig: Some(signature.clone()),
             m: Some(serde_json::json!({"grant": {"action": "tool:pay"}})), r: Some("account/7".into()),
-            cs: Some(super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() }),
+            cs: Some(super::super::client_sig::ClientSignature { f: "f".into(), k: "a2V5".into(), sig: "c2ln".into() }),
             cn: Some(super::super::client_sig::ClientNonce { t: 1_799_999_999_999, i: "00000000000000ff".into(), c: 3 }),
             ot: Some("eyJ.a.b".into()), cm: Some(serde_json::json!({"seq": 1})), ..bare()
         };

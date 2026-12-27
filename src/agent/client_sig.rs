@@ -5,13 +5,15 @@
 //! A service holding a client certificate (`mycelium tls issue --client`, `client_cert.rs`) signs each call it makes
 //! through a gateway door with the certificate's key, and sends the signature in `params._meta`:
 //!
-//! - `cs` = `{ "k": base64(key, 32 bytes), "sig": base64(Ed25519 signature, 64 bytes) }`;
+//! - `cs` = `{ "f": the fleet's id, "k": base64(key, 32 bytes), "sig": the signature, as a record carries it }`;
 //! - `cn` = `{ "t": issued_at_ms, "i": instance (16 lowercase hex), "c": counter }`.
 //!
-//! The signature is over [`client_signature_message`]: the principal the call is made as, the operation, the
+//! The signature is `call/client` in the signing envelope, for **one fleet** (`docs/reference/signatures.md`): two fleets
+//! can hold a certificate for one key, and what a client signs for the first says nothing in the second. It is over
+//! [`client_signature_payload`]: the principal the call is made as, the operation, the
 //! resource before `@`, the arguments' digest over their canonical form (`serde_json`'s compact, key-sorted
 //! encoding — the digest the possession proof already uses), and `cn`. **Published format**: the SDKs compute the
-//! same bytes, and one vector under `tests/fixtures/cs/` pins them in Rust, jest and pytest.
+//! same bytes, and `tests/fixtures/sig-v3/call__client.json` pins them in Rust, jest and pytest.
 //!
 //! ## Where it is checked
 //!
@@ -30,12 +32,12 @@
 //! provider each refuse, `client_signature_required` (identity-and-lifecycle §9 O3; counted only from 2.40.0 until then).
 
 #[cfg(feature = "tls")]
+use mycelium_core::sig;
+#[cfg(feature = "tls")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// Domain tag of the signed message.
-pub const CLIENT_SIGNATURE_TAG: &[u8] = b"mycelium.gateway/client-signature/1";
 #[cfg(feature = "tls")]
 /// The most `(t, c)` entries one instance keeps inside the freshness window; past it the oldest is evicted and
 /// becomes that instance's floor (refused at or below), as the caller envelope's window does.
@@ -49,9 +51,12 @@ pub(crate) const CLIENT_INSTANCES_PER_KEY: usize = 1_024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientSignature {
+    /// The fleet the client signs for: its id, 64 lowercase hex digits. The signature holds it; this copy only lets a node
+    /// of another fleet say so (`client_signature_wrong_fleet`).
+    pub f: String,
     /// Base64 of the client certificate's Ed25519 key (32 bytes).
     pub k: String,
-    /// Base64 of the Ed25519 signature (64 bytes) over [`client_signature_message`].
+    /// The signature over [`client_signature_payload`], as a record carries it: one base64 string (`sig::Signature`).
     pub sig: String,
 }
 
@@ -76,11 +81,11 @@ impl ClientNonce {
     }
 }
 
-/// The bytes a client signs: [`CLIENT_SIGNATURE_TAG`], then the principal, the operation and the resource — the bare
+/// What a client signs, as `call/client`: the principal, the operation and the resource — the bare
 /// resource, `tool:{name}` or `skill:{id}`, **whole**, so a name holding `@` is bound in full and no provider is named
 /// (#745's confirm round) — each as a `u32` little-endian length and its bytes, then the arguments' 32-byte digest, then `issued_at_ms`,
 /// `instance` and `counter` as `u64` little-endian.
-pub fn client_signature_message(
+pub fn client_signature_payload(
     principal: &str,
     operation: &str,
     resource: &str,
@@ -89,7 +94,7 @@ pub fn client_signature_message(
     instance: u64,
     counter: u64,
 ) -> Vec<u8> {
-    let mut out = CLIENT_SIGNATURE_TAG.to_vec();
+    let mut out = Vec::new();
     for part in [principal.as_bytes(), operation.as_bytes(), resource.as_bytes()] {
         out.extend_from_slice(&(part.len() as u32).to_le_bytes());
         out.extend_from_slice(part);
@@ -321,8 +326,9 @@ pub fn door_binding_a2a(skill_id: &str, text: &str) -> (String, String, [u8; 32]
 /// Sign each call with [`ClientSigner::sign`] and send the result as `params._meta.cs` / `cn`
 /// ([`ClientSigner::meta`]).
 pub struct ClientSigner {
-    key: ed25519_dalek::SigningKey,
+    key: sig::SecretKey,
     principal: String,
+    fleet: sig::FleetId,
     instance: u64,
     counter: AtomicU64,
 }
@@ -336,16 +342,24 @@ impl std::fmt::Debug for ClientSigner {
 
 #[cfg(feature = "tls")]
 impl ClientSigner {
-    /// A signer for `principal` (`token:{issuer}/{name}`, as the certificate names it), drawing its instance id
-    /// through the replay seam.
-    pub fn new(key: ed25519_dalek::SigningKey, principal: impl Into<String>) -> Self {
+    /// A signer for `principal` (`token:{issuer}/{name}`, as the certificate names it) in `fleet`, drawing its instance id
+    /// through the replay seam. `mycelium tls issue --client` writes both to `client-{issuer}-{name}.json`: take the fleet's
+    /// id from there. Never ask a gateway for it, for then the gateway chooses the fleet the client signs for.
+    pub fn new(key: ed25519_dalek::SigningKey, principal: impl Into<String>, fleet: sig::FleetId) -> Self {
         let instance = mycelium_core::sim_seam::rng_u64_from("client-sig/instance", 0);
-        Self::with_instance(key, principal, instance)
+        Self::with_instance(key, principal, fleet, instance)
+    }
+
+    /// A signer from `client_file`, the text of the `client-{issuer}-{name}.json` that `mycelium tls issue --client` writes
+    /// beside `key`: it names the principal and the fleet. `Err` says why the text is not one.
+    pub fn from_client_file(key: ed25519_dalek::SigningKey, client_file: &str) -> Result<Self, String> {
+        let (principal, fleet) = mycelium_core::tls::read_client_file(client_file)?;
+        Ok(Self::new(key, principal, fleet))
     }
 
     /// A signer with a given instance id (a test, or a replay taking the recorded one).
-    pub fn with_instance(key: ed25519_dalek::SigningKey, principal: impl Into<String>, instance: u64) -> Self {
-        Self { key, principal: principal.into(), instance, counter: AtomicU64::new(0) }
+    pub fn with_instance(key: ed25519_dalek::SigningKey, principal: impl Into<String>, fleet: sig::FleetId, instance: u64) -> Self {
+        Self { key: sig::SecretKey::ed25519(&key), principal: principal.into(), fleet, instance, counter: AtomicU64::new(0) }
     }
 
     /// Sign one call at `issued_at_ms`. Each call takes the next counter.
@@ -355,13 +369,12 @@ impl ClientSigner {
             "a client signature's resource is bare (`tool:x`, never `tool:x@node`): {resource}"
         );
         use base64::Engine as _;
-        use ed25519_dalek::Signer as _;
         let counter = self.counter.fetch_add(1, Ordering::Relaxed);
-        let msg = client_signature_message(&self.principal, operation, resource, arguments_digest, issued_at_ms, self.instance, counter);
-        let sig = self.key.sign(&msg).to_bytes();
-        let b64 = base64::engine::general_purpose::STANDARD;
+        let payload = client_signature_payload(&self.principal, operation, resource, arguments_digest, issued_at_ms, self.instance, counter);
+        let sig = sig::sign(&sig::domain::CALL_CLIENT, self.fleet, &self.key, &payload).expect("an Ed25519 key signs");
+        let k = base64::engine::general_purpose::STANDARD.encode(self.key.public().as_bytes());
         (
-            ClientSignature { k: b64.encode(self.key.verifying_key().to_bytes()), sig: b64.encode(sig) },
+            ClientSignature { f: self.fleet.to_string(), k, sig: sig.to_base64() },
             ClientNonce { t: issued_at_ms, i: format!("{:016x}", self.instance), c: counter },
         )
     }
@@ -388,7 +401,7 @@ impl ClientSigner {
     /// issue or refusal by default (`decision_names_nothing`): use [`Self::sign_grant_decision_naming`] for those; a
     /// revocation names no block.
     pub fn sign_grant_decision(&self, node: &str, agent: &str, request: &str, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> super::grant_decision::SignedDecision {
-        super::grant_decision::sign_grant_decision(&self.key, &self.principal, node, agent, request, decision, ttl_secs, reason, mycelium_core::sim_seam::wall_now_ms())
+        super::grant_decision::sign_with(&self.key, self.fleet, &self.principal, node, agent, request, decision, ttl_secs, reason, mycelium_core::sim_seam::wall_now_ms(), None, None)
     }
 
     /// Sign an issue or refusal of the request `record` names — a row of `GET /gateway/grants/pending` or a
@@ -397,7 +410,14 @@ impl ClientSigner {
     pub fn sign_grant_decision_naming(&self, node: &str, record: &serde_json::Value, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> Option<super::grant_decision::SignedDecision> {
         let shown = super::grant_decision::Shown::from_record(record)?;
         let (agent, request) = (record["agent"].as_str()?, record["request"].as_str()?);
-        Some(super::grant_decision::sign_grant_decision_naming(&self.key, &self.principal, node, agent, request, decision, ttl_secs, reason, mycelium_core::sim_seam::wall_now_ms(), &shown))
+        Some(super::grant_decision::sign_with(&self.key, self.fleet, &self.principal, node, agent, request, decision, ttl_secs, reason, mycelium_core::sim_seam::wall_now_ms(), Some(super::grant_decision::GRADE_SERVICE), Some(&shown)))
+    }
+
+    /// Prove possession of `grant`, held by this signer's principal, for one call: what a presented mandate carries beside it
+    /// ([`PresentedMandate`](crate::PresentedMandate)). `request` is
+    /// [`possession_request`](crate::possession_request)`(operation, resource, arguments_digest)`.
+    pub fn prove_possession(&self, grant: &crate::mandate::Mandate, request: &[u8]) -> sig::Signature {
+        crate::mandate::grant::prove_possession(grant, request, &self.key, self.fleet).expect("an Ed25519 key signs")
     }
 
     /// `{"cs": …, "cn": …}`, to merge into `params._meta`.
@@ -443,8 +463,10 @@ pub struct ClientSigned {
 /// Why a client signature was refused (each denies; `verify` maps it to a `CallerError`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClientSigRefusal {
-    /// `k` or `sig` is not base64 of the right length, or `i` is not an instance id.
+    /// `f` is no fleet's id, `k` no key, `sig` no signature a record carries, or `i` no instance id.
     Malformed,
+    /// Signed for another fleet, by `f`.
+    WrongFleet,
     /// The provider cannot read the operation, resource or arguments of this kind, so it cannot check the binding.
     Unbound,
     /// The arguments hold an integer outside ±(2^53 − 1), which the canonical form cannot bind exactly.
@@ -470,6 +492,7 @@ impl ClientSigRefusal {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Malformed => "client_signature_malformed",
+            Self::WrongFleet => "client_signature_wrong_fleet",
             Self::Unbound => "client_signature_unbound",
             Self::UnsafeInteger => "client_signature_unsafe_integer",
             Self::BadSignature => "client_signature_invalid",
@@ -531,16 +554,17 @@ fn check_bound(ctx: &super::TaskCtx, principal: &str, binding: &(String, String,
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD;
     let key: [u8; 32] = b64.decode(&cs.k).ok().and_then(|v| v.try_into().ok()).ok_or(ClientSigRefusal::Malformed)?;
-    let sig: [u8; 64] = b64.decode(&cs.sig).ok().and_then(|v| v.try_into().ok()).ok_or(ClientSigRefusal::Malformed)?;
+    let carried = sig::Signature::from_base64(&cs.sig).map_err(|_| ClientSigRefusal::Malformed)?;
     let instance = cn.instance().ok_or(ClientSigRefusal::Malformed)?;
-    if ctx.tls.get().is_none() {
-        return Err(ClientSigRefusal::Unverifiable);
+    let named = cs.f.parse::<sig::FleetId>().map_err(|_| ClientSigRefusal::Malformed)?;
+    let Some(tls) = ctx.tls.get() else { return Err(ClientSigRefusal::Unverifiable) };
+    if named != tls.fleet() {
+        return Err(ClientSigRefusal::WrongFleet);
     }
+    let public = ctx.sig_keys.ed25519(&key).ok_or(ClientSigRefusal::Malformed)?;
     let (op, res, d) = binding;
-    let msg = client_signature_message(principal, op, res, d, cn.t, instance, cn.c);
-    if !crate::tls::verify_bytes(&key, &msg, &sig) {
-        return Err(ClientSigRefusal::BadSignature);
-    }
+    let payload = client_signature_payload(principal, op, res, d, cn.t, instance, cn.c);
+    sig::verify(&sig::domain::CALL_CLIENT, tls.fleet(), &[public], &payload, &carried).map_err(|_| ClientSigRefusal::BadSignature)?;
     // After the signature, so a forgery answers as one.
     match super::client_cert::client_key_standing(ctx, principal, &key) {
         super::client_cert::ClientKeyStanding::Current => {}

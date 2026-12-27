@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 
 const NODE: &str = "127.0.0.1:7946";
 
+/// The fleet of a test that calls the library and reads no file naming one.
+const FLEET: mycelium::sig::FleetId = mycelium::sig::FleetId::from_bytes([1; 32]).unwrap();
+
 /// Runs `argv` under a pseudo-terminal, typing each `|`-separated answer when a prompt ends (a literal `\n` inside
 /// one is a newline, so one answer can enter two lines at once; with `ahead` the first answer is typed at once, with
 /// no newline, before any prompt); or, with `notty`, in a
@@ -306,6 +309,7 @@ fn an_answer_typed_at_the_terminal_is_what_dev_signs_and_the_key_stays_off_the_w
     assert_eq!(sent.len(), 2, "POSTED: an issue and a refusal, nothing for the dismissed request: {sent:?}");
     let public = std::fs::read_to_string(find(&home, ".pub.pem")).unwrap();
     let point = mycelium::p256_point_from_spki_pem(&public).unwrap();
+    let (_, fleet) = mycelium::read_client_file(&std::fs::read_to_string(root.join("out").join("consent-fleet-alex.json")).unwrap()).expect("the issuer names the fleet");
     for ((path, body), (request, decision, ttl)) in sent.iter().zip([("r1", "issue", Some(120u64)), ("r3", "refuse", None)]) {
         assert_eq!(path, &format!("/gateway/grants/746f6b656e3a666c6565742f666f72656361737465722e/{request}"), "sent to the record's own key");
         assert_eq!((body["decision"].as_str(), body["ttl_secs"].as_u64()), (Some(decision), ttl), "{body}");
@@ -315,8 +319,8 @@ fn an_answer_typed_at_the_terminal_is_what_dev_signs_and_the_key_stays_off_the_w
         // Identity-and-lifecycle I7-S: the block of the record the prompt showed, inside the signature.
         let shown = signed.shown.as_ref().expect("the decision names what was shown");
         assert_eq!((shown.resource.as_str(), shown.request_expires_at_ms), (format!("tool:{}@{NODE}", shown.tool).as_str(), 4_000_000_000_000), "SHOWN: {body}");
-        assert!(signed.verify_signature(decision, ttl, body["reason"].as_str()), "VERIFY: {body}");
-        assert!(!signed.verify_signature(if decision == "issue" { "refuse" } else { "issue" }, ttl, body["reason"].as_str()), "and not as the other decision");
+        assert!(signed.verify_signature(fleet, decision, ttl, body["reason"].as_str()), "VERIFY: {body}");
+        assert!(!signed.verify_signature(fleet, if decision == "issue" { "refuse" } else { "issue" }, ttl, body["reason"].as_str()), "and not as the other decision");
     }
 
     // A wider key file is refused by name before anything is asked.
@@ -392,6 +396,7 @@ fn the_binary_refuses_a_presence_grade_for_its_software_key() {
     let key = find(&home, ".key.p8");
     assert!(!tree(&home).iter().any(|p| p.to_string_lossy().ends_with(".cert.pem")), "the refused certificate was not kept");
     std::fs::copy(&cert, key.to_str().unwrap().replace(".key.p8", ".cert.pem")).unwrap();
+    std::fs::copy(root.join("out").join("consent-fleet-alex.json"), key.to_str().unwrap().replace(".key.p8", ".json")).unwrap();
     let (base, posted) = stub_gateway(vec![row("r1")]);
     let o = helped(&work, &home, "pty", "approve", "", &["dev", "consent", "approve", "--issuer", "fleet", "--name", "alex", "--gateway", &base, "r1"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
@@ -416,7 +421,7 @@ fn api_store(root: &Path, enrol: bool) -> (dc::Store, PathBuf) {
     let key = store.create_key(false).expect("a key");
     if enrol {
         let cert = mycelium::issue_consent_cert(&ca, "fleet", "alex", &key.spki_pem(), mycelium::ConsentGrade::Tty, &root.join("out")).expect("certified");
-        store.enrol(&std::fs::read_to_string(cert).unwrap()).expect("enrolled");
+        store.enrol(&std::fs::read_to_string(cert).unwrap(), FLEET).expect("enrolled");
     }
     (store, ca)
 }
@@ -684,7 +689,7 @@ fn enrol_keeps_the_certificate_alone() {
     let public = std::fs::read_to_string(store.public_key_path()).unwrap();
     let cert = std::fs::read_to_string(mycelium::issue_consent_cert(&ca, "fleet", "alex", &public, mycelium::ConsentGrade::Tty, &root.join("out")).unwrap()).unwrap();
     let given = format!("a note the issuer left\n{cert}-----BEGIN PRIVATE KEY-----\nbm90IGEga2V5LCBidXQgbWFya2VkIGFzIG9uZQ==\n-----END PRIVATE KEY-----\n");
-    let enrolment = store.enrol(&given).expect("the certificate in it is this key's");
+    let enrolment = store.enrol(&given, FLEET).expect("the certificate in it is this key's");
     let kept = std::fs::read_to_string(store.cert_path()).unwrap();
     for (what, text) in [("the kept file", kept.as_str()), ("what the door is sent", enrolment.cert_pem())] {
         assert!(!text.contains("PRIVATE KEY") && !text.contains("a note"), "{what} holds what was beside the certificate:\n{text}");
@@ -710,10 +715,10 @@ fn a_certificate_that_is_not_valid_now_is_refused_at_enrolment_and_on_use() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let issue = |until: u64, tag: &str| mycelium_core::tls::with_not_after_for_test(until, || std::fs::read_to_string(mycelium::issue_consent_cert(&ca, "fleet", "alex", &public, mycelium::ConsentGrade::Tty, &root.join(tag)).unwrap()).unwrap());
     let (expired, current) = (issue(now - 3_600_000, "expired"), issue(now + 3_600_000, "current"));
-    let refused = store.enrol(&expired).map(|_| ()).expect_err("an expired certificate was enrolled");
+    let refused = store.enrol(&expired, FLEET).map(|_| ()).expect_err("an expired certificate was enrolled");
     assert_eq!(refused.code(), "certificate_expired", "{refused}");
     assert!(!store.cert_path().exists(), "and it was not kept");
-    store.enrol(&current).expect("one still valid is enrolled");
+    store.enrol(&current, FLEET).expect("one still valid is enrolled");
     mycelium_core::consent_key::store_public(&store.cert_path(), expired.as_bytes()).unwrap();
     assert_eq!(store.enrolment().map(|_| ()).expect_err("an expired certificate beside the key").code(), "certificate_expired");
 
@@ -729,11 +734,11 @@ fn a_certificate_that_is_not_valid_now_is_refused_at_enrolment_and_on_use() {
         params.not_after = rcgen::date_time_ymd(not_after.0, not_after.1, not_after.2);
         params.self_signed(&pair).unwrap().pem()
     };
-    store.enrol(&with_validity((2024, 1, 1), (2099, 1, 1))).expect("the control: such a certificate, valid now, is enrolled");
-    let refused = store.enrol(&with_validity((2090, 1, 1), (2099, 1, 1))).map(|_| ()).expect_err("a certificate not valid yet was enrolled");
+    store.enrol(&with_validity((2024, 1, 1), (2099, 1, 1)), FLEET).expect("the control: such a certificate, valid now, is enrolled");
+    let refused = store.enrol(&with_validity((2090, 1, 1), (2099, 1, 1)), FLEET).map(|_| ()).expect_err("a certificate not valid yet was enrolled");
     assert_eq!(refused.code(), "certificate_not_yet_valid", "{refused}");
     // A `notAfter` before 1970 is one the reader cannot express: unreadable, and so refused rather than taken as unexpired.
-    let refused = store.enrol(&with_validity((1960, 1, 1), (1965, 1, 1))).map(|_| ()).expect_err("a certificate whose validity cannot be read was enrolled");
+    let refused = store.enrol(&with_validity((1960, 1, 1), (1965, 1, 1)), FLEET).map(|_| ()).expect_err("a certificate whose validity cannot be read was enrolled");
     assert_eq!(refused.code(), "not_a_consent_certificate", "{refused}");
     assert!(refused.to_string().contains("validity"), "{refused}");
     let _ = std::fs::remove_dir_all(&root);
@@ -869,3 +874,34 @@ fn the_not_enrolled_refusal_quotes_commands_that_run() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// **`enrol` takes the fleet from beside the certificate, or from a CA directory it is given, and from nowhere else.** With
+/// the issuer's file left behind it is refused by name and nothing is kept, `--gateway` or not; `--ca-dir` names a development
+/// node's own certificate directory instead; and `tls issue --consent` says which file to send.
+#[test]
+fn enrol_takes_the_fleet_from_the_issuers_file_or_a_ca_directory_and_from_no_gateway() {
+    let root = scratch("fleet");
+    let (work, home, _) = set_up(&root, "tty", false);
+    let (ca, out) = (root.join("ca"), root.join("out"));
+    let (cert, file) = (out.join("consent-fleet-alex.cert.pem"), out.join("consent-fleet-alex.json"));
+    let (_, fleet) = mycelium::read_client_file(&std::fs::read_to_string(&file).unwrap()).expect("the issuer's file");
+    std::fs::rename(&file, root.join("left-behind.json")).unwrap();
+    let (base, posted) = stub_gateway(vec![row("r1")]);
+    let enrol = |more: &[&str]| {
+        let args = ["dev", "consent", "enrol", "--issuer", "fleet", "--name", "alex", "--cert", cert.to_str().unwrap()];
+        mycelium(&work, &home).args(args).args(more).output().unwrap()
+    };
+    for more in [&[][..], &["--gateway", &base, "--token", "relay"]] {
+        let o = enrol(more);
+        assert!(o.status.code() == Some(2) && text(&o).contains("fleet_unknown") && text(&o).contains("consent-fleet-alex.json"), "{more:?}: {}", text(&o));
+    }
+    assert!(posted.lock().unwrap().is_empty(), "nothing was asked of the gateway");
+    assert!(!tree(&home).iter().any(|p| p.to_string_lossy().contains(".v3.cert") || p.to_string_lossy().ends_with(".v3.json")), "nothing was kept");
+    let o = enrol(&["--ca-dir", out.to_str().unwrap()]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("CA certificate"), "a directory with no CA: {}", text(&o));
+    let o = enrol(&["--ca-dir", ca.to_str().unwrap()]);
+    assert!(o.status.success() && text(&o).contains(&fleet.to_string()), "from the CA's directory: {}", text(&o));
+    std::fs::rename(root.join("left-behind.json"), &file).unwrap();
+    let o = enrol(&[]);
+    assert!(o.status.success() && text(&o).contains(&fleet.to_string()), "from the file beside the certificate: {}", text(&o));
+    let _ = std::fs::remove_dir_all(&root);
+}

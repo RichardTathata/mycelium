@@ -1751,7 +1751,8 @@ mod refusal_bound_tests {
         let b64 = base64::engine::general_purpose::STANDARD;
         // The newline early, inside the bound the detail is cut to, so cutting alone does not hide it.
         let decider = format!("token:fleet/a\nWARN mycelium: a line the caller wrote {}", "x".repeat(1 << 20));
-        let signed = crate::agent::grant_decision::SignedDecision::from_parts(&decider, "127.0.0.1:1", "token:fleet/forecaster", "r1", 1, b64.encode([1u8; 32]), b64.encode([2u8; 64]), Some("tty"));
+        let sig = mycelium_core::sig::forge::carry(mycelium_core::sig::Suite::Ed25519, [1; 8], &[2; 64]).to_base64();
+        let signed = crate::agent::grant_decision::SignedDecision::from_parts("01".repeat(32), &decider, "127.0.0.1:1", "token:fleet/forecaster", "r1", 1, b64.encode([1u8; 32]), sig, Some("tty"));
         let relay = ResolvedPrincipal { principal: "token:fleet/relay".into(), scopes: vec!["grant:relay".into()], subject_token: None };
         let seen = Arc::new(Mutex::new(Vec::new()));
         let answer = {
@@ -1810,7 +1811,7 @@ mod freshness_edge_tests {
         let (behind, _) = crate::agent::gateway_caller::client_issue_time_window(ctx);
         let now = 10_000_000_000u64;
         let at = |t: u64| Relayed {
-            signed: crate::agent::grant_decision::SignedDecision::from_parts("token:fleet/treasurer", "n", "token:fleet/forecaster", "r1", t, "a2V5", "c2ln", Some("service")),
+            signed: crate::agent::grant_decision::SignedDecision::from_parts("f", "token:fleet/treasurer", "n", "token:fleet/forecaster", "r1", t, "a2V5", "c2ln", Some("service")),
             signed_with: crate::agent::grant_decision::SignedWith::service(),
             relay: "relay".into(),
             decision: "issue",

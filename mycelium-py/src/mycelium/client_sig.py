@@ -5,18 +5,24 @@ A service holding a client certificate (``mycelium tls issue --client <name> --i
 the call checks it — the signature, that the key is the principal's current one, that it covers this call's
 operation, resource and arguments, and that its ``cn`` was not seen before.
 
-The signed bytes are :func:`client_signature_message`, pinned by the vector in ``tests/fixtures/cs/vector.json``
-that the gateway's Rust tests and the TypeScript SDK check too. Signing needs the optional ``cryptography``
-dependency (``pip install mycelium-py[sign]``); building the message does not.
+Every signature here is for **one fleet**, whose id ``mycelium tls issue --client`` writes, with the principal, in the
+public file ``client-<issuer>-<name>.json`` beside the certificate (:meth:`ClientSigner.from_client_file`). Take the id
+from there and never from a gateway: a gateway that names the fleet could have the client sign for another one.
+
+What a call's signature states is :func:`client_signature_payload`, and :func:`signed_bytes` puts it in the signing
+envelope (``docs/reference/signatures.md``) as ``call/client``; ``tests/fixtures/cs/vector.json`` pins both, and the
+gateway's Rust tests and the TypeScript SDK check it too. Signing needs the optional ``cryptography`` dependency
+(``pip install mycelium-py[sign]``); building the payload does not.
 
 The same key proves **possession of a grant held by the client** (``POST /gateway/grants/request``):
-:meth:`ClientSigner.prove_possession` signs :func:`possession_message` over the grant's
+:meth:`ClientSigner.prove_possession` signs :func:`possession_payload`, as ``mandate/possession``, over the grant's
 :func:`mandate_canonical_bytes` and the call's :func:`~mycelium.a2a.mandate_request_bytes`, pinned by
 ``tests/fixtures/possession/vector.json``, which the gateway's Rust tests and the TypeScript SDK check too.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import struct
 import threading
@@ -24,10 +30,39 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 
-TAG = b"mycelium.gateway/client-signature/1"
+_ED25519 = 1
 
 
-def client_signature_message(
+def _suite(public_key: bytes) -> bytes:
+    if len(public_key) not in (32, 65):
+        raise ValueError("a public key is 32 bytes (Ed25519) or an uncompressed P-256 point of 65")
+    return bytes([_ED25519 if len(public_key) == 32 else 2])
+
+
+def _key_id(public_key: bytes) -> bytes:
+    return hashlib.sha256(b"mycelium/key/v3\0" + _suite(public_key) + public_key).digest()
+
+
+def _fleet(fleet_id: str) -> bytes:
+    if not isinstance(fleet_id, str) or len(fleet_id) != 64 or any(c not in "0123456789abcdef" for c in fleet_id) or set(fleet_id) == {"0"}:
+        raise ValueError(
+            "a client signs for one fleet: fleet_id is the 64 lowercase hex digits that `mycelium tls issue --client` "
+            "writes in client-<issuer>-<name>.json beside the certificate"
+        )
+    return bytes.fromhex(fleet_id)
+
+
+def signed_bytes(domain: str, fleet_id: str, public_key: bytes, payload: bytes) -> bytes:
+    """The bytes a signature in ``domain`` by ``public_key`` is made over: the signing envelope of ``docs/reference/signatures.md``
+    around ``payload``, for the fleet ``fleet_id``. ``call/client`` is a call's signature, ``mandate/possession`` a proof
+    of possession and ``grant/decision-service`` a decision's (``grant/decision-consent`` a person's, by a P-256 key); one made in one domain
+    verifies in no other."""
+    name = domain.encode("ascii")
+    return (b"mycelium/sig/v3\0" + _suite(public_key) + bytes([len(name)]) + name + b"\x01" + _fleet(fleet_id) + _key_id(public_key)
+            + struct.pack("<Q", len(payload)) + payload)
+
+
+def client_signature_payload(
     principal: str,
     operation: str,
     resource: str,
@@ -36,13 +71,13 @@ def client_signature_message(
     instance: int,
     counter: int,
 ) -> bytes:
-    """The bytes a client signs: the tag; the principal, the operation and the resource, each a ``u32`` little-endian
+    """What a client's signature on a call states: the principal, the operation and the resource, each a ``u32`` little-endian
     length and its UTF-8 bytes; the 32-byte arguments digest; then ``issued_at_ms``, ``instance`` and ``counter`` as
     ``u64`` little-endian. ``resource`` is the bare resource (``tool:{name}``, ``skill:{id}``), whole: a name holding
     ``@`` is bound in full, and no provider is named (one signature serves every provider of the tool)."""
     if len(digest) != 32:
         raise ValueError("the arguments digest is 32 bytes")
-    out = bytearray(TAG)
+    out = bytearray()
     for part in (principal, operation, resource):
         b = part.encode("utf-8")
         out += struct.pack("<I", len(b)) + b
@@ -51,10 +86,7 @@ def client_signature_message(
     return bytes(out)
 
 
-GRANT_DECISION_TAG = b"mycelium.gateway/grant-decision/1"
-
-
-def grant_decision_message(
+def grant_decision_payload(
     decider: str,
     node: str,
     agent: str,
@@ -66,38 +98,30 @@ def grant_decision_message(
     grade: Optional[str] = None,
     shown: Optional[Dict[str, Any]] = None,
 ) -> bytes:
-    """The bytes a decider signs to answer a grant request (identity-and-lifecycle I3): the tag; the decider, the
+    """What a decider's signature on a grant request states: the decider, the
     addressed node, the request's holder (a principal), the request id, the decision (``issue``, ``refuse`` or
     ``revoke``), an issue's ``ttl_secs`` in decimal (empty when absent) and the reason (empty when absent), each a
-    ``u32`` little-endian length and its UTF-8 bytes; then ``issued_at_ms`` as a ``u64`` little-endian.
+    ``u32`` little-endian length and its UTF-8 bytes; then ``issued_at_ms`` as a ``u64`` little-endian; then a byte, 1
+    where ``grade`` is given and 0 where it is not, and the grade in the same form as the texts, empty where there is none;
+    then a byte, 1 where ``shown`` is given and 0 where it is not, and for 1 its tool, resource and arguments digest and
+    ``request_expires_at_ms`` as a ``u64``.
 
-    ``grade`` (identity-and-lifecycle I7): when given, a ``u32`` little-endian length and the grade's UTF-8 bytes
-    follow ``issued_at_ms``; when ``None`` nothing follows, so a decision naming no grade has the message it had
-    before I7. Pinned, with a grade and without, by ``tests/fixtures/decision/vector.json``.
-
-    ``shown`` (identity-and-lifecycle I7-S): what the decider saw of the request — a dict with ``tool``,
-    ``resource``, ``arguments_digest`` and ``request_expires_at_ms`` (:func:`shown_from_record`). When given, after
-    the grade come ``"shown/1"``, the tool, the resource and the digest, each a ``u32`` little-endian length and its
-    UTF-8 bytes, then ``request_expires_at_ms`` as a ``u64`` little-endian. A block requires a grade: a node refuses
-    a body naming one without a grade. Pinned by the vector's ``shown`` section."""
-    out = bytearray(GRANT_DECISION_TAG)
+    ``shown`` is what the decider saw of the request: a dict with ``tool``, ``resource``, ``arguments_digest`` and
+    ``request_expires_at_ms`` (:func:`shown_from_record`). It requires a grade: a node refuses a body naming one without a
+    grade. Pinned by ``tests/fixtures/decision/vector.json``."""
+    out = bytearray()
     ttl = "" if ttl_secs is None else str(int(ttl_secs))
     for part in (decider, node, agent, request, decision, ttl, reason or ""):
-        b = part.encode("utf-8")
-        out += struct.pack("<I", len(b)) + b
+        _lp(out, part.encode("utf-8"))
     out += struct.pack("<Q", issued_at_ms)
-    if grade is not None:
-        g = grade.encode("utf-8")
-        out += struct.pack("<I", len(g)) + g
+    out.append(grade is not None)
+    _lp(out, (grade or "").encode("utf-8"))
+    out.append(shown is not None)
     if shown is not None:
-        for part in (SHOWN_MARKER, shown["tool"], shown["resource"], shown["arguments_digest"]):
-            b = part.encode("utf-8")
-            out += struct.pack("<I", len(b)) + b
+        for part in (shown["tool"], shown["resource"], shown["arguments_digest"]):
+            _lp(out, part.encode("utf-8"))
         out += struct.pack("<Q", int(shown["request_expires_at_ms"]))
     return bytes(out)
-
-
-SHOWN_MARKER = "shown/1"
 
 
 def shown_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -174,8 +198,6 @@ def canonical_json(value: Any) -> str:
 
 def client_arguments_digest(arguments: Any) -> bytes:
     """SHA-256 of ``arguments``' canonical form (:func:`canonical_json`) — what a client signature binds."""
-    import hashlib
-
     return hashlib.sha256(canonical_json(arguments).encode("utf-8")).digest()
 
 
@@ -235,30 +257,40 @@ def mandate_canonical_bytes(mandate: Dict[str, Any]) -> bytes:
 
 def mandate_digest(mandate: Dict[str, Any]) -> bytes:
     """SHA-256 of :func:`mandate_canonical_bytes`."""
-    import hashlib
-
     return hashlib.sha256(mandate_canonical_bytes(mandate)).digest()
 
 
-def possession_message(mandate: Dict[str, Any], request: bytes) -> bytes:
-    """What a grant's holder signs to prove possession for one call: the tag ``mycelium.mandate/possession/1``, the
+def possession_payload(mandate: Dict[str, Any], request: bytes) -> bytes:
+    """What a grant's holder signs to prove possession for one call: the
     grant's :func:`mandate_digest`, then ``request`` (:func:`~mycelium.a2a.mandate_request_bytes`) as a ``u32``
     little-endian length and its bytes."""
-    out = bytearray(b"mycelium.mandate/possession/1")
-    out += mandate_digest(mandate)
+    out = bytearray(mandate_digest(mandate))
     _lp(out, request)
     return bytes(out)
 
 
 class ClientSigner:
-    """A service's signer: its client certificate's Ed25519 key and principal (``token:{issuer}/{name}``), an
-    instance id drawn once from ``os.urandom``, and a counter. Two processes under one certificate draw different
+    """A service's signer: its client certificate's Ed25519 key and principal (``token:{issuer}/{name}``), the fleet it
+    signs for, an instance id drawn once from ``os.urandom``, and a counter. Two processes under one certificate draw different
     instance ids, so their counters never collide.
 
-    ``key`` is the PEM of the key ``mycelium tls issue --client`` wrote, or its 32-byte seed.
+    ``key`` is the PEM of the key ``mycelium tls issue --client`` wrote, or its 32-byte seed. ``fleet_id`` is the id in
+    the file it wrote beside it, and :meth:`from_client_file` reads both the principal and the id from there.
     """
 
-    def __init__(self, key: bytes, principal: str, *, instance: Optional[int] = None) -> None:
+    @classmethod
+    def from_client_file(cls, key: bytes, client_file: str, *, instance: Optional[int] = None) -> "ClientSigner":
+        """A signer from ``client_file``, the text of the ``client-<issuer>-<name>.json`` that ``mycelium tls issue
+        --client`` writes beside ``key``: it names the principal and the fleet. Raises ``ValueError`` for any other text."""
+        import json
+
+        file = json.loads(client_file)
+        if not isinstance(file, dict) or file.get("schema") != "mycelium.client/1" or not isinstance(file.get("principal"), str):
+            raise ValueError("not the client-<issuer>-<name>.json that `mycelium tls issue --client` writes")
+        return cls(key, file["principal"], file.get("fleet_id"), instance=instance)
+
+    def __init__(self, key: bytes, principal: str, fleet_id: str, *, instance: Optional[int] = None) -> None:
+        _fleet(fleet_id)
         try:
             from cryptography.hazmat.primitives import serialization
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -273,11 +305,19 @@ class ClientSigner:
             self._key = loaded
         self._raw = self._key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         self.principal = principal
+        self.fleet_id = fleet_id
         self.instance = instance if instance is not None else int.from_bytes(os.urandom(8), "big")
         self._counter = 0
         # Taken under a lock, so two threads never sign with one counter — a free-threaded build has no GIL to lean on,
         # and a repeated counter is refused at the provider as a replay.
         self._counter_lock = threading.Lock()
+
+    def _sign(self, domain: str, payload: bytes) -> str:
+        """``payload`` signed in ``domain`` for this signer's fleet, as a record carries it."""
+        import base64
+
+        sig = self._key.sign(signed_bytes(domain, self.fleet_id, self._raw, payload))
+        return base64.b64encode(bytes([_ED25519]) + _key_id(self._raw)[:8] + sig).decode()
 
     def sign_tools_call(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Sign a ``tools/call`` of ``name`` (:func:`mcp_binding`, which refuses an unsafe integer)."""
@@ -286,22 +326,19 @@ class ClientSigner:
 
     def prove_possession(self, grant: Dict[str, Any], operation: str, resource: str, arguments: Any) -> Dict[str, Any]:
         """Present ``grant`` — held by this signer's principal — for one call: ``{"grant": grant, "possession":
-        base64}``, to send as ``params._meta.mandate``. The proof binds the grant, the operation, the resource before
+        proof}``, to send as ``params._meta.mandate``. The proof binds the grant, the operation, the resource before
         ``@`` and the call's arguments by the gateway's mandate digest (:func:`~mycelium.a2a.arguments_digest`), so
         it is good for this call alone. Raises ``ValueError`` for a grant another principal holds, and for arguments
         holding an integer outside ±(2**53 - 1), which the RFC 8785 digest cannot bind exactly (identity-and-lifecycle
         I3) — send such a number as a string.
         """
-        import base64
-
         from .a2a import arguments_digest, mandate_request_bytes
 
         mandate = grant["mandate"]
         if mandate.get("holder") != self.principal:
             raise ValueError(f"the grant is held by {mandate.get('holder')!r}, not {self.principal!r}")
         request = mandate_request_bytes(operation, resource, arguments_digest(arguments))
-        proof = self._key.sign(possession_message(mandate, request))
-        return {"grant": grant, "possession": base64.b64encode(proof).decode()}
+        return {"grant": grant, "possession": self._sign("mandate/possession", possession_payload(mandate, request))}
 
     def sign_grant_decision(self, node: str, agent: str, request: str, decision: str, *,
                             ttl_secs: Optional[int] = None, reason: Optional[str] = None,
@@ -315,13 +352,11 @@ class ClientSigner:
 
         ``grade`` (identity-and-lifecycle I7): a service's decision is recorded ``service`` whether or not it names
         one, and ``"service"`` is the only grade this signer may name — its key is a client certificate's Ed25519
-        key, never a consent key. Left ``None`` (the default), the body is what it was before I7, which a node before
-        I7 accepts; a body naming a grade is refused by such a node.
+        key, never a consent key.
 
         ``shown`` (identity-and-lifecycle I7-S): what this signer saw of the request (:func:`shown_from_record`),
-        signed after the grade — which is then ``"service"``, named or not. A gateway after I7-S refuses an issue or
-        refusal naming no block by default (``decision_names_nothing``); a node before I7-S refuses one naming it, so
-        upgrade the gateways first. A revocation names no block."""
+        signed after the grade — which is then ``"service"``, named or not. A gateway refuses an issue or
+        refusal naming no block by default (``decision_names_nothing``). A revocation names no block."""
         import base64
 
         if decision not in ("issue", "refuse", "revoke"):
@@ -334,15 +369,16 @@ class ClientSigner:
             shown = shown_from_record({**shown, "expires_at_ms": shown.get("request_expires_at_ms")})
             grade = "service"
         t = issued_at_ms if issued_at_ms is not None else int(time.time() * 1000)
-        msg = grant_decision_message(self.principal, node, agent, request, decision, ttl_secs, reason, t, grade, shown)
+        payload = grant_decision_payload(self.principal, node, agent, request, decision, ttl_secs, reason, t, grade, shown)
         signed = {
+            "f": self.fleet_id,
             "decider": self.principal,
             "node": node,
             "agent": agent,
             "request": request,
             "t": t,
             "k": base64.b64encode(self._raw).decode(),
-            "sig": base64.b64encode(self._key.sign(msg)).decode(),
+            "sig": self._sign("grant/decision-service", payload),
         }
         if grade is not None:
             signed["grade"] = grade
@@ -361,9 +397,8 @@ class ClientSigner:
         if counter is None:
             with self._counter_lock:
                 counter, self._counter = self._counter, self._counter + 1
-        msg = client_signature_message(self.principal, operation, resource, digest, t, self.instance, counter)
-        sig = self._key.sign(msg)
+        payload = client_signature_payload(self.principal, operation, resource, digest, t, self.instance, counter)
         return {
-            "cs": {"k": base64.b64encode(self._raw).decode(), "sig": base64.b64encode(sig).decode()},
+            "cs": {"f": self.fleet_id, "k": base64.b64encode(self._raw).decode(), "sig": self._sign("call/client", payload)},
             "cn": {"t": t, "i": f"{self.instance:016x}", "c": counter},
         }

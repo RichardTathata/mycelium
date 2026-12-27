@@ -1169,10 +1169,9 @@ mod revoke {
         use crate::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
         use crate::knowledge::IssuerId;
         use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint};
-        use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+        use crate::mandate::grant::{prove_possession, EntitlementTable, GrantVerifier, SignedMandateGrant};
         use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
         use crate::{mandate_operation, possession_request, ExecutionAuthority, MandateState, PresentedMandate};
-        use ed25519_dalek::Signer;
 
         let t = crate::sim_seam::mono_instant();
         let Some((unit, decl)) = units.iter().find_map(|u| u.config.mandates.first().map(|m| (u, m))) else {
@@ -1214,7 +1213,6 @@ mod revoke {
         fleet.on(2, async move { node.with_execution_authority(attach) });
         let now = crate::sim_seam::wall_now_ms();
         let members: std::collections::HashMap<NodeId, MemberKeys> = std::collections::HashMap::new();
-        let sign = |k: &ed25519_dalek::SigningKey, m: &[u8]| k.sign(m).to_bytes().to_vec();
         // The declaration's fleet stands in memory here: an id of its own, so nothing this run signs counts anywhere else.
         let fleet_id = crate::sig::FleetId::from_bytes([0xfa; 32]).expect("not zero");
         let signer = crate::sig::SecretKey::ed25519(&authority_key);
@@ -1236,8 +1234,8 @@ mod revoke {
         };
         let grant = SignedMandateGrant::sign(mandate, &signer, fleet_id).expect("an Ed25519 key signs");
         let digest = [7u8; 32];
-        let proof = sign(&holder_key, &possession_message(&grant.mandate, &possession_request(&operation, &resource, &digest)));
-        let presented = PresentedMandate { grant, possession: base64_encode(&proof) };
+        let proof = prove_possession(&grant.mandate, &possession_request(&operation, &resource, &digest), &crate::sig::SecretKey::ed25519(&holder_key), fleet_id).expect("an Ed25519 key signs");
+        let presented = PresentedMandate::new(grant, &proof);
         let established = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 2_000, Some(fleet_id), &members);
         let was_established = matches!(established.binding.as_ref().map(|b| &b.state), Some(MandateState::Established));
         let c1 = RevocationCheckpoint { authority: authority_id, scope: decl.scope.clone(), seq: 2, issued_at_ms: now + 3_000, revoked: std::iter::once(term).collect() };
@@ -1254,12 +1252,6 @@ mod revoke {
             Some(was_established && refused),
             format!("unit {}: holder {holder_name}, scope {}, {operation} on {resource}; established {was_established}; checkpoint {offered:?}; after: {:?}", unit.name, decl.scope, after.binding.map(|b| b.state)),
         );
-    }
-
-    #[cfg(all(feature = "tls", feature = "compliance", feature = "gateway"))]
-    fn base64_encode(bytes: &[u8]) -> String {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 }
 

@@ -167,6 +167,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **What a node wrote stays its own after it replaces its key**: its call windows, checkpoints, issued grants and use records still count for the
   node itself, up to the moment the old key retired. A call minted before is cancelled after, the collector takes its old records, and
   a grant given back is not read as forged. A key called stolen does not count, also not for revoking a grant it signed.
+- **Breaking: a client's call, a proof of possession and a decision on a grant are signed for one fleet** (`deprecations.md` §281), in the
+  signing envelope, as `call/client`, `mandate/possession`, `grant/decision-service` and `grant/decision-consent`. One made for
+  another fleet that holds a certificate for the same key is refused by name (`client_signature_wrong_fleet`,
+  `decision_wrong_fleet`). `ClientSigner` takes the fleet's id in Rust, Python and TypeScript, and reads it with the principal
+  from the `client-{issuer}-{name}.json` that `mycelium tls issue --client` writes; it never asks a gateway. `tls issue --consent` writes
+  such a file too, and `mycelium dev consent enrol` reads it (`--ca-dir` for a development node). `mycelium-py` and
+  `mycelium-ts` become **1.0.0**.
+- **`SignedDecision::verify_signature` goes by the decider's principal.** It took the kind of key from the key's length, so it held a
+  person's decision that a service's key had signed. No gateway did. It takes the fleet of the record it checks.
+- **`GossipAgent::prove_possession` and `ClientSigner::prove_possession`** make a holder's proof of a grant; a node signed the bytes
+  itself before. A software consent key signs decisions on grants and nothing else (`sign_decision`).
 - **Breaking: a grant and a revocation checkpoint are signed for one fleet** (`deprecations.md` §280), in the signing envelope, as
   `mandate/grant` and `mandate/checkpoint`: one of another fleet counts for nothing, also under the same authority's key. An
   authority signs with the fleet's id (`SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`), and a verifier takes its
@@ -238,8 +249,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`), `FederationEdge::new` and
   `with_signing_key`, `FederationClient::new` and `with_partner_key`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
-  That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
-  them too, as `consent_key_envelope` (`deprecations.md` §267).
+  That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
 

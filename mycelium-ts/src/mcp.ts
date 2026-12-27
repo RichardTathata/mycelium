@@ -9,7 +9,7 @@
  *
  * @example
  * ```typescript
- * const signer = new ClientSigner(readFileSync("forecaster.key.pem", "utf8"), "token:fleet/forecaster");
+ * const signer = ClientSigner.fromClientFile(readFileSync("client-fleet-forecaster.key.pem", "utf8"), readFileSync("client-fleet-forecaster.json", "utf8"));
  * const mcp = new McpClient("https://gw:8300", { token, signer });
  * const asked = await mcp.requestGrant("weather.forecast", { city: "Lyon" });
  * const answer = await mcp.waitForGrant(asked.request);

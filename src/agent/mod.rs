@@ -3180,6 +3180,16 @@ impl GossipAgent {
         crate::sig::sign_app(tls.fleet(), &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
     }
 
+    /// Prove that this node holds `grant`, for one request: what it presents beside a grant made to it
+    /// ([`PresentedMandate`](crate::PresentedMandate)), signed `mandate/possession` with its identity key for its own fleet.
+    /// `request` is [`possession_request`](crate::possession_request)`(operation, resource, arguments_digest)`. `None`
+    /// without a `tls` identity.
+    #[cfg(feature = "tls")]
+    pub fn prove_possession(&self, grant: &crate::mandate::Mandate, request: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::mandate::grant::prove_possession(grant, request, &crate::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
+    }
+
     /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and
     /// on a node with no `[tls]`).
     #[cfg(feature = "tls")]

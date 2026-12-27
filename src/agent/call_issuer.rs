@@ -74,7 +74,7 @@ use super::TaskCtx;
 use mycelium_core::sig;
 use crate::knowledge::issuer::{Authenticity, IssuerPath, MemberKeySource, MemberKeys, TrustedExternalIssuers};
 use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-use crate::mandate::grant::{possession_message, SignedMandateGrant, CALL_SCOPE_PREFIX, GRANT_TTL_CAP_SECS};
+use crate::mandate::grant::{prove_possession, SignedMandateGrant, CALL_SCOPE_PREFIX, GRANT_TTL_CAP_SECS};
 use crate::mandate::{Mandate, PrincipalId, TermId};
 use crate::node_id::NodeId;
 
@@ -355,10 +355,10 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
         valid_from_ms: now_ms,
         valid_until_ms: until_ms,
     };
-    let sk = tls.signing_key();
     let first = sign_checkpoint(ctx, &term, 1, now_ms, false)?;
-    let proof = mycelium_core::tls::sign_bytes(&sk, &possession_message(&m, &possession_request(&operation, &resource, &arguments_digest(&arguments))));
-    let grant = SignedMandateGrant::sign(m, &sig::SecretKey::ed25519(&sk), tls.fleet()).ok()?;
+    let key = sig::SecretKey::ed25519(&tls.signing_key());
+    let proof = prove_possession(&m, &possession_request(&operation, &resource, &arguments_digest(&arguments)), &key, tls.fleet()).ok()?;
+    let grant = SignedMandateGrant::sign(m, &key, tls.fleet()).ok()?;
     let checkpoint = serde_json::to_vec(&first).ok()?;
     let window = CallWindow { gateway: gateway.as_str().to_string(), term: term.clone(), valid_until_ms: until_ms };
     let window = serde_json::to_vec(&SignedCallWindow {

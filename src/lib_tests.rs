@@ -17675,10 +17675,9 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17781,11 +17780,8 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
         valid_until_ms: wall_ms() + 600_000,
     };
     let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
-    let proof = mycelium_core::tls::sign_bytes(
-        &holder_key,
-        &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)),
-    );
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
 
     let send = |meta: Option<serde_json::Value>| {
         let mut params = serde_json::json!({
@@ -17883,10 +17879,9 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17967,8 +17962,8 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             valid_until_ms: wall_ms() + 600_000,
         };
         let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &at(&me), &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &at(&me), &digest), agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     };
     let (unary_grant, stream_grant) = (grant("i5-unary"), grant("i5-stream"));
     let call = |method: &'static str, meta: serde_json::Value| async move {
@@ -18043,10 +18038,9 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
 
     // The table first: what counts as refused before any send.
@@ -18165,8 +18159,8 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         valid_until_ms: wall_ms() + 600_000,
     };
     let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
-    let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("federation.call", resource, &digest)));
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("federation.call", resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
     let call = || async {
         let r = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{http_port}/gateway/federation/call"))
@@ -18205,10 +18199,9 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18297,8 +18290,8 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
             valid_until_ms: wall_ms() + 600_000,
         };
         let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request(op, resource, &digest), agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     };
     let post = |path: &'static str, mut body: serde_json::Value, meta: &serde_json::Value| {
         body["_meta"] = meta.clone();
@@ -18449,9 +18442,8 @@ impl GrantNode {
     fn grant(&self, term: &str, op: &str, resource: &str) -> serde_json::Value {
         use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
         use crate::mandate::authority::RevocationCheckpoint;
-        use crate::mandate::grant::{possession_message, GRANT_SCOPE_PREFIX};
+        use crate::mandate::grant::GRANT_SCOPE_PREFIX;
         use crate::mandate::{Mandate, PrincipalId, TermId};
-        use base64::Engine;
         let wall_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let digest = arguments_digest(&serde_json::json!({}));
         let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -18472,8 +18464,8 @@ impl GrantNode {
             valid_until_ms: wall_ms + 600_000,
         };
         let grant = crate::mandate::test_sign::grant(&self.authority_key, mandate, self.agent.fleet_id().expect("a node with [tls]"));
-        let proof = mycelium_core::tls::sign_bytes(&self.holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let proof = crate::mandate::test_sign::possession(&self.holder_key, &grant.mandate, &possession_request(op, resource, &digest), self.agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     }
 
     async fn post(&self, path: &str, mut body: serde_json::Value, meta: &serde_json::Value) -> (u16, String) {
@@ -18598,10 +18590,9 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18716,12 +18707,9 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
     let proof = agent
-        .sign_with_identity(&possession_message(&grant.mandate, &possession_request("tools/call", &tool, &digest)))
+        .prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &digest))
         .expect("a tls identity");
-    let presented = serde_json::to_value(PresentedMandate {
-        grant,
-        possession: base64::engine::general_purpose::STANDARD.encode(proof),
-    })
+    let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
     .unwrap();
     let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
     assert!(r.get("error").is_none(), "an established mandate is admitted at the provider: {r}");
@@ -18770,10 +18758,9 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
 
     let authority_key = SigningKey::from_bytes(&[57u8; 32]);
@@ -18864,8 +18851,8 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let present = |op: &str, res: &str, arguments: &serde_json::Value| {
         let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap());
-        let proof = agent.sign_with_identity(&possession_message(&grant.mandate, &possession_request(op, res, &digest))).unwrap();
-        serde_json::to_value(PresentedMandate { grant: grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = agent.prove_possession(&grant.mandate, &possession_request(op, res, &digest)).unwrap();
+        serde_json::to_value(PresentedMandate::new(grant.clone(), &proof)).unwrap()
     };
 
     let tool_args = serde_json::json!({});
@@ -18936,10 +18923,9 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     use crate::mandate::authority::{
         ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19029,8 +19015,8 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     assert!(!mandate.is_current(wall));
 
     let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
-    let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)));
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
 
     // A node that has heard nothing for an hour.
     agent.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(an_hour_ago, 0));
@@ -19350,7 +19336,6 @@ async fn c7_node(federation: bool) -> C7Node {
 async fn c7_bypass_matrix_arm(arm: C7Arm) {
     use crate::agent::gateway_authority::{possession_request, PresentedMandate};
     use crate::mandate::authority::RevocationCheckpoint;
-    use crate::mandate::grant::possession_message;
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use base64::Engine;
     use ed25519_dalek::SigningKey;
@@ -19402,12 +19387,12 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     assert_ne!(client_grant.mandate.digest(), member_grant.mandate.digest(), "two appointments, each verified on its own node");
     let digest_of = |v: &serde_json::Value| crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(v).unwrap());
     let client_mandate = |op: &str, res: &str, args: &serde_json::Value| {
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&client_grant.mandate, &possession_request(op, res, &digest_of(args))));
-        serde_json::to_value(PresentedMandate { grant: client_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = crate::mandate::test_sign::possession(&holder_key, &client_grant.mandate, &possession_request(op, res, &digest_of(args)), c.agent.fleet_id().unwrap());
+        serde_json::to_value(PresentedMandate::new(client_grant.clone(), &proof)).unwrap()
     };
     let member_mandate = |op: &str, res: &str, args: &serde_json::Value| {
-        let proof = m.agent.sign_with_identity(&possession_message(&member_grant.mandate, &possession_request(op, res, &digest_of(args)))).unwrap();
-        serde_json::to_value(PresentedMandate { grant: member_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = m.agent.prove_possession(&member_grant.mandate, &possession_request(op, res, &digest_of(args))).unwrap();
+        serde_json::to_value(PresentedMandate::new(member_grant.clone(), &proof)).unwrap()
     };
 
     let http = reqwest::Client::new();

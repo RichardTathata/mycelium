@@ -35,6 +35,10 @@
 //!   the record again after the answer and signs only if what it showed is still what the gateway serves
 //!   ([`Answer::RecordChanged`]).
 //!
+//! - **For which fleet.** A decision is signed for one fleet, whose id `mycelium tls issue --consent` writes beside the
+//!   certificate and `enrol` keeps with it ([`Store::fleet_path`]). It is never asked of a gateway, which could name
+//!   another fleet, and without it nothing is signed ([`Refusal::NoFleet`]).
+//!
 //! What `dev` does **not** promise, because it is not `dev`'s to keep:
 //!
 //! - **That a person typed.** A terminal is a file descriptor; a process with a pseudo-terminal, or one that can
@@ -45,7 +49,7 @@
 //!   requester: nothing signs the record.
 //! - **What the grant will bind, past the second read.** Since identity-and-lifecycle I7-S the signed decision
 //!   names what the prompt showed — the tool, the resource, the record's digest string and the expiry
-//!   ([`PromptRecord::shown`], `grant_decision_message_shown`, a published format) — and the node it is addressed to
+//!   ([`PromptRecord::shown`], `grant_decision_payload`, a published format) — and the node it is addressed to
 //!   compares them with **its own** copy of the request record, refusing a difference by name
 //!   (`decision_names_another_request`). So a member who rewrites the record after the person typed `approve` no
 //!   longer moves the approval onto another tool, digest, resource or expiry. And since I7-S's second PR the node
@@ -85,6 +89,7 @@
 //! not detected.
 
 use mycelium_core::consent_key::{self, ConsentKeyRefusal, SoftwareConsentKey};
+use mycelium_core::sig::FleetId;
 use mycelium_core::tls::ConsentGrade;
 use std::path::{Path, PathBuf};
 
@@ -129,6 +134,8 @@ pub enum Refusal {
     OldKey(PathBuf),
     /// No certificate is stored for the principal: the key was never enrolled here.
     NotEnrolled { cert: PathBuf, public_key: PathBuf, issuer: String, name: String },
+    /// The fleet the principal's certificate is of is not known here: no file names it, or not one for this principal.
+    NoFleet { principal: String, file: PathBuf, why: String },
     /// The file is not one PEM consent certificate this build reads.
     NotAConsentCertificate(String),
     /// The certificate names another principal than the one asked for.
@@ -159,6 +166,7 @@ impl Refusal {
             Self::NoKey(_) => "no_consent_key",
             Self::OldKey(_) => "consent_key_2x",
             Self::NotEnrolled { .. } => "not_enrolled",
+            Self::NoFleet { .. } => "fleet_unknown",
             Self::NotAConsentCertificate(_) => "not_a_consent_certificate",
             Self::AnotherPrincipal { .. } => "certificate_for_another_principal",
             Self::EnrolledKeyMismatch { .. } => "enrolled_key_mismatch",
@@ -195,6 +203,12 @@ impl std::fmt::Display for Refusal {
                 "no consent certificate at {}: have the key certified on the host that holds the fleet CA's key — `mycelium tls issue --ca-dir <ca-dir> --client {name} --consent --public-key {} --grade tty --issuer {issuer} --out <out-dir>` — then `mycelium dev consent enrol --issuer {issuer} --name {name} --cert <out-dir>/consent-{issuer}-{name}.cert.pem`",
                 cert.display(),
                 sh_quoted(&public_key.display().to_string())
+            ),
+            Self::NoFleet { principal, file, why } => write!(
+                f,
+                "{}: {why}. A decision is signed for one fleet, and nothing is signed without its id. `mycelium tls issue --consent` writes it in `{}` beside the certificate: bring both, and run `mycelium dev consent enrol` again with --cert. For a development node, --ca-dir names its own certificate directory instead. A gateway is never asked",
+                file.display(),
+                file_beside_certificate(principal)
             ),
             Self::NotAConsentCertificate(why) => write!(f, "not a consent certificate this build reads: {why}"),
             Self::AnotherPrincipal { certificate, asked } => write!(f, "the certificate is {certificate}'s, not {asked}'s"),
@@ -271,7 +285,13 @@ pub fn refuse_worktree(dir: &Path) -> Result<(), Refusal> {
     }
 }
 
-/// Where one consent principal's key, public key and certificate are kept.
+/// The name of the file `mycelium tls issue --consent` writes beside `principal`'s certificate.
+fn file_beside_certificate(principal: &str) -> String {
+    let (issuer, name) = principal.strip_prefix("consent:").and_then(|p| p.split_once('/')).unwrap_or_default();
+    mycelium_core::tls::consent_file_name(issuer, name)
+}
+
+/// Where one consent principal's key, public key, certificate and fleet are kept.
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
@@ -352,6 +372,21 @@ impl Store {
         self.dir.join(format!("{}.v3.cert.pem", self.stem()))
     }
 
+    /// The file that names the fleet the certificate is of, as `mycelium tls issue --consent` wrote it.
+    pub fn fleet_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.v3.json", self.stem()))
+    }
+
+    /// The fleet the file at `file` names for this principal, from the file's text (`None`: there is no such file).
+    pub fn fleet_in(&self, file: &Path, text: Option<&str>) -> Result<FleetId, Refusal> {
+        let no_fleet = |why: String| Refusal::NoFleet { principal: self.principal(), file: file.to_path_buf(), why };
+        let text = text.ok_or_else(|| no_fleet("there is no such file".into()))?;
+        match mycelium_core::tls::read_client_file(text).map_err(no_fleet)? {
+            (principal, fleet) if principal == self.principal() => Ok(fleet),
+            (principal, _) => Err(no_fleet(format!("it is {principal}'s, not {}'s", self.principal()))),
+        }
+    }
+
     /// Create the key and write its public half beside it. Refused when a key is there unless `replace`. The
     /// directory is created first and asked again whether it is where it should be, before a key is written.
     pub fn create_key(&self, replace: bool) -> Result<SoftwareConsentKey, Refusal> {
@@ -376,10 +411,12 @@ impl Store {
 
     /// Take the certificate the issuer returned: checked against the stored key ([`Enrolment`]'s rules), then kept
     /// beside it — **the certificate alone, re-encoded**: anything else in the file given (another PEM block, text)
-    /// is neither kept nor, later, sent to a gateway. A certificate that fails a check is not stored.
-    pub fn enrol(&self, cert_pem: &str) -> Result<Enrolment, Refusal> {
+    /// is neither kept nor, later, sent to a gateway. A certificate that fails a check is not stored. `fleet` is the one
+    /// its issuer named ([`fleet_in`](Self::fleet_in)), and is kept with it.
+    pub fn enrol(&self, cert_pem: &str, fleet: FleetId) -> Result<Enrolment, Refusal> {
         let key = self.key()?;
-        let enrolment = Enrolment::check(key, &self.principal(), cert_pem)?;
+        let enrolment = Enrolment::check(key, &self.principal(), cert_pem, fleet)?;
+        consent_key::store_public(&self.fleet_path(), mycelium_core::tls::client_file(&self.principal(), fleet).as_bytes())?;
         consent_key::store_public(&self.cert_path(), enrolment.cert_pem().as_bytes())?;
         Ok(enrolment)
     }
@@ -392,16 +429,19 @@ impl Store {
         let not_enrolled = || Refusal::NotEnrolled { cert: self.cert_path(), public_key: self.public_key_path(), issuer: self.issuer.clone(), name: self.name.clone() };
         let pem = consent_key::load_public(&self.cert_path())?.ok_or_else(not_enrolled)?;
         let pem = String::from_utf8(pem).map_err(|_| Refusal::NotAConsentCertificate("the stored certificate is not text".into()))?;
-        Enrolment::check(key, &self.principal(), &pem)
+        let file = consent_key::load_public(&self.fleet_path())?;
+        let fleet = self.fleet_in(&self.fleet_path(), file.as_deref().map(String::from_utf8_lossy).as_deref())?;
+        Enrolment::check(key, &self.principal(), &pem, fleet)
     }
 }
 
-/// A consent key with the certificate it signs under.
+/// A consent key with the certificate it signs under and the fleet it signs for.
 #[derive(Debug)]
 pub struct Enrolment {
     key: SoftwareConsentKey,
     principal: String,
     cert_pem: String,
+    fleet: FleetId,
 }
 
 impl Enrolment {
@@ -411,7 +451,7 @@ impl Enrolment {
     /// device does not do, and nothing is signed under it; and it is valid now by this device's clock — both bounds
     /// read, and a certificate whose validity cannot be read refused.
     /// The chain is not judged here: the nodes judge it.
-    pub fn check(key: SoftwareConsentKey, principal: &str, cert_pem: &str) -> Result<Self, Refusal> {
+    pub fn check(key: SoftwareConsentKey, principal: &str, cert_pem: &str, fleet: FleetId) -> Result<Self, Refusal> {
         gate()?;
         let der = one_certificate(cert_pem).map_err(Refusal::NotAConsentCertificate)?;
         let id = mycelium_core::tls::consent_identity(&der)
@@ -438,12 +478,17 @@ impl Enrolment {
             }
             _ => return Err(Refusal::NotAConsentCertificate("its validity (notBefore, notAfter) cannot be read, so it cannot be said to be valid now".into())),
         }
-        Ok(Self { key, principal: principal.to_string(), cert_pem: certificate_pem(&der) })
+        Ok(Self { key, principal: principal.to_string(), cert_pem: certificate_pem(&der), fleet })
     }
 
     /// The principal the key decides as.
     pub fn principal(&self) -> &str {
         &self.principal
+    }
+
+    /// The fleet every decision of this key is for.
+    pub fn fleet(&self) -> FleetId {
+        self.fleet
     }
 
     /// The grade every decision of this key names: the certificate's, which [`check`](Self::check) holds to `tty`.
@@ -457,19 +502,18 @@ impl Enrolment {
         &self.cert_pem
     }
 
-    /// Sign `decision` (`issue` or `refuse`) on `record`, addressed to `node`, at `now_ms`, naming the grade and
+    /// Sign `decision` (`issue` or `refuse`) on `record`, for this enrolment's fleet, addressed to `node`, at `now_ms`, naming the grade and
     /// **what the prompt showed** inside the signature (identity-and-lifecycle I7-S): the record's tool, resource,
     /// arguments digest and expiry ([`PromptRecord::shown`]). The digest is the record's own string, which
     /// [`PromptRecord::find`] checked hashes, under RFC 8785, from the arguments shown — what the node compares with. A
     /// request recorded in the pre-I3 form is refused there since identity-and-lifecycle §9 O5 (`deprecations.md` §241).
     pub fn sign(&self, node: &str, record: &PromptRecord, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>, now_ms: u64) -> Result<crate::SignedDecision, Refusal> {
         use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD;
         let grade = self.grade().as_str();
         let shown = record.shown();
-        let msg = crate::grant_decision_message_shown(&self.principal, node, &record.holder, &record.request, decision, ttl_secs, reason, now_ms, Some(grade), Some(&shown));
-        let sig = self.key.sign(&msg)?;
-        Ok(crate::SignedDecision::from_parts(self.principal.as_str(), node, record.holder.as_str(), record.request.as_str(), now_ms, b64.encode(self.key.point()), b64.encode(sig), Some(grade)).naming(shown))
+        let payload = crate::grant_decision_payload(&self.principal, node, &record.holder, &record.request, decision, ttl_secs, reason, now_ms, Some(grade), Some(&shown));
+        let sig = self.key.sign_decision(self.fleet, &payload)?;
+        Ok(crate::SignedDecision::from_parts(self.fleet.to_string(), self.principal.as_str(), node, record.holder.as_str(), record.request.as_str(), now_ms, base64::engine::general_purpose::STANDARD.encode(self.key.point()), sig.to_base64(), Some(grade)).naming(shown))
     }
 }
 

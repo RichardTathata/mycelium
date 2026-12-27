@@ -1108,8 +1108,8 @@ fn tls_issue_client(ca_dir: &str, issuer: &str, name: &str, out: &str, force: bo
 
 /// `mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer
 /// <issuer> --out <dir> [--force]` — issue a **consent certificate** (identity-and-lifecycle I7) for the principal
-/// `consent:{issuer}/{name}`, over the developer's P-256 public key alone: writes `<out>/consent-{issuer}-{name}.cert.pem`
-/// and **no key file**. `--grade` is the operator's statement of what the enrolment told it — `os_presence(macos,
+/// `consent:{issuer}/{name}`, over the developer's P-256 public key alone: writes `<out>/consent-{issuer}-{name}.cert.pem`,
+/// the public `consent-{issuer}-{name}.json` that names the fleet the developer signs for, and **no key file**. `--grade` is the operator's statement of what the enrolment told it — `os_presence(macos,
 /// unbound)`, `tty` or `recording`; `service` is refused, being no consent grade. Once published the new certificate
 /// supersedes the consent principal's earlier key, so replacing an existing `.cert.pem` takes `--force`. Exits 2 on
 /// usage, a refused key or grade, or a CA that does not load. **While the grade extension's OID is provisional, a
@@ -1145,11 +1145,13 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
             Ok(cert) => {
                 let warnings: Vec<String> =
                     [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let about = std::path::Path::new(out).join(mycelium::consent_file_name(issuer, name));
+                let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
                     return tls_json(serde_json::json!({
                         "command": "issue", "kind": "consent", "principal": format!("consent:{issuer}/{name}"),
                         "issuer": issuer, "name": name, "grade": grade.as_str(), "grade_source": "operator",
-                        "cert": cert.display().to_string(), "fleet_id": fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem")), "warnings": warnings,
+                        "cert": cert.display().to_string(), "client_file": about.display().to_string(), "fleet_id": fleet, "warnings": warnings,
                     }), &[("spki_sha256", &cert)]);
                 }
                 println!("issued {} (no key file: the private key stays on the developer's device)", cert.display());
@@ -1157,6 +1159,7 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
                     "principal consent:{issuer}/{name}: the certificate states grade {grade} as what you were told at enrolment, and you vouch \
                      for it (no node can check it); copy it back to the developer, who publishes it with POST /gateway/identity/client-cert"
                 );
+                println!("fleet {} (also in {}, which is public: send it with the certificate, for the developer signs for that fleet)", fleet.unwrap_or_default(), about.display());
                 for said in warnings {
                     eprintln!("warning: {said}");
                 }
@@ -1493,7 +1496,7 @@ fn tls_json(fields: serde_json::Value, certs: &[(&str, &std::path::Path)]) -> i3
 ///   directory under the user's home (never the directory `dev` runs in; never a directory whose real path, links
 ///   resolved, has `.git` at or above it), and prints where its public half is and **the grade that describes it:
 ///   `tty`**. The private half is never printed.
-/// - `enrol --issuer <issuer> --name <name> --cert <cert.pem> [--gateway <url>] [--token <bearer>]` takes the
+/// - `enrol --issuer <issuer> --name <name> --cert <cert.pem> [--ca-dir <dir>] [--gateway <url>] [--token <bearer>]` takes the
 ///   certificate the fleet CA's holder issued over that public key, refuses one that names another principal, another
 ///   key or any grade but `tty`, or that has expired, keeps the certificate alone beside the key, and with `--gateway`
 ///   publishes it through the client-certificate door (`identity:write`).
@@ -1510,7 +1513,7 @@ fn tls_json(fields: serde_json::Value, certs: &[(&str, &std::path::Path)]) -> i3
 /// some request was not (busy, dismissed, unknown, refused by the gateway), 2 on usage or a refusal by name —
 /// `consent_grade_oid_provisional` in every build that reads no consent certificate, before anything is touched.
 fn dev_cli(args: Vec<String>) -> i32 {
-    const USAGE: &str = "Usage: mycelium dev consent key --issuer <issuer> --name <name> [--force]\n       mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem> [--gateway <url>] [--token <bearer>]\n       mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] [--ttl-secs <n>] <request>... | -";
+    const USAGE: &str = "Usage: mycelium dev consent key --issuer <issuer> --name <name> [--force]\n       mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem> [--ca-dir <dir>] [--gateway <url>] [--token <bearer>]\n       mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] [--ttl-secs <n>] <request>... | -";
     // `--help` anywhere is help, exit 0 — in every build, including one without the features `dev consent` needs (R26).
     if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }
     let mut it = args.into_iter();
@@ -1529,7 +1532,7 @@ fn dev_consent_cli(_verb: &str, _args: Vec<String>, _usage: &str) -> i32 {
 #[cfg(all(feature = "tls", feature = "gateway"))]
 fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
     use mycelium::dev_consent as dc;
-    let (mut issuer, mut name, mut cert, mut gateway, mut token) = (None, None, None, None::<String>, std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
+    let (mut issuer, mut name, mut cert, mut ca_dir, mut gateway, mut token) = (None, None, None, None::<String>, None::<String>, std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
     let (mut force, mut ttl_secs, mut requests, mut from_stdin) = (false, dc::DEFAULT_TTL_SECS, Vec::new(), false);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -1540,6 +1543,7 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
             (_, "--name") => match value("--name") { Ok(v) => name = Some(v), Err(c) => return c },
             ("key", "--force") => force = true,
             ("enrol", "--cert") => match value("--cert") { Ok(v) => cert = Some(v), Err(c) => return c },
+            ("enrol", "--ca-dir") => match value("--ca-dir") { Ok(v) => ca_dir = Some(v), Err(c) => return c },
             ("enrol" | "approve", "--gateway") => match value("--gateway") { Ok(v) => gateway = Some(v), Err(c) => return c },
             ("enrol" | "approve", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{usage}"); return 2; } },
             ("approve", "--ttl-secs") => match value("--ttl-secs").map(|v| v.parse::<u64>()) {
@@ -1578,7 +1582,7 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
                 println!("This is a software key in a file: any process running as you can sign with it, with no terminal. The grade that describes it is `tty`.");
                 println!("Send the public key to whoever holds the fleet CA's key, and ask them to run:");
                 println!("  mycelium tls issue --client {name} --consent --public-key <the public key> --grade tty --issuer {issuer} --ca-dir <dir> --out <dir>");
-                println!("Then: mycelium dev consent enrol --issuer {issuer} --name {name} --cert <the certificate>");
+                println!("Then, with the certificate and the .json file beside it: mycelium dev consent enrol --issuer {issuer} --name {name} --cert <the certificate>");
                 if let Some(old) = store.old_key() {
                     println!("The key a 2.x release kept at {} is not used any more, and is left as it is.", old.display());
                 }
@@ -1593,11 +1597,30 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
                 Ok(p) => p,
                 Err(e) => { eprintln!("--cert {cert}: {e}"); return 2; }
             };
-            let enrolment = match store.enrol(&pem) {
+            // The fleet to sign for: from the CA certificate of a directory that is named, else from the file the issuer wrote
+            // beside the certificate. Never from the gateway.
+            let fleet = match ca_dir {
+                Some(dir) => {
+                    let ca = std::path::Path::new(&dir).join("ca-cert.pem");
+                    match fleet_of(&ca).as_deref().and_then(|id| id.parse::<mycelium::sig::FleetId>().ok()) {
+                        Some(fleet) => fleet,
+                        None => { eprintln!("--ca-dir {dir}: {} is not a fleet's CA certificate", ca.display()); return 2; }
+                    }
+                }
+                None => {
+                    let file = std::path::Path::new(&cert).with_file_name(mycelium::consent_file_name(&issuer, &name));
+                    match store.fleet_in(&file, read_cert_file(&file).ok().as_deref()) {
+                        Ok(fleet) => fleet,
+                        Err(r) => return refused(&r, r.code()),
+                    }
+                }
+            };
+            let enrolment = match store.enrol(&pem, fleet) {
                 Ok(e) => e,
                 Err(r) => return refused(&r, r.code()),
             };
             println!("enrolled {}: the certificate names this key and the grade `{}`; kept at {}", enrolment.principal(), enrolment.grade(), store.cert_path().display());
+            println!("it signs for the fleet {} (kept at {})", enrolment.fleet(), store.fleet_path().display());
             let Some(gateway) = gateway else {
                 println!("not published: pass --gateway (and a bearer holding identity:write) to publish it through POST /gateway/identity/client-cert");
                 return 0;
@@ -2038,8 +2061,9 @@ mod tls_cli_tests {
 
         assert!(!cert.exists(), "no refusal wrote a certificate");
         assert_eq!(issue(&["--consent", "--public-key", &good, "--grade", "os_presence(macos, unbound)"]), 0);
-        let written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
-        assert_eq!(written, vec!["consent-fleet-richard.cert.pem".to_string()], "the certificate and no key file");
+        let mut written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        written.sort();
+        assert_eq!(written, ["consent-fleet-richard.cert.pem", "consent-fleet-richard.json"], "the certificate, the public file that names the fleet, and no key file");
         let before = std::fs::read_to_string(&cert).unwrap();
         let id = mycelium::consent_identity(&der_of_pem(&before).unwrap()).unwrap();
         assert_eq!((id.principal(), id.point, id.grade), ("consent:fleet/richard".to_string(), point, mycelium::ConsentGrade::OsPresenceMacosUnbound));

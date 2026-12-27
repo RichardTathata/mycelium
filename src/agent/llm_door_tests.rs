@@ -29,7 +29,7 @@ use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::knowledge::IssuerId;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+use crate::mandate::grant::{EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{GossipAgent, GossipConfig, NodeId, PromptTemplate, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -308,9 +308,9 @@ impl Door {
             valid_from_ms: 0,
             valid_until_ms: self.now() + LONG_WINDOW_MS,
         };
-        let proof = mycelium_core::tls::sign_bytes(&self.holder, &possession_message(&m, &possession_request(LLM, &self.resource(name), &arguments_digest(&arguments))));
+        let proof = crate::mandate::test_sign::possession(&self.holder, &m, &possession_request(LLM, &self.resource(name), &arguments_digest(&arguments)), self.a.fleet_id().unwrap());
         let grant = crate::mandate::test_sign::grant(&self.operator, m, self.a.fleet_id().unwrap());
-        serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
+        serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap()
     }
     /// The provider's records in the journal — read once every record already handed to the journal is on disk (its
     /// barrier, #926), and skipping the barriers' own records (only those: any other record that does not parse fails the test).
@@ -763,9 +763,9 @@ mod with_member_keys {
                 valid_from_ms: 0,
                 valid_until_ms: now() + LONG_WINDOW_MS,
             };
-            let proof = mycelium_core::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(LLM, &at(&me), &digest)));
+            let proof = crate::mandate::test_sign::possession(&holder, &m, &possession_request(LLM, &at(&me), &digest), a.fleet_id().unwrap());
             let grant = crate::mandate::test_sign::grant(&operator, m, a.fleet_id().unwrap());
-            serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) } })
+            serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
         };
         let (call_grant, stream_grant) = (grant("llm-call"), grant("llm-stream"));
         let http = reqwest::Client::new();

@@ -578,7 +578,7 @@ reason })` revokes at the issuing node, and `grantsStream()` is the requests as 
 gateway refuses a decision without one** (403 `decision_unsigned`, whichever scope the bearer holds). The
 decision is then signed: the node records the signer as its actor, so the client's own
 bearer needs only `grant:relay`; the addressed node is read from `GET /health` unless `node` is given, and `agent` is
-the holder's principal as the pending list names it. A signed decision is refused 403 `not_the_decider`,
+the holder's principal as the pending list names it. A signed decision is refused 403 `decision_wrong_fleet`, `not_the_decider`,
 `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409 `not_addressed_here`.
 `A2aClient.getTask(id)` and `cancel(id)` are `tasks/get` and `tasks/cancel`: the task as the node holds it, readable
 and cancellable by the identity that created it; a cancel records the task `canceled`, which its send, its
@@ -592,13 +592,17 @@ stream whose cancel was not recorded, or whose outcome the gateway does not know
 ### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
-`POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`.
+`POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
+fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
+`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
+the id: it could name another fleet.
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
 `new A2aClient(url, { signer })` signs every `send` and `stream`. A tool that needs a grant is called under one the
 service holds:
 
 ```typescript
-const mcp = new McpClient("https://gw:8300", { token, signer: new ClientSigner(keyPem, "token:fleet/forecaster") });
+const signer = ClientSigner.fromClientFile(keyPem, readFileSync("client-fleet-forecaster.json", "utf8"));
+const mcp = new McpClient("https://gw:8300", { token, signer });
 const asked = await mcp.requestGrant("weather.forecast", { city: "Lyon" });   // POST /gateway/grants/request
 const answer = await mcp.waitForGrant(asked.request);                         // GET /gateway/grants/request/{request}
 await mcp.callTool("weather.forecast", { city: "Lyon" }, { grant: answer.grant });   // possession proved for this call

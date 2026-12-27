@@ -21,7 +21,7 @@
 //!    *different* grants at the same scope and epoch are [`GrantVerdict::ConflictingAppointments`]:
 //!    neither backs anything exclusive, and both are reported.
 //! 4. **Possession.** The presenter proves it is the holder: the holder's signature over the digest
-//!    of this grant and the specific request it is presented with ([`possession_message`]). A grant
+//!    of this grant and the specific request it is presented with ([`prove_possession`]). A grant
 //!    presented by anyone else is [`GrantVerdict::WrongHolder`].
 //!
 //! # What this does not do
@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Mandate, PrincipalId};
 use crate::knowledge::issuer::{
-    verify_record_by, verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
+    verify_record_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
 };
 use crate::knowledge::IssuerId;
 
@@ -189,12 +189,19 @@ impl SignedMandateGrant {
     }
 }
 
-/// The message a holder signs to prove possession of `grant` for one specific `request`.
+/// Prove possession of `grant` for one specific `request`, with the holder's `key`, for the `fleet` it is presented in: the
+/// signature is `mandate/possession` over [`possession_payload`]. A node proves with its own key through
+/// `GossipAgent::prove_possession`, a client through `ClientSigner::prove_possession`.
+pub fn prove_possession(grant: &Mandate, request: &[u8], key: &sig::SecretKey, fleet: sig::FleetId) -> Result<sig::Signature, sig::SignError> {
+    sig::sign(&sig::domain::MANDATE_POSSESSION, fleet, key, &possession_payload(grant, request))
+}
+
+/// What a holder signs to prove possession of `grant` for one specific `request`: the grant's digest, then the request as a
+/// `u32` little-endian length and its bytes.
 ///
 /// Binding the request stops a proof made for one presentation being replayed for another.
-pub fn possession_message(grant: &Mandate, request: &[u8]) -> Vec<u8> {
-    let mut out = b"mycelium.mandate/possession/1".to_vec();
-    out.extend_from_slice(&grant.digest());
+pub fn possession_payload(grant: &Mandate, request: &[u8]) -> Vec<u8> {
+    let mut out = grant.digest().to_vec();
     out.extend_from_slice(&(request.len() as u32).to_le_bytes());
     out.extend_from_slice(request);
     out
@@ -308,8 +315,8 @@ impl GrantVerifier {
     }
 
     /// **Check a presented grant** against the reader's fleet (`GossipAgent::fleet_id`), key view,
-    /// entitlement table and retained epochs, at `now_ms`. `possession` is the presenter's signature over
-    /// [`possession_message`]`(grant, request)`.
+    /// entitlement table and retained epochs, at `now_ms`. `possession` is the presenter's proof
+    /// ([`prove_possession`]).
     ///
     /// The order is the contract: issuance, entitlement, window, currency, possession. A grant that
     /// is authentic and entitled is recorded against its scope's epoch even if it is then found
@@ -320,7 +327,7 @@ impl GrantVerifier {
         &mut self,
         grant: &SignedMandateGrant,
         request: &[u8],
-        possession: Option<&[u8]>,
+        possession: Option<&sig::Signature>,
         now_ms: u64,
         fleet: sig::FleetId,
         members: &impl MemberKeySource,
@@ -358,12 +365,12 @@ impl GrantVerifier {
 
         let Some(proof) = possession else { return GrantVerdict::WrongHolder };
         let Some(holder) = IssuerId::new(m.holder.as_str()) else { return GrantVerdict::WrongHolder };
-        let message = possession_message(m, request);
-        match verify_signed_by(&holder, &message, proof, members, external) {
+        let payload = possession_payload(m, request);
+        match verify_record_by(&holder, &sig::domain::MANDATE_POSSESSION, fleet, &payload, proof, members, external) {
             Authenticity::Current { .. } => GrantVerdict::Valid,
             // A client holder (identity-and-lifecycle I1) proves possession by its current client key — the one place a
             // client key is read.
-            _ if !holder.claims_member_namespace() && external.verify_client(&holder, &message, proof) => GrantVerdict::Valid,
+            _ if !holder.claims_member_namespace() && external.verify_client(&holder, fleet, &payload, proof) => GrantVerdict::Valid,
             _ => GrantVerdict::WrongHolder,
         }
     }
@@ -383,7 +390,7 @@ impl GrantVerifier {
 /// 3. **Issuance.** The signature verifies under a current key of that member.
 /// 4. **Window.** Inside it at `now_ms`, and no longer than [`GRANT_TTL_CAP_SECS`] — a receiver holds a `call:`
 ///    scope's records until its window ends, so an unbounded window would be unbounded memory.
-/// 5. **Possession.** The gateway's signature over [`possession_message`]`(grant, request)`.
+/// 5. **Possession.** The gateway's proof ([`prove_possession`]).
 ///
 /// Nothing is retained: a `call:` scope is one appointment by construction, as a grant's is.
 #[allow(clippy::too_many_arguments)]
@@ -391,7 +398,7 @@ pub fn check_call_mandate(
     grant: &SignedMandateGrant,
     gateway: &str,
     request: &[u8],
-    possession: &[u8],
+    possession: &sig::Signature,
     now_ms: u64,
     fleet: sig::FleetId,
     members: &impl MemberKeySource,
@@ -426,7 +433,7 @@ pub fn check_call_mandate(
     if !m.is_current(now_ms) || m.valid_until_ms.saturating_sub(m.valid_from_ms) > GRANT_TTL_CAP_SECS * 1_000 {
         return GrantVerdict::OutOfWindow;
     }
-    match verify_signed_by(&issuer, &possession_message(m, request), possession, members, external) {
+    match verify_record_by(&issuer, &sig::domain::MANDATE_POSSESSION, fleet, &possession_payload(m, request), possession, members, external) {
         Authenticity::Current { .. } => GrantVerdict::Valid,
         _ => GrantVerdict::WrongHolder,
     }
@@ -481,8 +488,8 @@ pub(crate) mod tests {
         test_sign::grant(&w.authority, m, FLEET)
     }
 
-    pub(crate) fn possess(key: &SigningKey, m: &Mandate, request: &[u8]) -> Vec<u8> {
-        mycelium_core::tls::sign_bytes(key, &possession_message(m, request)).to_vec()
+    pub(crate) fn possess(key: &SigningKey, m: &Mandate, request: &[u8]) -> sig::Signature {
+        crate::mandate::test_sign::possession(key, m, request, FLEET)
     }
 
     pub(crate) fn verifier(scope: &str) -> GrantVerifier {
@@ -648,13 +655,54 @@ pub(crate) mod tests {
         let members: HashMap<NodeId, MemberKeys> = HashMap::new();
         let mut v = GrantVerifier::new(t);
         let sign = |m: &Mandate| test_sign::grant(&authority, m.clone(), FLEET);
-        let proof = |m: &Mandate| crate::tls::sign_bytes(&holder, &possession_message(m, b"req")).to_vec();
+        let proof = |m: &Mandate| possess(&holder, m, b"req");
         let g1 = mk("grant:r1", "r1");
         let g2 = mk("grant:r2", "r2");
         assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 5_000, FLEET, &members, &ext), GrantVerdict::Valid);
         assert_eq!(v.check(&sign(&g2), b"req", Some(&proof(&g2)), 5_000, FLEET, &members, &ext), GrantVerdict::Valid, "a second grant is its own appointment");
         assert!(v.highest.is_empty(), "no per-scope epoch is kept for grants");
         assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 10_001, FLEET, &members, &ext), GrantVerdict::OutOfWindow, "a grant expires");
+    }
+
+    /// **What a possession proof signs is what the vectors state**, made without this code.
+    #[test]
+    fn a_possession_proofs_payload_is_the_vectors() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sig-v3/mandate__possession.json")).unwrap();
+        for vector in file["vectors"].as_array().unwrap() {
+            let grant: Mandate = serde_json::from_value(vector["states"]["grant"].clone()).unwrap();
+            let request = vector["states"]["request_hex"].as_str().unwrap();
+            let request: Vec<u8> = (0..request.len()).step_by(2).map(|i| u8::from_str_radix(&request[i..i + 2], 16).unwrap()).collect();
+            let ours: String = possession_payload(&grant, &request).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
+        }
+    }
+
+    /// **A possession proof counts in the fleet it was made for, and as one**: a member's of a grant, a client's of a grant,
+    /// and a gateway's of its own `call:` mandate.
+    #[test]
+    fn a_possession_proof_of_another_fleet_or_kind_proves_nothing() {
+        let w = world();
+        let elsewhere = sig::FleetId::from_bytes([2; 32]).unwrap();
+        let other_kind = |key: &SigningKey, m: &Mandate| sig::sign(&sig::domain::MANDATE_GRANT, FLEET, &sig::SecretKey::ed25519(key), &possession_payload(m, b"r")).unwrap();
+        let proofs = |key: &SigningKey, m: &Mandate| [possess(key, m, b"r"), test_sign::possession(key, m, b"r", elsewhere), other_kind(key, m)];
+        let refused = [GrantVerdict::Valid, GrantVerdict::WrongHolder, GrantVerdict::WrongHolder];
+
+        let member = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 1));
+        let check = |g: &SignedMandateGrant, proof: &sig::Signature, external: &TrustedExternalIssuers| verifier("cap/fleet").check(g, b"r", Some(proof), 1_000, FLEET, &w.members, external);
+        assert_eq!(proofs(&w.holder, &member.mandate).map(|p| check(&member, &p, &w.external)), refused, "a member's");
+
+        let (key, mut external) = (SigningKey::from_bytes(&[44u8; 32]), w.external.clone());
+        external.set_client_key(IssuerId::new("token:fleet/forecaster").unwrap(), 1, key.verifying_key().to_bytes()).unwrap();
+        let mut m = mandate(&w, "cap/fleet", &["serve:x/y"], 1);
+        m.holder = PrincipalId::new("token:fleet/forecaster").unwrap();
+        let client = grant(&w, m);
+        assert_eq!(proofs(&key, &client.mandate).map(|p| check(&client, &p, &external)), refused, "a client's");
+
+        let gateway = IssuerId::for_node(&w.holder_node).as_str().to_string();
+        let mut call = mandate(&w, "call:c1", &[], 1);
+        (call.established_by, call.term) = (PrincipalId::new(&gateway).unwrap(), TermId::new("c1").unwrap());
+        let signed = test_sign::grant(&w.holder, call.clone(), FLEET);
+        assert_eq!(proofs(&w.holder, &call).map(|p| check_call_mandate(&signed, &gateway, b"r", &p, 1_000, FLEET, &w.members, &w.external)), refused, "a gateway's");
     }
 
     /// **What a grant and a checkpoint sign is what the vectors state**, made without this code.
