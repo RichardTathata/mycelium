@@ -1215,9 +1215,13 @@ mod revoke {
         let now = crate::sim_seam::wall_now_ms();
         let members: std::collections::HashMap<NodeId, MemberKeys> = std::collections::HashMap::new();
         let sign = |k: &ed25519_dalek::SigningKey, m: &[u8]| k.sign(m).to_bytes().to_vec();
+        // The declaration's fleet stands in memory here: an id of its own, so nothing this run signs counts anywhere else.
+        let fleet_id = crate::sig::FleetId::from_bytes([0xfa; 32]).expect("not zero");
+        let signer = crate::sig::SecretKey::ed25519(&authority_key);
+        let signed_checkpoint = |c: RevocationCheckpoint| SignedRevocationCheckpoint::sign(c, &signer, fleet_id).expect("an Ed25519 key signs");
         let c0 = RevocationCheckpoint { authority: authority_id.clone(), scope: decl.scope.clone(), seq: 1, issued_at_ms: now + 1_000, revoked: Default::default() };
-        let signed0 = SignedRevocationCheckpoint { signature: sign(&authority_key, &c0.canonical_bytes()), checkpoint: c0 };
-        let _ = authority.offer_checkpoint(&signed0, now + 1_000, &members);
+        let signed0 = signed_checkpoint(c0);
+        let _ = authority.offer_checkpoint(&signed0, now + 1_000, Some(fleet_id), &members);
         let term = TermId::new("test-faults-t1").expect("a term id");
         let mandate = Mandate {
             holder: holder.clone(),
@@ -1230,16 +1234,16 @@ mod revoke {
             valid_from_ms: 0,
             valid_until_ms: now + 600_000,
         };
-        let grant = SignedMandateGrant { signature: sign(&authority_key, &mandate.canonical_bytes()), mandate };
+        let grant = SignedMandateGrant::sign(mandate, &signer, fleet_id).expect("an Ed25519 key signs");
         let digest = [7u8; 32];
         let proof = sign(&holder_key, &possession_message(&grant.mandate, &possession_request(&operation, &resource, &digest)));
         let presented = PresentedMandate { grant, possession: base64_encode(&proof) };
-        let established = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 2_000, &members);
+        let established = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 2_000, Some(fleet_id), &members);
         let was_established = matches!(established.binding.as_ref().map(|b| &b.state), Some(MandateState::Established));
         let c1 = RevocationCheckpoint { authority: authority_id, scope: decl.scope.clone(), seq: 2, issued_at_ms: now + 3_000, revoked: std::iter::once(term).collect() };
-        let signed1 = SignedRevocationCheckpoint { signature: sign(&authority_key, &c1.canonical_bytes()), checkpoint: c1 };
-        let offered = authority.offer_checkpoint(&signed1, now + 3_000, &members);
-        let after = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 4_000, &members);
+        let signed1 = signed_checkpoint(c1);
+        let offered = authority.offer_checkpoint(&signed1, now + 3_000, Some(fleet_id), &members);
+        let after = authority.assess(&holder_name, &operation, &resource, &digest, Some(&presented), now + 4_000, Some(fleet_id), &members);
         // A revoked appointment is *not established* — `Unknown`, naming the revocation — never a permit and never
         // read as a prohibition (the gate's `ExecutionDenial::Revoked`, mapped by `assess`).
         let refused = matches!(after.binding.as_ref().map(|b| &b.state), Some(MandateState::Unknown(why)) if why.contains("revoked"));

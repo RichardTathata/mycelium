@@ -26,6 +26,10 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 - [`ExecutionAuthority`](../../src/agent/gateway_authority.rs): verifies a presented mandate; attach it with
   [`with_execution_authority`](../../src/agent/mod.rs), and a call that presents a mandate gets a finding —
   established, refused or unknown — in its action envelope.
+- [`SignedMandateGrant::sign`](../../src/mandate/grant.rs) and
+  [`SignedRevocationCheckpoint::sign`](../../src/mandate/authority.rs): how the authority appoints and revokes, each **for one
+  fleet**, whose id it is given ([guide 21](../guide/21-mandates.md)). What it signed for another fleet counts for nothing here, and
+  a node without `[tls]`, which is in no fleet, establishes no mandate.
 - [`with_durable_epochs`](../../src/agent/gateway_authority.rs), over
   [`DurableEpochs::open`](../../src/mandate/authority.rs): installed epochs journalled first, so a restart does not
   restore revoked authority.

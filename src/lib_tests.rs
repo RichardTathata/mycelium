@@ -17675,9 +17675,9 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -17764,7 +17764,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -17782,7 +17782,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(
         &holder_key,
         &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)),
@@ -17883,9 +17883,9 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -17955,7 +17955,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -17968,7 +17968,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &at(&me), &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     };
@@ -18043,9 +18043,9 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18153,7 +18153,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
     let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .expect("an authority is attached");
     let mandate = Mandate {
         holder: PrincipalId::new(CALLER).unwrap(),
@@ -18166,7 +18166,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("federation.call", resource, &digest)));
     let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
     let call = || async {
@@ -18205,9 +18205,9 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18285,7 +18285,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -18298,7 +18298,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     };
@@ -18450,8 +18450,8 @@ impl GrantNode {
     /// on none), its revocation standing offered: the `_meta` that presents it.
     fn grant(&self, term: &str, op: &str, resource: &str) -> serde_json::Value {
         use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-        use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-        use crate::mandate::grant::{possession_message, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+        use crate::mandate::authority::RevocationCheckpoint;
+        use crate::mandate::grant::{possession_message, GRANT_SCOPE_PREFIX};
         use crate::mandate::{Mandate, PrincipalId, TermId};
         use base64::Engine;
         let wall_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
@@ -18460,7 +18460,7 @@ impl GrantNode {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms, revoked: Default::default() };
         self.agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&self.authority_key, c, self.agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(Self::CALLER).unwrap(),
@@ -18473,7 +18473,7 @@ impl GrantNode {
             valid_from_ms: 0,
             valid_until_ms: wall_ms + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&self.authority_key, mandate, self.agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&self.holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     }
@@ -18598,9 +18598,9 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18688,7 +18688,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -18715,7 +18715,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
     let proof = agent
         .sign_with_identity(&possession_message(&grant.mandate, &possession_request("tools/call", &tool, &digest)))
@@ -18770,9 +18770,9 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18847,7 +18847,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
 
@@ -18863,7 +18863,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let present = |op: &str, res: &str, arguments: &serde_json::Value| {
         let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap());
         let proof = agent.sign_with_identity(&possession_message(&grant.mandate, &possession_request(op, res, &digest))).unwrap();
@@ -18936,9 +18936,9 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -19009,7 +19009,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
         revoked: Default::default(),
     };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .unwrap();
 
     let text = "dispatch";
@@ -19030,7 +19030,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     assert!(mandate.is_current(an_hour_ago), "a decision on the frozen clock would admit it");
     assert!(!mandate.is_current(wall));
 
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)));
     let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
 
@@ -19351,8 +19351,8 @@ async fn c7_node(federation: bool) -> C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 async fn c7_bypass_matrix_arm(arm: C7Arm) {
     use crate::agent::gateway_authority::{possession_request, PresentedMandate};
-    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-    use crate::mandate::grant::{possession_message, SignedMandateGrant};
+    use crate::mandate::authority::RevocationCheckpoint;
+    use crate::mandate::grant::possession_message;
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use base64::Engine;
     use ed25519_dalek::SigningKey;
@@ -19365,7 +19365,8 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     let (c, m) = (&c_node, &m_node);
 
     let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let checkpoint = |seq: u64, revoked: &[&str]| {
+    // Each node is a fleet of its own: the authority signs for the one it speaks to.
+    let checkpoint = |to: &C7Node, seq: u64, revoked: &[&str]| {
         let cp = RevocationCheckpoint {
             authority: PrincipalId::new("operator:acme").unwrap(),
             scope: "depot".into(),
@@ -19373,13 +19374,13 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &cp.canonical_bytes()).to_vec(), checkpoint: cp }
+        crate::mandate::test_sign::checkpoint(&authority_key, cp, to.agent.fleet_id().expect("a node with [tls]"))
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 1, &[])).unwrap();
     }
 
-    let grant_for = |holder: &str| {
+    let grant_for = |at: &C7Node, holder: &str| {
         let mandate = Mandate {
             holder: PrincipalId::new(holder).unwrap(),
             established_by: PrincipalId::new("operator:acme").unwrap(),
@@ -19396,10 +19397,10 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate }
+        crate::mandate::test_sign::grant(&authority_key, mandate, at.agent.fleet_id().expect("a node with [tls]"))
     };
-    let client_grant = grant_for(C7_CALLER);
-    let member_grant = grant_for(&format!("node:{}", m.me));
+    let client_grant = grant_for(c, C7_CALLER);
+    let member_grant = grant_for(m, &format!("node:{}", m.me));
     assert_ne!(client_grant.mandate.digest(), member_grant.mandate.digest(), "two appointments, each verified on its own node");
     let digest_of = |v: &serde_json::Value| crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(v).unwrap());
     let client_mandate = |op: &str, res: &str, args: &serde_json::Value| {
@@ -19555,7 +19556,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         C7Arm::Revoked => &["t1"],
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(2, revoked)).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 2, revoked)).unwrap();
     }
     let (answers, at_c, at_m, decided_by) = try_every_door().await;
     assert_decided(arm, "after seq 2", &decided_by, arm == C7Arm::Revoked);

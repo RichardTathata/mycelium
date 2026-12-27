@@ -7,7 +7,8 @@ so a signature made for one purpose is refused for every other. An application c
 identity key in this form, under a name of its own.
 
 **Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)), and
-the end of the window it gives a call; a door's record that a [grant](grants.md) was used; the
+the end of the window it gives a call; a door's record that a [grant](grants.md) was used; a
+[mandate](mandates.md)'s grant, and an authority's statement of what it revoked; the
 [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor —; the
 [consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; and an application's own data.
 **Not built yet:** every other record of the substrate. Each kind moves over in a change of its own.

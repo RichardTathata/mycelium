@@ -40,6 +40,7 @@ use crate::capability::{CapValue, Capability};
 use crate::knowledge::issuer::{MemberKeySource, TrustedExternalIssuers};
 use crate::knowledge::IssuerId;
 use crate::node_id::NodeId;
+use mycelium_core::sig::FleetId;
 
 /// The capability attribute carrying the advertiser's grant, as JSON.
 pub const GRANT_ATTR: &str = "mycelium.grant";
@@ -129,12 +130,14 @@ pub struct UnbackedCapability {
 /// **Filter resolved capabilities by authority** (Boundary H item H3).
 ///
 /// Candidates in unprotected namespaces pass unchanged. Candidates in protected namespaces pass only
-/// if backed; the rest are returned as observations. The router's order is preserved.
+/// if backed; the rest are returned as observations. `fleet` is the reader's
+/// own (`GossipAgent::fleet_id`): a grant counts in the fleet it was signed for. The router's order is preserved.
 pub fn filter_protected(
     candidates: Vec<(NodeId, Capability)>,
     protected: &ProtectedNamespaces,
     verifier: &mut GrantVerifier,
     now_ms: u64,
+    fleet: FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> (Vec<(NodeId, Capability)>, Vec<UnbackedCapability>) {
@@ -145,7 +148,7 @@ pub fn filter_protected(
             kept.push((node, cap));
             continue;
         }
-        match backing(&node, &cap, verifier, now_ms, members, external) {
+        match backing(&node, &cap, verifier, now_ms, fleet, members, external) {
             None => kept.push((node, cap)),
             Some(why) => unbacked.push(UnbackedCapability {
                 namespace: cap.namespace.to_string(),
@@ -164,6 +167,7 @@ fn backing(
     cap: &Capability,
     verifier: &mut GrantVerifier,
     now_ms: u64,
+    fleet: FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Option<Unbacked> {
@@ -193,6 +197,7 @@ fn backing(
         &advertisement_request(node, cap),
         Some(&proof),
         now_ms,
+        fleet,
         members,
         external,
     );
@@ -202,6 +207,7 @@ fn backing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mandate::test_sign::FLEET;
     use crate::mandate::grant::tests::{grant, mandate, verifier, world, World};
     use ed25519_dalek::SigningKey;
 
@@ -216,7 +222,7 @@ mod tests {
     }
 
     fn run(w: &World, candidates: Vec<(NodeId, Capability)>) -> (Vec<(NodeId, Capability)>, Vec<UnbackedCapability>) {
-        filter_protected(candidates, &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 1_000, &w.members, &w.external)
+        filter_protected(candidates, &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 1_000, FLEET, &w.members, &w.external)
     }
 
     /// A backed capability resolves; an unbacked one in the same protected namespace is filtered out
@@ -281,9 +287,9 @@ mod tests {
     fn expired_and_non_entitled_grants_are_filtered_with_their_reason() {
         let w = world();
         let (n, cap) = backed(&w, "tools", "search", &["serve:tools/search"]);
-        let (_, late) = filter_protected(vec![(n.clone(), cap.clone())], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 50_000, &w.members, &w.external);
+        let (_, late) = filter_protected(vec![(n.clone(), cap.clone())], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 50_000, FLEET, &w.members, &w.external);
         assert_eq!(late[0].why, Unbacked::Grant(GrantVerdict::OutOfWindow));
-        let (_, wrong) = filter_protected(vec![(n, cap)], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/other"), 1_000, &w.members, &w.external);
+        let (_, wrong) = filter_protected(vec![(n, cap)], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/other"), 1_000, FLEET, &w.members, &w.external);
         assert_eq!(wrong[0].why, Unbacked::Grant(GrantVerdict::NotEntitled));
     }
 }

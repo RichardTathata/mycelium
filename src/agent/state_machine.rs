@@ -717,7 +717,7 @@ impl AgentStateMachine {
                     super::gateway_authority::feed_grant_checkpoint(&self.ctx, authority, &presented.grant.mandate, now);
                     // From the arguments, at the agent's own point: a provider without `with_provider_enforcement` never
                     // assesses the call.
-                    let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, &super::gateway_member_keys(&self.ctx));
+                    let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, super::fleet_of(&self.ctx), &super::gateway_member_keys(&self.ctx));
                     match assessment.binding.map(|b| b.state) {
                         Some(super::action_evaluator::MandateState::Established) => {
                             #[cfg(feature = "metrics")]

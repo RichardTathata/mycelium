@@ -501,6 +501,12 @@ impl GossipAgent {
         if self.config.tls.is_some() {
             super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
         }
+        // A grant journal of Mycelium 2.x refuses here, before anything is opened or written: what it remembers is never
+        // dropped quietly.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        if let Some(p) = &self.config.persistence {
+            super::grant_journals::check(&p.base_path, &self.node_id)?;
+        }
         // External review R7: a bulk fetch from a TLS gateway verifies it, and is never retried in
         // plaintext — so a gateway on an operator certificate must name the roots its peers'
         // gateways are verified with, and a named file must hold some. Refused by name, here, where
@@ -923,7 +929,7 @@ impl GossipAgent {
             // opened here is closed by the guard if the start is refused below (#1069): it holds its file's lock.
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
+                let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -933,7 +939,7 @@ impl GossipAgent {
                 // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                let path = super::grant_journals::decisions_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",

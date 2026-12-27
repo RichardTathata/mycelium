@@ -341,6 +341,9 @@ or whose key was stolen while it held one — attempting to commit under the old
   the retry loop; **three lifecycle events kept separate** — role expiry, permission withdrawal, outstanding-operation
   invalidation; a forged epoch fails signature verification against the issuer's key and admission; fail-closed
   authority restart; the handover journal is history, never inherited conclusions; incumbency rules.
+- **An appointment made for another fleet** counts for nothing here, though the same authority signed it with the same key: a
+  grant, a `call:` mandate and a revocation checkpoint are signed for one fleet
+  ([signatures](reference/signatures.md#what-a-mandate-signs)).
 - *Residual:* a disconnected holder may *prepare* proposals but cannot promise canonical acceptance without reaching
   the enforcing resource; the partition table states which operations wait, refuse or continue. Attribution
   outlives authority: an observation keeps its provenance after its observer's appointment ends (posture rule 5) —
