@@ -31,8 +31,10 @@
 //!   only when its `gateway` and `term` are its key's and the signature is under a node key of that gateway
 //!   ([`verified_window`]).
 //!
-//! A record that fails reads as **absent**. The only reader of `window` is the collector, and its absence moves the
-//! floor later, never earlier: a forged record can only delay collection, never hasten it.
+//! A record that fails reads as **absent**. `window` has two readers. To the collector its absence moves the floor later,
+//! never earlier: a forged record can only delay collection, never hasten it. To [`begin_revoke`], for a call this process no
+//! longer holds — after a restart —, it is what says the call was this gateway's: a member that writes over it makes
+//! the cancel answer [`RevokeRefusal::UnknownTerm`], and the call runs to the end of its window.
 //!
 //! # The revoke and the re-assertion
 //!

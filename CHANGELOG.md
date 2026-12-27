@@ -146,7 +146,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
   the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and
   `mycelium_grant_use_reads_total` (a timestamp at the key now counts as `unverifiable`, and reads used as before), and `GET
-  /stats` `grant_markers_without_window`. Nobody has to act: a window that does not
+  /stats` `grant_markers_without_window` (`deprecations.md` §288): remove an alert on `legacy`. Otherwise nobody has to act: a window that does not
   verify still reads as absent, and a use record as a use.
 - **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
   the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a

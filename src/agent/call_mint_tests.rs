@@ -598,7 +598,8 @@ async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
     let read = |bytes: &[u8]| call_issuer::verified_window(ctx, &win, bytes).is_some();
     let mut old: serde_json::Value = serde_json::from_slice(&window(here)).unwrap();
     old["sig"] = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&key, b"any")).into();
-    let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap())];
+    let of_another_gateway = window_record(&key, here, "node:127.0.0.1:1", &term, ends);
+    let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap()), read(&of_another_gateway)];
     super::state_machine::write_owned_kv(ctx, &win, window(elsewhere));
     let collected = call_issuer::collect(ctx, ends + 2 * SKEW_MS + ctx.config.max_drain_secs * 1_000 + 1).await.call_records;
 
@@ -613,9 +614,12 @@ async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
     let mut released = mine.clone();
     released.kind = UseKind::Release;
     let uses = [&mine, &other, &as_window, &released].map(taken);
+    // The genuine record, at the key of another grant and of another door.
+    let moved = [marker.replace("/rF/", "/rG/"), marker.replace("/provider", "/gateway")].map(|k| own_record_at(ctx, &k, &mine.to_bytes()).is_some());
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
-    assert_eq!(windows, [true, false, false], "the window: signed here, in another fleet, in no envelope");
+    assert_eq!(moved, [false, false], "a use record at another grant's key, or another door's");
+    assert_eq!(windows, [true, false, false, false], "the window: signed here, in another fleet, in no envelope, naming another gateway");
     assert_eq!(collected, 0, "the other fleet's window hastened the collection");
     assert_eq!(uses, [true, false, false, false], "the use: signed here, in another fleet, as a window, and a use read as its release");
 }
@@ -1106,8 +1110,7 @@ async fn a_provider_publishes_its_caller_context_marker_before_it_advertises_wor
 /// (`GrantUseLedger::record_use`'s `retain`). Far past the retention and `rA`'s window, the collector found no use held
 /// and no journal and kept the marker — at every later collection too. The reviewer's test, seen failing on
 /// `62467e7c` (`(0, true)`); fixed by the grant's window in the door's own signed marker body (`UseRecord::until_ms`),
-/// which the collector reads without the ledger. A marker without it (a pre-release build's) is kept and counted:
-/// `a_marker_without_its_grants_window_is_kept_and_counted`.
+/// which the collector reads without the ledger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rev794c_a_journal_less_doors_marker_is_collected_after_a_later_use_prunes_its_use() {
     let n = node(Opts { collect: true, ..Opts::default() }).await;

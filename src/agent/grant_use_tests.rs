@@ -7,7 +7,7 @@
 //! in that order at the stamps gossip would carry.
 
 use super::*;
-use crate::agent::grant_use::{reads_used, record_use, MarkerWrite, Odd, UseKind, UseRecord, GRANT_USE_NOT_STORED, GRANT_USE_SUPERSEDED};
+use crate::agent::grant_use::{own_record_at, reads_used, record_use, MarkerWrite, Odd, UseKind, UseRecord, GRANT_USE_NOT_STORED, GRANT_USE_SUPERSEDED};
 use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
 use crate::mandate::grant::SignedMandateGrant;
 use bytes::Bytes;
@@ -351,6 +351,8 @@ async fn a_marker_the_store_refuses_admits_nothing_and_a_release_is_written_only
 ///   verify, as `C`'s (`release_elsewhere`).
 /// - *The old form*: a marker as a gateway before CR2 wrote it, a timestamp, reads used, as any value
 ///   that is no record does (`unverifiable`).
+/// - *Unverifiable*: a marker that names `A`, signed with `C`'s key, and one signed with `A`'s for another fleet
+///   (`unverifiable`, each).
 ///
 /// Seen failing first, one build per plant (the PR lists them): the read as it was before CR2; a value that does not
 /// verify read as absent; a verified release honoured at any door; a release honoured without verifying it.
@@ -388,7 +390,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     assert!(until(tool_known, within).await, "A advertises the tool");
 
     let mut grants = Vec::new();
-    for city in ["Agen", "Albi", "Auch", "Bron", "Cluny", "Digne", "Gap", "Laon"] {
+    for city in ["Agen", "Albi", "Auch", "Bron", "Cluny", "Digne", "Gap", "Laon", "Metz", "Nice"] {
         let args = serde_json::json!({"city": city});
         let (asked, grant) = ask_and_issue(http_a, &args).await;
         grants.push((asked["resource"].as_str().unwrap().to_string(), args, grant));
@@ -398,9 +400,9 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
         async move { present(&ctx, &g.0, &g.1, &g.2, &key).await }
     };
     // Peer-ready, structurally: B and C hold the last grant's records, so they hold the earlier ones' too.
-    let last_checkpoint = format!("grant/{}/{}/checkpoint", crate::agent::gateway_authority::grant_holder_segment(FORECASTER), grants[7].2.mandate.term.as_str());
+    let last_checkpoint = format!("grant/{}/{}/checkpoint", crate::agent::gateway_authority::grant_holder_segment(FORECASTER), grants[9].2.mandate.term.as_str());
     assert!(until(|| held(&cb, &last_checkpoint).is_some() && held(&cc, &last_checkpoint).is_some(), within).await, "the grants reached B and C");
-    let [control, tombstoned, delivered_first, garbage, replayed, forged, own_pair, old_form] = <[_; 8]>::try_from(grants).ok().unwrap();
+    let [control, tombstoned, delivered_first, garbage, replayed, forged, own_pair, old_form, not_its_key, not_its_fleet] = <[_; 10]>::try_from(grants).ok().unwrap();
 
     // The control: B admits a grant A issued and nobody used (its client-key fold may lag; a refusal claims nothing).
     let mut control_at_b = at(&cb, &control).await;
@@ -496,6 +498,8 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     let k_pair = marker_key(&own_pair.2);
     let pair_used = at(&ca, &own_pair).await;
     assert!(admitted(&pair_used), "{}", describe(&pair_used));
+    let a_marker = held(&ca, &k_pair).flatten().expect("A's marker");
+    check!(own_record_at(&ca, &k_pair, &a_marker).is_some() && own_record_at(&cb, &k_pair, &a_marker).is_none(), "OWN: a door collects its own marker, and not one another door's node signed");
     let c_marker = UseRecord::signed(&cc, UseKind::Use, &k_pair, "ffeeddccbbaa99887766554433221100", 0).unwrap();
     let c_release = UseRecord::signed(&cc, UseKind::Release, &k_pair, "ffeeddccbbaa99887766554433221100", 0).unwrap();
     member_writes(k_pair.clone(), Some(Bytes::from(c_marker.to_bytes()))).await;
@@ -511,6 +515,20 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     assert!(until(|| held(&cb, &k_old).is_some(), within).await, "the old-form marker reached B");
     let old_b = at(&cb, &old_form).await;
     check!(refused_as_used(&old_b), "OLD FORM: a pre-CR2 marker reads unused: {}", describe(&old_b));
+
+    // A marker that names A and does not verify: under a member's own key, and under A's key for another fleet. No door made
+    // the use, so B has nothing but the marker to go by.
+    let (a_key, here) = (ca.tls.get().unwrap().signing_key(), ca.tls.get().unwrap().fleet());
+    let elsewhere = mycelium_core::sig::FleetId::from_bytes([7; 32]).unwrap();
+    for (grant, key, fleet, what) in [(&not_its_key, &c_key, here, "a member's key"), (&not_its_fleet, &a_key, elsewhere, "another fleet")] {
+        let k = marker_key(&grant.2);
+        let mut marker = UseRecord::signed(&ca, UseKind::Use, &k, "0123456789abcdef0123456789abcdef", 0).unwrap();
+        marker.sign_with(key, fleet);
+        mycelium_core::ops::kv_set(&cc, Arc::from(k.as_str()), Bytes::from(marker.to_bytes()));
+        assert!(until(|| held(&cb, &k).is_some(), within).await, "the marker reached B");
+        let read = at(&cb, grant).await;
+        check!(refused_as_used(&read), "UNVERIFIABLE, {what}: a marker that does not verify reads unused: {}", describe(&read));
+    }
 
     let counted_b: Vec<(&str, u64)> = Odd::ALL.iter().map(|o| (o.label(), cb.grant_uses.counted(*o))).collect();
 
@@ -534,7 +552,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     check!(journal_after.is_some_and(|u| !u.released), "JOURNAL: the use was not read back from the journal after the restart");
     check!(refused_as_used(&tomb_after_restart), "TOMBSTONE, the same gateway after a restart: {}", describe(&tomb_after_restart));
     check!(refused_as_used(&replay_after_restart), "REPLAY, the same gateway after a restart: {}", describe(&replay_after_restart));
-    let expected = vec![("tombstone", 2), ("unverifiable", 2), ("release_elsewhere", 2), ("release_forged", 1), ("release_replayed", 0), ("superseded", 0), ("not_stored", 0)];
+    let expected = vec![("tombstone", 2), ("unverifiable", 4), ("release_elsewhere", 2), ("release_forged", 1), ("release_replayed", 0), ("superseded", 0), ("not_stored", 0)];
     check!(counted_b == expected, "COUNTED at the second gateway: each odd reading once — two tombstones, the replayed release and the member's own both made elsewhere: {counted_b:?}, expected {expected:?}");
     assert!(moved.is_empty(), "{} reading(s) moved:\n{}", moved.len(), moved.join("\n"));
 }
