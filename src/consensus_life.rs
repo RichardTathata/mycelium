@@ -134,6 +134,14 @@ impl Envelope {
         h.finalize().into()
     }
 
+    /// Whether `other` is this very decision: the same proposal of the same value. An adoption keeps the envelope whole,
+    /// so it is; a renewal has a token and a window of its own, so it is not (its [`identity`](Self::identity) is the
+    /// same). The value is compared by digest, since a stored record may hold it apart.
+    pub(crate) fn is_the_same_decision(&self, other: &Self) -> bool {
+        self.slot == other.slot && self.term == other.term && self.lineage == other.lineage
+            && self.proposer == other.proposer && self.token == other.token && self.value_digest == other.value_digest
+    }
+
     /// The fencing token's wall-clock expiry, if leased.
     pub(crate) fn expires_at_ms(&self) -> Option<u64> {
         match self.term { Term::Lease { expires_at_ms, .. } => Some(expires_at_ms), Term::Permanent => None }

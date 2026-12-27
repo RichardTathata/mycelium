@@ -129,6 +129,11 @@ fn a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted
     let s = a.system_stats();
     assert_eq!(s.signals_shed_local, 1, "the one local shed is the other kind's");
     assert!(s.signal_emits_unqueued >= 1);
+    // An `Individual` frame the same shard refuses is counted by name as well; the Cluster ones above are not.
+    let named = || a.task_ctx.transport_bounds.individual_drops.at(mycelium_core::bounds::IndividualDoor::ShardFull);
+    assert_eq!(named(), 0);
+    assert!(!a.mesh().emit(PROPOSE, SignalScope::Individual(NodeId::new("127.0.0.1", 1).unwrap()), Bytes::from_static(b"reply")));
+    assert_eq!(named(), 1);
 }
 
 /// `signal::never_shed` is exactly the engine's four kinds: an invented `consensus.` kind is shed as any other.
@@ -209,6 +214,7 @@ async fn a_bad_vote_decoded_by_two_proposals_counts_once() {
     let mut prepares = a.task_ctx.signal_handlers.register_tap(Arc::from("consensus.propose"), 16);
     let cfg = crate::ConsensusConfig {
         quorum_size: 3, max_ballots: 1, phase1_timeout: Duration::from_secs(60), ballot_retry_jitter_ms: 0,
+        rival_wait: Duration::ZERO, // nobody decides these slots, and a refused proposal would wait 60 s for it
         ..crate::ConsensusConfig::default()
     };
     let run = |slot: &'static str| {

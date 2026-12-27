@@ -45,7 +45,7 @@ impl<V: Copy> RecordMemory<V> {
         }
     }
 
-    #[cfg(test)]
+    /// How many of `node`'s records it knows.
     pub(crate) fn held(&self, node: &NodeId) -> usize {
         self.0.pin().get(node).map_or(0, |found| found.len())
     }

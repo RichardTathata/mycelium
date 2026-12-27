@@ -959,6 +959,26 @@ fn fsync_parent(path: &Path, trace: Option<&Trace>) -> std::io::Result<()> {
     mycelium_core::persistence::sync_parent_dir_observed(path, &mut |d| note(trace, "parent.sync", d))
 }
 
+/// Put `contents` in the place of the file at `path`, whole or not at all: written beside it, synced, renamed over it, and the
+/// directory synced. `0600`, as the journals beside it are.
+#[cfg(feature = "tls")]
+pub(super) fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    fsync_parent(path, None)
+}
+
 /// Walk the file frame by frame to its last complete record. A missing file is an empty journal.
 ///
 /// Both ends of a crash mid-append are a torn tail: a length prefix the file holds only part of

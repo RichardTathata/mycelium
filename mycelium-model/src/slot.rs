@@ -61,6 +61,20 @@ pub struct SlotModel {
     /// every member with a proposal in flight receives (a plain group's, and a large electorate's). That is the
     /// over-approximation CI pins: every run with the flag is one of its runs, and so is every mix of the two addresses.
     pub votes_to_proposer: bool,
+    /// Whether a proposer that lost a ballot **stands back**: it draws no other while its own acceptor is promised to a
+    /// rival and it sees no decision, until it stops waiting (`Action::StopWaiting`; in the engine, 500 ms). The refusal
+    /// that starts it in the engine is not modelled: here every failed ballot does, which waits more often.
+    pub stands_back: bool,
+    /// The planted fault: it never stops waiting.
+    pub stands_back_for_ever: bool,
+    /// The tries of one call (`LockService::lock`), each with an envelope of its own and all with the call's one value. With
+    /// more than one, a try may end undecided although a quorum accepted its envelope (`Action::Stall`: its votes are
+    /// lost), and after a try the node reads the slot (`Action::Settle`, the engine's `settle` and `guard_after_refusal`).
+    /// A try is not begun while an earlier one's decision is live: the engine renews that, which is not modelled.
+    pub tries: u8,
+    /// The planted fault: a guard's deadline is counted from the try that was committed, whichever try's envelope that
+    /// decided.
+    pub deadline_from_the_last_try: bool,
 }
 
 impl SlotModel {
@@ -71,7 +85,8 @@ impl SlotModel {
         Self {
             members: 3, outsider: true, proposers: 2, calls: 1, max_ballot: 2, lease: 1, skew: 0, margin: 0,
             horizon: 0, release: false, retries: true, whole_ballots: false, count_outside_votes: false,
-            votes_to_proposer: false,
+            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
+            tries: 1, deadline_from_the_last_try: false,
         }
     }
 
@@ -112,8 +127,21 @@ impl SlotModel {
         Self {
             members: 3, outsider: false, proposers: 2, calls: 1, max_ballot: 3, lease: 4, skew: 2, margin: 2,
             horizon: 6, release: true, retries: false, whole_ballots: true, count_outside_votes: false,
-            votes_to_proposer: false,
+            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
+            tries: 1, deadline_from_the_last_try: false,
         }
+    }
+
+    /// **One lock call, two tries**: a three-tick lease on one shared clock that runs to tick 4, two proposers with one call
+    /// each, ballots to 3 — each ballot one step, and a ballot that a quorum accepts and nobody hears one too.
+    pub fn two_tries() -> Self {
+        Self { tries: 2, max_ballot: 3, lease: 3, horizon: 4, whole_ballots: true, retries: false, outsider: false, ..Self::acceptor() }
+    }
+
+    /// The planted fault of the tries: the deadline counts from the last one.
+    pub fn with_the_deadline_from_the_last_try(mut self) -> Self {
+        self.deadline_from_the_last_try = true;
+        self
     }
 
     /// The planted fault of the slot-reuse area: a vote counted from outside the electorate.
@@ -127,6 +155,25 @@ impl SlotModel {
     pub fn with_votes_to_proposer(mut self) -> Self {
         self.votes_to_proposer = true;
         self
+    }
+
+    /// A proposer that lost a ballot stands back for its rival (`stands_back`; the engine's `stand_back`, #882).
+    pub fn with_standing_back(mut self) -> Self {
+        self.stands_back = true;
+        self
+    }
+
+    /// The planted fault of the stand-back: it has no end but the rival's decision.
+    pub fn with_standing_back_for_ever(mut self) -> Self {
+        self.stands_back_for_ever = true;
+        self.with_standing_back()
+    }
+
+    /// Whether `p` is between two ballots and may not draw the next yet.
+    fn standing_back(&self, s: &SlotState, p: Node) -> bool {
+        let node = &s.nodes[usize::from(p)];
+        self.stands_back && matches!(node.phase, Phase::Between { waited: false, .. })
+            && node.acc.promised_to.is_some_and(|to| to != p) && view(node).live.is_none()
     }
 
     /// The planted fault of the lease area: the lease ended with no margin — which is the engine as it stands
@@ -174,7 +221,7 @@ pub enum Msg {
 pub enum Phase {
     Idle,
     /// Between two ballots of one call.
-    Between { own: Val, current: Val, adopted_from: u64, last: u64 },
+    Between { own: Val, current: Val, adopted_from: u64, last: u64, waited: bool },
     Preparing { own: Val, current: Val, adopted_from: u64, ballot: u64, promisers: Set, reports: Vec<(u64, Val)> },
     Proposing { own: Val, value: Val, adopted_from: u64, ballot: u64, voters: Set },
 }
@@ -189,8 +236,12 @@ pub struct NodeState {
     pub released: Vec<Val>,
     pub calls:    u8,
     pub phase:    Phase,
-    /// The guard this node was issued and has not released.
+    /// The guard this node was issued and has not released: the decision it names.
     pub guard:    Option<Val>,
+    /// When that guard's holder must stop, on its own clock.
+    pub deadline: Option<u64>,
+    /// The envelopes of this call's tries, with more than one try to a call ([`SlotModel::tries`]).
+    pub tried:    Vec<Val>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -207,6 +258,8 @@ pub enum Action {
     Tick(Option<Node>),
     /// A call begins at this ballot.
     Begin(Node, u64),
+    /// The proposer stops standing back, whatever its rival came to.
+    StopWaiting(Node),
     /// The call's next ballot.
     Retry(Node, u64),
     /// The ballot times out.
@@ -219,8 +272,12 @@ pub enum Action {
     Deliver(Msg, Node),
     /// The node outside the electorate answers this proposer's prepare or proposal.
     Outsider(Node),
-    /// A whole ballot of a new call, with these nodes as the rest of its quorum.
+    /// A whole ballot of a new call, or of a call's next try, with these nodes as the rest of its quorum.
     Ballot(Node, u64, Set),
+    /// The same, and the votes are lost: a quorum accepted it, and nobody knows.
+    Stall(Node, u64, Set),
+    /// The node reads the slot after its last try, and finds that try's envelope decided.
+    Settle(Node),
 }
 
 /// What a node reads of the slot on its own clock.
@@ -245,7 +302,7 @@ fn view(n: &NodeState) -> View {
 /// Whether `n` acts as the holder: it was issued a guard, has not released it, and its own clock is before
 /// the deadline less the margin.
 pub fn holding(n: &NodeState, margin: u64) -> bool {
-    n.guard.is_some_and(|g| g.expires.is_none_or(|at| n.clock.saturating_add(margin) < at))
+    n.guard.is_some() && n.deadline.is_none_or(|at| n.clock.saturating_add(margin) < at)
 }
 
 impl SlotModel {
@@ -302,7 +359,7 @@ impl SlotModel {
         if self.quorum() <= 1 { self.commit(s, p); }
     }
 
-    /// `try_commit_if_ready` and `commit_decision`, then `lock_guard_after_commit`.
+    /// `try_commit_if_ready` and `commit_decision`, then `Acquiring::guard_after_commit`.
     fn commit(&self, s: &mut SlotState, p: Node) {
         let node = &mut s.nodes[usize::from(p)];
         let Phase::Proposing { own, value, ballot, .. } = node.phase else { return };
@@ -315,19 +372,34 @@ impl SlotModel {
         if value.raw() != own.raw() { return; }
         let Some(top) = shared::read(&node.records, &node.released, node.clock) else { return };
         if top.ended || top.value.raw() != own.raw() { return; }
-        node.guard = Some(top.value);
+        self.grant(s, p, top.value, own);
+    }
+
+    /// `Acquiring::guard_after_commit`: the guard of the decision `value`, issued by the try of `own` — none past its
+    /// deadline, which is the end of the lease that was decided (`Acquiring::deadline`).
+    fn grant(&self, s: &mut SlotState, p: Node, value: Val, own: Val) {
+        let node = &mut s.nodes[usize::from(p)];
+        node.guard = Some(value);
+        node.deadline = if self.deadline_from_the_last_try { own.expires } else { value.expires };
         if holding(node, self.margin) {
-            s.granted.insert(top.value);
+            s.granted.insert(value);
         } else {
             node.guard = None;
+            node.deadline = None;
         }
+    }
+
+    /// Whether `node` may begin a try: a call's first, or, with tries left, no guard and nothing of its own live, its next.
+    fn may_try(&self, node: &NodeState) -> bool {
+        node.calls < self.calls || (!node.tried.is_empty() && node.tried.len() < usize::from(self.tries)
+            && node.guard.is_none() && view(node).live.is_none())
     }
 }
 
 impl SlotModel {
     /// A ballot failed: the call goes on to another, or — a call of one ballot — ends.
     fn failed(&self, own: Val, current: Val, adopted_from: u64, last: u64) -> Phase {
-        if self.retries { Phase::Between { own, current, adopted_from, last } } else { Phase::Idle }
+        if self.retries { Phase::Between { own, current, adopted_from, last, waited: false } } else { Phase::Idle }
     }
 }
 
@@ -345,7 +417,7 @@ impl Model for SlotModel {
     fn init_states(&self) -> Vec<SlotState> {
         let node = NodeState {
             clock: 0, acc: Acc::default(), records: Vec::new(), released: Vec::new(), calls: 0,
-            phase: Phase::Idle, guard: None,
+            phase: Phase::Idle, guard: None, deadline: None, tried: Vec::new(),
         };
         vec![SlotState {
             nodes: vec![node; usize::from(self.nodes())],
@@ -366,16 +438,23 @@ impl Model for SlotModel {
         for p in 0..self.proposers {
             let node = &s.nodes[usize::from(p)];
             match &node.phase {
-                Phase::Idle if node.calls < self.calls && self.whole_ballots => {
+                Phase::Idle if self.whole_ballots && self.may_try(node) => {
                     let others = (0u16..1 << self.members).map(Set)
                         .filter(|q| !q.has(p) && q.len() + 1 == self.quorum());
-                    out.extend(others.flat_map(|q| (1..=top).map(move |b| Action::Ballot(p, b, q))));
+                    let stalls = self.tries > 1;
+                    out.extend(others.flat_map(|q| (1..=top).flat_map(move |b| {
+                        [Some(Action::Ballot(p, b, q)), stalls.then_some(Action::Stall(p, b, q))].into_iter().flatten()
+                    })));
                 }
                 Phase::Idle if node.calls < self.calls =>
                     out.extend((1..=top).map(|b| Action::Begin(p, b))),
                 Phase::Idle => {}
                 Phase::Between { last, .. } => {
-                    out.extend((last + 1..=top).map(|b| Action::Retry(p, b)));
+                    if !self.standing_back(s, p) {
+                        out.extend((last + 1..=top).map(|b| Action::Retry(p, b)));
+                    } else if !self.stands_back_for_ever {
+                        out.push(Action::StopWaiting(p));
+                    }
                     out.push(Action::Return(p));
                 }
                 // A call of one ballot that is this proposer's last ends in nothing a stalled ballot does not.
@@ -383,6 +462,7 @@ impl Model for SlotModel {
                     if self.retries || node.calls < self.calls { out.push(Action::TimeOut(p)) },
             }
             if self.release && node.guard.is_some() { out.push(Action::Release(p)); }
+            if self.tries > 1 { out.push(Action::Settle(p)); }
             if self.outsider && matches!(node.phase, Phase::Preparing { .. } | Phase::Proposing { .. }) {
                 out.push(Action::Outsider(p));
             }
@@ -416,15 +496,21 @@ impl Model for SlotModel {
             }
             Action::Begin(p, ballot) => {
                 let node = &mut s.nodes[usize::from(p)];
-                if node.phase != Phase::Idle || node.calls >= self.calls { return None; }
+                if node.phase != Phase::Idle || !self.may_try(node) { return None; }
                 // A ballot is drawn above the floor.
                 if ballot <= view(node).floor { return None; }
-                let own = Val { proposer: p, call: node.calls, lineage: ballot, expires: Some(node.clock + self.lease) };
-                node.calls += 1;
+                let call = if node.calls < self.calls { node.calls } else { node.tried.first().map_or(node.calls, |v| v.call) };
+                let own = Val { proposer: p, call, lineage: ballot, expires: Some(node.clock + self.lease) };
+                if call == node.calls { node.calls += 1; node.tried.clear(); }
+                if self.tries > 1 { node.tried.push(own); }
                 self.start_ballot(&mut s, p, own, own, 0, ballot);
             }
+            Action::StopWaiting(p) => {
+                let Phase::Between { ref mut waited, .. } = s.nodes[usize::from(p)].phase else { return None };
+                *waited = true;
+            }
             Action::Retry(p, ballot) => {
-                let Phase::Between { own, current, adopted_from, last } = s.nodes[usize::from(p)].phase else { return None };
+                let Phase::Between { own, current, adopted_from, last, .. } = s.nodes[usize::from(p)].phase else { return None };
                 if ballot <= last { return None; }
                 self.start_ballot(&mut s, p, own, current, adopted_from, ballot);
             }
@@ -446,6 +532,7 @@ impl Model for SlotModel {
             Action::Release(p) => {
                 let node = &mut s.nodes[usize::from(p)];
                 let value = node.guard.take()?;
+                node.deadline = None;
                 if !node.released.contains(&value) {
                     node.released.push(value);
                     node.released.sort_unstable();
@@ -505,7 +592,7 @@ impl Model for SlotModel {
                     Some((at, held)) if at >= adopted_from => (held, at),
                     _ => (value, adopted_from),
                 };
-                node.phase = Phase::Between { own, current, adopted_from, last: ballot };
+                node.phase = Phase::Between { own, current, adopted_from, last: ballot, waited: false };
             }
             Action::Deliver(Msg::Vote { ballot, voter, value, to }, p) => {
                 if to.is_some_and(|to| to != p) { return None; }
@@ -517,7 +604,7 @@ impl Model for SlotModel {
                 *voters = voters.with(voter);
                 if voters.len() >= self.quorum() { self.commit(&mut s, p); }
             }
-            Action::Ballot(p, ballot, others) => {
+            Action::Ballot(p, ballot, others) | Action::Stall(p, ballot, others) => {
                 if !self.whole_ballots { return None; }
                 let step = |s: SlotState, a: Action| self.next_state(&s, a).unwrap_or(s);
                 let members = || (0..self.members).filter(|n| others.has(*n));
@@ -532,13 +619,21 @@ impl Model for SlotModel {
                     }
                 }
                 for m in s.net.clone() {
-                    if matches!(m, Msg::Vote { ballot: b, to, .. } if b == ballot && to.is_none_or(|to| to == p)) {
+                    if matches!(action, Action::Ballot(..)) && matches!(m, Msg::Vote { ballot: b, to, .. } if b == ballot && to.is_none_or(|to| to == p)) {
                         s = step(s, Action::Deliver(m, p));
                     }
                 }
                 // The ballot is over, whatever it came to: nothing of it is left in flight but its decision.
                 s.nodes[usize::from(p)].phase = Phase::Idle;
                 s.net.retain(|m| matches!(m, Msg::Commit { .. } | Msg::Marker { .. }));
+            }
+            Action::Settle(p) => {
+                let node = &s.nodes[usize::from(p)];
+                // Its own envelope alone, whole: not the value, and not an earlier try's.
+                let own = *node.tried.last()?;
+                if node.phase != Phase::Idle || node.guard.is_some() || s.granted.contains(&own) { return None; }
+                if view(node).live != Some(own) { return None; }
+                self.grant(&mut s, p, own, own);
             }
             Action::Outsider(p) => {
                 let out = self.members;
@@ -596,6 +691,33 @@ impl Model for SlotModel {
                 decided.iter().any(|(b, v)| decided.iter().any(|(c, w)| b != c && v == w))
             }));
         }
+        if self.tries > 1 {
+            out.push(Property::<Self>::always(GUARD_INSIDE_LEASE, |_, s| {
+                s.nodes.iter().all(|n| n.guard.is_none_or(|g| g.expires.is_none_or(|end| n.deadline.is_some_and(|at| at <= end))))
+            }));
+            out.push(Property::<Self>::sometimes(EARLIER_TRY_GRANTED, |_, s| {
+                s.nodes.iter().any(|n| n.tried.len() > 1 && n.guard == n.tried.first().copied())
+            }));
+            out.push(Property::<Self>::sometimes(CARRIED_AND_GRANTED, |_, s| {
+                // Granted what another node's ballot decided: this one's own ballots all stand below it.
+                decisions(s).iter().any(|(b, v)| s.granted.contains(v) && s.nodes[usize::from(v.proposer)].tried.iter().all(|t| t.lineage < *b)
+                    && !decisions(s).iter().any(|(c, w)| c < b && v == w))
+            }));
+        }
+        if self.stands_back {
+            out.push(Property::<Self>::always(MAY_PROPOSE_AGAIN, |m, s| {
+                (0..m.proposers).all(|p| {
+                    let mut next = Vec::new();
+                    m.actions(s, &mut next);
+                    let last = match s.nodes[usize::from(p)].phase { Phase::Between { last, .. } if last < m.max_ballot => last, _ => return true };
+                    next.iter().any(|a| matches!(a, Action::Retry(q, b) if *q == p && *b > last) || matches!(a, Action::StopWaiting(q) if *q == p))
+                })
+            }));
+            out.push(Property::<Self>::sometimes(WAITED_AND_DECIDED, |_, s| {
+                decisions(s).iter().any(|(b, v)| s.nodes.iter().any(|n| matches!(n.phase, Phase::Between { waited: false, last, .. }
+                    if last < *b && n.acc.promised_to == Some(v.proposer))))
+            }));
+        }
         if self.horizon > self.lease {
             out.push(Property::<Self>::sometimes(REUSED_AFTER_LAPSE, |_, s| {
                 let decided = decisions(s);
@@ -637,6 +759,17 @@ pub const ONE_HOLDER: &str = "no holder is granted while another is inside its o
 /// Invariant: the plan's sentence taken literally, whatever the holder does — no node is granted while another
 /// is inside its own deadline less δ. It is a fact about readers and the skew bound, so no margin can break it.
 pub const GRANT_OUTSIDE_SKEW: &str = "no holder is granted while another is inside its own deadline less the skew bound";
+/// Invariant, for a call of several tries: a guard's deadline is no later than the end of the lease that was decided.
+pub const GUARD_INSIDE_LEASE: &str = "a guard's deadline is inside the lease that was decided";
+/// Reachability: a call's later try is granted what its earlier try had been accepted for.
+pub const EARLIER_TRY_GRANTED: &str = "a later try is granted the earlier try's envelope";
+/// Reachability: a node is granted its own envelope, first decided by another node's ballot.
+pub const CARRIED_AND_GRANTED: &str = "a node is granted what a rival's ballot decided for it";
+/// Invariant, for a proposer that stands back: one with a ballot left can always come to draw it, whatever became of the
+/// rival it waits for. The rival may have returned, or its messages may all be lost.
+pub const MAY_PROPOSE_AGAIN: &str = "a proposer that stands back can come to propose again";
+/// Reachability: a rival's ballot decides while a proposer stands back for it.
+pub const WAITED_AND_DECIDED: &str = "a rival decides while a proposer stands back for it";
 /// Reachability: something is decided.
 pub const DECIDED: &str = "a value is decided";
 /// Reachability: a later ballot decides the value an earlier one decided (a proposer adopted it).
