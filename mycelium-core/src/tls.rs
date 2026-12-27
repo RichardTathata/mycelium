@@ -4524,6 +4524,19 @@ mod ca_race_tests {
     /// refused, and the key on disk is the certificate's — never one mint's key beside another's certificate. Seen
     /// failing first with the check-then-rename publish: several mints returned `Ok` and the last rename won.
     #[test]
+    fn a_ca_certificate_file_names_its_fleet_and_another_file_none() {
+        let dir = fresh_dir("fleet-of-pem").join("ca");
+        super::imp::mint_ca(&dir).unwrap();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        let (cert, key) = (read("ca-cert.pem"), read("ca-key.pem"));
+        let der = super::imp::pem_cert_to_der(&cert).unwrap();
+        assert_eq!(super::fleet_of_ca_pem(&cert).unwrap(), super::fleet_profile(&der).unwrap().fleet);
+        for (what, pem) in [("no certificate", String::new()), ("a key", key.clone()), ("two", format!("{cert}{cert}")), ("a key beside it", format!("{cert}{key}"))] {
+            assert!(super::fleet_of_ca_pem(&pem).is_err(), "{what}");
+        }
+    }
+
+    #[test]
     fn concurrent_mints_publish_one_ca_and_refuse_the_rest() {
         let dir = fresh_dir("mint-race").join("ca");
         let barrier = Arc::new(std::sync::Barrier::new(8));

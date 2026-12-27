@@ -93,6 +93,22 @@ fn id32(v: &serde_json::Value) -> [u8; 32] {
 /// The registry and the generator's own table hold the same names, suites and scopes. A new domain without vectors
 /// fails here.
 #[test]
+fn a_kept_pair_is_the_key_its_bytes_are_and_no_other() {
+    let (one, two) = (pair_key(ED_SEED, ML_SEED), pair_key([8; 32], ML_SEED));
+    let (a, b) = (one.public(), two.public());
+    let cache = KeyCache::default();
+    let id = KeyId::of_bytes(Suite::Pair, a.as_bytes());
+    assert_eq!(id, *a.id());
+    assert_eq!(KeyId::from_bytes(*id.as_bytes()), id);
+    for _ in 0..2 {
+        assert_eq!(cache.pair(id, a.as_bytes()).as_ref(), Some(a));
+        assert_eq!(cache.pair(id, b.as_bytes()), None, "another key under the kept one's id");
+    }
+    let half = &a.as_bytes()[..ED25519_KEY];
+    assert_eq!(cache.pair(KeyId::of_bytes(Suite::Pair, half), half), None);
+}
+
+#[test]
 fn the_registry_and_the_vectors_agree() {
     let here: BTreeSet<(String, u8, u8)> = registry().iter().map(|r| (r.name.to_string(), r.suite.byte(), r.scope.byte())).collect();
     let there: BTreeSet<(String, u8, u8)> = vector_files()

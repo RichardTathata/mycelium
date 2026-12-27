@@ -328,7 +328,7 @@ cargo run -p mycelium-coop-examples --features wasm --bin catalog
 The **cluster-wide artifact catalogue**, end to end — the real path that demo 04's node-local
 `InMemorySource` shortcut stands in for, with no build-time embedding and no hardcoded providers.
 CI (plain code, no node) reads the component **from disk at runtime**, stores it in a durable
-**library** (`FsLibrarySource` directory + Ed25519-**signed manifest** — publisher keys never
+**library** (`FsLibrarySource` directory + **signed manifest** — publisher keys never
 touch a node). A `librarian` node takes the role (`spawn_librarian`): serves the library's bytes,
 advertises `artifact/librarian`, and syncs manifest → `installable/` catalogue. An `installer`
 **discovers** the entry via `InstallableCatalog::from_kv` (no registry server — the catalogue

@@ -36,7 +36,7 @@
 6 mycelium-wasm-host/src/runtime.rs
 1 mycelium-wasm-host/src/serve.rs
 1 mycelium-wasm-host/src/stem.rs
-5 mycelium-wasm-host/src/tools.rs
+7 mycelium-wasm-host/src/tools.rs
 5 src/agent/a2a.rs
 4 src/agent/bulk.rs
 1 src/agent/capability_handle.rs

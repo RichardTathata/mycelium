@@ -35,7 +35,7 @@ pub mod install {
     /// derived from `filter`: a binding made from the request would accept a trusted key for whatever is asked, which is
     /// the pre-#1060 reading. A trusted key no binding names is refused from the release after 2.44.0 (#1060).
     ///
-    /// It takes a line accepted for any fleet, or for none: the demos' nodes have no `[tls]`, so they are of no fleet.
+    /// The demos that use it install no proposal, so it names no fleet: an acceptance for one fleet is not read as one here.
     pub fn trusted_line(
         kv: &KvHandle, filter: &CapFilter, kind: ArtifactKind, trusted: &[KeyId], reviewers: &[KeyId],
     ) -> Option<InstallableEntry> {

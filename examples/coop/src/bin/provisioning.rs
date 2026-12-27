@@ -63,7 +63,7 @@ const OPTIMIZER_V2_WASM: &[u8] =
     include_bytes!("../../../../mycelium-wasm-host/tests/fixtures/unit_convert_component.wasm");
 
 /// The operator's publishing key, the agent's key (the v2 author), the reviewer, and a stranger.
-fn keys() -> (SigningKey, SigningKey, SigningKey, SigningKey) {
+fn keys() -> (PairKey, PairKey, PairKey, PairKey) {
     (
         PairKey::for_demo(41),
         PairKey::for_demo(42),
@@ -347,7 +347,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(settled, "exactly one live optimizer before wave 3: {:?}", live_optimizers());
     println!("[phase 4] incumbent optimizer: {}; provider-c comes online; an agent publishes a PROPOSED v2 under its own key …", name_of(&incumbent));
     provs[2] = Some(spawn_provisioner(Arc::clone(&provider_c.agent)));
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed()));
+    let proposed = v2_proposed();
+    assert!(publish_installable(&buffer.agent.kv(), &proposed));
     let shadow = CapFilter::new("route", shadow_name("optimize"));
     let shadowed = wait_until(40, || !worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(shadowed, "the proposal must load into the shadow lane (route/optimize.shadow)");
@@ -379,14 +380,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // A forged acceptance — a stranger's key — changes nothing.
     let (_, _, reviewer, stranger) = keys();
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed().accepted_by(&stranger, Audience::any_fleet()).expect("a signed proposal")));
+    // An acceptance names the fleet it is for: this one.
+    let fleet = buffer.agent.fleet_id().ok_or("a depot has a [tls] identity")?;
+    let this_fleet = || Audience::fleets([fleet]).expect("one fleet");
+    assert!(publish_installable(&buffer.agent.kv(), &proposed.clone().accepted_by(&stranger, this_fleet()).expect("a signed proposal")));
     tokio::time::sleep(Duration::from_millis(1200)).await; // three provisioner ticks
     assert_eq!(live_optimizers(), vec![incumbent.clone()], "a forged acceptance does not promote the proposal");
     assert!(!worker.agent.capabilities().resolve(&shadow).is_empty(), "still a shadow under a forged acceptance");
     println!("[phase 4] a stranger's acceptance was published: the provisioners were not fooled — still a shadow, incumbent unchanged");
 
     // The reviewer accepts (the same catalogue line, co-signed); the operator retires v1.
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed().accepted_by(&reviewer, Audience::any_fleet()).expect("a signed proposal")));
+    assert!(publish_installable(&buffer.agent.kv(), &proposed.clone().accepted_by(&reviewer, this_fleet()).expect("a signed proposal")));
     assert!(buffer.agent.kv().delete(v1_entry().kv_key()));
     let withdrawn = wait_until(20, || worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(withdrawn, "accepted: the shadow is withdrawn");

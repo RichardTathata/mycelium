@@ -327,6 +327,8 @@ So whether a fleet can be upgraded a node at a time depends on the two releases:
 
 **From 2.x to 3.0 is of the second kind**, and a 3.0 fleet is also founded again, with a new CA and empty data directories
 ([upgrade note](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+If its hosts install artifacts, each publisher and reviewer also makes a new key and signs again, before the first host starts
+([upgrade note](../guide/deprecations.md#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)).
 
 **If a node of another version is still running**, both sides refuse it and neither stores or passes on anything of the
 other's. With `[tls]` the handshake fails first, since the CA is another. Without, the connection is closed at its first
