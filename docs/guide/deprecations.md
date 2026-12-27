@@ -221,6 +221,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
+| 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -4082,7 +4083,7 @@ an unverifiable value, which reads *used* too.
 |---|---|---|
 | `tombstone` | a tombstone at the marker key | used |
 | `unverifiable` | a value that is neither form, or a marker whose signature, grant or door does not verify | used |
-| `legacy` | a marker in the form before this release | used |
+| `legacy` (gone in 3.0.0, [§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) | a marker in the form before this release | used |
 | `release_elsewhere` | a verified release made by another node's door | used |
 | `release_forged` | a release that does not verify — another key, another grant or door | used |
 | `release_replayed` | this node's own release that is not the release of the use its journal shows released | used |
@@ -4131,7 +4132,7 @@ KV **value** changes; no existing on-disk file changes; one new file per persist
 backup taken before a use reads that use from the KV marker only.
 
 **Check:** `curl -s http://NODE:PORT/stats | jq .grant_use` shows the eight
-readings; after a call under a grant, `ls BASE_PATH/NODE/grants/uses.journal` exists on the node whose door
+readings (seven from 3.0.0); after a call under a grant, `ls BASE_PATH/NODE/grants/uses.journal` exists on the node whose door
 admitted it; and presenting the same grant again at a second gateway is refused *already used at gateway* whether
 or not another member has first deleted the marker's key.
 
@@ -4546,7 +4547,7 @@ which is new in this wave (§104).
   and the window is in the door's own **signed marker body** (`until_ms`, additive; §106's markers are unreleased,
   so no released marker lacks it): the door's collector judges its own marker from that body alone, with no need of
   its ledger or journal (#794's round-3 review, D3). A marker without the field — only from a build before it — is
-  kept and counted (`GET /stats` `grant_markers_without_window`). The window is inside the signature: a marker whose window is stripped,
+  kept and counted (`GET /stats` `grant_markers_without_window`; gone in 3.0.0, [§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)). The window is inside the signature: a marker whose window is stripped,
   moved or added does not read as the door's own. A release carries its use's window, taken from the held marker's
   own signed body. The door's journal entry carries the window too
   (`until_ms`, additive; its format pinned in `tests/fixtures/grant-use-journal/`). Counted: `call_records_collected`, `grant_records_collected`. A build
@@ -12833,3 +12834,21 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
+
+A door reads anything but *never written* at a grant's use-marker key as used, and counts what it found. Two names went with the
+forms they were for:
+
+| Gone | It was | Now |
+|---|---|---|
+| the reading `legacy` of `GET /stats` `grant_use` and of `mycelium_grant_use_reads_total{reading}` | a bare timestamp, as releases before 2.41 wrote the marker | reads used, as before, and counts as `unverifiable`, with every other value that is no signed marker |
+| `GET /stats` `grant_markers_without_window` | a door's own marker that did not state the end of the grant's window, kept and never collected | the end is always stated; a record without it does not read as the door's |
+
+**What to do.** Remove an alert or a panel on either name. In a 3.0 fleet no door writes a timestamp, so `unverifiable` above zero
+means a member wrote a marker key that is not its own.
+
+**Will the compiler tell me?** No: both are names in JSON and in a label.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
+- **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).

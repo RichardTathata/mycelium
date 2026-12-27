@@ -148,6 +148,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **A gateway's record of a call's window, and a door's record that a grant was used, count in their own fleet only.** Both are
+  signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
+  the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and
+  `mycelium_grant_use_reads_total` (a timestamp at the key now counts as `unverifiable`, and reads used as before), and `GET
+  /stats` `grant_markers_without_window` (`deprecations.md` §288): remove an alert on `legacy`. Otherwise nobody has to act: a window that does not
+  verify still reads as absent, and a use record as a use.
 - **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
   the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a
   provider admits it once, so the call never runs twice. A cancelled call is not sent again, and its cancel is. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,

@@ -391,7 +391,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   - **at the key, anything other than *never written* reads used**: a marker that verifies (signed by the door's
     node, its body naming the grant, the door and the use), a value that does not, a tombstone, a release made at
     another door. Each odd reading is counted: `GET /stats` `grant_use` and
-    `mycelium_grant_use_reads_total{reading}` (`tombstone`, `unverifiable`, `legacy`, `release_elsewhere`,
+    `mycelium_grant_use_reads_total{reading}` (`tombstone`, `unverifiable`, `release_elsewhere`,
     `release_forged`, `release_replayed`, `superseded`, `not_stored`);
   - **the door reads its own marker write's receipt**: a write that lost to a newer value at the key refuses the
     call, its reason ending `(grant_use_superseded)` — or `(grant_use_not_stored)` when the node's store applied
