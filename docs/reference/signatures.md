@@ -223,16 +223,19 @@ To know **whose** it is, it needs the node's public key from the fleet's operato
 
 1. Refuse a record without `fleet`: its node does not run 3.x and must be upgraded. For a field, refuse one whose
    `node` is not that of its `nodes` entry.
-2. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
+2. **To know whose record it is**, take the key the operator gave you **for the node it names**, and refuse the record unless
+   `public_key_b64` is that key. A document names its node in `id`, `did:mycelium:{node}`; a board in the entry's `node`. Refuse a node you
+   hold no key for. Do not accept any key of the fleet: one node could then sign for another.
+3. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
    form.
-3. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
+4. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
    `SHA-256("mycelium/key/v3" 00 ‖ 01 ‖ public key)`, and the hint must be its first 8 bytes.
-4. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
-5. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
-6. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
-7. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
+5. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
+6. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
+7. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
+8. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
    `issued_at_ms` and no end: set a bound of your own. An older record, still genuine, can be served to you again.
-8. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
+9. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
 
 ```python
 def signed_bytes(domain: str, fleet: str, public_key: bytes, payload: bytes) -> bytes:
@@ -248,8 +251,7 @@ The holder of that key signed this record, and nothing in it has changed since. 
 
 **Only the key tells who signed.** Anybody can make a key and sign a document or a field that names your node and states your
 fleet's id, and every check above passes. `public_key_b64`, `fleet` and, on a board, which node a key belongs to are what the
-sender says. A reader that must know whose facts it reads gets each node's public key from the fleet's operator beforehand and
-refuses a record signed by any other; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
+sender says. That is why step 2 needs a key you had before you fetched; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
 is not built.
 
 - **A stolen key** signs what verifies here, whatever the fleet has revoked, until the reader stops trusting that key: the operator
