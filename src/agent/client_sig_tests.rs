@@ -77,7 +77,7 @@ fn tool_payload(arguments: &serde_json::Value) -> Bytes {
 fn signed_request(a: &GossipAgent, kind: &str, arguments: &serde_json::Value, signed: &(ClientSignature, ClientNonce)) -> super::rpc::RpcRequest {
     let resource = format!("tool:{TOOL}@{}", a.node_id());
     let framed = gateway_caller::frame_with_client_signature_at(
-        &a.task_ctx, a.node_id(), PRINCIPAL, &[], tool_payload(arguments), None, Some(&resource), Some(signed),
+        &a.task_ctx, a.node_id(), kind, PRINCIPAL, &[], tool_payload(arguments), None, Some(&resource), Some(signed),
         a.task_ctx.hlc.decision_now_ms(),
     )
     .unwrap();
@@ -369,7 +369,7 @@ async fn an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider() 
     let k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
     let args = serde_json::json!({"city": "Lyon"});
     let unsigned = |principal: &str, kind: &str| {
-        let framed = gateway_caller::frame_with_context_at(&a.task_ctx, a.node_id(), principal, &[], tool_payload(&args), None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
+        let framed = gateway_caller::frame_with_context_at(&a.task_ctx, a.node_id(), kind, principal, &[], tool_payload(&args), None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
         gateway_caller::verify_received(&a.task_ctx, &request_from(a.node_id(), kind, framed))
     };
     let tool = unsigned(PRINCIPAL, crate::signal::signal_kind::MCP_INVOKE);

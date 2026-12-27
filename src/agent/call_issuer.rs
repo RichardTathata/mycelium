@@ -257,6 +257,11 @@ impl CallIssuer {
         self.collector.load(Ordering::Acquire)
     }
 
+    /// Has this process revoked `term`?
+    pub(crate) fn is_revoked(&self, term: &str) -> bool {
+        self.issued.pin().get(term).is_some_and(|issued| issued.revoked)
+    }
+
     /// The terms this gateway holds as issued (the re-assertion's fallback walk; tests).
     pub(crate) fn issued_terms(&self) -> Vec<String> {
         self.issued.pin().keys().cloned().collect()
