@@ -259,6 +259,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
+  the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
+  allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`
+  until it is opened again and has read what is on the disk. A full queue wrote nothing and stops nothing. `LedgerRefusal` has one
+  variant more.
 - **The public AgentFacts board is rendered at most about once a second** (#1206). `GET /.well-known/agent-facts/domain.json` verified
   every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
   requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second. It

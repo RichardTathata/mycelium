@@ -15,8 +15,9 @@
 //! # The three rules the type enforces
 //!
 //! - **Persisted before acting.** Every mutation is appended and fsynced *first*, and applied to the
-//!   in-memory view only on an `OnDisk` receipt. A right whose record did not reach disk has not
-//!   been allocated, and the view says so.
+//!   in-memory view only on an `OnDisk` receipt. After a change whose record **may or may not** have reached
+//!   the disk, the ledger changes nothing more until it is opened again and has read what is there
+//!   ([`LedgerRefusal::Unsettled`]): units given out in doubt could otherwise be given out twice.
 //! - **Never reclaimed because an owner vanished from discovery.** There is no method on this type
 //!   that takes a peer set, a membership table or a heartbeat. A right leaves the ledger by its
 //!   holder's release, its term's expiry, or its allocator's revocation — and by nothing else.
@@ -161,9 +162,13 @@ pub enum LedgerEvent {
 /// Why the ledger refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LedgerRefusal {
-    /// The record did not reach disk, so nothing happened. Carries the journal's own reason — a
-    /// full queue, a persistence failure, or *unknown*, which is a different claim from failure.
+    /// The record is not known to be on disk, and the view is unchanged. Carries the journal's own reason. A **full queue**
+    /// wrote nothing. Any other reason leaves a change of rights in doubt: it may be found at the next open, and until then
+    /// every further change is [`Unsettled`](Self::Unsettled).
     NotDurable(JournalError),
+    /// An earlier change is in doubt, so what is allocated is not known here, and nothing more is changed: open the ledger again,
+    /// which reads what reached the disk.
+    Unsettled,
     /// This `(holder, term)` is already live. A term is an appointment; allocating it twice is the
     /// double issue the ledger exists to prevent.
     Duplicate {
@@ -194,7 +199,11 @@ pub enum LedgerRefusal {
 impl std::fmt::Display for LedgerRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotDurable(e) => write!(f, "not recorded, so not done: {e}"),
+            Self::NotDurable(e) => write!(f, "not known to be recorded: {e}"),
+            Self::Unsettled => write!(
+                f,
+                "an earlier change may or may not have reached the disk: open the ledger again before changing more"
+            ),
             Self::Duplicate { holder, term } => {
                 write!(f, "right {holder}/{term} is already live; a term is allocated once")
             }
@@ -346,6 +355,8 @@ pub struct RightsLedger {
     journal:  Arc<Journal>,
     view:     LedgerView,
     last_seq: Option<u64>,
+    /// A change of rights was handed to the journal and its fate is not known: the view may lack a right that is on disk.
+    in_doubt: bool,
 }
 
 impl RightsLedger {
@@ -368,13 +379,13 @@ impl RightsLedger {
             view.apply(&ev);
             last_seq = Some(i as u64);
         }
-        Ok(Self { journal, view, last_seq })
+        Ok(Self { journal, view, last_seq, in_doubt: false })
     }
 
     /// A ledger over a journal supplied by the test — how a stalled writer is arranged.
     #[cfg(test)]
     pub(crate) fn with_journal(journal: Arc<Journal>) -> Self {
-        Self { journal, view: LedgerView::default(), last_seq: None }
+        Self { journal, view: LedgerView::default(), last_seq: None, in_doubt: false }
     }
 
     /// The folded view.
@@ -386,7 +397,22 @@ impl RightsLedger {
     /// journal says `OnDisk`.
     async fn record(&mut self, ev: LedgerEvent) -> Result<Appended, LedgerRefusal> {
         let bytes = serde_fixint::to_vec(&ev).map_err(|e| LedgerRefusal::Encoding(format!("{e:?}")))?;
-        let appended = self.journal.append(bytes).await.map_err(LedgerRefusal::NotDurable)?;
+        // A refusal's record changes no right: whether it landed is not a doubt about what is allocated.
+        let changes_rights = !matches!(ev, LedgerEvent::AdmissionRejected { .. });
+        if changes_rights {
+            self.settled()?;
+            // Before the wait: a caller that stops waiting leaves the record's fate unknown too.
+            self.in_doubt = true;
+        }
+        let appended = match self.journal.append(bytes).await {
+            Ok(appended) => appended,
+            Err(e) => {
+                if changes_rights && e == JournalError::Saturated {
+                    self.in_doubt = false; // never queued, so never written
+                }
+                return Err(LedgerRefusal::NotDurable(e));
+            }
+        };
         if appended.durability != LocalDurability::OnDisk {
             return Err(LedgerRefusal::NotDurable(JournalError::Failed(format!(
                 "receipt was {:?}, not OnDisk",
@@ -395,12 +421,16 @@ impl RightsLedger {
         }
         self.view.apply(&ev);
         self.last_seq = Some(appended.seq);
+        if changes_rights {
+            self.in_doubt = false;
+        }
         Ok(appended)
     }
 
     /// Allocate a right. Refused as [`Duplicate`](LedgerRefusal::Duplicate) if the same
     /// `(holder, term)` is live — a term is allocated once.
     pub async fn allocate(&mut self, right: Right) -> Result<Appended, LedgerRefusal> {
+        self.settled()?;
         if self.view.live.contains_key(&right.key()) {
             return Err(LedgerRefusal::Duplicate { holder: right.holder, term: right.term });
         }
@@ -486,7 +516,12 @@ impl RightsLedger {
         }
     }
 
+    fn settled(&self) -> Result<(), LedgerRefusal> {
+        if self.in_doubt { Err(LedgerRefusal::Unsettled) } else { Ok(()) }
+    }
+
     fn require_live(&self, holder: &PrincipalId, term: &TermId) -> Result<(), LedgerRefusal> {
+        self.settled()?;
         if self.view.live.contains_key(&(holder.clone(), term.clone())) {
             Ok(())
         } else {
@@ -572,6 +607,71 @@ mod tests {
         );
         assert_eq!(l.view().held_units(&p("a"), "gpu-slots"), 0, "nothing was recorded, so nothing was done");
         assert_eq!(l.head(&p("a")).seq, 0);
+    }
+
+    /// **Units whose allocation is in doubt are not given out twice** (#1191). The disk answers late: the allocator is told
+    /// `DeliveryUnknown`, and the record lands. Until the ledger is opened again and has read what is there, it changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn units_whose_allocation_is_in_doubt_are_not_given_out_twice() {
+        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+        let path = temp("doubt");
+        let hold = Arc::new(AtomicU8::new(crate::agent::journal::HELD));
+        let journal = Journal::open_with_held_sync(&path, STREAM, Arc::clone(&hold)).unwrap();
+        journal.set_ack_timeout_ms(50);
+        let mut l = RightsLedger::with_journal(Arc::clone(&journal));
+        assert_eq!(l.allocate(right("a", "term-1", "gpu-slots", 4)).await.unwrap_err(), LedgerRefusal::NotDurable(JournalError::DeliveryUnknown));
+        // The disk answers after all, and the allocator, told the first was not done, gives the units to another.
+        hold.store(0, SeqCst);
+        journal.set_ack_timeout_ms(5_000);
+        assert_eq!(l.release(&p("a"), &t("term-1")).await, Err(LedgerRefusal::Unsettled), "not `Unknown`: it may be live");
+        let second = l.allocate(right("b", "term-1", "gpu-slots", 4)).await;
+        drop((l, journal));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let again = loop {
+            match RightsLedger::open(&path) {
+                Ok(l) => break l,
+                Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        let held = (again.view().held_units(&p("a"), "gpu-slots"), again.view().held_units(&p("b"), "gpu-slots"));
+        assert_eq!(held, (4, 0), "four units, given out once (the second answer was {second:?})");
+        assert_eq!(second, Err(LedgerRefusal::Unsettled));
+    }
+
+    /// What puts it in doubt, and what does not: a queue that was full wrote nothing, and a refusal's own record changes no
+    /// right, so neither stops the next allocation.
+    #[tokio::test]
+    async fn only_a_change_of_rights_whose_fate_is_unknown_stops_the_ledger() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let stall = Arc::new(AtomicU32::new(1));
+        let mut l = RightsLedger::with_journal(Journal::open_with_hooks(temp("doubt-kinds"), STREAM, None, Some(Arc::clone(&stall))).unwrap());
+        let unknown = || LedgerRefusal::NotDurable(JournalError::DeliveryUnknown);
+        assert_eq!(l.admit(&p("a"), "gpu-slots", 1).await, Err(unknown()), "the refusal's record is in doubt");
+        l.allocate(right("a", "term-1", "gpu-slots", 4)).await.expect("no right is");
+        stall.store(1, SeqCst);
+        assert_eq!(l.transition(&p("a"), &t("term-1"), RightState::Serving).await, Err(unknown()));
+        assert_eq!(l.allocate(right("b", "term-1", "gpu-slots", 1)).await, Err(LedgerRefusal::Unsettled));
+        assert_eq!(l.admit(&p("a"), "gpu-slots", 5).await, Err(LedgerRefusal::Rejected { requested: 5, available: 4 }), "and a refusal is still recorded");
+        assert_eq!(l.view().rejections(), 1);
+
+        // A queue with no room.
+        let mut full = RightsLedger::with_journal(Journal::full(STREAM));
+        for _ in 0..2 {
+            assert_eq!(full.allocate(right("a", "term-1", "gpu-slots", 4)).await, Err(LedgerRefusal::NotDurable(JournalError::Saturated)));
+        }
+    }
+
+    /// An allocation whose caller stopped waiting is in doubt too: nobody heard its answer.
+    #[tokio::test]
+    async fn an_allocation_its_caller_dropped_is_in_doubt() {
+        let mut l = RightsLedger::with_journal(Journal::stalled(STREAM));
+        {
+            let mut first = Box::pin(l.allocate(right("a", "term-1", "gpu-slots", 4)));
+            let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx).is_pending())).await;
+            assert!(polled, "the premise: handed to the journal, and not answered");
+        }
+        assert_eq!(l.allocate(right("b", "term-1", "gpu-slots", 4)).await, Err(LedgerRefusal::Unsettled));
     }
 
     /// **`admission.rejected` beside the completions.** An over-request is refused *and recorded*,
