@@ -194,8 +194,8 @@ async fn a_leaving_node_takes_no_claim_up_again() {
 }
 
 /// **A claim that is being decided when its node leaves is released too.** The listeners are held on the claim's proposal, the node begins
-/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first, each: the release had gone out, the
-/// claim committed after it, and stood for its lease.
+/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first, each: the release was done, and
+/// the claim committed after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_under_way_when_its_node_leaves_is_released() {
     use tokio_stream::StreamExt as _;
@@ -223,16 +223,16 @@ async fn a_claim_under_way_when_its_node_leaves_is_released() {
             drop(held);
         };
         tokio::join!(super::leave_log_groups(&a.task_ctx), decided_late);
-        // The claim ends with the leaving, and nothing takes it up: every consumer's task is over.
-        let _ = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the consumer ended");
-        let until = Instant::now() + Duration::from_secs(2);
+        // From here the shutdown flushes and stops the writers, so nothing may stand at this node, not for a moment: what is given back
+        // later does not get out. The other node hears of it by gossip.
+        let until = Instant::now() + Duration::from_secs(3);
         while Instant::now() < until {
-            for n in [&a, &b] {
-                assert!(crate::consensus::live_decision(&n.task_ctx.kv_state, slot).is_none() || Instant::now() < until - Duration::from_secs(1),
-                    "renewal {renewal}: LEFT BEHIND: the claim stands at {}", n.node_id());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let stands = |n: &GossipAgent| crate::consensus::live_decision(&n.task_ctx.kv_state, slot).is_some();
+            assert!(!stands(&a), "renewal {renewal}: LEFT BEHIND: a claim stands after its node gave its claims back");
+            assert!(!stands(&b) || Instant::now() < until - Duration::from_secs(1), "renewal {renewal}: the claim stands at the other node");
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        assert!(task.is_finished(), "the consumer goes on");
         a.shutdown().await;
         b.shutdown().await;
     }
