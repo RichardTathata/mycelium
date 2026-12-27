@@ -117,7 +117,7 @@ static JTI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// A request from this node to itself, of `kind`, carrying `ot` for `principal`.
 fn request(a: &GossipAgent, kind: &str, principal: &str, ot: Option<&str>) -> super::RpcRequest {
     let app = Bytes::from_static(b"{\"jsonrpc\":\"2.0\"}");
-    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), principal, &["mcp:invoke".into()], app, None, None, None, ot, a.task_ctx.hlc.decision_now_ms())
+    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), kind, principal, &["mcp:invoke".into()], app, None, None, None, ot, a.task_ctx.hlc.decision_now_ms())
         .expect("fits");
     request_from(a.node_id(), kind, framed)
 }
@@ -209,9 +209,8 @@ async fn each_check_refuses_an_exchanged_token_by_name() {
     }
 }
 
-/// **`so` binds the token to its envelope** (#757's confirm round, N3). An envelope whose `so` is stripped is refused
-/// `ot_unsigned`; one whose `ot` is swapped for another under the same `so` fails the signature. Seen failing first
-/// with `so` unchecked.
+/// **The gateway's signature binds the token to its envelope** (#757's confirm round, N3). An envelope whose `ot` is taken
+/// out, or swapped for another good one, is refused `bad_signature`.
 #[tokio::test]
 async fn the_gateways_signature_over_the_token_is_required() {
     let (port, _) = crate::test_util::spawn_counting_listener(JWKS).await;
@@ -230,11 +229,11 @@ async fn the_gateways_signature_over_the_token_is_required() {
         f.extend_from_slice(&app);
         request_from(a.node_id(), "mcp.invoke", Bytes::from(f))
     };
-    let stripped = code(verify(&a.task_ctx, &edited(&|e| { e.as_object_mut().unwrap().remove("so"); })));
+    let stripped = code(verify(&a.task_ctx, &edited(&|e| { e.as_object_mut().unwrap().remove("ot"); })));
     let swapped_to = mint(&claims(&key));
     let swapped = code(verify(&a.task_ctx, &edited(&|e| e["ot"] = swapped_to.clone().into())));
     a.shutdown().await;
-    assert_eq!(stripped, Some("ot_unsigned"), "STRIPPED");
+    assert_eq!(stripped, Some("bad_signature"), "STRIPPED");
     assert_eq!(swapped, Some("bad_signature"), "SWAPPED");
 }
 
@@ -376,8 +375,8 @@ async fn an_envelope_too_large_with_its_exchanged_token_is_refused_by_the_produc
     let (port, _) = crate::test_util::spawn_counting_listener(JWKS).await;
     let a = provider(port, |_| {}).await;
     let huge = "x".repeat(super::gateway_caller::MAX_ENVELOPE_BYTES);
-    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), ALICE, &[], Bytes::new(), None, None, None, Some(&huge), 0);
-    let fits = frame_envelope_at(&a.task_ctx, a.node_id(), ALICE, &[], Bytes::new(), None, None, None, Some(&"y".repeat(6_000)), 0);
+    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), "mcp.invoke", ALICE, &[], Bytes::new(), None, None, None, Some(&huge), 0);
+    let fits = frame_envelope_at(&a.task_ctx, a.node_id(), "mcp.invoke", ALICE, &[], Bytes::new(), None, None, None, Some(&"y".repeat(6_000)), 0);
     a.shutdown().await;
     assert!(framed.is_none(), "TOO LARGE: refused, not truncated");
     assert!(fits.is_some(), "a 6 000 B token fits, as the spike measured");
@@ -443,8 +442,7 @@ async fn a_node_that_is_gateway_and_provider_fetches_its_keys_once() {
 
 /// **The order, pinned** (#759's review, L3): a token wrong in two places is refused by the earlier step of the
 /// module's order, and each refusal the review named wrongly is named right — a missing `iat` is `ot_without_iat`, a
-/// future `iat` or `nbf` is `ot_not_yet_valid` (not `ot_expired`), a missing `iss` is `ot_wrong_issuer`, a `so` that is
-/// not a signature is `ot_signature_malformed`. And `typ` (Q3): an access token's (`JWT`, `at+jwt`) is accepted,
+/// future `iat` or `nbf` is `ot_not_yet_valid` (not `ot_expired`), a missing `iss` is `ot_wrong_issuer`. And `typ` (Q3): an access token's (`JWT`, `at+jwt`) is accepted,
 /// another kind's is `ot_wrong_type`. Seen failing first: before the fix eight of these answered another name.
 #[tokio::test]
 async fn the_first_failing_check_names_the_refusal() {
@@ -511,23 +509,11 @@ async fn the_first_failing_check_names_the_refusal() {
     .iter()
     .map(|ot| code(verify(&a.task_ctx, &request(&a, "mcp.invoke", ALICE, Some(ot)))))
     .collect();
-    // A `so` that is not a signature.
-    let req = request(&a, "mcp.invoke", ALICE, Some(&mint(&claims(&key))));
-    let super::gateway_caller::Frame::Framed { envelope, app } = req.frame() else { panic!() };
-    let mut env: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
-    env["so"] = "not-a-signature".into();
-    let env = serde_json::to_vec(&env).unwrap();
-    let mut f = vec![0x00, b'G', b'W', b'C', 1];
-    f.extend_from_slice(&(env.len() as u16).to_be_bytes());
-    f.extend_from_slice(&env);
-    f.extend_from_slice(&app);
-    let bad_so = code(verify(&a.task_ctx, &request_from(a.node_id(), "mcp.invoke", Bytes::from(f))));
     a.shutdown().await;
     for ((name, _, want), (_, got)) in cases.iter().zip(got) {
         assert_eq!(got, Some(*want), "{name}");
     }
     assert_eq!(accepted, [None, None, None, None, None], "at+jwt, application/at+jwt in either case, no typ, and nbf now are accepted");
-    assert_eq!(bad_so, Some("ot_signature_malformed"), "SO");
 }
 
 /// **The untested paths** (#759's review, L5): `alg: none` and `HS256` are `ot_malformed` (the fixture's public key as

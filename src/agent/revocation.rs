@@ -669,9 +669,6 @@ pub(crate) struct IdentityLedger {
     /// A test's plant, run at the start of every fold (the livelock test slows the fold with it).
     #[cfg(test)]
     pub(crate) fold_plant: arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>,
-    /// A test's plant: this node's connections do not begin with its certificate record ([`own_certificate_frame`]).
-    #[cfg(test)]
-    pub(crate) withhold_record: std::sync::atomic::AtomicBool,
     /// A test's plant: the value this node's connections begin with in place of its certificate record.
     #[cfg(test)]
     pub(crate) first_record_plant: arc_swap::ArcSwapOption<Vec<u8>>,
@@ -2010,10 +2007,6 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
 /// further, so a reconnect floods nothing, and under a nonce drawn from the operating system: a peer drops a frame whose
 /// nonce it has seen, so one a member could work out it could also use first.
 pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
-    #[cfg(test)]
-    if ctx.identity_ledger.withhold_record.load(Ordering::SeqCst) {
-        return None;
-    }
     let tls = ctx.tls.get()?;
     let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
     let (value, timestamp) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp)))?;

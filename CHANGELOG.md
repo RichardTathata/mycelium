@@ -135,6 +135,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
   refused by name. The log is rewritten while changes go on. Not used by a companion yet.
 
+- **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
+  network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
+  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
+  lost. Checked step by step
+  against a model of the design (`mycelium-model`). Nothing drives it yet.
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
@@ -145,10 +151,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
   key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
   `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
+- **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
+  statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
+  alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
+  envelope, over the caller, the gateway, the scopes, the time, the payload, the id, the provider, the kind of call,
+  the claimed resource and a digest of the mandates, the client's signature and
+  the user's exchanged token beside it, in the fleet. A member that relays a
+  call can no longer put it under another kind, or take a mandate or a signature out of it. An
+  envelope without an id or a target is `malformed`, one from another fleet `bad_signature`. The marker, `id_stripped` and
+  `caller_envelopes_without_id` are gone. The second signature, over an
+  exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
+  a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
+  `u64`). The SDKs need no change.
+- **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
+  the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a
+  provider admits it once, so the call never runs twice. A cancelled call is not sent again, and its cancel is. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,
+  instead of leaving the caller to time out, and so does the responder behind `GET /gateway/explain`.
 - **A consensus message counts in its own fleet only** (2026-12-26, `deprecations.md` §276). Votes, promises and proposals are
   signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
   key and the same address. A member can still send a genuine message of its own fleet again.
-- **Every frame, datagram and consensus message has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
+- **Every frame, datagram, consensus message and caller envelope has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
   script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
   `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
   door; `gossip_wire_unreadable_total`) and logged at most once a minute.

@@ -653,6 +653,10 @@ async fn forward_once(
 /// verifies it as the first. It is signed afresh at [`CANCEL_FORWARD_RESIGN_AFTER_MS`], before the provider would
 /// refuse it as stale.
 ///
+/// **A provider that does not know this node's key yet** refuses an attempt `unknown_signer` before it reads it (#753).
+/// That is no answer: the forward goes on, first after the waits a refused call is sent again after
+/// (`gateway_caller::UNKNOWN_SIGNER_RESEND_MS`), and the receipt is that refusal only if every attempt met it.
+///
 /// `settle` is called **once**, with the receipt's class: the first answer, if one comes within
 /// [`CANCEL_FORWARD_TIMEOUT_MS`] of the first attempt, else [`CancelClass::DeliveryUnknown`] — when the caller is
 /// answered is as before this retry. Unanswered then, the forward goes on, on the back-off
@@ -690,6 +694,15 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
     let mut next_at = Some(begun);
     let mut answered = false;
     let mut superseded = false;
+    // The attempts the provider refused because it does not know this node's key (#753), and that refusal.
+    let mut refused: Vec<u32> = Vec::new();
+    let mut refusal: Option<CancelClass> = None;
+    // The class while no attempt has a real answer: the refusal where every attempt met it, for then the provider acted on
+    // none of them.
+    let unanswered = |refused: &[u32], refusal: &Option<CancelClass>, sent: u32| match refusal {
+        Some(refusal) if refused.len() == sent as usize => refusal.clone(),
+        _ => CancelClass::DeliveryUnknown,
+    };
     loop {
         if *shutdown.borrow() {
             break;
@@ -706,7 +719,7 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                         if signed.is_some() {
                             stats.resigned.fetch_add(1, Ordering::Relaxed);
                         }
-                        let framed = super::rpc::frame_own(ctx, &target, payload.clone());
+                        let framed = super::rpc::frame_own(ctx, &target, CANCEL_RPC_KIND, payload.clone());
                         signed = Some((now_ms, framed.clone()));
                         framed
                     }
@@ -739,9 +752,23 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
             }
             Some(done) = attempts.join_next(), if !attempts.is_empty() => {
                 if let Ok((i, Ok(bytes))) = done {
+                    // #753: the provider may learn this node's key a moment later, and must hear of the cancel then: the
+                    // call it cancels can have reached it by now. Sent again as a call is, then on the back-off.
+                    if let class @ CancelClass::Refused(_) = read_answer(&bytes)
+                        && matches!(&class, CancelClass::Refused(why) if why == super::gateway_caller::CallerError::UnknownSigner.code())
+                    {
+                        let soon = super::gateway_caller::UNKNOWN_SIGNER_RESEND_MS.get(refused.len());
+                        if let (Some(at), Some(ms)) = (next_at, soon) {
+                            next_at = Some(at.min(mycelium_core::sim_seam::mono_instant() + Duration::from_millis(*ms)));
+                        }
+                        refused.push(i);
+                        refusal = Some(class);
+                        continue;
+                    }
                     // #956: a re-send's answer follows an attempt that may have reached the provider and stopped the
                     // work, its answer lost; a `not_running` to it cannot be told from a stop the provider evicted.
-                    let class = read_repeat(read_answer(&bytes), i > 0);
+                    // An attempt refused above reached no one who could act on it.
+                    let class = read_repeat(read_answer(&bytes), (0..i).any(|earlier| !refused.contains(&earlier)));
                     match settle.take() {
                         Some(settle) => {
                             stats.note_outcome(if i == 0 { "answered_first" } else { "answered_on_retry" });
@@ -758,7 +785,7 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
         if mycelium_core::sim_seam::mono_instant() >= receipt_at
             && let Some(settle) = settle.take()
         {
-            settle(CancelClass::DeliveryUnknown);
+            settle(unanswered(&refused, &refusal, sent));
         }
     }
     // Dropped with the set: no unanswered attempt outlives the forward.
@@ -769,7 +796,7 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
         stats.note_outcome("unanswered");
     }
     if let Some(settle) = settle.take() {
-        settle(CancelClass::DeliveryUnknown);
+        settle(unanswered(&refused, &refusal, sent));
     }
 }
 
@@ -1027,6 +1054,14 @@ pub(crate) async fn cancelled_before_sent(ctx: &TaskCtx, term: &str) -> bool {
     // sent — is true whether or not it is on disk yet, so it waits no longer than the bound (§9 O17).
     revoke_within_bound(ctx, term, "cancelled_before_sent").await;
     true
+}
+
+/// **Is the call being dispatched not to be sent, or sent again?** (#753: a call refused `unknown_signer` is sent again.) Its
+/// door has cancelled it, or its term is revoked, by a door or by `cancel_call`. Both are set before the cancel is
+/// forwarded.
+pub(crate) fn not_to_be_sent(ctx: &TaskCtx, term: Option<&str>) -> bool {
+    CALL_SINK.try_with(|sink| sink.cancel_asked()).unwrap_or(false)
+        || term.is_some_and(|term| ctx.call_issuer.is_revoked(term))
 }
 
 /// **A dispatch-side revoke, answered within the bound** (§9 O17): the call of `term` was not sent — cancelled before

@@ -179,13 +179,13 @@ impl Door {
     }
     /// A call of `kind` framed for `principal`, its envelope claiming `claim`.
     async fn call_framed(&self, principal: &str, kind: &str, payload: &[u8], claim: Option<&str>) -> Value {
-        let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), principal, &[], Bytes::copy_from_slice(payload), None, claim).expect("fits");
+        let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), kind, principal, &[], Bytes::copy_from_slice(payload), None, claim).expect("fits");
         let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.expect("a reply");
         serde_json::from_slice(&reply).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&reply) }))
     }
     /// A call of `kind` framed for `principal`, presenting `mandate`.
     async fn call_under(&self, principal: &str, kind: &str, payload: &[u8], mandate: &Value) -> Value {
-        let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), principal, &[], Bytes::copy_from_slice(payload), Some(mandate), None).expect("fits");
+        let framed = frame_with_context_and_mandate(&self.a.task_ctx, self.a.node_id(), kind, principal, &[], Bytes::copy_from_slice(payload), Some(mandate), None).expect("fits");
         let reply = super::rpc::rpc_call_framed(&self.a.task_ctx, self.a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(20)).await.expect("a reply");
         serde_json::from_slice(&reply).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&reply) }))
     }
