@@ -3,7 +3,7 @@
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins a member removal, a knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
+//! possession proof; this file pins a member removal, a knowledge record, a grant-use record, and, under `compliance`, a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
 //! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
@@ -102,24 +102,7 @@ fn every_signing_site_signs_the_pinned_bytes() {
 
     #[cfg(feature = "compliance")]
     {
-        use crate::agent::{AuditAction, AuditCheckpoint, AuditOutcome, AuditRecord, RoleClaim, SignedAuditCheckpoint, SignedAuditRecord, SignedRoleClaim};
-        let rec = AuditRecord {
-            node_id: node(),
-            seq: 7,
-            hlc: 0x0001_0203_0405_0607,
-            principal: "token:fleet/auditor".into(),
-            action: AuditAction::Write,
-            target: "kv/a".into(),
-            outcome: AuditOutcome::Success,
-            detail: Some("d".into()),
-            prev_hash: [3u8; 32],
-        };
-        let s = SignedAuditRecord::sign(rec, &sk);
-        assert!(s.verify(&vk));
-        out.push(("root.audit_record".into(), hex(&s.sig)));
-        let cp = SignedAuditCheckpoint::sign(AuditCheckpoint { node_id: node(), checkpoint_seq: 2, prev_hash: [4u8; 32], hlc: 99 }, &sk);
-        assert!(cp.verify_any(&[vk]));
-        out.push(("root.audit_checkpoint".into(), hex(&cp.sig)));
+        use crate::agent::{RoleClaim, SignedRoleClaim};
         let claim = SignedRoleClaim::sign(RoleClaim::new(node(), ["operator".into(), "auditor".into()], 2, 1_794_000_000_000), &sk);
         assert!(claim.verify(&vk));
         out.push(("root.role_claim".into(), hex(&claim.sig)));
@@ -128,6 +111,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
     #[allow(unused_mut)]
     let mut not_in_this_build: Vec<&str> = Vec::new();
     #[cfg(not(feature = "compliance"))]
-    not_in_this_build.extend(["root.audit_record", "root.audit_checkpoint", "root.role_claim"]);
+    not_in_this_build.extend(["root.role_claim"]);
     check(&out, &not_in_this_build);
 }

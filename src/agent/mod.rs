@@ -203,6 +203,8 @@ mod mcp_handle;
 mod rbac;
 #[cfg(feature = "compliance")]
 pub(crate) mod audit;
+#[cfg(feature = "compliance")]
+pub(crate) mod audit_history;
 /// Key revocation: validated under `tls` (every verifier of a node's key consults it — post-360 plan
 /// row Q); issued under `compliance`.
 #[cfg(feature = "tls")]
@@ -539,9 +541,11 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 #[cfg(feature = "compliance")]
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
-    AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSink, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX,
+    AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
+    AUDIT_PREFIX, KEY_LINK_TARGET,
 };
+#[cfg(feature = "compliance")]
+pub use audit_history::{AuditBasis, AuditDoubt, AuditKeyState, AuditStanding, JudgedRecord};
 #[cfg(feature = "tls")]
 pub use revocation::REVOCATION_PREFIX;
 #[cfg(feature = "tls")]
@@ -1371,6 +1375,9 @@ pub(crate) struct TaskCtx {
     /// it before writing to KV. Lock #8 in the lock-order table (leaf).
     #[cfg(feature = "compliance")]
     pub(crate) audit_chain: Arc<std::sync::Mutex<audit::AuditChainState>>,
+    /// What this node keeps to judge audit history by.
+    #[cfg(feature = "compliance")]
+    pub(crate) audit_history: Arc<audit_history::AuditHistory>,
     /// Optional runtime action evaluator (AE slice), set via `with_action_evaluator`. Absent =
     /// the gateway preflight is inert and dispatch behaves exactly as before.
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2200,6 +2207,8 @@ impl GossipAgent {
             governance_unaudited: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "compliance")]
             audit_chain: Arc::new(std::sync::Mutex::new(audit::AuditChainState::new())),
+            #[cfg(feature = "compliance")]
+            audit_history: Arc::new(audit_history::AuditHistory::default()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             action_evaluator: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -3397,6 +3406,9 @@ impl GossipAgent {
             stamps.rotated(&new_record);
         }
         revocation::retire(&self.task_ctx, tls, old_record, None);
+        // The first record under the new key, on top of the old key's: what carries the older history over.
+        #[cfg(feature = "compliance")]
+        audit::link_under_current_key(&self.task_ctx);
         #[cfg(feature = "compliance")]
         if let Some(claim) = self.task_ctx.identity_ledger.role_claim.load_full() {
             // The claim this process made, never one read back: the record in the store is under the old key.
@@ -3670,17 +3682,24 @@ impl GossipAgent {
 
     /// Read `node`'s audit stream from KV, decoded and ordered by sequence. This
     /// is the content-hash slice primitive the M16 consumer builds on: filter the
-    /// returned records and cite each `record.content_hash()`.
+    /// returned records and cite each `record.content_hash()`. **What is in the store, unjudged:** which of them count, and on what
+    /// basis, is [`audit_history`](Self::audit_history)'s answer.
     pub fn audit_stream(&self, node: &NodeId) -> Vec<audit::SignedAuditRecord> {
         audit::read_stream(&self.task_ctx, node)
     }
 
-    /// Verify `node`'s full audit stream against its identity key. `Ok(())` means
-    /// the stream is intact from genesis; an [`AuditVerifyError`](crate::AuditVerifyError)
-    /// names the first violation, or `UnknownSigner` if `node`'s key is not known.
-    /// After [`audit_checkpoint`](Self::audit_checkpoint) + pruning, verification of a pruned
-    /// stream resumes from the signed checkpoint boundary instead of genesis.
-    pub fn audit_verify(&self, node: &NodeId) -> Result<(), audit::AuditVerifyError> {
+    /// `node`'s audit stream, each record **with its standing**: whether it counts, and on what basis
+    /// ([`AuditStanding`]). A record under a key that has ended counts for as much as what is linked on top of it, or as this node saw of
+    /// it before.
+    pub fn audit_history(&self, node: &NodeId) -> Vec<JudgedRecord> {
+        audit::judged_stream(&self.task_ctx, node).records
+    }
+
+    /// Verify `node`'s full audit stream. `Ok` means it is intact from genesis, or from a checkpoint, and every record stands; the
+    /// [`AuditTally`] says on what basis how many do, **and is part of the answer**: a stream resting on the node's own word after a theft is
+    /// not one under its current key. An [`AuditVerifyError`](crate::AuditVerifyError) names the first violation, or `UnknownSigner` if
+    /// no key of `node` is known.
+    pub fn audit_verify(&self, node: &NodeId) -> Result<audit::AuditTally, audit::AuditVerifyError> {
         audit::verify_stream(&self.task_ctx, node)
     }
 
@@ -3703,10 +3722,10 @@ impl GossipAgent {
         audit::create_checkpoint(&self.task_ctx)
     }
 
-    /// Prune this node's own local audit records below the newest checkpoint boundary
+    /// Prune this node's own audit records below the newest checkpoint **it made itself** under its current key and remembers
     /// (SOC 2 WS-D). Export them first — pruning is irreversible locally. Returns the number
-    /// pruned; `0` if no checkpoint exists. Verification of the pruned stream then resumes from
-    /// the checkpoint.
+    /// pruned; `0` if it remembers none: after a new key, or without `[persistence]` after a restart, make a checkpoint first.
+    /// Verification of the pruned stream then resumes from the checkpoint.
     #[cfg(feature = "compliance")]
     pub fn audit_prune_to_checkpoint(&self) -> usize {
         audit::prune_to_checkpoint(&self.task_ctx, &self.node_id)

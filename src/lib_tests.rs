@@ -301,6 +301,8 @@ fn spawn_handler_on(
         governance_unaudited: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(feature = "compliance")]
         audit_chain: Arc::new(std::sync::Mutex::new(crate::agent::audit::AuditChainState::new())),
+        #[cfg(feature = "compliance")]
+        audit_history: Arc::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         action_evaluator: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2647,7 +2649,7 @@ async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
     let forged_verifies = {
         use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
         let r1 = AuditRecord { node_id: nc.clone(), seq: 1, hlc: 9, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-        let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, &a_sk).encode());
+        let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, a.fleet_id().unwrap(), &a_sk).unwrap().encode());
         assert!(within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await, "A's forged audit record reached B");
         tokio::time::sleep(Duration::from_millis(300)).await;
         b.audit_verify(&nc).is_ok()
@@ -4069,7 +4071,7 @@ async fn a_raw_identity_value_a_member_writes_does_not_enter_the_owners_history(
     tokio::time::sleep(Duration::from_millis(800)).await;
     let ka_in_history = b.task_ctx.history_keys(&nc).contains(&ka);
     let r1 = AuditRecord { node_id: nc.clone(), seq: 1, hlc: 9, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-    let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, &ka_sk).encode());
+    let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, a.fleet_id().unwrap(), &ka_sk).unwrap().encode());
     let _ = within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let verified = b.audit_verify(&nc);
@@ -4122,7 +4124,7 @@ async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
     let _ = a.kv().set(format!("sys/identity-signed/{id}"), sealed_record(&[k0, kl], &kl_sk));
     let r0 = AuditRecord { node_id: id.clone(), seq: 0, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t0".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0u8; 32] };
     let h0 = r0.content_hash();
-    let _ = a.kv().set(audit_key(&id, 0), SignedAuditRecord::sign(r0, &kl_sk).encode());
+    let _ = a.kv().set(audit_key(&id, 0), SignedAuditRecord::sign(r0, a.fleet_id().unwrap(), &kl_sk).unwrap().encode());
     tokio::time::sleep(Duration::from_millis(300)).await;
     a.shutdown().await;
     drop(a);
@@ -4208,7 +4210,7 @@ fn audit_test_node(tag: &str) -> (NodeId, GossipConfig, std::path::PathBuf, u16)
 fn plant_audit_record(a: &GossipAgent, key: String, node: &NodeId, seq: u64, prev: [u8; 32]) {
     use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
     let forged = AuditRecord { node_id: node.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: prev };
-    let _ = a.kv().set(key, SignedAuditRecord::sign(forged, &ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])).encode());
+    let _ = a.kv().set(key, SignedAuditRecord::sign(forged, a.fleet_id().unwrap(), &ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])).unwrap().encode());
 }
 
 /// **A forged high-seq record neither pushes nor wraps the numbering** (the safety net's review, H1,
@@ -4242,7 +4244,7 @@ async fn a_forged_high_seq_record_neither_pushes_nor_wraps_the_numbering() {
     assert!(s1.is_ok() && s2.is_ok(), "both seals succeed");
     assert_eq!(stream.first().map(|r| r.record.content_hash()), Some(h0), "genesis is kept");
     assert_eq!(stream.iter().map(|r| r.record.seq).collect::<Vec<_>>(), vec![0, 1, 2, 3], "the planted key is not part of the stream");
-    assert_eq!(verified, Ok(()), "and the stream verifies");
+    assert_eq!(verified.map(|_| ()), Ok(()), "and the stream verifies");
 }
 
 /// **A far-away record is reported, not followed** (H1). A record at a valid key, seq 1 000 000, that
@@ -4295,7 +4297,7 @@ async fn an_audit_record_whose_key_and_body_disagree_is_ignored() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(stream, vec![0], "a key/body mismatch was read into the stream");
-    assert_eq!(verified, Ok(()), "and the stream verifies");
+    assert_eq!(verified.map(|_| ()), Ok(()), "and the stream verifies");
     assert_eq!(stats["audit_malformed_keys"], 1, "the mismatched key is counted");
 }
 
@@ -4371,6 +4373,12 @@ async fn one_planted_record_does_not_leave_the_rest_of_the_stream_unverifiable()
     assert_eq!(stats["audit_unverified_records"], 2, "L1: /stats counts the unverified records, not the span");
 }
 
+/// One Ed25519 key, as what an exported stream is checked with.
+#[cfg(feature = "compliance")]
+fn audit_signers(fleet: crate::sig::FleetId, key: [u8; 32]) -> crate::AuditSigners {
+    crate::AuditSigners::new(fleet, [crate::sig::PublicKey::from_bytes(crate::sig::Suite::Ed25519, &key).unwrap()])
+}
+
 /// **A stream with a skipped slot verifies under `verify_linked`, and is a gap under the contiguous
 /// verifiers** (the H1/M1 review's N-A). Once a seal skips a planted slot, an `AuditSink` consumer
 /// verifying an export with `verify_chain_keys` gets `SequenceGap`; `verify_linked` — the rule the node
@@ -4382,23 +4390,24 @@ fn a_stream_with_a_skipped_slot_verifies_under_verify_linked() {
     use crate::{verify_chain_keys, verify_linked, AuditAction, AuditOutcome, AuditRecord, AuditVerifyError, SignedAuditRecord};
     let node = NodeId::new("127.0.0.1", 7901).unwrap();
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x21; 32]);
-    let vk = sk.verifying_key().to_bytes();
+    let fleet = crate::sig::FleetId::from_bytes([5; 32]).unwrap();
+    let vk = audit_signers(fleet, sk.verifying_key().to_bytes());
     let rec = |seq: u64, prev: [u8; 32]| AuditRecord { node_id: node.clone(), seq, hlc: seq + 1, principal: "p".into(), action: AuditAction::Invoke, target: format!("t{seq}"), outcome: AuditOutcome::Success, detail: None, prev_hash: prev };
     let r0 = rec(0, [0u8; 32]);
     let r1 = rec(1, r0.content_hash());
     let planted = rec(2, r1.content_hash());
     let r3 = rec(3, r1.content_hash());
     let stream = vec![
-        SignedAuditRecord::sign(r0, &sk),
-        SignedAuditRecord::sign(r1, &sk),
-        SignedAuditRecord::sign(planted, &ed25519_dalek::SigningKey::from_bytes(&[0x22; 32])),
-        SignedAuditRecord::sign(r3, &sk),
+        SignedAuditRecord::sign(r0, fleet, &sk).unwrap(),
+        SignedAuditRecord::sign(r1, fleet, &sk).unwrap(),
+        SignedAuditRecord::sign(planted, fleet, &ed25519_dalek::SigningKey::from_bytes(&[0x22; 32])).unwrap(),
+        SignedAuditRecord::sign(r3, fleet, &sk).unwrap(),
     ];
-    let seg = verify_linked(&stream, &node, &[vk], 0, [0u8; 32]);
+    let seg = verify_linked(&stream, &node, &vk, 0, [0u8; 32]);
     assert_eq!(seg.linked, vec![0, 1, 3], "the prefix and the tail linked to it verify");
     assert_eq!(seg.unverified, vec![2], "the planted record does not");
     let honest = [stream[0].clone(), stream[1].clone(), stream[3].clone()];
-    assert_eq!(verify_chain_keys(&honest, &node, &[vk], 0, [0u8; 32]), Err(AuditVerifyError::SequenceGap { expected: 2, found: 3 }),
+    assert_eq!(verify_chain_keys(&honest, &node, &vk, 0, [0u8; 32]), Err(AuditVerifyError::SequenceGap { expected: 2, found: 3 }),
         "the contiguous verifier reports the skip as a gap");
 }
 
@@ -4433,7 +4442,7 @@ async fn a_planted_run_of_any_length_leaves_the_node_sealing_and_is_reported() {
     let other = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
     for seq in 1..=RUN {
         let r = AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-        let _ = a.kv().set(audit_key(&id, seq), SignedAuditRecord::sign(r, &other).encode());
+        let _ = a.kv().set(audit_key(&id, seq), SignedAuditRecord::sign(r, a.fleet_id().unwrap(), &other).unwrap().encode());
     }
     // Garbage just past the run is not a record, and is held (#995): never sealed at.
     let _ = a.kv().set(audit_key(&id, RUN + 1), b"garbage".to_vec());
@@ -4493,7 +4502,7 @@ async fn a_seal_over_one_planted_record_costs_the_run_not_the_stream() {
     a.start().await.unwrap();
     let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
     let other = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
-    let rec = |seq: u64| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 }, &other).encode();
+    let rec = |seq: u64| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 }, a.fleet_id().unwrap(), &other).unwrap().encode();
     // A long stream: 20 000 records far from the head.
     for seq in 1_000_000..1_020_000u64 { let _ = a.kv().set(audit_key(&id, seq), rec(seq)); }
     // One planted record at the head's slot.
@@ -5992,6 +6001,8 @@ async fn test_subscribe_notified_via_gossip() {
             governance_unaudited: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "compliance")]
             audit_chain: Arc::new(std::sync::Mutex::new(crate::agent::audit::AuditChainState::new())),
+        #[cfg(feature = "compliance")]
+        audit_history: Arc::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             action_evaluator: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -10378,6 +10389,7 @@ async fn test_ws2_audit_chain_writes_and_verifies_on_a_node() {
     assert_eq!(vk_bytes.len(), 32);
     let mut vk = [0u8; 32];
     vk.copy_from_slice(&vk_bytes);
+    let audit_fleet = a.fleet_id().unwrap();
 
     // Seal three events; content hashes must be distinct.
     let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap();
@@ -10393,13 +10405,13 @@ async fn test_ws2_audit_chain_writes_and_verifies_on_a_node() {
         .map(|(_, v)| SignedAuditRecord::decode(v).expect("decode audit record"))
         .collect();
     assert_eq!(chain.len(), 3, "all three sealed records are present");
-    assert_eq!(verify_stream_from_genesis(&chain, &id, &vk), Ok(()), "honest chain verifies");
+    assert_eq!(verify_stream_from_genesis(&chain, &id, &audit_signers(audit_fleet, vk)), Ok(()), "honest chain verifies");
 
     // Tamper probe: flip a stored record's outcome → verification must fail.
     let mut tampered = chain.clone();
     tampered[1].record.outcome = AuditOutcome::Success;
     assert!(
-        verify_stream_from_genesis(&tampered, &id, &vk).is_err(),
+        verify_stream_from_genesis(&tampered, &id, &audit_signers(audit_fleet, vk)).is_err(),
         "a post-hoc edit must break chain verification"
     );
 
@@ -10464,8 +10476,8 @@ async fn the_audit_chain_head_is_recovered_from_persistence_at_restart() {
     assert_eq!(chain[3].record.seq, 3);
     assert_eq!(chain[3].record.prev_hash, h2, "the new record links to the last record sealed before the restart");
     assert_eq!(chain[3].record.content_hash(), h3);
-    assert_eq!(verify_stream_from_genesis(&chain, &id, &vk), Ok(()), "the chain across the restart verifies from genesis");
-    assert_eq!(b.audit_verify(&id), Ok(()));
+    assert_eq!(verify_stream_from_genesis(&chain, &id, &audit_signers(b.fleet_id().unwrap(), vk)), Ok(()), "the chain across the restart verifies from genesis");
+    assert_eq!(b.audit_verify(&id).map(|_| ()), Ok(()));
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -10506,7 +10518,7 @@ async fn a_forged_record_in_the_persisted_audit_stream_does_not_seed_the_chain_h
     // A forged seq 1, signed by a key that is not this node's, planted through the data plane into
     // the persisted store (the same bytes an attacker with the files could write).
     let forged = AuditRecord { node_id: id.clone(), seq: 1, hlc: 1, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-    let signed = SignedAuditRecord::sign(forged, &ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]));
+    let signed = SignedAuditRecord::sign(forged, a.fleet_id().unwrap(), &ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])).unwrap();
     let _ = a.kv().set(audit_key(&id, 1), signed.clone().encode());
     a.shutdown().await;
 
@@ -10577,7 +10589,7 @@ async fn recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap() {
         "(a) the newest checkpoint is the head when the stream is pruned to it");
     let h4 = seal(4);
     assert_eq!(a.audit_stream(&id).last().map(|r| (r.record.seq, r.record.prev_hash)), Some((4, h3)));
-    assert_eq!(a.audit_verify(&id), Ok(()), "verification resumes from the checkpoint over the new seal");
+    assert_eq!(a.audit_verify(&id).map(|_| ()), Ok(()), "verification resumes from the checkpoint over the new seal");
 
     // (c) delete the first present record (seq 4, the record at the pruned checkpoint boundary) by hand:
     // no checkpoint at 5. Since post-360 plan row Q the stream anchors at the newest checkpoint below its
@@ -10663,7 +10675,7 @@ async fn a_superseded_slot_is_not_reused_after_a_restart() {
         let seqs = mirrored_seqs(&got);
         // #1073's review, finding 4: the sink's export is one linear chain (the record after the restart links to the
         // superseded one, through the head journal), and the node's own stream links across the held slot.
-        let keys = crate::agent::helpers::history_verifying_keys(&b.task_ctx, &id);
+        let keys = crate::agent::audit_history::signers(&b.task_ctx, &id).ed25519();
         let mut exported = got.lock().unwrap().clone();
         exported.sort_by_key(|r| r.record.seq);
         let sink_seg = crate::verify_linked(&exported, &id, &keys, 0, [0u8; 32]);
@@ -10725,14 +10737,14 @@ async fn recovery_treats_every_slot_not_holding_a_record_of_this_node_as_held() 
         match case {
             Case::Planted => assert!(a.kv().set(key.clone(), b"planted".to_vec())),
             Case::Undecodable => {
-                let mut bytes = SignedAuditRecord::sign(rec(&id, 2), &node_key).encode().to_vec();
+                let mut bytes = SignedAuditRecord::sign(rec(&id, 2), a.fleet_id().unwrap(), &node_key).unwrap().encode().to_vec();
                 bytes.truncate(bytes.len() / 2);
                 assert!(a.kv().set(key.clone(), bytes));
             }
             Case::Tombstone => assert!(a.kv().delete(key.clone())),
-            Case::OtherSeq => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&id, 7), &node_key).encode())),
-            Case::OtherNode => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&other, 2), &node_key).encode())),
-            Case::OtherKey => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&id, 2), &node_key).encode())),
+            Case::OtherSeq => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&id, 7), a.fleet_id().unwrap(), &node_key).unwrap().encode())),
+            Case::OtherNode => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&other, 2), a.fleet_id().unwrap(), &node_key).unwrap().encode())),
+            Case::OtherKey => assert!(a.kv().set(key.clone(), SignedAuditRecord::sign(rec(&id, 2), a.fleet_id().unwrap(), &node_key).unwrap().encode())),
         }
         let held = a.task_ctx.kv_state.store.pin().get(key.as_str()).map(|e| e.data.clone());
         let head = recover_chain_head(&a.task_ctx).expect("a stream to recover");
@@ -11735,7 +11747,7 @@ async fn test_ws5_rotate_identity_verifies_across_rotation_on_peer() {
     let mut ok = false;
     for _ in 0..200 {
         let stream = b.audit_stream(&node_a);
-        if stream.len() == 2 && b.audit_verify(&node_a) == Ok(()) {
+        if stream.len() == 2 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
             ok = true;
             break;
         }
@@ -11805,7 +11817,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     // WS5 guarantee first: B verifies the full chain across the rotation (retained key set).
     let mut verified_across_rotation = false;
     for _ in 0..200 {
-        if b.audit_stream(&node_a).len() == 2 && b.audit_verify(&node_a) == Ok(()) {
+        if b.audit_stream(&node_a).len() == 2 && b.audit_verify(&node_a).map(|_| ()) == Ok(()) {
             verified_across_rotation = true;
             break;
         }
@@ -11820,7 +11832,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     // signed by the now-revoked key1.
     let mut rejected = false;
     for _ in 0..200 {
-        if b.audit_verify(&node_a) != Ok(()) {
+        if b.audit_verify(&node_a).map(|_| ()) != Ok(()) {
             rejected = true;
             break;
         }
@@ -11829,7 +11841,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     assert!(rejected, "G-D1: B must reject a chain signed by a revoked key (the WS5 caveat is closed)");
 
     // And on A itself the revocation reads back as valid (signed by current key, revoked key owned).
-    assert!(a.audit_verify(&node_a) != Ok(()), "A also rejects its own revoked-key-signed chain");
+    assert!(a.audit_verify(&node_a).map(|_| ()) != Ok(()), "A also rejects its own revoked-key-signed chain");
 
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -12396,12 +12408,13 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
         .iter()
         .filter_map(|(_, v)| crate::SignedAuditRecord::decode(v))
         .collect();
+    let audit_fleet = a.fleet_id().unwrap();
     assert_eq!(chain.len() as u64, n, "no lost or duplicated seq under contention");
     for (i, sr) in chain.iter().enumerate() {
         assert_eq!(sr.record.seq, i as u64, "contiguous seq (no gap/collision)");
     }
     assert_eq!(
-        crate::verify_stream_from_genesis(&chain, &id, &vk),
+        crate::verify_stream_from_genesis(&chain, &id, &audit_signers(audit_fleet, vk)),
         Ok(()),
         "concurrently-built chain verifies"
     );
@@ -12410,7 +12423,7 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
     let mut tampered = chain.clone();
     tampered[n as usize / 2].record.principal = "EVIL".into();
     assert!(
-        crate::verify_stream_from_genesis(&tampered, &id, &vk).is_err(),
+        crate::verify_stream_from_genesis(&tampered, &id, &audit_signers(audit_fleet, vk)).is_err(),
         "a tampered record in the concurrent chain fails verification"
     );
 
@@ -25026,7 +25039,7 @@ async fn a_record_offered_to_the_sink_is_not_resealed_when_the_store_loses_it() 
     let sealed = b.audit(AuditAction::Admin, "p", "after-loss", AuditOutcome::Success, None);
     poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
     let last = b.audit_stream(&id).last().map(|r| (r.record.seq, r.record.prev_hash));
-    let keys = crate::agent::helpers::history_verifying_keys(&b.task_ctx, &id);
+    let keys = crate::agent::audit_history::signers(&b.task_ctx, &id).ed25519();
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
     let mut exported = got.lock().unwrap().clone();
@@ -25100,7 +25113,7 @@ async fn a_superseded_slot_leaves_one_linear_chain_without_a_restart() {
     a.audit(AuditAction::Invoke, "p", "t2", AuditOutcome::Success, None).unwrap();
     a.audit(AuditAction::Invoke, "p", "t3", AuditOutcome::Success, None).unwrap();
     poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
-    let keys = crate::agent::helpers::history_verifying_keys(&a.task_ctx, &id);
+    let keys = crate::agent::audit_history::signers(&a.task_ctx, &id).ed25519();
     let local = a.audit_segments(&id);
     let verified = a.audit_verify(&id);
     // The HTTP door reads the same segments: a record linked across a held slot is counted, not lost between the
@@ -25182,7 +25195,7 @@ async fn an_interleaved_plant_keeps_the_run_lists_bounded() {
     for seq in 1..=RUN {
         if seq % 2 == 1 {
             let r = AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-            let _ = a.kv().set(audit_key(&id, seq), SignedAuditRecord::sign(r, &other).encode());
+            let _ = a.kv().set(audit_key(&id, seq), SignedAuditRecord::sign(r, a.fleet_id().unwrap(), &other).unwrap().encode());
         } else {
             let _ = a.kv().set(audit_key(&id, seq), b"garbage".to_vec());
         }
@@ -25572,7 +25585,7 @@ async fn the_head_journal_compacts_and_keeps_its_highest_entry() {
     let mut j = crate::agent::audit::HeadJournal::open(&path, None).unwrap();
     let mut last = [0u8; 32];
     for seq in 0..4_100u64 {
-        let r = SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: last }, &sk);
+        let r = SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: last }, crate::sig::FleetId::from_bytes([5; 32]).unwrap(), &sk).unwrap();
         last = r.record.content_hash();
         j.record(&agent.task_ctx, &r).await.unwrap();
     }
@@ -25614,7 +25627,7 @@ async fn pruned_tombstones_below_the_newest_checkpoint_are_not_held() {
         a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
     }
     let forged = AuditRecord { node_id: id.clone(), seq: 1, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
-    assert!(a.kv().set(audit_key(&id, 1), SignedAuditRecord::sign(forged, &ed25519_dalek::SigningKey::from_bytes(&[0x52; 32])).encode()));
+    assert!(a.kv().set(audit_key(&id, 1), SignedAuditRecord::sign(forged, a.fleet_id().unwrap(), &ed25519_dalek::SigningKey::from_bytes(&[0x52; 32])).unwrap().encode()));
     a.audit_checkpoint().unwrap();
     assert_eq!(a.audit_prune_to_checkpoint(), 1, "only the verified genesis is pruned");
     let head = recover_chain_head(&a.task_ctx).expect("a stream");

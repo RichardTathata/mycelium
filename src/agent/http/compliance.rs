@@ -46,17 +46,18 @@ pub(super) async fn gw_audit(
 
     let mut streams = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let records = super::audit::read_stream(tc, &node);
+        let judged  = super::audit::judged_stream(tc, &node);
+        let records = judged.records;
         let verify  = super::audit::verify_stream(tc, &node);
         let seg     = super::audit::segments(tc, &node);
-        let head_hash = records.last().map(|sr| hex32(&sr.record.content_hash()));
+        let head_hash = records.last().map(|j| hex32(&j.signed.record.content_hash()));
         let shown: Vec<_> = records
             .iter()
             .rev()
             .take(limit)
             .rev()
-            .map(|sr| {
-                let r = &sr.record;
+            .map(|j| {
+                let r = &j.signed.record;
                 json!({
                     "seq":          r.seq,
                     "hlc":          r.hlc,
@@ -66,13 +67,20 @@ pub(super) async fn gw_audit(
                     "outcome":      format!("{:?}", r.outcome),
                     "detail":       r.detail,
                     "content_hash": hex32(&r.content_hash()),
+                    "standing":     standing_json(&j.standing),
                 })
             })
             .collect();
+        // How many records stand, on what basis, and how many do not and why. Never one yes for a stream.
+        let mut tally = std::collections::BTreeMap::new();
+        for j in &records {
+            *tally.entry(format!("{}:{}", j.standing.name(), j.standing.basis())).or_insert(0u64) += 1;
+        }
         streams.push(json!({
             "node":         node.to_string(),
             "count":        records.len(),
-            "verified":     verify.is_ok(),
+            "standing":     tally,
+            "conflict_from_seq": judged.conflict,
             "verify_error": verify.err().map(|e| format!("{e:?}")),
             // Post-360 plan row Q: which records verify (the prefix and the tail linked to it) and
             // which do not — kept, never sealed over.
@@ -92,6 +100,16 @@ pub(super) async fn gw_audit(
         }));
     }
     Json(json!({ "streams": streams })).into_response()
+}
+
+/// A record's standing as every answer here shows it: whether it counts, on what basis, and what is known of the key.
+#[cfg(feature = "compliance")]
+fn standing_json(s: &crate::AuditStanding) -> serde_json::Value {
+    let at = match s {
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => Some(at_ms),
+        _ => None,
+    };
+    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at })
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log
@@ -518,22 +536,23 @@ type FoundEvidence = (Vec<u8>, serde_json::Value);
 /// stream's verified segment if any is, so an unverified record cannot hide a genuine one — and whether it verifies.
 #[cfg(feature = "compliance")]
 fn chain_reference(tc: &TaskCtx, hash: &str) -> serde_json::Value {
-    let records = super::audit::read_stream(tc, &tc.node_id);
+    let records = super::audit::judged_stream(tc, &tc.node_id).records;
     let linked: std::collections::HashSet<u64> = super::audit::segments(tc, &tc.node_id).linked.into_iter().collect();
-    let cites = |sr: &&super::audit::SignedAuditRecord| {
-        sr.record.detail.as_deref().and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()).is_some_and(|v| {
+    let cites = |j: &&crate::JudgedRecord| {
+        j.signed.record.detail.as_deref().and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()).is_some_and(|v| {
             v["schema"] == super::action_evaluator::AE_REFERENCE_SCHEMA && v["journal_sha256"] == hash
         })
     };
     let citing: Vec<_> = records.iter().filter(cites).collect();
-    let chosen = citing.iter().find(|sr| linked.contains(&sr.record.seq)).or_else(|| citing.first());
+    let chosen = citing.iter().find(|j| j.standing.is_attested() && linked.contains(&j.signed.record.seq)).or_else(|| citing.first());
     match chosen {
         None => json!({ "state": "not_referenced" }),
-        Some(sr) => json!({
+        Some(j) => json!({
             "state": "referenced",
-            "seq": sr.record.seq,
-            "linked": linked.contains(&sr.record.seq),
-            "reference_content_hash": hex32(&sr.record.content_hash()),
+            "seq": j.signed.record.seq,
+            "linked": linked.contains(&j.signed.record.seq),
+            "standing": standing_json(&j.standing),
+            "reference_content_hash": hex32(&j.signed.record.content_hash()),
             "citing_records": citing.len(),
         }),
     }

@@ -785,7 +785,7 @@ async fn test_audit_checkpoint_prune_and_verify() {
         agent.audit(crate::AuditAction::Write, "op", format!("t-{i}"),
                     crate::AuditOutcome::Success, None).unwrap();
     }
-    assert_eq!(agent.audit_verify(&id), Ok(()), "full chain verifies before checkpoint");
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()), "full chain verifies before checkpoint");
 
     // Checkpoint at the current boundary (6), then prune the exported prefix.
     let (cp_seq, _) = agent.audit_checkpoint().unwrap();
@@ -800,7 +800,7 @@ async fn test_audit_checkpoint_prune_and_verify() {
     assert_eq!(agent.audit_stream(&id).len(), 2, "records 6,7 remain");
 
     // The pruned stream still verifies — from the checkpoint boundary, not genesis.
-    assert_eq!(agent.audit_verify(&id), Ok(()),
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()),
                "pruned stream verifies from the signed checkpoint");
 
     agent.shutdown().await;
@@ -1058,7 +1058,7 @@ async fn a_seal_the_store_refuses_is_an_error_and_leaves_no_gap() {
     agent.audit(crate::AuditAction::Admin, "op", "kept", crate::AuditOutcome::Success, None).unwrap();
     let stream = agent.audit_stream(&id);
     assert_eq!(stream.iter().map(|r| r.record.seq).collect::<Vec<_>>(), vec![0], "the refused seal's slot is reused");
-    assert_eq!(agent.audit_verify(&id), Ok(()), "no gap where the refused record would have been (no other seal moved the head)");
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()), "no gap where the refused record would have been (no other seal moved the head)");
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }

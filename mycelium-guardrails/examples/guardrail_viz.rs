@@ -238,7 +238,7 @@ fn state_json(ctx: &Ctx, st: &VizState) -> String {
 
     format!(
         r#"{{"fleet":[{fleet}],"policy":[{policy}],"log":[{log}],"proof":{{"verified":{},"observer":"{}","denials":[{denials}]}}}}"#,
-        proof.chain_verified,
+        proof.chain.is_some(),
         esc(&short(&ctx.observer.node_id().to_string()))
     )
 }
@@ -301,7 +301,7 @@ async fn serve_http(ctx: Arc<Ctx>, state: Arc<Mutex<VizState>>) {
                     poll_until(
                         move || {
                             let p = prove_denials(&c.observer, &c.provider_id, Some(&cid));
-                            p.chain_verified && !p.denials.is_empty()
+                            p.chain.is_some() && !p.denials.is_empty()
                         },
                         Duration::from_secs(8),
                     )

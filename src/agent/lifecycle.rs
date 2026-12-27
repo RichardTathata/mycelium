@@ -65,6 +65,8 @@ pub(super) struct Prepared {
     /// #995's head journal, opened for the sink drain `start_commit` spawns.
     #[cfg(feature = "compliance")]
     audit_head_journal: Option<super::audit::HeadJournal>,
+    #[cfg(feature = "compliance")]
+    audit_history: Option<super::audit_history::Opened>,
     /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
     #[cfg(feature = "compliance")]
     audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
@@ -996,6 +998,15 @@ impl GossipAgent {
             None => None,
         };
 
+        // What this node saw of every audit stream, and the checkpoints it made (`audit_history`), in a journal of its own.
+        #[cfg(feature = "compliance")]
+        let audit_history: Option<super::audit_history::Opened> = match (&self.config.persistence, &identity) {
+            (Some(p), Some(_)) => Some(super::audit_history::AuditHistory::open(&super::audit_history::AuditHistory::path(p, &self.node_id)).map_err(|e| {
+                GossipError::InvalidField { field: "persistence", reason: format!("the audit history journal cannot be read: {e}") }
+            })?),
+            _ => None,
+        };
+
         // The WAL writer, last: its startup snapshot is the one refusal that needs it running. The guard owns it until
         // `start_commit` installs it, and shuts it down — releasing the directory's ownership — if the snapshot refuses.
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
@@ -1065,6 +1076,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
         })
@@ -1148,6 +1161,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             mut audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
         } = prepared;
@@ -1265,7 +1280,13 @@ impl GossipAgent {
         // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
+            if let Some(opened) = audit_history {
+                self.task_ctx.audit_history.install(opened);
+            }
             super::audit::restore_chain_head(&self.task_ctx);
+            super::audit::link_under_current_key(&self.task_ctx);
+            let (ctx, stop) = (Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe());
+            self.spawn_task(super::audit_history::run(ctx, stop));
         }
 
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's
@@ -1310,6 +1331,8 @@ impl GossipAgent {
                 // #1088: transient errors in a row since the journal's last acknowledgement (the chain state's copy is
                 // what `/stats` reads; this one spares the lock on every acknowledged record).
                 let mut unacked: u64 = 0;
+                // The key whose certificate the sink was given last.
+                let mut given: Option<mycelium_core::sig::PublicKey> = None;
                 loop {
                     let rec = tokio::select! {
                         _ = srx.wait_for(|v| *v) => None,
@@ -1333,7 +1356,7 @@ impl GossipAgent {
                                             "audit export: the head journal acknowledges again, so mirroring resumes (audit_head_journal_stalled cleared)");
                                     }
                                 }
-                                sink.export(&r);
+                                super::audit::export(&ctx, sink.as_ref(), &mut given, &r);
                             }
                             Err(e) => {
                                 ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1379,7 +1402,7 @@ impl GossipAgent {
                                 }
                             }
                         },
-                        None => sink.export(&r),
+                        None => super::audit::export(&ctx, sink.as_ref(), &mut given, &r),
                     }
                 }
                 // #989: what is still queued when the drain stops is not mirrored — counted, as a seal that finds

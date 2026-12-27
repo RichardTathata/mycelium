@@ -1906,6 +1906,24 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     true
 }
 
+/// Every certificate record of `node` this node has, wherever it is, unjudged: in the store, among those it keeps, and carried by the
+/// revocations it counted. For reading history, where a certificate that has ended still says whose key it was.
+#[cfg(feature = "compliance")]
+pub(crate) fn certificates_of(ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
+    let ledger = &ctx.identity_ledger;
+    let mut found: Vec<Arc<[u8]>> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{node}/")).into_iter().map(|(_, der)| der.to_vec().into()).collect();
+    if let Some(kept) = ledger.anchors_seen.pin().get(node) {
+        found.extend(kept.values().flat_map(|a| a.certs.iter()).map(|c| Arc::clone(&c.der)));
+    }
+    for r in counted_revocations(ctx, node) {
+        found.extend([r.revoker_record, r.revoked_record].map(Into::into));
+    }
+    if node == &ctx.node_id {
+        found.extend(ledger.signed_stamps.load().iter().flat_map(|s| s.earlier()).map(|(record, _)| record.into()));
+    }
+    found
+}
+
 /// The revocations of `node`'s keys that count at this node, in one order everywhere: the transparency log's leaves, and what
 /// `GET /gateway/identity/revoked` lists. Each proves itself.
 #[cfg(any(feature = "compliance", feature = "gateway"))]

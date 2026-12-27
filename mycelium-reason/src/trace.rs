@@ -305,15 +305,16 @@ pub struct VerifiedAnchor {
     pub hlc: u64,
     /// How many events the anchor sealed — and the replay held, since they matched.
     pub events: u64,
+    /// On what basis the anchor record counts: under the node's current key, linked under it, or less.
+    pub standing: mycelium::AuditStanding,
 }
 
 /// **Check a run against the latest anchor `node` sealed for it** (#933). `node`'s audit stream is read **once**
-/// ([`GossipAgent::audit_stream`], which reads a record only at the seq it signs and only if it names `node`); the
-/// anchor is the latest record there that is `node`'s own — its signature verifies under a key that may have
-/// signed `node`'s past ([`GossipAgent::past_identity_keys`]: one it retired counts, one it called stolen does not) — and is an anchor: principal `mycelium-reason`, target
-/// `reason/{run_id}`, `Invoke`, `Success`, and an anchor's detail. The record is checked by its own signature, which
-/// covers its seq and detail; its chain link is not needed for this decision, so an earlier slot lost or tombstoned
-/// does not hide it. A record that fails the signature (a planted or altered one) is not read. Any other record at
+/// ([`GossipAgent::audit_history`], which reads a record only at the seq it signs and only if it names `node`); the
+/// anchor is the latest record there that counts ([`mycelium::AuditStanding`]) — `Ok` says on what basis — and is an anchor: principal `mycelium-reason`, target
+/// `reason/{run_id}`, `Invoke`, `Success`, and an anchor's detail. A record under the node's
+/// current key stands by itself, so an earlier slot lost or tombstoned does not hide it; one under an older key needs what is linked
+/// on top of it. A record that does not count (planted, altered, or a stolen key's with nothing to show for it) is not read. Any other record at
 /// that target (a denial another component sealed, an application's record) is skipped, not mistaken for the anchor.
 /// The run is replayed from this node's view and rehashed ([`trace_digest`]). An anchor that does not name
 /// `"form":"raw"` is refused before that, by name: [`AnchorVerifyError::NoForm`], [`AnchorVerifyError::UnknownForm`]. A
@@ -327,20 +328,19 @@ pub struct VerifiedAnchor {
 #[cfg(feature = "compliance")]
 pub fn verify_anchor(agent: &GossipAgent, node: &NodeId, run_id: &str) -> Result<VerifiedAnchor, AnchorVerifyError> {
     let target = format!("reason/{run_id}");
-    let keys = agent.past_identity_keys(node);
-    let (seq, hlc, (sealed, events, form)) = agent
-        .audit_stream(node)
+    let (seq, hlc, standing, (sealed, events, form)) = agent
+        .audit_history(node)
         .iter()
         .rev()
-        .filter(|r| {
-            r.record.node_id == *node
-                && r.verify_any(&keys)
-                && r.record.principal == ANCHOR_PRINCIPAL
+        .filter(|j| j.standing.is_attested())
+        .map(|j| (&j.signed, j.standing))
+        .filter(|(r, _)| {
+            r.record.principal == ANCHOR_PRINCIPAL
                 && r.record.target == target
                 && r.record.action == mycelium::AuditAction::Invoke
                 && r.record.outcome == mycelium::AuditOutcome::Success
         })
-        .find_map(|r| anchor_detail(r.record.detail.as_deref()).map(|d| (r.record.seq, r.record.hlc, d)))
+        .find_map(|(r, standing)| anchor_detail(r.record.detail.as_deref()).map(|d| (r.record.seq, r.record.hlc, standing, d)))
         .ok_or(AnchorVerifyError::NoAnchor)?;
     match form {
         Some(v) if v.as_str() == Some(ANCHOR_FORM) => {}
@@ -349,7 +349,7 @@ pub fn verify_anchor(agent: &GossipAgent, node: &NodeId, run_id: &str) -> Result
     }
     let records = replay_records(agent, run_id);
     if hex(&digest_records(&records)) == sealed {
-        Ok(VerifiedAnchor { seq, hlc, events })
+        Ok(VerifiedAnchor { seq, hlc, events, standing })
     } else {
         Err(AnchorVerifyError::Mismatch { events: records.len() })
     }

@@ -340,7 +340,7 @@ async fn an_evidence_record_is_served_from_the_journal_and_verified_against_the_
             target: "ae:cat".into(), outcome: AuditOutcome::Success, detail: Some(detail.to_string()), prev_hash: [9u8; 32],
         };
         let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
-        assert!(n.agent.kv().set(audit_key(&tc.node_id, seq), SignedAuditRecord::sign(forged, &key).encode()));
+        assert!(n.agent.kv().set(audit_key(&tc.node_id, seq), SignedAuditRecord::sign(forged, n.agent.fleet_id().unwrap(), &key).unwrap().encode()));
     }
     super::authz::ae_record(&tc, &evidence("op-2")).await.unwrap();
     let frames = crate::read_evidence_journal(&n.dir.join("evidence.log")).unwrap();

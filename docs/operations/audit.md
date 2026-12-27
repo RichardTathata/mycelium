@@ -71,7 +71,7 @@ first record — is reported the same way (`audit_verify` names the `SequenceGap
 after a rotation on a version before row Q** reports its pre-upgrade records as unverified until its
 history is re-anchored; nothing is destroyed. **Rotate-and-revoke before a restart**
 ([cert-rotation.md](cert-rotation.md) § Compromise remediation): a key called stolen verifies nowhere (one a rotation merely retired still verifies here), so
-every record it signed reads as unverified after the restart (kept, reported) — seal a checkpoint with
+a record it signed that nothing vouches for reads as unverified after the restart (kept, reported) — seal a checkpoint with
 the **new** key and `audit_prune_to_checkpoint()` **before** restarting, so the head anchors at that
 checkpoint and the stream verifies.
 
@@ -96,24 +96,72 @@ entry granting it — see [`rbac.md`](rbac.md) §2). Response shape:
 { "streams": [
   { "node": "10.0.0.7:8080",
     "count": 1422,
-    "verified": true,
+    "standing": { "attested:current_key": 1400, "attested:linked_by_current_key": 22 },
+    "conflict_from_seq": null,
     "verify_error": null,
     "head_hash": "9f86d081…",
     "records": [ { "seq": 1421, "hlc": 173…, "principal": "10.0.0.3:8080",
                    "action": "Invoke", "target": "orders/place",
-                   "outcome": "Success", "detail": "…", "content_hash": "…" } ] } ] }
+                   "outcome": "Success", "detail": "…", "content_hash": "…",
+                   "standing": { "is": "attested", "basis": "current_key", "key": "current",
+                                 "why": "signed by the node's current key", "seen_at_ms": null } } ] } ] }
 ```
 
-Programmatically: `agent.audit_stream(&node)` (decoded, seq-ordered),
-`agent.audit_verify(&node)` (full-stream verification), `agent.audit_stream_nodes()`.
+`standing` of a stream counts its records by standing and basis; `standing` of a record is its own ([§3](#3-verifying-evidence)).
+
+Programmatically: `agent.audit_history(&node)` (each record with its standing), `agent.audit_stream(&node)` (the records alone, not
+judged), `agent.audit_verify(&node)` (the whole stream: how many records stand on each basis, or the first reason one does not),
+`agent.audit_stream_nodes()`. The SDKs have no call that shows audit records.
 
 ---
 
 ## 3. Verifying evidence
 
-`verified: true` means, for that stream: every record's Ed25519 signature checks
-against the node's identity key, the sequence is contiguous from genesis, and
-every `prev_hash` matches its predecessor's content hash. A `verify_error` names
+**A signature shows which key signed a record. It does not show when.** Whoever holds a key of a node, a thief too, can write a record
+with any date in it. So there is no plain *verified* here. Each record has a **standing**, and the standing has a **basis**:
+
+| `is` | `basis` | What it rests on |
+|---|---|---|
+| `attested` | `current_key` | the node's current key signed it |
+| `attested` | `linked_by_current_key` | an older key signed it, and a record or checkpoint under the current key is linked on top of it. The node itself stands by it |
+| `attested` | `seen_here` | this node saw it in the stream while its key was good, at `seen_at_ms` by this node's clock |
+| `attested` | `own_word` | its key has been called stolen since, and only the node's newer key vouches for it. **Worth nothing if the thief had the node and not only its key** |
+| `unattested` | `not_signed` | no key certified for the node signed it: edited, or forged |
+| `unattested` | `signer_unknown` | it is signed, and this node cannot check by whom: the certificate of the key is under a CA this node does not trust. **Neither a forgery nor an unsigned record**; an earlier CA of the fleet is the likely one ([after a new CA](#after-the-fleets-ca-was-replaced)) |
+| `unattested` | `not_linked` | an older key of the node signed it, and nothing shows that it did so while the key was good |
+| `unattested` | `after_key_ended` | it is dated after its key was retired, or after the time from which it was called stolen |
+| `unattested` | `key_stolen` | its key was stolen, and nothing shows that the record was there before |
+| `conflict` | `two_branches` | from this record on, two branches of the stream both have support |
+
+`key` says what is known of the key: `current`, `past` (replaced), `retired`, `stolen`. **Cite the basis with the record**, in a report as on
+a screen: `own_word` is not `seen_here`.
+
+**What a node remembers.** Every ten minutes, after each checkpoint and when it stops, a node looks at every stream it holds, and keeps
+three things: a few points of each chain, with the time it saw them; the certificate of each key that signed a record it holds; and the
+checkpoints it made itself. With `[persistence]` they are in `{base_path}/{node}/audit/history.journal`; without it they end with the
+process, and a node that comes back judges by the current keys alone. A point seen less than five minutes before a stated theft does not
+count, since clocks differ. So **the last ten minutes before a theft, or as long as no other node was up, rest on the node's own word.**
+
+**The link record.** At a rotation, and at a start whose newest record is under another key, the node seals a record of its own, target
+`audit/key`, principal `mycelium`: it names the record below it, and puts the history under the new key. It is one record more a rotation.
+
+**Two branches** mean that the node signed two histories, or that somebody with its key did. No reader chooses: every record from there on
+is `conflict`, `conflict_from_seq` names the place, the node logs an `error`, and `GET /stats` counts the stream in `audit_streams_in_conflict`.
+Treat it as an incident, and compare with the sink's copy (§4).
+
+### After the fleet's CA was replaced
+
+A certificate is judged as of its own issue, under the CAs a node trusts now. While a node trusted the old CA it kept the certificates of the
+records it held, and those records keep their standing. The dropped CA makes nothing new count, whoever has its key.
+
+**What is lost, and how to keep it.** A node that joins after the old CA was dropped, and one without `[persistence]` that restarted since,
+cannot check the records signed under it: `signer_unknown`. There is no setting that lets a node trust an old CA for history alone. So
+**before you drop the old CA, let every node that must be able to check the history be up, with `[persistence]`, for one look (ten minutes), or export the history with its
+certificates (§4)**.
+
+### `verify_error`
+
+`audit_verify` reads the whole stream and answers how many records stand on each basis, or names
 the **first** offending `seq`:
 
 | `verify_error` | Meaning | Likely cause |
@@ -123,8 +171,10 @@ the **first** offending `seq`:
 | `SequenceGap { expected, found }` | seq not contiguous | a record is missing or reordered |
 | `WrongOwner { seq }` | record claims a different node | a forged or misfiled entry |
 | `UnknownSigner` | this node lacks the stream owner's key | owner's `sys/identity/` not yet learned, or unshared CA |
+| `Unattested { seq, why }` | the record is signed, and does not stand | `why` is the basis in the table above |
+| `Conflict { seq }` | two branches from there on | the node signed two histories, or somebody with its key did |
 
-**Any `verified: false` on a stream you did not intentionally prune is a
+**A `verify_error` other than `UnknownSigner` and `Unattested … SignerUnknown`, on a stream you did not intentionally prune, is a
 trust-boundary incident.** Capture the stream, the `verify_error`, and the
 offending `seq`; the content hashes let you cite exactly which record changed.
 
@@ -163,7 +213,7 @@ curl -H 'Authorization: Bearer <audit-token>' \
    `record` is the same bytes parsed, for reading.
 2. **An evidence record is the one this node enforced.** `verification.chain` is the reference record in this node's
    signed, hash-linked audit stream whose `journal_sha256` is `$HASH`: `referenced` with its `seq` and `linked` —
-   whether it is in the stream's verified segment (§3) — and its `content_hash`, which `GET /gateway/audit` lists;
+   whether it is in the stream's verified segment, and `standing`, the reference record's own (§3) — and its `content_hash`, which `GET /gateway/audit` lists;
    `not_referenced` when no reference cites it (the stream pruned to a checkpoint past it, §5). When more than one
    record cites the hash, one in the verified segment is named (`citing_records` says how many). A decision record's
    chain is `not_chained`: the decision trace is best-effort and nothing seals it.
@@ -210,7 +260,7 @@ background drain task, **off the write path**. The in-cluster hash-chain stays
 authoritative; the sink is the long-term / tamper-evident mirror.
 
 ```rust
-use mycelium::{AuditSink, SignedAuditRecord};
+use mycelium::{AuditSink, NodeId, SignedAuditRecord};
 
 struct SiemSink { /* your client / buffer */ }
 impl AuditSink for SiemSink {
@@ -218,10 +268,19 @@ impl AuditSink for SiemSink {
         // push rec.encode() to your SIEM/WORM. Runs on the drain task — keep it
         // non-blocking (buffer, or spawn_blocking your own IO).
     }
+    fn certificate(&self, node: &NodeId, record: &[u8]) {
+        // keep it beside the records: it shows whose key signed them.
+    }
 }
 
 agent.with_audit_sink(std::sync::Arc::new(SiemSink { /* … */ })); // before start(); needs [tls] or start() refuses
 ```
+
+**Keep the certificates with the records.** `certificate` is called with the certificate record of each key the node signs with, before
+the first record under it, and again after a restart. An archive without them proves nothing once the fleet is gone. To check an
+export: `AuditSigners::from_certificates(&node, &ca_certs, &certificates)`, with the CA certificate the records were signed under, the old one
+too where there were two, then `verify_linked`. That checks signatures and links. **It cannot tell a stolen key's records from the
+node's**, since an archive holds no word on when a thing was seen.
 
 Semantics: the drain channel is bounded (4096); if your sink can't keep up, the **mirror** copy is
 dropped with a `warn!` — never the chain record, which you can always re-export from
@@ -267,6 +326,9 @@ let (seq, _prev) = agent.audit_checkpoint()?;          // sys/audit-checkpoint/{
 let pruned = agent.audit_prune_to_checkpoint();
 ```
 
+- **A node prunes only to a checkpoint it made itself**, under its current key, and only where the record below the checkpoint is the one
+  in its own chain. It remembers which it made; a checkpoint a thief signed with an older key, or that a member planted, deletes nothing. So
+  after a restart without `[persistence]`, or after a rotation, make a checkpoint first: `audit_prune_to_checkpoint()` returns 0 until then.
 - The checkpoint lives under a **separate** prefix (`sys/audit-checkpoint/`), so pruning
   `sys/audit/` never touches it.
 - `audit_verify(node)` now resumes from the newest covering checkpoint automatically; the pruned
@@ -286,8 +348,13 @@ by design (the chain is meant to notice).
 |---|---|---|
 | no `sys/audit/` entries under `compliance` | `GossipConfig::tls` unset → `audit()` errors (and with a sink attached the node does not start at all) | enable TLS; check logs for "set GossipConfig::tls" |
 | `/gateway/audit` → 403 | token lacks `audit:read` | grant the scope (or `*`) on the token |
-| `verified: false`, `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
-| `verified: false`, `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
+| `verify_error` `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
+| `verify_error` `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
+| records read `signer_unknown` | their certificate is under a CA this node does not trust: usually the fleet's earlier CA, for a node that joined later or restarted without `[persistence]` | read them on a node that was up while that CA was trusted, or check an export with the old CA's certificate (§4) |
+| `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a persistence directory restored from an older backup, two processes with one identity), or somebody with its key did | treat as an incident; compare with the sink's archive from `conflict_from_seq` on |
+| `audit_streams_full` above 0; a `warn`: `audit: this node remembers points of 8 separate chains …` | a stream falls into more than eight runs that link to nothing: records deleted, or planted by a holder of the current key | look at the stream; until it is one chain again, new runs are judged without this node's memory |
+| `start()` refused: "the audit history journal cannot be read" | `{base_path}/{node}/audit/history.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing that this node forgets what it saw, and that history under an ended key may then read `not_linked` |
+| `audit_prune_to_checkpoint()` returns 0 | no checkpoint of its own that this node remembers, under its current key | make one with `audit_checkpoint()` and prune again |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |
 | `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, and the head is put back so no gap is left, unless another seal moved it in between (then `audit_verify` reports a `SequenceGap` at that slot) (#989); also an oversized `detail`, refused in any configuration; `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none); keep `detail` small |
 | `audit_verify` reports a gap at a slot holding a non-record value; `audit()` errored with "a newer value at its key" | a member planted a newer value at `sys/audit/{node}/{seq}` while the node sealed there; the seal answered an error and the record went to the sink only. The slot is held: no seal takes its `seq` again, after a restart either | treat as an incident; the sink's record at that `seq` is the superseded one, and the chain links across the slot by hash |
@@ -309,7 +376,7 @@ Key **revocations** get their own tamper-evident surface: a Merkle transparency 
 each node's validated revocations, of keys it retired and keys it called stolen, served at `GET /gateway/transparency` (scope
 `transparency:read`; `compliance` feature). It answers a different question from §2's audit
 trail — not "what happened" but "**can I prove this key was revoked fleet-wide, without
-trusting the server that told me?**"
+trusting the server that told me?**" With the root from a signed checkpoint, yes; from the answer alone, no.
 
 Two modes:
 
@@ -327,14 +394,13 @@ curl -H 'Authorization: Bearer <transparency-token>' \
 #     "proof": [ { "sibling": "<64-hex>", "on_right": true }, … ] }
 ```
 
-**What it proves.** The inclusion `proof` is the Merkle audit path from the `leaf` (the
-revocation record's hash) up to the `root`. The operator verifies it **client-side** —
-recompute the root from `leaf` + `proof` and check it equals `root` (the
-`transparency::verify_inclusion` function, exposed for exactly this). Because the root is
-recomputable on any node from its own gossiped view, a matching proof shows the key was
-revoked *and* that the node's revocation log can't have been forged or silently altered —
-no trust in the responding server is required. `included: false` means that node has no
-validated revocation for the key.
+**What it proves.** The inclusion `proof` is the Merkle audit path from the `leaf` (the revocation record's hash) up to the `root`. Recompute
+the root from `leaf` + `proof` and check that it equals `root` (`transparency::verify_inclusion`). That shows one thing: this leaf is in the
+list that has this root. **It does not show that the answer is honest.** A server that lies can make up a list, its root and the path.
+
+The root gets its worth from a second source. Each audit checkpoint a node signs (§5) carries the root and the count of its revocation list
+at that time (`revocation_root`, `revocations`). Compare the answer's `root` and `count` with the node's newest checkpoint, or with the answer of a
+node you trust. `included: false` means that the node that answers has no validated revocation for the key, or says so.
 
 The head `count` is also the cheap fleet-wide sanity check: if nodes disagree on a node's
 `root`/`count`, revocations haven't fully propagated yet (or one view is partitioned).
@@ -362,8 +428,8 @@ let proof = prove_denials(&any_node, provider.node_id(), Some("10.0.0.3:8080"));
 for line in narrate_proof(&proof) { println!("{line}"); }
 ```
 
-It pulls `provider`'s stream, runs the full §3 chain verification (`chain_verified` +
-`verify_error`), and lists every matching sealed denial with its citable `content_hash`.
+It pulls `provider`'s stream, runs the full §3 chain verification (`chain`, how many records stand on each basis, or
+`verify_error`), and lists every matching sealed denial with its citable `content_hash` and its standing.
 **Any node can run it** — the audit chain gossips fleet-wide, so a neutral third party
 proves the denial exactly as the provider would.
 
