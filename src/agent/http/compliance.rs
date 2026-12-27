@@ -122,15 +122,11 @@ pub(super) fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// `POST /gateway/identity/revoke` (scope `identity:write`, `compliance`) — SOC 2 WS-B.
+/// `POST /gateway/identity/revoke` (scope `identity:write`, `compliance`): call one of **this node's** earlier keys stolen.
+/// Body: `{ "revoked_key": "<64 hex>", "stolen_since_ms": <wall clock ms>, "reason": "..."? }`.
 ///
-/// Operator-facing key revocation, the compromise-remediation trigger. Body:
-/// `{ "revoked_key": "<64 hex>", "reason": "..."? }`. Writes a signed revocation (signed by this
-/// node's **current** key) which every verifier of this node's key — KV writes, identity records,
-/// roles, audit, **and consensus** — then excludes at each node that validates it (post-360 plan row
-/// Q). Only this node's own keys can be revoked, and not the one it signs with (422), so this
-/// remediates *this* node's compromised key: rotate to a fresh key first, then revoke the old one
-/// (or use `rotate_identity_on_compromise`, which does both).
+/// The time is required and has no default: `422 stolen_since_ms_required` says what each mistake costs. The key this node signs
+/// with is refused (`422`): replace it first. Answers the time that holds, an earlier one said before or the one given.
 #[cfg(feature = "compliance")]
 pub(super) async fn gw_identity_revoke(
     State(ctx): State<Arc<HttpCtx>>,
@@ -145,15 +141,27 @@ pub(super) async fn gw_identity_revoke(
         return (StatusCode::BAD_REQUEST,
             Json(json!({"error": "revoked_key must be 64 hex chars"}))).into_response();
     };
-    let reason = body["reason"].as_str().map(|s| s.to_string());
+    let Some(stolen_since_ms) = body["stolen_since_ms"].as_u64() else {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
+            "error": "stolen_since_ms is required, in milliseconds since 1970: the last moment the key was certainly safe. Too late, \
+                      and what a thief signed before it counts as this node's own, with nothing to show it; too early, and \
+                      honest records after it count for nothing. In doubt, give an early time",
+            "reason": "stolen_since_ms_required",
+        }))).into_response();
+    };
+    let reason = match &body["reason"] {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(why) => Some(why.clone()),
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({"error": "reason must be a string"}))).into_response(),
+    };
     // Off the executor (SF-F1): `revoke_key` waits, on this thread, until a fold that started after its write has
     // run — on a tokio worker that wait held every task the worker runs for as long as another thread's fold took.
     let tc = Arc::clone(&ctx.agent_ctx);
-    let revoked = tokio::task::spawn_blocking(move || super::revocation::revoke_key(&tc, revoked_key, reason)).await;
+    let revoked = tokio::task::spawn_blocking(move || super::revocation::revoke_key(&tc, revoked_key, stolen_since_ms, reason)).await;
     match revoked {
-        Ok(Ok(()))  => {
+        Ok(Ok(holds)) => {
             audit_govern(&ctx.agent_ctx, "identity/revoke", body.to_string());
-            Json(json!({"ok": true, "revoked_key": key_s})).into_response()
+            Json(json!({"ok": true, "revoked_key": key_s, "stolen_since_ms": holds})).into_response()
         }
         Ok(Err(e))  => (StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error": e.to_string()}))).into_response(),
@@ -263,9 +271,7 @@ pub(super) async fn gw_transparency(
     }
 
     // Head mode: every node's revocation-log root + count.
-    let nodes = super::revocation::revocation_nodes(tc);
-    let heads: Vec<_> = nodes.iter().map(|node| {
-        let (root, count) = super::transparency::revocation_head(tc, node);
+    let heads: Vec<_> = super::transparency::revocation_heads(tc).into_iter().map(|(node, root, count)| {
         json!({ "node": node.to_string(), "root": hex32(&root), "count": count })
     }).collect();
     Json(json!({ "nodes": heads })).into_response()

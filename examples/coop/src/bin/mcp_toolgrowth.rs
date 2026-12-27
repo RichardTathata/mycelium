@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, DepotOpts, Loads};
 use coop::install::trusted_line;
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::{Capability, CapFilter, EchoBackend, LlmBackend, signal_kind};
 use mycelium_wasm_host::{
     ArtifactKind,
@@ -90,15 +90,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Phase 0 — CI publishes the converter component into the library ──────────
     let lib_dir = std::env::temp_dir().join(format!("coop-mcp-lib-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&lib_dir);
-    let publisher_key = SigningKey::from_bytes(&[43u8; 32]);
-    let publisher_pub = publisher_key.verifying_key().to_bytes();
+    let publisher_key = PairKey::for_demo(43);
+    let publisher_pub = publisher_key.id();
 
     let converter_wasm = std::fs::read(CONVERTER_WASM_PATH)?; // runtime read — no include_bytes!
     let library_src = Arc::new(FsLibrarySource::open(&lib_dir)?);
     let artifact_id = library_src.store(&converter_wasm)?;
     let entry = InstallableEntry::new(Capability::new("tool", TOOL), artifact_id)
         .with_cost(converter_wasm.len() as u64, 1)
-        .signed_by(&publisher_key);
+        .valid_for_days(365).signed_by(&publisher_key).unwrap();
     Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE))?;
     println!("[ci] converter component stored in the library (its arithmetic is NOT in this binary)");
 

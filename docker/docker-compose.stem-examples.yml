@@ -6,7 +6,7 @@
 #   make examples-both-ways DEMO=provisioning
 #
 # Profiles: one per demo. Each has an `init` that publishes the demo's artifact descriptions into
-# the shared library volume with the suite's test key (seed 42…42 — a fixture, not a secret; the
+# the shared library volume with the suite's test key (examples/units/keys/publisher.pem — a fixture, not a secret; the
 # public half is in every hosting unit's `trusted_publishers`), a driver (the roles §16 keeps as
 # code: the buffer, the seeder, the worker, and the asserts) that is also the fleet's bootstrap
 # seed, and the stems. Static IPs: a node id is `ip:port`. No TLS: one private network.
@@ -21,8 +21,8 @@
 #                  into the shadow lane while the incumbent serves; a stranger's acceptance changes
 #                  nothing; the reviewer's promotes it; the operator retires v1 from the manifest;
 #                  the incumbents die, and provider-c serves the accepted v2 — visible in its
-#                  replies ("shadow-then-accept complete"). Keys: operator 42…42, agent 43…43,
-#                  reviewer 44…44, stranger 45…45 — fixtures, in the clear on purpose.
+#                  replies ("shadow-then-accept complete"). Keys (examples/units/keys): publisher.pem, agent.pem,
+#                  reviewer.pem — fixtures, in the clear on purpose.
 #   catalog      — the librarian and the installer are stems (the installer pulls over the mesh);
 #                  the driver is the caller. Then the code run's phase 6, as stems: the driver kills
 #                  the librarian and starts a late stem (`docker run`, the same image) that installs
@@ -59,7 +59,6 @@ x-stem: &stem
   restart: "no"
   environment: &stem-env
     RUST_LOG: "warn,mycelium_wasm_host=info"
-    STEM_PUB_SEED: "4242424242424242424242424242424242424242424242424242424242424242"
 
 services:
   # ── provisioning ────────────────────────────────────────────────────────────
@@ -71,7 +70,7 @@ services:
     command:
       - >-
         set -e; for d in /repo/examples/units/provisioning/artifacts/*.toml; do
-        mycelium-artifact publish "$$d" --library /lib --key-env STEM_PUB_SEED; done;
+        mycelium-artifact publish "$$d" --library /lib --key /repo/examples/units/keys/publisher.pem; done;
         mycelium-artifact list /lib
     volumes: [ "lib:/lib" ]
     networks:
@@ -120,7 +119,7 @@ services:
     <<: *stem
     profiles: [provisioning]
     container_name: mycelium-stem-librarian-provisioning
-    command: ["--units", "/repo/examples/units/provisioning/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.13", "-p", "57000", "-r", "172.40.0.10:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/provisioning/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.13", "-p", "57000", "-r", "172.40.0.10:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-provisioning ]
     networks:
@@ -135,7 +134,7 @@ services:
     command:
       - >-
         set -e; for d in /repo/examples/units/catalog/artifacts/*.toml; do
-        mycelium-artifact publish "$$d" --library /lib --key-env STEM_PUB_SEED; done;
+        mycelium-artifact publish "$$d" --library /lib --key /repo/examples/units/keys/publisher.pem; done;
         mycelium-artifact list /lib
     volumes: [ "lib:/lib" ]
     networks:
@@ -164,7 +163,7 @@ services:
     <<: *stem
     profiles: [catalog]
     container_name: mycelium-stem-librarian
-    command: ["--units", "/repo/examples/units/catalog/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.21", "-p", "57000", "-r", "172.40.0.20:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/catalog/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.21", "-p", "57000", "-r", "172.40.0.20:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-catalog ]
     networks:
@@ -209,7 +208,7 @@ services:
         set -e; i=0; until curl -sf -X PUT http://172.40.0.30:9090/mycelium-test >/dev/null 2>&1 || [ $$i -ge 60 ]; do i=$$((i+1)); sleep 1; done;
         curl -sf http://172.40.0.30:9090/ | grep -q mycelium-test;
         for d in /repo/examples/units/catalog/artifacts/*.toml; do
-        mycelium-artifact publish "$$d" --library s3://mycelium-test/library --key-env STEM_PUB_SEED; done;
+        mycelium-artifact publish "$$d" --library s3://mycelium-test/library --key /repo/examples/units/keys/publisher.pem; done;
         mycelium-artifact list s3://mycelium-test/library
     depends_on: [ s3mock ]
     networks:
@@ -240,7 +239,7 @@ services:
       AWS_ENDPOINT: http://172.40.0.30:9090
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
-    command: ["--units", "/repo/examples/units/catalog/librarian.toml", "--library", "s3://mycelium-test/library", "--librarian", "/tmp/manifest-unused", "--manifest-source", "s3://mycelium-test/library", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.33", "-p", "57000", "-r", "172.40.0.32:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/catalog/librarian.toml", "--library", "s3://mycelium-test/library", "--librarian", "/tmp/manifest-unused", "--manifest-source", "s3://mycelium-test/library", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.33", "-p", "57000", "-r", "172.40.0.32:57000", "--tick-ms", "300"]
     depends_on: [ driver-catalog_store ]
     networks:
       stem-net: { ipv4_address: 172.40.0.33 }
@@ -271,7 +270,7 @@ services:
     command:
       - >-
         set -e; for d in /repo/examples/units/mcp_toolgrowth/artifacts/*.toml; do
-        mycelium-artifact publish "$$d" --library /lib --key-env STEM_PUB_SEED; done;
+        mycelium-artifact publish "$$d" --library /lib --key /repo/examples/units/keys/publisher.pem; done;
         mycelium-artifact list /lib
     volumes: [ "lib:/lib" ]
     networks:
@@ -295,7 +294,7 @@ services:
     <<: *stem
     profiles: [mcp_toolgrowth]
     container_name: mycelium-stem-library
-    command: ["--units", "/repo/examples/units/mcp_toolgrowth/library.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.31", "-p", "57000", "-r", "172.40.0.30:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/mcp_toolgrowth/library.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.31", "-p", "57000", "-r", "172.40.0.30:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-mcp_toolgrowth ]
     networks:
@@ -353,7 +352,7 @@ services:
     <<: *stem
     profiles: [model_deploy]
     container_name: mycelium-stem-librarian-model_deploy
-    command: ["--units", "/repo/examples/units/model_deploy/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.41", "-p", "57000", "-r", "172.40.0.40:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/model_deploy/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.41", "-p", "57000", "-r", "172.40.0.40:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-model_deploy ]
     networks:
@@ -423,7 +422,7 @@ services:
     <<: *stem
     profiles: [reheal_deploy]
     container_name: mycelium-stem-librarian-reheal_deploy
-    command: ["--units", "/repo/examples/units/reheal_deploy/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.51", "-p", "57000", "-r", "172.40.0.50:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/reheal_deploy/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.51", "-p", "57000", "-r", "172.40.0.50:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-reheal_deploy ]
     networks:
@@ -480,7 +479,7 @@ services:
     <<: *stem
     profiles: [llm_agent]
     container_name: mycelium-stem-librarian-llm_agent
-    command: ["--units", "/repo/examples/units/llm_agent/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "--host", "172.40.0.61", "-p", "57000", "-r", "172.40.0.60:57000", "--tick-ms", "300"]
+    command: ["--units", "/repo/examples/units/llm_agent/librarian.toml", "--library", "/lib", "--librarian", "/lib/manifest", "--publisher", "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "--host", "172.40.0.61", "-p", "57000", "-r", "172.40.0.60:57000", "--tick-ms", "300"]
     volumes: [ "lib:/lib" ]
     depends_on: [ driver-llm_agent ]
     networks:

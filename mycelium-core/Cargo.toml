@@ -45,7 +45,7 @@ test-support = []
 test-frame-filter = []
 # Identity-and-lifecycle I7, #800's review finding 2: a test build's switch. Since the registered IANA PEN 67762 the
 # grade's OID (`tls::CONSENT_GRADE_OID`) is open to every build, so this changes what a build issues or reads not at
-# all: it exposes `with_provisional_consent_grade_closed` (close the gate on one thread) and the test signer to
+# all: it exposes `with_provisional_consent_grade_closed` (close the gate on one thread) to
 # `mycelium`'s tests. Off by default; enabled only by `mycelium`'s feature of the same name — never by `test-support`,
 # an example, a Docker image or a shipped binary.
 # **Needs `--cfg mycelium_unstable_provisional_oids`** in RUSTFLAGS and RUSTDOCFLAGS, or the crate does not compile

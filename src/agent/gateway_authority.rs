@@ -40,11 +40,11 @@
 
 use std::sync::Mutex;
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use super::action_evaluator::MandateBinding;
-use crate::knowledge::issuer::{MemberKeySource, SharedExternalIssuers};
+use crate::knowledge::issuer::{MemberKeySource, SharedExternalIssuers, UnverifiableReason};
+use mycelium_core::sig;
 #[cfg(test)]
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::mandate::authority::{
@@ -58,8 +58,8 @@ use crate::mandate::MandateRefusal;
 pub struct PresentedMandate {
     /// The appointment, signed by its establishing authority.
     pub grant: SignedMandateGrant,
-    /// Base64 of the holder's signature over
-    /// `possession_message(grant, possession_request(operation, resource, arguments_digest))`.
+    /// The holder's proof for this call, as a record carries a signature (one base64 string): `prove_possession` of
+    /// `possession_request(operation, resource, arguments_digest)`.
     pub possession: String,
 }
 
@@ -70,56 +70,73 @@ pub struct PresentedMandate {
 /// [`ExecutionAuthority::assess_call`], never by [`ExecutionAuthority::assess`].
 ///
 /// Self-authenticating, as a [`PresentedMandate`] is: the mandate and the checkpoint are signed by the gateway's node
-/// key, and the proof binds this call's operation, resource and RFC 8785 arguments digest. On the wire the
-/// checkpoint's signature is base64.
+/// key, and the proof binds this call's operation, resource and RFC 8785 arguments digest.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresentedCallMandate {
     /// The `call:` mandate, signed by the gateway that holds it.
     pub grant: SignedMandateGrant,
-    /// Base64 of the gateway's signature over
-    /// `possession_message(grant, possession_request(operation, resource, arguments_digest))`.
+    /// The gateway's proof for this call, as [`PresentedMandate::possession`].
     pub possession: String,
     /// The mandate's first checkpoint for its own scope. **Required**: a `call:` mandate without one cannot be
     /// established where its checkpoint has not arrived.
-    #[serde(with = "carried_checkpoint")]
     pub checkpoint: SignedRevocationCheckpoint,
 }
 
-impl PresentedCallMandate {
-    /// A `call:` mandate with its possession proof (raw signature bytes) and its first checkpoint.
-    pub fn new(grant: SignedMandateGrant, possession: &[u8], checkpoint: SignedRevocationCheckpoint) -> Self {
-        Self { grant, possession: base64::engine::general_purpose::STANDARD.encode(possession), checkpoint }
+impl PresentedMandate {
+    /// A grant with its holder's proof for the call it is presented on.
+    pub fn new(grant: SignedMandateGrant, possession: &sig::Signature) -> Self {
+        Self { grant, possession: possession.to_base64() }
     }
 }
 
-/// A carried checkpoint's wire form: `{ "checkpoint": {…}, "signature": "<base64>" }` — about half the bytes of the
-/// signature as the JSON array [`SignedRevocationCheckpoint`] derives.
-mod carried_checkpoint {
-    use super::*;
-    use crate::mandate::authority::RevocationCheckpoint;
-
-    #[derive(Serialize)]
-    struct Out<'a> {
-        checkpoint: &'a RevocationCheckpoint,
-        signature: String,
+impl PresentedCallMandate {
+    /// A `call:` mandate with its possession proof and its first checkpoint.
+    pub fn new(grant: SignedMandateGrant, possession: &sig::Signature, checkpoint: SignedRevocationCheckpoint) -> Self {
+        Self { grant, possession: possession.to_base64(), checkpoint }
     }
-    #[derive(Deserialize)]
-    struct In {
-        checkpoint: RevocationCheckpoint,
-        signature: String,
-    }
+}
 
-    pub(super) fn serialize<S: serde::Serializer>(c: &SignedRevocationCheckpoint, s: S) -> Result<S::Ok, S::Error> {
-        Out { checkpoint: &c.checkpoint, signature: base64::engine::general_purpose::STANDARD.encode(&c.signature) }.serialize(s)
-    }
+/// Why nothing is established at a node without `[tls]`.
+const NO_FLEET: &str = "this node has no [tls] identity, so it is in no fleet: a mandate is signed for one fleet and counts nowhere else";
 
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SignedRevocationCheckpoint, D::Error> {
-        let In { checkpoint, signature } = In::deserialize(d)?;
-        let signature = base64::engine::general_purpose::STANDARD
-            .decode(signature.as_bytes())
-            .map_err(|_| serde::de::Error::custom("the carried checkpoint's signature is not base64"))?;
-        Ok(SignedRevocationCheckpoint { checkpoint, signature })
+/// Why a mandate that does not parse establishes nothing.
+const NOT_IN_FORM: &str = "the presented mandate is not in the 3.0 form (docs/guide/deprecations.md §280)";
+
+/// `verdict` in words where its name does not say what to look for.
+fn why_not(verdict: &GrantVerdict, by: &str) -> String {
+    match verdict {
+        GrantVerdict::Unverifiable(UnverifiableReason::BadSignature) => format!("{verdict:?}: it is not signed for this fleet under a key held for {by}. Another key signed it, or it was signed for another fleet"),
+        GrantVerdict::WrongHolder => format!("{verdict:?}: the possession proof is not the holder's, made for this call and this fleet"),
+        _ => format!("{verdict:?}"),
+    }
+}
+
+/// What a caller presented as its mandate (`params._meta.mandate`).
+pub(crate) enum Presented {
+    /// Nothing.
+    None,
+    /// A mandate to assess.
+    Mandate(Box<PresentedMandate>),
+    /// Something that is no mandate of this form, assessed: it establishes nothing, and says why.
+    Unread(Assessment),
+}
+
+impl Presented {
+    /// Read what `caller` presented. **What is there and does not parse is never read as nothing presented**: the caller would be
+    /// told that a mandate is missing, not that the one it sent was made for 2.x.
+    pub(crate) fn read(params: &serde_json::Value, caller: &str) -> Self {
+        let Some(value) = params.get("_meta").and_then(|m| m.get("mandate")).filter(|v| !v.is_null()) else { return Presented::None };
+        if let Ok(presented) = serde_json::from_value::<PresentedMandate>(value.clone()) {
+            return Presented::Mandate(Box::new(presented));
+        }
+        let binding = match serde_json::from_value::<crate::mandate::Mandate>(value["grant"]["mandate"].clone()) {
+            // The appointment reads and what vouches for it does not: the finding is about that appointment.
+            Ok(m) => Some(MandateBinding::unknown(m.holder.clone(), m.term.clone(), m.scope.clone(), m.epoch, NOT_IN_FORM).with_facts(Some(hex32(&m.digest())), None)),
+            // Whom and what it names is not known either. The empty scope is every rule's to report (`Rule::matches`).
+            Err(_) => crate::mandate::PrincipalId::new(caller).zip(crate::mandate::TermId::new("unread")).map(|(holder, term)| MandateBinding::unknown(holder, term, "", 0, NOT_IN_FORM)),
+        };
+        Presented::Unread(Assessment { binding, valid_until_ms: None })
     }
 }
 
@@ -324,6 +341,7 @@ impl AuthorityState {
         scope: &str,
         bytes: Option<&[u8]>,
         now_ms: u64,
+        fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &crate::knowledge::issuer::TrustedExternalIssuers,
         tally: &mut CallTally,
@@ -353,7 +371,7 @@ impl AuthorityState {
         let (policy, clock) = (self.gate.freshness(), self.gate.clock());
         // Offered whatever its sequence: `offer` verifies the signature before it looks at the sequence, so a forged
         // copy at or below the held sequence is seen as forged, not skipped as old.
-        match self.revocations.offer(&signed, &policy, clock, now_ms, members, external) {
+        match self.revocations.offer(&signed, &policy, clock, now_ms, fleet, members, external) {
             CheckpointOffer::Unverifiable(_) => {
                 tally.refused += 1;
                 return;
@@ -579,7 +597,7 @@ pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionA
     if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &grant_checkpoint_key(grant))
         && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
     {
-        let _ = authority.offer_checkpoint(&signed, now_ms, &super::gateway_member_keys(ctx));
+        let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
     }
 }
 
@@ -594,7 +612,7 @@ pub(crate) fn feed_grant_checkpoints(ctx: &super::TaskCtx, authority: &Execution
             // A checkpoint the view holds already is not verified again (#678's review, finding 4).
             && !authority.holds_checkpoint(&signed.checkpoint.authority, &signed.checkpoint.scope, signed.checkpoint.seq)
         {
-            let _ = authority.offer_checkpoint(&signed, now_ms, &members);
+            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &members);
         }
     }
 }
@@ -675,7 +693,7 @@ pub(crate) async fn feed_call_checkpoints(ctx: &std::sync::Arc<super::TaskCtx>, 
         }
         // The member keys are built once per wake, and only when a written key is one this node holds.
         let members = members.get_or_insert_with(|| super::gateway_member_keys(ctx));
-        authority.read_call_checkpoint(by, scope, ctx.hlc.decision_now_ms(), members, |key| mycelium_core::ops::kv_get(ctx, key));
+        authority.read_call_checkpoint(by, scope, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), members, |key| mycelium_core::ops::kv_get(ctx, key));
     };
     // The written keys queued so far, each read if this node holds its window; a yield every 64.
     macro_rules! drain {
@@ -1127,13 +1145,19 @@ impl ExecutionAuthority {
         self.external.clone()
     }
 
-    /// Offer a revocation checkpoint, at `now_ms`.
+    /// Offer a revocation checkpoint, at `now_ms`, at a node of `fleet` (`GossipAgent::fleet_id`).
+    ///
+    /// The fleet is an argument here and in each assessment, not of [`new`](Self::new): an authority is attached before the node
+    /// starts, and a node that makes its CA at its first start has no fleet's id before that. `None`, a node without `[tls]`,
+    /// establishes nothing.
     pub fn offer_checkpoint(
         &self,
         signed: &SignedRevocationCheckpoint,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> CheckpointOffer {
+        let Some(fleet) = fleet else { return CheckpointOffer::Unverifiable(UnverifiableReason::NoFleet) };
         // A snapshot, taken before the state lock: the shared set's lock is never held with another (lock-order row 77).
         let external = self.external.read().clone();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1146,7 +1170,7 @@ impl ExecutionAuthority {
             return CheckpointOffer::NotHeld;
         }
         let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-        st.revocations.offer(signed, &policy, clock, now_ms, members, &external)
+        st.revocations.offer(signed, &policy, clock, now_ms, fleet, members, &external)
     }
 
     /// **Copies of a `call:` checkpoint read from this node's KV and not used** (identity-and-lifecycle I4), since
@@ -1222,6 +1246,7 @@ impl ExecutionAuthority {
         by: &crate::mandate::PrincipalId,
         signed: &SignedRevocationCheckpoint,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> CallRevocationHeld {
         let c = &signed.checkpoint;
@@ -1230,6 +1255,7 @@ impl ExecutionAuthority {
         if c.authority != *by || !c.revoked.contains(&term_id) {
             return CallRevocationHeld::Malformed;
         }
+        let Some(fleet) = fleet else { return CallRevocationHeld::NotVerified };
         let external = self.external.read().clone();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
@@ -1248,7 +1274,7 @@ impl ExecutionAuthority {
             }
         }
         let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-        let _ = st.revocations.offer(signed, &policy, clock, now_ms, members, &external);
+        let _ = st.revocations.offer(signed, &policy, clock, now_ms, fleet, members, &external);
         if matches!(st.revocations.grant_standing(by, &c.scope, &term_id), RevocationStanding::Revoked) {
             return CallRevocationHeld::Held { registered: held.unwrap_or(false) };
         }
@@ -1336,11 +1362,13 @@ impl ExecutionAuthority {
         by: &crate::mandate::PrincipalId,
         scope: &str,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         read: impl FnOnce(&str) -> Option<bytes::Bytes>,
     ) {
         let Some(term) = scope.strip_prefix(crate::mandate::grant::CALL_SCOPE_PREFIX) else { return };
         let key = call_checkpoint_key(by.as_str(), term);
+        let Some(fleet) = fleet else { return };
         let external = self.external.read().clone();
         let mut tally = CallTally::default();
         {
@@ -1351,7 +1379,7 @@ impl ExecutionAuthority {
             #[cfg(test)]
             self.call_kv_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let bytes = read(&key);
-            st.take_kv_copy(by, scope, bytes.as_deref(), now_ms, members, &external, &mut tally);
+            st.take_kv_copy(by, scope, bytes.as_deref(), now_ms, fleet, members, &external, &mut tally);
         }
         self.note_calls(&tally);
     }
@@ -1420,6 +1448,7 @@ impl ExecutionAuthority {
         arguments: &serde_json::Value,
         presented: &PresentedCallMandate,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         read_local: impl FnOnce(&str) -> Option<bytes::Bytes>,
     ) -> Assessment {
@@ -1439,11 +1468,12 @@ impl ExecutionAuthority {
             ),
             valid_until_ms: Some(m.valid_until_ms),
         };
+        let Some(fleet) = fleet else { return unknown(NO_FLEET.into()) };
         if !m.is_call() {
             return unknown("the second mandate slot holds a mandate that is not a call: mandate".into());
         }
-        let Ok(proof) = base64::engine::general_purpose::STANDARD.decode(presented.possession.as_bytes()) else {
-            return unknown("the possession proof is not base64".into());
+        let Ok(proof) = sig::Signature::from_base64(&presented.possession) else {
+            return unknown("the possession proof is not a signature in the form a record carries".into());
         };
         if super::client_sig::holds_unsafe_integer(arguments) {
             return refused(MandateRefusal::UnsafeInteger);
@@ -1461,7 +1491,7 @@ impl ExecutionAuthority {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let st = &mut *st;
             // 1. The mandate verifies, or nothing is planted.
-            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now_ms, members, &external) {
+            match crate::mandate::grant::check_call_mandate(&presented.grant, gateway, &request, &proof, now_ms, fleet, members, &external) {
                 GrantVerdict::Valid => {}
                 GrantVerdict::OutOfWindow => break 'held refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms }),
                 GrantVerdict::NotEntitled => {
@@ -1471,7 +1501,7 @@ impl ExecutionAuthority {
                         m.holder.as_str()
                     ));
                 }
-                other => break 'held unknown(format!("call mandate not established: {other:?}")),
+                other => break 'held unknown(format!("call mandate not established: {}", why_not(&other, gateway))),
             }
             // It enumerates the one operation of its call, and nothing else.
             if m.operations.len() != 1 || !m.permits(&mandate_operation(operation, resource)) {
@@ -1496,9 +1526,9 @@ impl ExecutionAuthority {
             // scope — and then the KV's copy is taken, verified against its key and that gateway's signature.
             if !st.revocations.holds(&carried.checkpoint.authority, &carried.checkpoint.scope, carried.checkpoint.seq) {
                 let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-                let _ = st.revocations.offer(carried, &policy, clock, now_ms, members, &external);
+                let _ = st.revocations.offer(carried, &policy, clock, now_ms, fleet, members, &external);
             }
-            st.take_kv_copy(&m.established_by, &m.scope, local.as_deref(), now_ms, members, &external, &mut tally);
+            st.take_kv_copy(&m.established_by, &m.scope, local.as_deref(), now_ms, fleet, members, &external, &mut tally);
             // 5. Judged as a grant's term is: no freshness, the window bounds its life. A revoked term is refused by name.
             match st.revocations.grant_standing(&m.established_by, &m.scope, &m.term) {
                 RevocationStanding::NotRevoked => {
@@ -1549,9 +1579,10 @@ impl ExecutionAuthority {
         arguments_digest: &[u8; 32],
         presented: Option<&PresentedMandate>,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
-        self.assess_digest(caller, operation, resource, arguments_digest, false, presented, now_ms, members)
+        self.assess_digest(caller, operation, resource, arguments_digest, false, presented, now_ms, fleet, members)
     }
 
     /// **Assess one call from its arguments** (identity-and-lifecycle I3, §9 O1): the binding and the possession proof
@@ -1567,10 +1598,11 @@ impl ExecutionAuthority {
         arguments: &serde_json::Value,
         presented: Option<&PresentedMandate>,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
         let unsafe_integer = super::client_sig::holds_unsafe_integer(arguments);
-        self.assess_digest(caller, operation, resource, &arguments_digest(arguments), unsafe_integer, presented, now_ms, members)
+        self.assess_digest(caller, operation, resource, &arguments_digest(arguments), unsafe_integer, presented, now_ms, fleet, members)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1583,6 +1615,7 @@ impl ExecutionAuthority {
         unsafe_integer: bool,
         presented: Option<&PresentedMandate>,
         now_ms: u64,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
     ) -> Assessment {
         let Some(p) = presented else { return Assessment { binding: None, valid_until_ms: None } };
@@ -1605,6 +1638,7 @@ impl ExecutionAuthority {
             valid_until_ms: Some(m.valid_until_ms),
         };
 
+        let Some(fleet) = fleet else { return unknown(NO_FLEET.into()) };
         // Identity-and-lifecycle I4 (D-1, N3): a `call:` mandate is a gateway's cancellation handle, assessed only in
         // the envelope's second slot (`assess_call`). In this one it establishes nothing, whoever presents it — a
         // client replaying a gateway's `call:` mandate as its own gains nothing, and no rule's `requires_mandate`
@@ -1615,8 +1649,8 @@ impl ExecutionAuthority {
         if m.holder.as_str() != caller {
             return unknown(format!("the grant's holder {} is not the caller {caller}", m.holder.as_str()));
         }
-        let Ok(proof) = base64::engine::general_purpose::STANDARD.decode(p.possession.as_bytes()) else {
-            return unknown("the possession proof is not base64".into());
+        let Ok(proof) = sig::Signature::from_base64(&p.possession) else {
+            return unknown("the possession proof is not a signature in the form a record carries".into());
         };
         // Identity-and-lifecycle I3 (§9 O1): no digest binds an integer past ±(2^53 − 1) exactly.
         if unsafe_integer {
@@ -1636,11 +1670,11 @@ impl ExecutionAuthority {
         let external = self.external.read().clone();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *st;
-        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now_ms, members, &external) {
+        match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now_ms, fleet, members, &external) {
             GrantVerdict::Valid => {}
             GrantVerdict::Superseded { held } => return refused(MandateRefusal::Superseded { installed: held, presented: m.epoch }),
             GrantVerdict::OutOfWindow => return refused(MandateRefusal::OutOfWindow { now_ms, valid_until_ms: m.valid_until_ms }),
-            other => return unknown(format!("grant not established: {other:?}")),
+            other => return unknown(format!("grant not established: {}", why_not(&other, m.established_by.as_str()))),
         }
 
         // Adopter-surface X3: a grant is one appointment for one call. Its scope is its own, so the resource gate's
@@ -1726,12 +1760,13 @@ pub(crate) mod call_hooks {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::mandate::test_sign::FLEET;
     use crate::knowledge::issuer::MemberKeys;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
         ClockModel, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable};
+    use crate::mandate::grant::{EntitlementTable};
     use crate::agent::action_evaluator::MandateState;
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::node_id::NodeId;
@@ -1809,9 +1844,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn present(authority: &SigningKey, holder: &SigningKey, m: Mandate, digest: &[u8; 32]) -> PresentedMandate {
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(authority, &m.canonical_bytes()).to_vec(), mandate: m };
-        let proof = mycelium_core::tls::sign_bytes(holder, &possession_message(&grant.mandate, &possession_request(OP, RES, digest)));
-        PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) }
+        let grant = crate::mandate::test_sign::grant(authority, m, FLEET);
+        let proof = crate::mandate::test_sign::possession(holder, &grant.mandate, &possession_request(OP, RES, digest), FLEET);
+        PresentedMandate::new(grant, &proof)
     }
 
     pub(crate) fn checkpoint(authority: &SigningKey, seq: u64, at: u64, revoked: &[&str]) -> SignedRevocationCheckpoint {
@@ -1822,11 +1857,44 @@ pub(crate) mod tests {
             issued_at_ms: at,
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(authority, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(authority, c, FLEET)
     }
 
     fn none() -> HashMap<NodeId, MemberKeys> {
         HashMap::new()
+    }
+
+    /// **A node in no fleet establishes nothing**: without `[tls]` it has no fleet's id, so a grant is not established and says
+    /// why, and a checkpoint is refused, though the authority's key is trusted and both were signed for some fleet.
+    #[test]
+    fn a_node_in_no_fleet_establishes_no_mandate() {
+        const GATEWAY: &str = "node:127.0.0.1:7100";
+        let members_of = |gateway: &str, key: &SigningKey| {
+            let node: crate::node_id::NodeId = gateway.strip_prefix("node:").unwrap().parse().unwrap();
+            std::collections::HashMap::from([(node, crate::knowledge::issuer::MemberKeys { retained: vec![key.verifying_key().to_bytes()], ..Default::default() })])
+        };
+        let (ak, hk) = keys();
+        let auth = authority(&ak, &hk);
+        let presented = present(&ak, &hk, mandate(1, 50_000), &DIGEST);
+        let first = checkpoint(&ak, 1, 1_000, &[]);
+        assert_eq!(auth.offer_checkpoint(&first, 1_000, None, &none()), CheckpointOffer::Unverifiable(UnverifiableReason::NoFleet));
+        let state = |fleet| {
+            let _ = auth.offer_checkpoint(&first, 1_000, Some(FLEET), &none());
+            auth.assess(CALLER, OP, RES, &DIGEST, Some(&presented), 2_000, fleet, &none()).binding.unwrap().state
+        };
+        assert_eq!(state(Some(FLEET)), MandateState::Established);
+        assert!(matches!(state(None), MandateState::Unknown(why) if why.contains("in no fleet")));
+
+        // Nor a `call:` mandate, nor the hold a cancel-forward asks for.
+        let call = call_mint::mint((&ak, FLEET), GATEWAY, "c1", OP, RES, &serde_json::json!({}), 1_000, 60_000);
+        let members = members_of(GATEWAY, &ak);
+        let assessed = |fleet| auth.assess_call(GATEWAY, OP, RES, &serde_json::json!({}), &call, 2_000, fleet, &members, |_| None).binding.unwrap().state;
+        assert!(matches!(assessed(None), MandateState::Unknown(why) if why.contains("in no fleet")));
+        let revoking = call_mint::checkpoint((&ak, FLEET), GATEWAY, "call:c1", 2, 2_500, &["c1"]);
+        let hold = |fleet| auth.hold_call_revocation(&PrincipalId::new(GATEWAY).unwrap(), &revoking, 2_600, fleet, &members);
+        assert_eq!(hold(None), CallRevocationHeld::NotVerified);
+        assert_eq!(assessed(Some(FLEET)), MandateState::Established, "the control, in its fleet");
+        assert!(matches!(hold(Some(FLEET)), CallRevocationHeld::Held { .. }));
     }
 
     fn state(a: &Assessment) -> Option<MandateState> {
@@ -1838,7 +1906,7 @@ pub(crate) mod tests {
     #[test]
     fn no_presentation_binds_nothing() {
         let (ak, hk) = keys();
-        let a = authority(&ak, &hk).assess(CALLER, OP, RES, &DIGEST, None, 1_000, &none());
+        let a = authority(&ak, &hk).assess(CALLER, OP, RES, &DIGEST, None, 1_000, Some(FLEET), &none());
         assert_eq!(a, Assessment { binding: None, valid_until_ms: None });
     }
 
@@ -1847,8 +1915,8 @@ pub(crate) mod tests {
     fn a_valid_presented_grant_is_established() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, &none());
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert_eq!(state(&a), Some(MandateState::Established));
         assert_eq!(a.valid_until_ms, Some(50_000));
     }
@@ -1875,15 +1943,15 @@ pub(crate) mod tests {
         let auth = client_authority(&ak);
         let set = auth.external_issuers();
         let holder = IssuerId::new(CALLER).unwrap();
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
         set.set_client_key(holder.clone(), 10, old.verifying_key().to_bytes()).unwrap();
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &old, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &old, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert_eq!(state(&a), Some(MandateState::Established), "the client key proves possession");
         // The newer issuance, then the older fed late (a feed that read the marks before the fold raised them).
         set.set_client_key(holder.clone(), 20, new.verifying_key().to_bytes()).unwrap();
         set.set_client_key(holder, 10, old.verifying_key().to_bytes()).unwrap();
-        let by_old = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &old, mandate(1, 50_000), &DIGEST)), 2_000, &none());
-        let by_new = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &new, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        let by_old = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &old, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
+        let by_new = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &new, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&by_old), Some(MandateState::Unknown(_))), "SUPERSEDED: a proof by the superseded key: {by_old:?}");
         assert_eq!(state(&by_new), Some(MandateState::Established));
 
@@ -1894,9 +1962,9 @@ pub(crate) mod tests {
         set.untrust(&IssuerId::new("operator:acme").unwrap());
         set.set_client_key(IssuerId::new("operator:acme").unwrap(), 1, rogue.verifying_key().to_bytes()).unwrap();
         set.set_client_key(IssuerId::new(CALLER).unwrap(), 1, old.verifying_key().to_bytes()).unwrap();
-        let offered = auth.offer_checkpoint(&checkpoint(&rogue, 1, 1_000, &[]), 1_000, &none());
+        let offered = auth.offer_checkpoint(&checkpoint(&rogue, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
         assert!(!matches!(offered, CheckpointOffer::Accepted), "ISSUER: a client key signed a mandate authority's checkpoint: {offered:?}");
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&rogue, &old, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&rogue, &old, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "ISSUER: a client key established a grant as its authority: {a:?}");
     }
 
@@ -1905,8 +1973,8 @@ pub(crate) mod tests {
     fn a_grant_held_by_someone_else_is_not_established() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, &none());
-        let a = auth.assess("token:gw/impostor", OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
+        let a = auth.assess("token:gw/impostor", OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))));
     }
 
@@ -1915,9 +1983,9 @@ pub(crate) mod tests {
     fn a_proof_for_other_arguments_does_not_carry() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
         let p = present(&ak, &hk, mandate(1, 50_000), &[9u8; 32]);
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&p), 2_000, &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&p), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))));
     }
 
@@ -1925,7 +1993,7 @@ pub(crate) mod tests {
     #[test]
     fn no_fresh_revocation_view_is_not_established() {
         let (ak, hk) = keys();
-        let a = authority(&ak, &hk).assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        let a = authority(&ak, &hk).assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))));
     }
 
@@ -1934,9 +2002,9 @@ pub(crate) mod tests {
     fn a_superseded_appointment_is_refused() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &[]), 1_000, Some(FLEET), &none());
         assert!(auth.install_epoch(2));
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Superseded { .. }))), "{a:?}");
     }
 
@@ -1944,8 +2012,8 @@ pub(crate) mod tests {
     fn a_revoked_appointment_is_not_established() {
         let (ak, hk) = keys();
         let auth = authority(&ak, &hk);
-        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &["t1"]), 1_000, &none());
-        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, &none());
+        auth.offer_checkpoint(&checkpoint(&ak, 1, 1_000, &["t1"]), 1_000, Some(FLEET), &none());
+        let a = auth.assess(CALLER, OP, RES, &DIGEST, Some(&present(&ak, &hk, mandate(1, 50_000), &DIGEST)), 2_000, Some(FLEET), &none());
         assert!(matches!(state(&a), Some(MandateState::Unknown(ref w)) if w.contains("revoked")), "{a:?}");
     }
 
@@ -2017,32 +2085,31 @@ pub(crate) mod tests {
                 valid_from_ms: 1_000,
                 valid_until_ms: 20_000,
             };
-            let signature = crate::tls::sign_bytes(&authority_key, &m.canonical_bytes()).to_vec();
-            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, proved)));
-            PresentedMandate { grant: SignedMandateGrant { mandate: m, signature }, possession: base64::engine::general_purpose::STANDARD.encode(possession) }
+            let possession = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, proved), FLEET);
+            PresentedMandate::new(crate::mandate::test_sign::grant(&authority_key, m, FLEET), &possession)
         };
         for scope in ["grant:new", "grant:old", "grant:bound-old", "grant:proved-old", "grant:other"] {
             let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.into(), seq: 1, issued_at_ms: 5_000, revoked: Default::default() };
-            let signed = crate::mandate::authority::SignedRevocationCheckpoint { signature: crate::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c };
-            let _ = a.offer_checkpoint(&signed, 5_000, &members);
+            let signed = crate::mandate::test_sign::checkpoint(&authority_key, c, FLEET);
+            let _ = a.offer_checkpoint(&signed, 5_000, Some(FLEET), &members);
         }
-        let new = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("new", &jcs, &jcs)), 6_000, &members);
+        let new = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("new", &jcs, &jcs)), 6_000, Some(FLEET), &members);
         assert_eq!(state(&new), Some(MandateState::Established), "{new:?}");
         let bound_elsewhere = |a: &Assessment| matches!(state(a), Some(MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. })));
         // Bound to and proved over the pre-I3 form: refused by name.
-        let old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("old", &legacy, &legacy)), 6_000, &members);
+        let old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("old", &legacy, &legacy)), 6_000, Some(FLEET), &members);
         assert!(bound_elsewhere(&old), "REFUSED: the pre-I3 grant: {old:?}");
         // Bound to the pre-I3 form, proved over RFC 8785: the binding is checked first, so refused by name.
-        let bound_old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("bound-old", &legacy, &jcs)), 6_000, &members);
+        let bound_old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("bound-old", &legacy, &jcs)), 6_000, Some(FLEET), &members);
         assert!(bound_elsewhere(&bound_old), "REFUSED: bound to the pre-I3 form: {bound_old:?}");
         // Bound to RFC 8785, proved over the pre-I3 form: a possession mismatch, not established.
-        let proved_old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("proved-old", &jcs, &legacy)), 6_000, &members);
+        let proved_old = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("proved-old", &jcs, &legacy)), 6_000, Some(FLEET), &members);
         assert!(matches!(state(&proved_old), Some(MandateState::Unknown(_))), "REFUSED: a proof over the pre-I3 form: {proved_old:?}");
         let other = serde_json::json!({"tolerance": 0.5});
-        let refused = a.assess_arguments(CALLER, OP, RES, &other, Some(&grant("other", &jcs, &jcs)), 6_000, &members);
+        let refused = a.assess_arguments(CALLER, OP, RES, &other, Some(&grant("other", &jcs, &jcs)), 6_000, Some(FLEET), &members);
         assert!(matches!(state(&refused), Some(MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. }))), "{refused:?}");
         let big = serde_json::json!({"id": 9_007_199_254_740_993u64});
-        let unsafe_int = a.assess_arguments(CALLER, OP, RES, &big, Some(&grant("new", &arguments_digest(&big), &arguments_digest(&big))), 6_000, &members);
+        let unsafe_int = a.assess_arguments(CALLER, OP, RES, &big, Some(&grant("new", &arguments_digest(&big), &arguments_digest(&big))), 6_000, Some(FLEET), &members);
         assert_eq!(state(&unsafe_int), Some(MandateState::Refused(MandateRefusal::UnsafeInteger)), "UNSAFE: {unsafe_int:?}");
     }
 
@@ -2080,9 +2147,8 @@ pub(crate) mod tests {
                 valid_from_ms: 1_000,
                 valid_until_ms: 20_000,
             };
-            let signature = crate::tls::sign_bytes(&authority_key, &m.canonical_bytes()).to_vec();
-            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, &digest)));
-            PresentedMandate { grant: SignedMandateGrant { mandate: m, signature }, possession: base64::engine::general_purpose::STANDARD.encode(possession) }
+            let possession = crate::mandate::test_sign::possession(&holder, &m, &possession_request(OP, RES, &digest), FLEET);
+            PresentedMandate::new(crate::mandate::test_sign::grant(&authority_key, m, FLEET), &possession)
         };
         // A fresh checkpoint from the issuing authority, so revocation standing is known.
         let checkpoint = |seq: u64, revoked: &[&str], at: u64, scope: &str| {
@@ -2093,34 +2159,34 @@ pub(crate) mod tests {
                 issued_at_ms: at,
                 revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
             };
-            crate::mandate::authority::SignedRevocationCheckpoint { signature: crate::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+            crate::mandate::test_sign::checkpoint(&authority_key, c, FLEET)
         };
-        let _ = a.offer_checkpoint(&checkpoint(1, &[], 5_000, "grant:r1"), 5_000, &members);
-        let _ = a.offer_checkpoint(&checkpoint(1, &[], 5_000, "grant:r2"), 5_000, &members);
+        let _ = a.offer_checkpoint(&checkpoint(1, &[], 5_000, "grant:r1"), 5_000, Some(FLEET), &members);
+        let _ = a.offer_checkpoint(&checkpoint(1, &[], 5_000, "grant:r2"), 5_000, Some(FLEET), &members);
 
         let g1 = grant("r1");
-        let found = a.assess(CALLER, OP, RES, &digest, Some(&g1), 5_000, &members);
+        let found = a.assess(CALLER, OP, RES, &digest, Some(&g1), 5_000, Some(FLEET), &members);
         let b = found.binding.expect("a finding");
         assert_eq!(b.state, MandateState::Established, "{b:?}");
         assert_eq!(b.digest.as_deref(), Some(super::super::action_evaluator::hex32(&g1.grant.mandate.digest()).as_str()));
         assert_eq!(b.bound_policy_revision.as_deref(), Some("rev-7"));
         // A second grant at the same epoch, its own appointment.
         let g2 = grant("r2");
-        assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 5_000, &members).binding.unwrap().state, MandateState::Established);
+        assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 5_000, Some(FLEET), &members).binding.unwrap().state, MandateState::Established);
         // Other arguments: refused by name, before anything else.
         let other = [10u8; 32];
-        let possession = crate::tls::sign_bytes(&holder, &possession_message(&g1.grant.mandate, &possession_request(OP, RES, &other)));
-        let g1_other = PresentedMandate { grant: g1.grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(possession) };
-        assert!(matches!(a.assess(CALLER, OP, RES, &other, Some(&g1_other), 5_000, &members).binding.unwrap().state,
+        let possession = crate::mandate::test_sign::possession(&holder, &g1.grant.mandate, &possession_request(OP, RES, &other), FLEET);
+        let g1_other = PresentedMandate::new(g1.grant.clone(), &possession);
+        assert!(matches!(a.assess(CALLER, OP, RES, &other, Some(&g1_other), 5_000, Some(FLEET), &members).binding.unwrap().state,
             MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. })));
         // Past the window on the clock passed in (the HLC is not consulted here at all).
-        assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 20_001, &members).binding.unwrap().state,
+        assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 20_001, Some(FLEET), &members).binding.unwrap().state,
             MandateState::Refused(MandateRefusal::OutOfWindow { .. })));
         // Revoked: not established, by name.
-        let _ = a.offer_checkpoint(&checkpoint(2, &["r1"], 6_000, "grant:r1"), 6_000, &members);
-        assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 6_000, &members).binding.unwrap().state,
+        let _ = a.offer_checkpoint(&checkpoint(2, &["r1"], 6_000, "grant:r1"), 6_000, Some(FLEET), &members);
+        assert!(matches!(a.assess(CALLER, OP, RES, &digest, Some(&g1), 6_000, Some(FLEET), &members).binding.unwrap().state,
             MandateState::Unknown(ref why) if why.contains("revoked")));
-        assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 6_000, &members).binding.unwrap().state, MandateState::Established, "the other grant stands");
+        assert_eq!(a.assess(CALLER, OP, RES, &digest, Some(&g2), 6_000, Some(FLEET), &members).binding.unwrap().state, MandateState::Established, "the other grant stands");
     }
 }
 
@@ -2132,7 +2198,7 @@ pub(crate) mod tests {
 pub(crate) mod call_mint {
     use super::*;
     use crate::mandate::authority::RevocationCheckpoint;
-    use crate::mandate::grant::{possession_message, CALL_SCOPE_PREFIX};
+    use crate::mandate::grant::{CALL_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use ed25519_dalek::SigningKey;
 
@@ -2151,8 +2217,8 @@ pub(crate) mod call_mint {
         }
     }
 
-    /// A checkpoint of `gateway` for `scope`, signed by `key`.
-    pub(crate) fn checkpoint(key: &SigningKey, gateway: &str, scope: &str, seq: u64, at_ms: u64, revoked: &[&str]) -> SignedRevocationCheckpoint {
+    /// A checkpoint of `gateway` for `scope`, signed by a key for a fleet.
+    pub(crate) fn checkpoint(by: (&SigningKey, sig::FleetId), gateway: &str, scope: &str, seq: u64, at_ms: u64, revoked: &[&str]) -> SignedRevocationCheckpoint {
         let c = RevocationCheckpoint {
             authority: PrincipalId::new(gateway).unwrap(),
             scope: scope.into(),
@@ -2160,21 +2226,21 @@ pub(crate) mod call_mint {
             issued_at_ms: at_ms,
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(by.0, c, by.1)
     }
 
-    /// `m` signed by `key`, its possession proof for this call, and its first checkpoint.
-    pub(crate) fn present(key: &SigningKey, m: Mandate, operation: &str, resource: &str, arguments: &serde_json::Value) -> PresentedCallMandate {
-        let first = checkpoint(key, m.established_by.as_str(), &m.scope, 1, m.valid_from_ms, &[]);
-        let proof = mycelium_core::tls::sign_bytes(key, &possession_message(&m, &possession_request(operation, resource, &arguments_digest(arguments))));
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(key, &m.canonical_bytes()).to_vec(), mandate: m };
+    /// `m` signed by a key for a fleet, its possession proof for this call, and its first checkpoint.
+    pub(crate) fn present(by: (&SigningKey, sig::FleetId), m: Mandate, operation: &str, resource: &str, arguments: &serde_json::Value) -> PresentedCallMandate {
+        let first = checkpoint(by, m.established_by.as_str(), &m.scope, 1, m.valid_from_ms, &[]);
+        let proof = crate::mandate::test_sign::possession(by.0, &m, &possession_request(operation, resource, &arguments_digest(arguments)), by.1);
+        let grant = crate::mandate::test_sign::grant(by.0, m, by.1);
         PresentedCallMandate::new(grant, &proof, first)
     }
 
     /// The whole mint for one call.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn mint(key: &SigningKey, gateway: &str, term: &str, operation: &str, resource: &str, arguments: &serde_json::Value, from_ms: u64, until_ms: u64) -> PresentedCallMandate {
-        present(key, mandate(gateway, term, operation, resource, from_ms, until_ms), operation, resource, arguments)
+    pub(crate) fn mint(by: (&SigningKey, sig::FleetId), gateway: &str, term: &str, operation: &str, resource: &str, arguments: &serde_json::Value, from_ms: u64, until_ms: u64) -> PresentedCallMandate {
+        present(by, mandate(gateway, term, operation, resource, from_ms, until_ms), operation, resource, arguments)
     }
 }
 
@@ -2185,6 +2251,7 @@ mod call_tests {
     use super::call_mint::{checkpoint, mandate, mint, present};
     use super::tests::{external, keys, OP, RES};
     use super::*;
+    use crate::mandate::test_sign::FLEET;
     use crate::agent::action_evaluator::MandateState;
     use crate::knowledge::issuer::MemberKeys;
     use crate::mandate::authority::{ClockModel, FreshnessPolicy, ResourceTier};
@@ -2243,7 +2310,7 @@ mod call_tests {
         Some(bytes::Bytes::from(serde_json::to_vec(c).unwrap()))
     }
     fn assess(p: &ExecutionAuthority, gateway: &str, c: &PresentedCallMandate, now: u64) -> Assessment {
-        p.assess_call(gateway, OP, RES, &args(), c, now, &members(), no_local)
+        p.assess_call(gateway, OP, RES, &args(), c, now, Some(FLEET), &members(), no_local)
     }
     fn begin(p: &Arc<ExecutionAuthority>, c: &PresentedCallMandate, now: u64) -> WorkGuard {
         let m = &c.grant.mandate;
@@ -2257,7 +2324,7 @@ mod call_tests {
     fn a_call_mandate_is_established_from_its_carried_checkpoint_and_registered() {
         let p = provider(false);
         assert_eq!(p.view_sizes(), (0, 0, 0));
-        let c = mint(&gw_key(), GW, "c1", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c1", OP, RES, &args(), 1_000, 60_000);
         let a = assess(&p, GW, &c, 2_000);
         assert_eq!(state(&a), Some(MandateState::Established), "{a:?}");
         assert_eq!(a.valid_until_ms, Some(60_000));
@@ -2281,10 +2348,10 @@ mod call_tests {
         t.entitle_grants_from_fleet();
         let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 100 }, FreshnessPolicy { freshness_ms: 60_000, interval_ms: 20_000, delivery_ms: 5_000 }).unwrap();
         let p = ExecutionAuthority::new(gate, GrantVerifier::new(t), external(&ak, &hk));
-        let c = mint(&gw_key(), GW, "c2", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c2", OP, RES, &args(), 1_000, 60_000);
         let slot1 = PresentedMandate { grant: c.grant.clone(), possession: c.possession.clone() };
         for caller in [GW, "token:gw/agent-1"] {
-            let a = p.assess_arguments(caller, OP, RES, &args(), Some(&slot1), 2_000, &members());
+            let a = p.assess_arguments(caller, OP, RES, &args(), Some(&slot1), 2_000, Some(FLEET), &members());
             assert!(matches!(state(&a), Some(MandateState::Unknown(ref why)) if why == "a call: mandate is not a caller's"), "{caller}: {a:?}");
         }
         assert_eq!(p.view_sizes(), (0, 0, 0), "and nothing is held for it");
@@ -2300,28 +2367,28 @@ mod call_tests {
     fn a_call_mandate_counts_only_from_the_gateway_that_issued_and_holds_it() {
         let p = provider(true);
         // (b) The gateway's own mandate, carried in another gateway's envelope.
-        let c = mint(&gw_key(), GW, "c3", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c3", OP, RES, &args(), 1_000, 60_000);
         let a = assess(&p, OTHER_GW, &c, 2_000);
         assert!(matches!(state(&a), Some(MandateState::Unknown(ref why)) if why.contains("the gateway that sent it")), "{a:?}");
         // (d) Issued by the other member, held by the sending gateway: `established_by` is not the holder.
         let mut m = mandate(GW, "c4", OP, RES, 1_000, 60_000);
         m.established_by = PrincipalId::new(OTHER_GW).unwrap();
-        let first = checkpoint(&other_key(), OTHER_GW, &m.scope, 1, 1_000, &[]);
-        let proof = mycelium_core::tls::sign_bytes(&gw_key(), &crate::mandate::grant::possession_message(&m, &possession_request(OP, RES, &arguments_digest(&args()))));
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&other_key(), &m.canonical_bytes()).to_vec(), mandate: m };
+        let first = checkpoint((&other_key(), FLEET), OTHER_GW, &m.scope, 1, 1_000, &[]);
+        let proof = crate::mandate::test_sign::possession(&gw_key(), &m, &possession_request(OP, RES, &arguments_digest(&args())), FLEET);
+        let grant = crate::mandate::test_sign::grant(&other_key(), m, FLEET);
         let a = assess(&p, GW, &PresentedCallMandate::new(grant, &proof, first), 2_000);
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "{a:?}");
         // Signed by another member's key in the gateway's name: the signature is not the gateway's.
-        let forged = mint(&other_key(), GW, "c5", OP, RES, &args(), 1_000, 60_000);
+        let forged = mint((&other_key(), FLEET), GW, "c5", OP, RES, &args(), 1_000, 60_000);
         let a = assess(&p, GW, &forged, 2_000);
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "{a:?}");
         // A principal that is not a node's.
-        let token = mint(&gw_key(), "token:gw/agent-1", "c6", OP, RES, &args(), 1_000, 60_000);
+        let token = mint((&gw_key(), FLEET), "token:gw/agent-1", "c6", OP, RES, &args(), 1_000, 60_000);
         assert!(matches!(state(&assess(&p, "token:gw/agent-1", &token, 2_000)), Some(MandateState::Unknown(_))));
         // A scope that is not `call:{term}`.
         let mut m = mandate(GW, "c7", OP, RES, 1_000, 60_000);
         m.scope = "call:c8".into();
-        assert!(matches!(state(&assess(&p, GW, &present(&gw_key(), m, OP, RES, &args()), 2_000)), Some(MandateState::Unknown(_))));
+        assert!(matches!(state(&assess(&p, GW, &present((&gw_key(), FLEET), m, OP, RES, &args()), 2_000)), Some(MandateState::Unknown(_))));
         assert_eq!(p.view_sizes(), (0, 0, 0), "a mandate that does not verify plants nothing");
         // And the honest one, last, is established at the same provider.
         assert_eq!(state(&assess(&p, GW, &c, 2_000)), Some(MandateState::Established));
@@ -2332,39 +2399,39 @@ mod call_tests {
     #[test]
     fn a_call_mandate_is_bound_to_its_call_and_its_window() {
         let p = provider(false);
-        let c = mint(&gw_key(), GW, "c10", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c10", OP, RES, &args(), 1_000, 60_000);
         // Other arguments: the possession proof is for this call's digest.
-        let a = p.assess_call(GW, OP, RES, &serde_json::json!({ "text": "something else" }), &c, 2_000, &members(), no_local);
+        let a = p.assess_call(GW, OP, RES, &serde_json::json!({ "text": "something else" }), &c, 2_000, Some(FLEET), &members(), no_local);
         assert!(matches!(state(&a), Some(MandateState::Unknown(ref why)) if why.contains("WrongHolder")), "{a:?}");
         // Another resource: the proof and the enumerated operation are for this one.
-        let a = p.assess_call(GW, OP, "skill:depot/other@127.0.0.1:9", &args(), &c, 2_000, &members(), no_local);
+        let a = p.assess_call(GW, OP, "skill:depot/other@127.0.0.1:9", &args(), &c, 2_000, Some(FLEET), &members(), no_local);
         assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "{a:?}");
         // A mandate enumerating another operation than the one its proof is for.
         let mut m = mandate(GW, "c11", OP, RES, 1_000, 60_000);
         m.operations = vec!["tools/call:tool:other".into()];
-        let a = assess(&p, GW, &present(&gw_key(), m, OP, RES, &args()), 2_000);
+        let a = assess(&p, GW, &present((&gw_key(), FLEET), m, OP, RES, &args()), 2_000);
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::NotEnumerated { .. }))), "{a:?}");
         // Past its window.
         assert!(matches!(state(&assess(&p, GW, &c, 60_001)), Some(MandateState::Refused(MandateRefusal::OutOfWindow { .. }))));
         // A window longer than the cap: a receiver would hold it that long.
-        let long = mint(&gw_key(), GW, "c12", OP, RES, &args(), 1_000, 1_000 + crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000 + 1);
+        let long = mint((&gw_key(), FLEET), GW, "c12", OP, RES, &args(), 1_000, 1_000 + crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000 + 1);
         assert!(matches!(state(&assess(&p, GW, &long, 2_000)), Some(MandateState::Refused(MandateRefusal::OutOfWindow { .. }))));
-        let at_cap = mint(&gw_key(), GW, "c13", OP, RES, &args(), 1_000, 1_000 + crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000);
+        let at_cap = mint((&gw_key(), FLEET), GW, "c13", OP, RES, &args(), 1_000, 1_000 + crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000);
         assert_eq!(state(&assess(&p, GW, &at_cap, 2_000)), Some(MandateState::Established));
         // An integer outside ±(2^53 − 1).
         let big = serde_json::json!({ "id": 9_007_199_254_740_993u64 });
-        let c14 = mint(&gw_key(), GW, "c14", OP, RES, &big, 1_000, 60_000);
-        let a = p.assess_call(GW, OP, RES, &big, &c14, 2_000, &members(), no_local);
+        let c14 = mint((&gw_key(), FLEET), GW, "c14", OP, RES, &big, 1_000, 60_000);
+        let a = p.assess_call(GW, OP, RES, &big, &c14, 2_000, Some(FLEET), &members(), no_local);
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::UnsafeInteger))), "{a:?}");
         // A checkpoint carried for another scope speaks for nothing, and is not offered.
-        let mut c15 = mint(&gw_key(), GW, "c15", OP, RES, &args(), 1_000, 60_000);
-        c15.checkpoint = checkpoint(&gw_key(), GW, "call:c999", 1, 1_000, &[]);
+        let mut c15 = mint((&gw_key(), FLEET), GW, "c15", OP, RES, &args(), 1_000, 60_000);
+        c15.checkpoint = checkpoint((&gw_key(), FLEET), GW, "call:c999", 1, 1_000, &[]);
         assert!(matches!(state(&assess(&p, GW, &c15, 2_000)), Some(MandateState::Unknown(ref why)) if why.contains("carried checkpoint")));
         assert_eq!(p.view_sizes().2, 1, "and no window is held for it: only c13's, the one mandate established so far");
         // A carried checkpoint the gateway did not sign: the window is held (the mandate verified), nothing else.
         let before = p.view_sizes();
-        let mut c16 = mint(&gw_key(), GW, "c16", OP, RES, &args(), 1_000, 60_000);
-        c16.checkpoint = checkpoint(&other_key(), GW, "call:c16", 1, 1_000, &[]);
+        let mut c16 = mint((&gw_key(), FLEET), GW, "c16", OP, RES, &args(), 1_000, 60_000);
+        c16.checkpoint = checkpoint((&other_key(), FLEET), GW, "call:c16", 1, 1_000, &[]);
         assert!(matches!(state(&assess(&p, GW, &c16, 2_000)), Some(MandateState::Unknown(_))));
         assert_eq!(p.view_sizes(), (before.0, before.1, before.2 + 1));
     }
@@ -2377,20 +2444,20 @@ mod call_tests {
     fn a_revoked_term_is_refused_and_running_work_is_stopped_when_the_revocation_arrives() {
         let p = provider(false);
         // Already revoked in this node's KV: read under the hold, refused before anything is registered.
-        let c = mint(&gw_key(), GW, "c20", OP, RES, &args(), 1_000, 60_000);
-        let revoking = checkpoint(&gw_key(), GW, "call:c20", 2, 1_500, &["c20"]);
-        let a = p.assess_call(GW, OP, RES, &args(), &c, 2_000, &members(), |key| {
+        let c = mint((&gw_key(), FLEET), GW, "c20", OP, RES, &args(), 1_000, 60_000);
+        let revoking = checkpoint((&gw_key(), FLEET), GW, "call:c20", 2, 1_500, &["c20"]);
+        let a = p.assess_call(GW, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |key| {
             assert_eq!(key, "call/node:127.0.0.1:7601/c20/checkpoint");
             stored(&revoking)
         });
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Revoked { ref term })) if term == "c20"), "{a:?}");
         // The race: framed with sequence 1, admitted before the revocation reaches this node.
-        let r = mint(&gw_key(), GW, "c21", OP, RES, &args(), 1_000, 60_000);
+        let r = mint((&gw_key(), FLEET), GW, "c21", OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&p, GW, &r, 2_000)), Some(MandateState::Established));
         let g = begin(&p, &r, 3_000);
         assert_eq!(p.sweep(2_100), 0, "registered, and nothing has revoked it here yet");
         assert!(p.named_stop_records().is_empty());
-        let offered = p.offer_checkpoint(&checkpoint(&gw_key(), GW, "call:c21", 2, 1_800, &["c21"]), 2_200, &members());
+        let offered = p.offer_checkpoint(&checkpoint((&gw_key(), FLEET), GW, "call:c21", 2, 1_800, &["c21"]), 2_200, Some(FLEET), &members());
         assert_eq!(offered, CheckpointOffer::Accepted);
         assert_eq!(p.sweep(2_200), 1, "the revoking checkpoint's arrival stops it at the next sweep");
         assert!(g.is_cancelled());
@@ -2412,7 +2479,7 @@ mod call_tests {
     fn a_call_under_both_slots_is_registered_twice_and_each_record_names_its_mandate() {
         let (ak, _) = keys();
         let p = provider(false);
-        let c = mint(&gw_key(), GW, "c30", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c30", OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&p, GW, &c, 2_000)), Some(MandateState::Established));
         // A client's grant, its issuer's first checkpoint held.
         let mut grant = crate::agent::gateway_authority::tests::mandate(1, 60_000);
@@ -2426,9 +2493,9 @@ mod call_tests {
                 issued_at_ms: 1_000,
                 revoked: revoked.iter().map(|t| crate::mandate::TermId::new(t).unwrap()).collect(),
             };
-            SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&ak, &c.canonical_bytes()).to_vec(), checkpoint: c }
+            crate::mandate::test_sign::checkpoint(&ak, c, FLEET)
         };
-        assert_eq!(p.offer_checkpoint(&grant_cp(1, &[]), 2_000, &members()), CheckpointOffer::Accepted);
+        assert_eq!(p.offer_checkpoint(&grant_cp(1, &[]), 2_000, Some(FLEET), &members()), CheckpointOffer::Accepted);
         let register = |p: &Arc<ExecutionAuthority>| {
             let under_grant = p.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(grant.clone()), 60_000), Arc::new(|| 2_000));
             (under_grant, begin(p, &c, 2_000))
@@ -2437,7 +2504,7 @@ mod call_tests {
         assert_eq!(p.running_count(), 2, "one call, two registrations");
         assert_eq!(p.sweep(2_100), 0, "neither is revoked: `call:` work is not judged by the resource gate");
         // The cancel: the `call:` term revoked.
-        let _ = p.offer_checkpoint(&checkpoint(&gw_key(), GW, "call:c30", 2, 2_150, &["c30"]), 2_200, &members());
+        let _ = p.offer_checkpoint(&checkpoint((&gw_key(), FLEET), GW, "call:c30", 2, 2_150, &["c30"]), 2_200, Some(FLEET), &members());
         assert_eq!(p.sweep(2_200), 1);
         assert!(under_call.is_cancelled() && !under_grant.is_cancelled());
         // The handler's future drops both guards; only the cancelled one writes a record.
@@ -2446,11 +2513,11 @@ mod call_tests {
         assert_eq!(stops.iter().map(|s| (s.scope.as_deref(), s.term.as_deref())).collect::<Vec<_>>(), vec![(Some("call:c30"), Some("c30"))]);
         assert_eq!(p.running_count(), 0);
         // The other way: a second call under the same grant, the grant revoked.
-        let c2 = mint(&gw_key(), GW, "c31", OP, RES, &args(), 1_000, 60_000);
+        let c2 = mint((&gw_key(), FLEET), GW, "c31", OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&p, GW, &c2, 2_300)), Some(MandateState::Established));
         let under_grant = p.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(grant.clone()), 60_000), Arc::new(|| 2_300));
         let under_call = begin(&p, &c2, 2_300);
-        let _ = p.offer_checkpoint(&grant_cp(2, &["r30"]), 2_400, &members());
+        let _ = p.offer_checkpoint(&grant_cp(2, &["r30"]), 2_400, Some(FLEET), &members());
         assert_eq!(p.sweep(2_400), 1);
         assert!(under_grant.is_cancelled() && !under_call.is_cancelled());
         drop((under_grant, under_call));
@@ -2467,14 +2534,14 @@ mod call_tests {
         let p = provider(false);
         // Not admitted here: nothing is kept, whatever arrives.
         for seq in 1..=2 {
-            assert_eq!(p.offer_checkpoint(&checkpoint(&gw_key(), GW, "call:c40", seq, 1_000, &["c40"]), 2_000, &members()), CheckpointOffer::NotHeld);
+            assert_eq!(p.offer_checkpoint(&checkpoint((&gw_key(), FLEET), GW, "call:c40", seq, 1_000, &["c40"]), 2_000, Some(FLEET), &members()), CheckpointOffer::NotHeld);
         }
         assert_eq!(p.view_sizes(), (0, 0, 0));
         // Admitted, run, finished, then cancelled late: still held, still refused inside the window.
-        let c = mint(&gw_key(), GW, "c41", OP, RES, &args(), 1_000, 10_000);
+        let c = mint((&gw_key(), FLEET), GW, "c41", OP, RES, &args(), 1_000, 10_000);
         assert_eq!(state(&assess(&p, GW, &c, 2_000)), Some(MandateState::Established));
         drop(begin(&p, &c, 2_000));
-        let _ = p.offer_checkpoint(&checkpoint(&gw_key(), GW, "call:c41", 2, 2_500, &["c41"]), 3_000, &members());
+        let _ = p.offer_checkpoint(&checkpoint((&gw_key(), FLEET), GW, "call:c41", 2, 2_500, &["c41"]), 3_000, Some(FLEET), &members());
         p.sweep(9_999);
         assert_eq!(p.view_sizes(), (1, 1, 1), "kept until the window ends, not until the work ends");
         assert!(matches!(state(&assess(&p, GW, &c, 9_999)), Some(MandateState::Refused(MandateRefusal::Revoked { .. }))));
@@ -2482,12 +2549,12 @@ mod call_tests {
         assert_eq!(p.view_sizes(), (1, 1, 1), "the window's last millisecond is inside it");
         p.sweep(10_001);
         assert_eq!(p.view_sizes(), (0, 0, 0), "one sweep past the window, nothing is held");
-        assert_eq!(p.offer_checkpoint(&checkpoint(&gw_key(), GW, "call:c41", 3, 9_000, &["c41"]), 10_002, &members()), CheckpointOffer::NotHeld);
+        assert_eq!(p.offer_checkpoint(&checkpoint((&gw_key(), FLEET), GW, "call:c41", 3, 9_000, &["c41"]), 10_002, Some(FLEET), &members()), CheckpointOffer::NotHeld);
         assert_eq!(p.view_sizes(), (0, 0, 0), "and a checkpoint arriving late for the forgotten scope is not kept");
         assert!(matches!(state(&assess(&p, GW, &c, 10_002)), Some(MandateState::Refused(MandateRefusal::OutOfWindow { .. }))), "past the window the mandate is refused whatever was forgotten");
         // A second mandate on one scope with a later end moves the scope's expiry.
-        let early = mint(&gw_key(), GW, "c42", OP, RES, &args(), 1_000, 5_000);
-        let late = mint(&gw_key(), GW, "c42", OP, RES, &args(), 1_000, 8_000);
+        let early = mint((&gw_key(), FLEET), GW, "c42", OP, RES, &args(), 1_000, 5_000);
+        let late = mint((&gw_key(), FLEET), GW, "c42", OP, RES, &args(), 1_000, 8_000);
         assert_eq!(state(&assess(&p, GW, &early, 2_000)), Some(MandateState::Established));
         assert_eq!(state(&assess(&p, GW, &late, 2_000)), Some(MandateState::Established));
         assert_eq!(state(&assess(&p, GW, &early, 2_000)), Some(MandateState::Established), "and the earlier end, seen again, does not move it back");
@@ -2535,7 +2602,7 @@ mod call_tests {
     fn the_windows_held_are_capped_and_a_term_is_one_short_segment() {
         let p = provider(false);
         let (gw, other) = (PrincipalId::new(GW).unwrap(), PrincipalId::new(OTHER_GW).unwrap());
-        let held = mint(&gw_key(), GW, "held", OP, RES, &args(), 1_000, 60_000);
+        let held = mint((&gw_key(), FLEET), GW, "held", OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&p, GW, &held, 2_000)), Some(MandateState::Established));
         {
             let mut st = p.state.lock().unwrap();
@@ -2544,12 +2611,12 @@ mod call_tests {
             }
         }
         assert_eq!(p.view_sizes().2, MAX_CALL_WINDOWS_PER_GATEWAY);
-        let over = mint(&gw_key(), GW, "over", OP, RES, &args(), 1_000, 60_000);
+        let over = mint((&gw_key(), FLEET), GW, "over", OP, RES, &args(), 1_000, 60_000);
         let a = assess(&p, GW, &over, 2_000);
         assert!(matches!(state(&a), Some(MandateState::Unknown(ref why)) if why.contains("as many call: windows")), "{a:?}");
         assert_eq!((p.call_windows_refused(), p.view_sizes().2), (1, MAX_CALL_WINDOWS_PER_GATEWAY), "refused, counted, nothing held");
         assert_eq!(state(&assess(&p, GW, &held, 2_000)), Some(MandateState::Established), "a scope already held is still assessed");
-        let theirs = mint(&other_key(), OTHER_GW, "theirs", OP, RES, &args(), 1_000, 60_000);
+        let theirs = mint((&other_key(), FLEET), OTHER_GW, "theirs", OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&p, OTHER_GW, &theirs, 2_000)), Some(MandateState::Established), "another gateway has its own room");
         // The cap in all: three more gateways' worth fills it.
         {
@@ -2568,7 +2635,7 @@ mod call_tests {
             assert_eq!(st.call_windows.len(), MAX_CALL_WINDOWS);
             assert!(!st.keep_call_window(&other, "call:one-more", 5_000), "the cap in all, for a gateway under its own");
         }
-        let more = mint(&other_key(), OTHER_GW, "more", OP, RES, &args(), 1_000, 60_000);
+        let more = mint((&other_key(), FLEET), OTHER_GW, "more", OP, RES, &args(), 1_000, 60_000);
         assert!(matches!(state(&assess(&p, OTHER_GW, &more, 2_000)), Some(MandateState::Unknown(_))));
         assert_eq!(p.call_windows_refused(), 2);
         // Room returns when windows expire.
@@ -2580,11 +2647,11 @@ mod call_tests {
         let q = provider(false);
         let long = "t".repeat(crate::mandate::grant::CALL_TERM_MAX_BYTES + 1);
         for term in ["a/b", "x/checkpoint", "../../sys/x", long.as_str()] {
-            let c = mint(&gw_key(), GW, term, OP, RES, &args(), 1_000, 60_000);
+            let c = mint((&gw_key(), FLEET), GW, term, OP, RES, &args(), 1_000, 60_000);
             assert!(matches!(state(&assess(&q, GW, &c, 2_000)), Some(MandateState::Unknown(_))), "term {term:?}");
         }
         assert_eq!(q.view_sizes(), (0, 0, 0));
-        let at_cap = mint(&gw_key(), GW, &"t".repeat(crate::mandate::grant::CALL_TERM_MAX_BYTES), OP, RES, &args(), 1_000, 60_000);
+        let at_cap = mint((&gw_key(), FLEET), GW, &"t".repeat(crate::mandate::grant::CALL_TERM_MAX_BYTES), OP, RES, &args(), 1_000, 60_000);
         assert_eq!(state(&assess(&q, GW, &at_cap, 2_000)), Some(MandateState::Established));
     }
 
@@ -2605,13 +2672,13 @@ mod call_tests {
             }
             // The alias parses to the same node, so the signatures verify: only the spelling differs.
             assert_eq!(crate::knowledge::IssuerId::new(alias).and_then(|a| a.member_node()), Some(node.clone()), "{alias}");
-            let c = mint(&key, alias, &format!("a{i}"), OP, RES, &args(), 1_000, 60_000);
-            let a = p.assess_call(alias, OP, RES, &args(), &c, 2_000, &members, no_local);
+            let c = mint((&key, FLEET), alias, &format!("a{i}"), OP, RES, &args(), 1_000, 60_000);
+            let a = p.assess_call(alias, OP, RES, &args(), &c, 2_000, Some(FLEET), &members, no_local);
             assert!(matches!(state(&a), Some(MandateState::Unknown(_))), "{alias}: {a:?}");
         }
         assert_eq!(p.view_sizes(), (0, 0, 0), "an alias holds nothing");
-        let c = mint(&key, &canonical, "a9", OP, RES, &args(), 1_000, 60_000);
-        assert_eq!(state(&p.assess_call(&canonical, OP, RES, &args(), &c, 2_000, &members, no_local)), Some(MandateState::Established), "{canonical}");
+        let c = mint((&key, FLEET), &canonical, "a9", OP, RES, &args(), 1_000, 60_000);
+        assert_eq!(state(&p.assess_call(&canonical, OP, RES, &args(), &c, 2_000, Some(FLEET), &members, no_local)), Some(MandateState::Established), "{canonical}");
         assert_eq!(p.view_sizes().2, 1);
     }
 
@@ -2625,10 +2692,10 @@ mod call_tests {
         let p = provider(false);
         let mut m = mandate(GW, "c80", OP, RES, 1_000, 60_000);
         m.operations.push("tools/call:tool:other".into());
-        let a = assess(&p, GW, &present(&gw_key(), m, OP, RES, &args()), 2_000);
+        let a = assess(&p, GW, &present((&gw_key(), FLEET), m, OP, RES, &args()), 2_000);
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::NotEnumerated { .. }))), "{a:?}");
 
-        let c = mint(&gw_key(), GW, "c81", OP, RES, &args(), 1_000, 10_000);
+        let c = mint((&gw_key(), FLEET), GW, "c81", OP, RES, &args(), 1_000, 10_000);
         assert_eq!(state(&assess(&p, GW, &c, 2_000)), Some(MandateState::Established));
         // Registered with a literal, past the mandate's window (`AuthorizedWork::new` would clamp it).
         let work = AuthorizedWork { operation: mandate_operation(OP, RES), mandate: Some(c.grant.mandate.clone()), not_after_ms: u64::MAX };
@@ -2642,10 +2709,10 @@ mod call_tests {
         t.entitle(crate::mandate::grant::CALL_SCOPE_PREFIX, PrincipalId::new(GW).unwrap());
         t.entitle_grants_from_fleet();
         assert!(!t.is_entitled("call:c82", &PrincipalId::new(GW).unwrap()));
-        let c82 = mint(&gw_key(), GW, "c82", OP, RES, &args(), 1_000, 60_000);
-        let proof = base64::engine::general_purpose::STANDARD.decode(&c82.possession).unwrap();
+        let c82 = mint((&gw_key(), FLEET), GW, "c82", OP, RES, &args(), 1_000, 60_000);
+        let proof = sig::Signature::from_base64(&c82.possession).unwrap();
         let (ak, hk) = keys();
-        let verdict = GrantVerifier::new(t).check(&c82.grant, &possession_request(OP, RES, &arguments_digest(&args())), Some(&proof), 2_000, &members(), &external(&ak, &hk));
+        let verdict = GrantVerifier::new(t).check(&c82.grant, &possession_request(OP, RES, &arguments_digest(&args())), Some(&proof), 2_000, FLEET, &members(), &external(&ak, &hk));
         assert_eq!(verdict, GrantVerdict::NotEntitled);
     }
 
@@ -2657,36 +2724,37 @@ mod call_tests {
     fn a_call_minted_before_a_restart_is_established_after_it_and_a_revoked_one_refused() {
         let p = provider(false);
         p.mark_started(50_000);
-        let c = mint(&gw_key(), GW, "c50", OP, RES, &args(), 1_000, 90_000);
+        let c = mint((&gw_key(), FLEET), GW, "c50", OP, RES, &args(), 1_000, 90_000);
         let a = assess(&p, GW, &c, 51_000);
         assert_eq!(state(&a), Some(MandateState::Established), "{a:?}");
         // A fresh reader again; this time its KV holds the revocation written before it restarted.
         let q = provider(false);
         q.mark_started(50_000);
-        let revoking = checkpoint(&gw_key(), GW, "call:c50", 2, 2_000, &["c50"]);
-        let a = q.assess_call(GW, OP, RES, &args(), &c, 51_000, &members(), |_| stored(&revoking));
+        let revoking = checkpoint((&gw_key(), FLEET), GW, "call:c50", 2, 2_000, &["c50"]);
+        let a = q.assess_call(GW, OP, RES, &args(), &c, 51_000, Some(FLEET), &members(), |_| stored(&revoking));
         assert!(matches!(state(&a), Some(MandateState::Refused(MandateRefusal::Revoked { .. }))), "{a:?}");
         // A standing scope is still under the rule.
         let (ak, _) = keys();
         let old = crate::agent::gateway_authority::tests::checkpoint(&ak, 1, 1_000, &[]);
-        assert!(matches!(p.offer_checkpoint(&old, 51_000, &members()), CheckpointOffer::IssuedBeforeStart { .. }));
+        assert!(matches!(p.offer_checkpoint(&old, 51_000, Some(FLEET), &members()), CheckpointOffer::IssuedBeforeStart { .. }));
     }
 
     /// **The wire shape of `cm`.** A `PresentedCallMandate` round-trips, its checkpoint's signature is base64 on
     /// the wire, and a mandate without a checkpoint does not parse — the checkpoint is required.
     #[test]
     fn a_presented_call_mandate_carries_its_checkpoint_with_a_base64_signature() {
-        let c = mint(&gw_key(), GW, "c60", OP, RES, &args(), 1_000, 60_000);
+        let c = mint((&gw_key(), FLEET), GW, "c60", OP, RES, &args(), 1_000, 60_000);
         let v = serde_json::to_value(&c).unwrap();
-        let sig = v["checkpoint"]["signature"].as_str().expect("base64, not an array");
-        assert_eq!(base64::engine::general_purpose::STANDARD.decode(sig).unwrap(), c.checkpoint.signature);
+        let carried = v["checkpoint"]["signature"].as_str().expect("base64, not an array");
+        assert_eq!(sig::Signature::from_base64(carried).unwrap(), c.checkpoint.signature);
+        assert!(v["grant"]["signature"].is_string(), "the mandate's too");
         assert_eq!(v["checkpoint"]["checkpoint"]["scope"], "call:c60");
         assert_eq!(serde_json::from_value::<PresentedCallMandate>(v.clone()).unwrap(), c);
         let mut bare = v.clone();
         bare.as_object_mut().unwrap().remove("checkpoint");
         assert!(serde_json::from_value::<PresentedCallMandate>(bare).is_err());
         let mut array = v;
-        array["checkpoint"]["signature"] = serde_json::json!(c.checkpoint.signature);
+        array["checkpoint"]["signature"] = serde_json::json!(c.checkpoint.signature.to_bytes());
         assert!(serde_json::from_value::<PresentedCallMandate>(array).is_err(), "the array form is not accepted");
         println!("cm: {} B as JSON (its checkpoint {} B)", serde_json::to_vec(&c).unwrap().len(), serde_json::to_vec(&serde_json::to_value(&c).unwrap()["checkpoint"]).unwrap().len());
     }
@@ -2731,13 +2799,13 @@ mod call_tests {
         }
         let drained = total.elapsed();
         assert_eq!(p.view_sizes().2, 0);
-        let calls: Vec<_> = (0..2_000).map(|i| mint(&gw_key(), GW, &format!("{pad}{i:08}"), OP, RES, &args(), 1_000, 60_000)).collect();
+        let calls: Vec<_> = (0..2_000).map(|i| mint((&gw_key(), FLEET), GW, &format!("{pad}{i:08}"), OP, RES, &args(), 1_000, 60_000)).collect();
         let mut us: Vec<f64> = calls
             .iter()
             .map(|c| {
-                let kv = stored(&checkpoint(&gw_key(), GW, &c.grant.mandate.scope, 2, 1_500, &[]));
+                let kv = stored(&checkpoint((&gw_key(), FLEET), GW, &c.grant.mandate.scope, 2, 1_500, &[]));
                 let t = Instant::now();
-                let a = p.assess_call(GW, OP, RES, &args(), c, 2_000, &members(), |_| kv);
+                let a = p.assess_call(GW, OP, RES, &args(), c, 2_000, Some(FLEET), &members(), |_| kv);
                 let took = t.elapsed().as_secs_f64() * 1e6;
                 assert_eq!(state(&a), Some(MandateState::Established));
                 took
@@ -2760,6 +2828,7 @@ mod call_cancel_tests {
     use super::call_mint::{checkpoint, mint};
     use super::tests::{external, keys, OP, RES};
     use super::*;
+    use crate::mandate::test_sign::FLEET;
     use crate::agent::action_evaluator::MandateState;
     use crate::knowledge::issuer::MemberKeys;
     use crate::mandate::authority::{ClockModel, FreshnessPolicy, ResourceTier};
@@ -2813,15 +2882,15 @@ mod call_cancel_tests {
     fn a_stop_evicted_since_a_calls_registration_may_be_forgotten() {
         let a = provider();
         let run = |term: &str, stop: bool| {
-            let c = mint(&key_a(), A, term, OP, RES, &args(), 1_000, 60_000);
-            let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+            let c = mint((&key_a(), FLEET), A, term, OP, RES, &args(), 1_000, 60_000);
+            let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |_| None);
             assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established));
             let m = &c.grant.mandate;
             let guard = a.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m.clone()), m.valid_until_ms), Arc::new(|| 3_000));
             if stop {
                 let scope = format!("call:{term}");
-                let revoking = checkpoint(&key_a(), A, &scope, 2, 2_500, &[term]);
-                assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, &members()), CallRevocationHeld::Held { registered: true });
+                let revoking = checkpoint((&key_a(), FLEET), A, &scope, 2, 2_500, &[term]);
+                assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, Some(FLEET), &members()), CallRevocationHeld::Held { registered: true });
                 assert_eq!(a.sweep(2_700), 1);
             }
             drop(guard);
@@ -2848,13 +2917,13 @@ mod call_cancel_tests {
     #[test]
     fn a_stop_record_answers_only_for_its_own_gateways_term() {
         let a = provider();
-        let c = mint(&key_a(), A, "c42", OP, RES, &args(), 1_000, 60_000);
-        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+        let c = mint((&key_a(), FLEET), A, "c42", OP, RES, &args(), 1_000, 60_000);
+        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |_| None);
         assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established));
         let m = &c.grant.mandate;
         let guard = a.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m.clone()), m.valid_until_ms), Arc::new(|| 3_000));
-        let revoking = checkpoint(&key_a(), A, "call:c42", 2, 2_500, &["c42"]);
-        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, &members()), CallRevocationHeld::Held { registered: true });
+        let revoking = checkpoint((&key_a(), FLEET), A, "call:c42", 2, 2_500, &["c42"]);
+        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, Some(FLEET), &members()), CallRevocationHeld::Held { registered: true });
         assert_eq!(a.sweep(2_700), 1);
         drop(guard);
         assert_eq!(a.call_stop_recorded(&p(A), "call:c42", "c42"), Some(true), "A's own record");
@@ -2871,13 +2940,13 @@ mod call_cancel_tests {
     #[test]
     fn a_stopped_calls_registration_is_removed_only_after_its_stop_record_is_kept() {
         let a = provider();
-        let c = mint(&key_a(), A, "c43", OP, RES, &args(), 1_000, 60_000);
-        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+        let c = mint((&key_a(), FLEET), A, "c43", OP, RES, &args(), 1_000, 60_000);
+        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |_| None);
         assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established));
         let m = &c.grant.mandate;
         let guard = a.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m.clone()), m.valid_until_ms), Arc::new(|| 3_000));
-        let revoking = checkpoint(&key_a(), A, "call:c43", 2, 2_500, &["c43"]);
-        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, &members()), CallRevocationHeld::Held { registered: true });
+        let revoking = checkpoint((&key_a(), FLEET), A, "call:c43", 2, 2_500, &["c43"]);
+        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, Some(FLEET), &members()), CallRevocationHeld::Held { registered: true });
         assert_eq!(a.sweep(2_700), 1);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (a2, seen2) = (Arc::clone(&a), Arc::clone(&seen));
@@ -2906,13 +2975,13 @@ mod call_cancel_tests {
     #[test]
     fn a_sweep_never_cancels_ended_work_and_a_cancelled_guard_always_leaves_a_record() {
         let a = provider();
-        let c = mint(&key_a(), A, "c44", OP, RES, &args(), 1_000, 60_000);
-        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+        let c = mint((&key_a(), FLEET), A, "c44", OP, RES, &args(), 1_000, 60_000);
+        let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |_| None);
         assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established));
         let m = &c.grant.mandate;
         let guard = a.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m.clone()), m.valid_until_ms), Arc::new(|| 3_000));
-        let revoking = checkpoint(&key_a(), A, "call:c44", 2, 2_500, &["c44"]);
-        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, &members()), CallRevocationHeld::Held { registered: true });
+        let revoking = checkpoint((&key_a(), FLEET), A, "call:c44", 2, 2_500, &["c44"]);
+        assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, Some(FLEET), &members()), CallRevocationHeld::Held { registered: true });
         let swept = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (a2, swept2) = (Arc::clone(&a), Arc::clone(&swept));
         call_hooks::HOOKS.pin().insert(
@@ -2941,17 +3010,17 @@ mod call_cancel_tests {
     fn holds_from_cancel_forwards_have_a_per_sender_budget_apart_from_admitted_calls() {
         let a = provider();
         for i in 0..MAX_CALL_HOLDS_PER_GATEWAY {
-            let cp = checkpoint(&key_b(), B, &format!("call:h{i}"), 2, 10, &[&format!("h{i}")]);
-            assert_eq!(a.hold_call_revocation(&p(B), &cp, 10, &members()), CallRevocationHeld::Held { registered: false }, "hold {i}");
+            let cp = checkpoint((&key_b(), FLEET), B, &format!("call:h{i}"), 2, 10, &[&format!("h{i}")]);
+            assert_eq!(a.hold_call_revocation(&p(B), &cp, 10, Some(FLEET), &members()), CallRevocationHeld::Held { registered: false }, "hold {i}");
         }
-        let over = checkpoint(&key_b(), B, "call:hx", 2, 10, &["hx"]);
-        assert_eq!(a.hold_call_revocation(&p(B), &over, 10, &members()), CallRevocationHeld::NotHeld, "past the sender's budget");
+        let over = checkpoint((&key_b(), FLEET), B, "call:hx", 2, 10, &["hx"]);
+        assert_eq!(a.hold_call_revocation(&p(B), &over, 10, Some(FLEET), &members()), CallRevocationHeld::NotHeld, "past the sender's budget");
         assert_eq!((a.call_holds_refused(), a.call_windows_refused()), (1, 0), "counted as a hold refused, not an admitted window");
-        let c = mint(&key_b(), B, "c7", OP, RES, &args(), 1_000, 60_000);
-        let s = a.assess_call(B, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+        let c = mint((&key_b(), FLEET), B, "c7", OP, RES, &args(), 1_000, 60_000);
+        let s = a.assess_call(B, OP, RES, &args(), &c, 2_000, Some(FLEET), &members(), |_| None);
         assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established), "an admitted call from the same gateway still gets its window");
         // Another sender's holds are its own budget.
-        let cp = checkpoint(&key_a(), A, "call:h0", 2, 10, &["h0"]);
-        assert_eq!(a.hold_call_revocation(&p(A), &cp, 10, &members()), CallRevocationHeld::Held { registered: false });
+        let cp = checkpoint((&key_a(), FLEET), A, "call:h0", 2, 10, &["h0"]);
+        assert_eq!(a.hold_call_revocation(&p(A), &cp, 10, Some(FLEET), &members()), CallRevocationHeld::Held { registered: false });
     }
 }

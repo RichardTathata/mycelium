@@ -40,8 +40,8 @@ pub(crate) fn test_kv(max: usize) -> std::sync::Arc<KvState> {
 /// Envelope magic: `L1`.
 const MAGIC: [u8; 2] = [0x4C, 0x31];
 /// The slot's **sentinel** (`…/s`): written, with the same bytes, by every writer of a decision record
-/// for the slot and never collected, so a slot that has ever had a record is never read the legacy
-/// way, even after its lower records are tombstoned and swept (design §2.3, §8).
+/// for the slot and never collected, so a slot that has ever had a record is told from one
+/// never decided, even after its lower records are tombstoned and swept (design §2.3, §8).
 pub(crate) const SENTINEL: [u8; 2] = [0x4C, 0x53];
 
 /// How long a decision holds.
@@ -132,6 +132,14 @@ impl Envelope {
         h.update([0u8]);
         h.update(self.lineage.to_le_bytes());
         h.finalize().into()
+    }
+
+    /// Whether `other` is this very decision: the same proposal of the same value. An adoption keeps the envelope whole,
+    /// so it is; a renewal has a token and a window of its own, so it is not (its [`identity`](Self::identity) is the
+    /// same). The value is compared by digest, since a stored record may hold it apart.
+    pub(crate) fn is_the_same_decision(&self, other: &Self) -> bool {
+        self.slot == other.slot && self.term == other.term && self.lineage == other.lineage
+            && self.proposer == other.proposer && self.token == other.token && self.value_digest == other.value_digest
     }
 
     /// The fencing token's wall-clock expiry, if leased.
@@ -386,10 +394,10 @@ pub(crate) struct Top {
 /// What this node knows of a slot.
 #[derive(Clone, Debug)]
 pub(crate) enum SlotView {
-    /// No record key at all: a slot never decided under row A — the legacy reading applies (design §2.3).
+    /// No record key at all: never decided, or its decision has not reached this node. Not live.
     NoRecord,
     /// The slot has had records (its sentinel is here) but no record is held: the latest decision has
-    /// not arrived here. Reads as not live; never falls back to the legacy reading.
+    /// not arrived here. Not live.
     Unknown,
     /// The highest-ballot decision record held.
     Top(Box<Top>),

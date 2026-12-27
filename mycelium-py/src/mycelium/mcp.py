@@ -10,7 +10,7 @@ Usage::
 
     from mycelium import ClientSigner, McpClient
 
-    signer = ClientSigner(open("forecaster.key.pem", "rb").read(), "token:fleet/forecaster")
+    signer = ClientSigner.from_client_file(open("client-fleet-forecaster.key.pem", "rb").read(), open("client-fleet-forecaster.json").read())
     mcp = McpClient("https://gw:8300", token=..., signer=signer)
     asked = mcp.request_grant("weather.forecast", {"city": "Lyon"})
     answer = mcp.wait_for_grant(asked["request"])          # or poll grant_status

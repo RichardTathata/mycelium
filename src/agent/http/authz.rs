@@ -468,6 +468,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/records/evidence/{sha256}" => "audit:read",
         "/gateway/transparency"        => "transparency:read",
         "/gateway/identity/revoke"     => "identity:write",
+        "/gateway/identity/revoked"    => "transparency:read",
+        "/gateway/identity/carry"      => "identity:write",
         "/gateway/identity/client-cert" => "identity:write",
         // WS-C governance (intent publish + effective-state snapshot)
         "/gateway/govern"              => "govern:read",
@@ -1268,21 +1270,19 @@ async fn ae_decide_verified(
     // **authenticated** caller, P2's grant checks and A1's execution gate — instead of `None`.
     let assessment = match ctx.execution_authority.get() {
         Some(authority) => {
-            let presented: Option<super::gateway_authority::PresentedMandate> =
-                serde_json::from_value(params["_meta"]["mandate"].clone()).ok();
-            // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
-            if let Some(p) = &presented {
-                super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+            let assess = |presented: Option<&super::gateway_authority::PresentedMandate>| {
+                let fleet = super::super::fleet_of(ctx);
+                authority.assess_arguments(&actor, operation, resource, arguments, presented, now_ms, fleet, &super::gateway_member_keys(ctx))
+            };
+            match super::gateway_authority::Presented::read(params, &actor) {
+                super::gateway_authority::Presented::None => assess(None),
+                super::gateway_authority::Presented::Unread(finding) => finding,
+                super::gateway_authority::Presented::Mandate(p) => {
+                    // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
+                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+                    assess(Some(&p))
+                }
             }
-            authority.assess_arguments(
-                &actor,
-                operation,
-                resource,
-                arguments,
-                presented.as_ref(),
-                now_ms,
-                &super::gateway_member_keys(ctx),
-            )
         }
         None => super::gateway_authority::Assessment { binding: None, valid_until_ms: None },
     };
@@ -1729,7 +1729,9 @@ impl Settling {
         // the journal, an abort leaves its delivery unknown — the record may be on disk — so the permit stays counted
         // rather than being taken back from under a record that exists. The retractions below are the only ones.
         provisional.armed = false;
-        let recorded = ae_record(ctx, &evidence).await;
+        // A door on the shadow rung admits what was refused: the action waits for this record as for a permit's.
+        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal } else { Recording::Awaited };
+        let recorded = ae_record(ctx, &evidence, recording).await;
         let journal_sha256 = match recorded {
             Ok(hash) => hash,
             Err(e) => {
@@ -1828,7 +1830,7 @@ pub(crate) async fn ae_record_execution(
     execution: super::action_evaluator::Execution,
 ) {
     let Preflight::Proceed { evidence: decided, .. } = preflight else { return };
-    if let Err(e) = ae_record(ctx, &decided.as_execution(execution)).await {
+    if let Err(e) = ae_record(ctx, &decided.as_execution(execution), Recording::Awaited).await {
         // Whatever the outcome was has happened; the evidence for it has not. For `Execution::None` the outcome is
         // that nothing ran: the journal is left holding the permit's `Attempted` with no record saying otherwise.
         if execution == super::action_evaluator::Execution::None {
@@ -1848,6 +1850,16 @@ pub(crate) async fn ae_record_execution(
     }
 }
 
+/// What waits for a record ([`ae_record`]).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recording {
+    /// An action: a permit's record, or an execution's.
+    Awaited,
+    /// Nothing: a refusal's.
+    OfRefusal,
+}
+
 /// Record one AE decision: **journal first, then a reference into the chain** (AE0 §5).
 ///
 /// The decision document goes to the node-local [journal](super::evidence_journal) — durable,
@@ -1855,6 +1867,9 @@ pub(crate) async fn ae_record_execution(
 /// [`AeReference`](super::action_evaluator::AeReference): the verdict, the identities, the policy
 /// revision, the catalogue id, and the journal record's **content hash**. Nothing else, because the
 /// chain reaches every node and the evidence is not for every node.
+///
+/// `recording` says whether anything waits for the record. For a refusal nothing does ([`record_refusal_later`]): this returns at
+/// once, and never `Err`.
 ///
 /// `Err` means *refuse the dispatch*. Which failures refuse is the operator's
 /// [`EvidenceProfile`](super::evidence_journal::EvidenceProfile): the strict profile gates the
@@ -1864,12 +1879,20 @@ pub(crate) async fn ae_record_execution(
 pub(super) async fn ae_record(
     ctx: &Arc<TaskCtx>,
     evidence: &super::action_evaluator::AeEvidence,
+    recording: Recording,
 ) -> Result<Option<String>, String> {
     use super::action_evaluator::{AeReference, EvidenceState};
     use super::evidence_journal::{EvidenceProfile, JournalError};
 
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
+    // Nothing runs on a refusal, so its caller has its own answer at once, whatever becomes of the record.
+    if recording == Recording::OfRefusal
+        && let Some(journal) = ctx.evidence_journal.get()
+    {
+        record_refusal_later(ctx, journal, evidence, bytes);
+        return Ok(None);
+    }
     let (journal_sha256, state, refuse) = match ctx.evidence_journal.get() {
         // No journal: nothing is recorded, and the reference says exactly that rather than being
         // absent. `with_action_evaluator` warns at attach time so this is never a surprise.
@@ -1916,6 +1939,45 @@ pub(super) async fn ae_record(
     match refuse {
         Some(why) => Err(why),
         None => Ok(journal_sha256),
+    }
+}
+
+/// **A refusal's record, which nobody waits for** (#1079): its place in the journal's queue is taken before this returns, and it is
+/// chained once it is written. Without a place it is counted, and neither recorded nor chained.
+///
+/// The actor's history counts it from now on, as the next decision is to see it; where the record is then lost, the history says that
+/// it is not complete, as after any other lost record.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn record_refusal_later(
+    ctx: &Arc<TaskCtx>, journal: &Arc<super::evidence_journal::EvidenceJournal>, evidence: &super::action_evaluator::AeEvidence, bytes: Vec<u8>,
+) {
+    use super::action_evaluator::{AeReference, EvidenceState};
+    use super::evidence_journal::JournalError;
+    let Some(handed_over) = journal.append_refusal(bytes) else { return };
+    if handed_over.is_ok()
+        && let Some(index) = ctx.history_index.get()
+    {
+        index.observe(evidence);
+    }
+    let settle = {
+        let (ctx, evidence) = (Arc::clone(ctx), evidence.clone());
+        move |written: Result<super::evidence_journal::Appended, JournalError>| {
+            let (sha256, state) = match &written {
+                Ok(appended) => (Some(super::action_evaluator::hex32(&appended.content_hash)), EvidenceState::OnDisk),
+                Err(e) => {
+                    warn!(operation_id = %evidence.operation_id, "AE: a refusal was answered, and its record could not be established: {e}");
+                    if let Some(index) = ctx.history_index.get() {
+                        index.note_lost(evidence.at_ms);
+                    }
+                    (None, if *e == JournalError::DeliveryUnknown { EvidenceState::Unknown } else { EvidenceState::NotEstablished })
+                }
+            };
+            ae_seal_reference(&ctx, &AeReference::for_evidence(&evidence, sha256, state));
+        }
+    };
+    match handed_over {
+        Ok(pending) => ctx.spawn_task(pending.settled(settle)),
+        Err(e) => settle(Err(e)),
     }
 }
 

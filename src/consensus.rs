@@ -88,6 +88,16 @@ pub struct ConsensusConfig {
     pub phase1_timeout: Duration,
     /// Maximum number of ballot attempts before returning [`ConsensusResult::Timeout`].
     pub max_ballots:    u32,
+    /// How long, counted from the call, this proposal may spend waiting for **other proposers**: standing back between
+    /// ballots while one it lost to finishes, and, once its own are spent, waiting to hear what one decided. Each wait has
+    /// a bound of its own too: 500 ms between two ballots, `phase1_timeout` after the last. It does not bound the ballots.
+    /// A caller with a deadline sets what is left of it; [`Duration::ZERO`] waits for nobody. Default: `Duration::MAX`.
+    pub rival_wait: Duration,
+    /// Report `Committed` only for a decision whose votes **this node counted**, never for one it read in the slot
+    /// ([`ConsensusEngine::settle`]): a decision record carries no votes and any member can write one, so a verb whose
+    /// success is authority does not rest on it (`docs/wiki/dev/owner-signed-records.md`). Such a decision is then
+    /// `AlreadyDecided`.
+    pub(crate) counted_here: bool,
     /// Maximum random sleep (ms) before each ballot retry. Breaks lock-step livelock
     /// when two proposers increment their ballots in unison and repeatedly Nack each
     /// other. Two proposers sleeping for independent durations in `[0, N)` ms will
@@ -155,9 +165,8 @@ pub struct ConsensusConfig {
     ///
     /// The lease window is written with the decision and gossips like any other key: since 2.32.0
     /// (row A) in the decision's lifecycle record under `consensus/life/`, which also names its
-    /// ballot and value digest, and still as the legacy 8-byte `consensus/lease/{slot}` record for
-    /// readers older than row A (measured from the committed entry's timestamp) — the same evaporation
-    /// convention capability entries use
+    /// ballot and value digest (and as the 8-byte `consensus/lease/{slot}`, which no reader decides by) — the same
+    /// evaporation convention capability entries use
     /// ([`CapEntry::is_fresh`](crate::CapEntry::is_fresh)). No background task, no
     /// renewal RPC: an expired lease is simply no longer acted upon.
     ///
@@ -184,6 +193,8 @@ impl Default for ConsensusConfig {
             quorum_size:             0,
             phase1_timeout:          Duration::from_secs(5),
             max_ballots:             3,
+            rival_wait:              Duration::MAX,
+            counted_here:            false,
             ballot_retry_jitter_ms:  50,
             count_opaque_as_absent:  false,
             abstain_when_opaque:     false,
@@ -224,7 +235,14 @@ pub struct GroupQuorum {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ConsensusResult {
-    /// Quorum reached and the value was committed to the KV store.
+    /// Quorum reached and the value was committed to the KV store: by this proposal, or by another proposer whose
+    /// prepare phase adopted this proposal's own acceptance and carried it through.
+    ///
+    /// **The two rest on different evidence.** In the first this node counted the votes. In the second it has its own
+    /// acceptor's acceptance of the proposal, and one gossiped decision record that names it: that record carries no votes,
+    /// is not signed, and could have been written by any member that heard the proposal. Where that difference matters, fence
+    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim and an
+    /// authorization policy take effect only for them.
     ///
     /// This says what the electorate decided, and nothing about **this node's disk**: the commit's local durability is
     /// on the receipt, [`cluster_propose_receipt`](crate::ConsensusHandle::cluster_propose_receipt) and its siblings
@@ -235,7 +253,12 @@ pub enum ConsensusResult {
         value:  Bytes,
         ballot: u64,
     },
-    /// All ballot attempts timed out without reaching quorum.
+    /// Every ballot was spent without a commit, and this node sees no decision in the slot. It is not "not decided": a
+    /// value this proposal had accepted anywhere may still be carried through by another proposer.
+    ///
+    /// The slot is read before this is answered, so a decision this node holds by then is reported as `Committed` (this
+    /// proposal's own, adopted and committed by another proposer), [`AlreadyDecided`](Self::AlreadyDecided) or
+    /// [`Superseded`](Self::Superseded). How long it waits for one is [`ConsensusConfig::rival_wait`].
     Timeout {
         slot:          Arc<str>,
         ballots_tried: u32,
@@ -349,7 +372,9 @@ pub enum ConsensusResult {
     /// the gateway's routes `409 superseded`; `try_lock`, `distributed_lock` and the gateway's lock route do too, unless
     /// the slot's decision is this acquire's own envelope (its proposer this node, its value this acquire's nonce),
     /// which they grant (#1116, as after a `Timeout`).
-    /// A leased slot's same-value re-proposal is still a renewal, and a carry ballot never stops here.
+    /// A leased slot's same-value re-proposal is still a renewal, and a carry ballot never stops here. **A renewal that was
+    /// not decided is [`Timeout`](Self::Timeout)**, although the term it wanted to extend still stands: this result would
+    /// tell its caller that the lease goes on.
     AlreadyDecided {
         slot:   Arc<str>,
         ballot: u64,
@@ -863,19 +888,11 @@ pub mod consensus_ns {
     /// Key: `consensus/trust/{group}/{node_id}`. Value: bincode-encoded
     /// `Vec<NodeId>` of trusted peers.
     pub const TRUST:     &str = "consensus/trust/";
-    /// The slot's **legacy** lease record, for readers older than 2.32.0 (row A). Key:
-    /// `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time from the decided
-    /// envelope's term — a leased term writes its window (an adopted envelope keeps its original one,
-    /// whatever this proposer's
-    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
-    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0 (which such a
-    /// reader reads as expired) only while this node still reads the released decision as the slot's live
-    /// one; a slot with no decision record is released the legacy way, its committed entry and lease
-    /// tombstoned. Since row A the decision's lifecycle record — its ballot, value digest and whether its
-    /// holder released it — lives under `consensus/life/`, and an upgraded reader consults this key for
-    /// liveness only for a slot with no decision record (`GET /consensus/{slot}` still reports it as
-    /// `lease_ms` for every slot). Expiry is evaluated read-side — see
-    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs).
+    /// The slot's **legacy** lease record. Key: `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time
+    /// from the decided envelope's term: a leased term writes its window (an adopted envelope keeps its original one,
+    /// whatever this proposer's [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
+    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0. `GET /consensus/{slot}` reports it
+    /// as `lease_ms`; **no reader decides by it**: whether a decision is live is read from its record under `consensus/life/`.
     pub const LEASE:     &str = "consensus/lease/";
     /// The ballot a slot's most recent commit was decided at. Key: `consensus/decided/{slot}`,
     /// value `u64` LE. A ballot at or below it belongs to a finished decision: acceptors refuse
@@ -885,90 +902,88 @@ pub mod consensus_ns {
 
 // ── Lease helpers ─────────────────────────────────────────────────────────────
 
-/// The legacy lease record, `u64` LE ms — still written for readers older than row A until a later,
-/// governed MINOR (design §7, Q3); an upgraded reader consults it only for a slot with no decision
-/// record (§2.3).
+/// The legacy lease record, `u64` LE ms: written, and reported by `GET /consensus/{slot}`; no reader decides by it.
 pub(crate) fn encode_lease_ms(ms: u64) -> Bytes {
     Bytes::copy_from_slice(&ms.to_le_bytes())
 }
 
-/// `None` on malformed bytes — readers treat a malformed lease as *permanent*
-/// (never silently expire a commitment because a lease entry was corrupted).
+/// `None` on malformed bytes.
+#[cfg(any(feature = "gateway", test))]
 pub(crate) fn decode_lease_ms(bytes: &Bytes) -> Option<u64> {
     (bytes.len() >= 8).then(|| u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0u8; 8])))
 }
 
-/// The reader's **causal now** on the HLC physical domain: `max(wall clock, HLC physical)` — what the
-/// **legacy** lease is read against. A decision record's lease is read against the wall clock instead
-/// (row A, review finding 4).
-pub(crate) fn causal_now_ms(hlc: &crate::hlc::Hlc) -> u64 {
-    // The same formula as `Hlc::decision_now_ms`, which now exists for exactly this (C11).
-    hlc.decision_now_ms()
+/// Returns the **live** committed value for `slot`, or `None` — see [`live_decision`].
+pub(crate) fn live_committed_value(kv: &crate::store::KvState, slot: &str) -> Option<Bytes> {
+    live_decision(kv, slot).map(|d| d.value)
 }
 
-/// Returns the **live** committed value for `slot`, or `None` — see [`live_committed_with_hlc`].
-pub(crate) fn live_committed_value(
-    kv:     &crate::store::KvState,
-    slot:   &str,
-    now_ms: u64,
-) -> Option<Bytes> {
-    live_committed_with_hlc(kv, slot, now_ms).map(|(v, _)| v)
+/// A slot's live decision, as [`live_decision`] reads it.
+pub(crate) struct LiveDecision {
+    pub(crate) value:         Bytes,
+    /// Its fencing token.
+    pub(crate) token:         u64,
+    /// The end of its lease on the wall clock every reader judges it by; `None`: permanent.
+    pub(crate) expires_at_ms: Option<u64>,
 }
 
-/// The live committed value for `slot` and its **fencing token**.
-///
-/// Row A (`docs/design/lock-lifecycle.md` §2.3): the decision record with the highest ballot this
-/// node holds decides it — live unless a release marker names it or its lease is past on **this
-/// node's wall clock** — and the token is the one the original proposer fixed in the envelope. A slot
-/// that has had records (its sentinel is here) but holds none reads as not live. Only a slot with no
-/// record and no sentinel falls back to the legacy reading below, with `now_ms` (the causal now) against the committed
-/// entry's timestamp and an 8-byte lease — the reading a node older than row A uses.
-pub(crate) fn live_committed_with_hlc(
-    kv:     &crate::store::KvState,
-    slot:   &str,
-    now_ms: u64,
-) -> Option<(Bytes, u64)> {
+/// **A slot's live decision, as this node reads it** (`docs/design/lock-lifecycle.md` §2.3): the decision record with the highest
+/// ballot this node holds decides it — live unless a release marker names it or its lease is past on **this node's wall
+/// clock**. A slot whose record is not here is **unknown**, whatever else is: the committed key arrives as a write of its
+/// own and says neither which decision it is nor when that ends (#1201's review; the reading of it that served nodes before
+/// 2.32.0 took one with no lease key for permanent).
+pub(crate) fn live_decision(kv: &crate::store::KvState, slot: &str) -> Option<LiveDecision> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
-        crate::consensus_life::SlotView::Top(top) =>
-            if top.ended { None } else { top.value.map(|v| (v, top.env.token)) },
-        crate::consensus_life::SlotView::Unknown => None,
-        crate::consensus_life::SlotView::NoRecord => legacy_live(kv, slot, now_ms),
+        crate::consensus_life::SlotView::Top(top) if !top.ended => {
+            let (token, expires_at_ms) = (top.env.token, top.env.expires_at_ms());
+            top.value.map(|value| LiveDecision { value, token, expires_at_ms })
+        }
+        _ => None,
     }
 }
 
-/// The legacy reading, unchanged from before row A: `consensus/committed/{slot}`, expired by an 8-byte
-/// `consensus/lease/{slot}` measured from the committed entry's HLC timestamp (BOUNDED-CLOCK-SKEW, audit
-/// 2026-07-15 BUG 8); the token is the committed entry's HLC.
-fn legacy_live(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<(Bytes, u64)> {
-    let commit_key = format!("{}{}", consensus_ns::COMMITTED, slot);
-    let guard = kv.store.pin();
-    let entry = guard.get(commit_key.as_str())?;
-    let data  = entry.data.clone()?;
-    let hlc   = entry.timestamp;
-    let lease_key = format!("{}{}", consensus_ns::LEASE, slot);
-    let Some(lease_bytes) = guard.get(lease_key.as_str()).and_then(|e| e.data.clone()) else {
-        return Some((data, hlc)); // no lease (or tombstoned lease) → permanent
-    };
-    let Some(lease_ms) = decode_lease_ms(&lease_bytes) else {
-        return Some((data, hlc)); // malformed lease → treat as permanent
-    };
-    let written_ms = crate::hlc::physical_ms(entry.timestamp);
-    (now_ms.saturating_sub(written_ms) <= lease_ms).then_some((data, hlc))
+/// [`live_decision`], waited for up to 1 s: a proposal can hear that the slot is decided before the decision's record is
+/// here. `told`: the digest of the value another member's acceptor named as decided ([`OwnClaimWatch::told`]). Then only that
+/// decision is waited for, and a record of another value, an earlier holder's that came first, is not taken for it.
+pub(crate) async fn live_decision_told(ctx: &TaskCtx, slot: &str, told: Option<[u8; 32]>) -> Option<LiveDecision> {
+    const BUDGET_MS: u64 = 1000;
+    const STEP_MS:   u64 = 25;
+    let mut waited = 0;
+    loop {
+        if let Some(d) = live_decision(&ctx.kv_state, slot).filter(|d| told.is_none_or(|t| value_digest(&d.value) == t)) { return Some(d); }
+        if waited >= BUDGET_MS { return None; }
+        mycelium_core::sim_seam::sleep_ms("elect/converge", STEP_MS).await;
+        waited += STEP_MS;
+    }
+}
+
+/// The longest term a deadline is counted for: a caller can ask for `Duration::MAX`, and that instant cannot be computed.
+const LEASE_TERM_MAX: Duration = Duration::from_secs(366 * 24 * 3600);
+
+/// **The monotonic instant by which the holder of a leased decision must stop**, the one rule for a lock's guard, a leadership
+/// and a log group's claim (`docs/wiki/dev/architecture/runtime-invariants.md`). It is the end of the lease that was
+/// **decided**, `expires_at_ms`, as this node's wall clock has it now; and no later than `term` after `began`, the start of
+/// the call that asked for it, when that is known. So it is never past the end its readers judge it by, by this node's clock.
+/// `None`: permanent.
+pub(crate) fn lease_deadline(began: Option<(std::time::Instant, Duration)>, expires_at_ms: Option<u64>) -> Option<std::time::Instant> {
+    // The monotonic reading first: time that passes between the two readings shortens the answer.
+    let now = mycelium_core::sim_seam::mono_instant();
+    let left = Duration::from_millis(expires_at_ms?.saturating_sub(mycelium_core::sim_seam::wall_now_ms()));
+    let by_record = now + left;
+    Some(began.map_or(by_record, |(began, term)| by_record.min(began + term.min(LEASE_TERM_MAX))))
 }
 
 /// The digest of `slot`'s live decision's value — see [`ConsensusEngine::live_digest`].
-pub(crate) fn live_digest(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<[u8; 32]> {
+pub(crate) fn live_digest(kv: &crate::store::KvState, slot: &str) -> Option<[u8; 32]> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
         crate::consensus_life::SlotView::Top(top) => (!top.ended).then_some(top.env.value_digest),
-        crate::consensus_life::SlotView::Unknown => None,
-        crate::consensus_life::SlotView::NoRecord => legacy_live(kv, slot, now_ms).map(|(v, _)| value_digest(&v)),
+        crate::consensus_life::SlotView::Unknown | crate::consensus_life::SlotView::NoRecord => None,
     }
 }
 
 /// **The ballot at or below which `slot`'s latest decision is known to be over**: the top decision
 /// record's ballot when it is released or its lease is past on this node's wall clock (design §2.3).
-/// `None` when it is live, unknown here, or the slot has no decision record (the legacy reading's
-/// `decision_over` covers that case in the engine).
+/// `None` when it is live or unknown here.
 pub(crate) fn ended_at(kv: &crate::store::KvState, slot: &str) -> Option<u64> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
         crate::consensus_life::SlotView::Top(top) if top.ended => Some(top.ballot),
@@ -977,8 +992,8 @@ pub(crate) fn ended_at(kv: &crate::store::KvState, slot: &str) -> Option<u64> {
 }
 
 /// **Release the decision `env` names** (design §5): writes its release marker — the only thing that
-/// ends it — and, while readers older than row A exist and this node still reads `env` as the slot's
-/// live decision, the legacy release form (an 8-byte lease of 0, which such a reader reads as expired).
+/// ends it — and, while this node still reads `env` as the slot's live decision, a lease of 0 in
+/// `consensus/lease/{slot}`, which `GET /consensus/{slot}` reports.
 /// It names no ballot and tombstones nothing; a marker ends only the decision whose lineage, proposer
 /// and value it names, so it can never end another (a stale guard's release writes a marker no reader
 /// of a newer decision consults). Returns the applied updates for the caller to hand to the WAL.
@@ -1030,9 +1045,7 @@ pub(crate) fn release_envelope_try(ctx: &TaskCtx, slot: &str, env: &crate::conse
 
 /// **Step `value` down from `slot`** — `release_leadership`'s path (design §5). Releases iff this
 /// node reads a live decision of `value` **originally proposed by this node**, and puts the release on
-/// stable storage (`append_sync`) before answering `Released`. A slot with no decision record (decided
-/// by a node older than row A) is released the legacy way — its committed entry and lease tombstoned —
-/// which keeps K1's residual for that decision only (design §7).
+/// stable storage (`append_sync`) before answering `Released`.
 pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &Bytes) -> ReleaseOutcome {
     use crate::consensus_life::SlotView;
     let updates = match crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()) {
@@ -1042,28 +1055,7 @@ pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &
             }
             release_envelope(ctx, slot, &top.env)
         }
-        SlotView::Unknown => return ReleaseOutcome::Refused,
-        SlotView::NoRecord => {
-            if legacy_live(&ctx.kv_state, slot, causal_now_ms(&ctx.hlc)).map(|(v, _)| v).as_ref() != Some(value) {
-                return ReleaseOutcome::Refused;
-            }
-            // The legacy release: the committed entry and its lease tombstoned, as an older node
-            // releases — K1's residual stays for this decision only (design §7).
-            let tls = ctx.tls.get().map(std::sync::Arc::as_ref);
-            [consensus_ns::COMMITTED, consensus_ns::LEASE].iter().map(|ns| {
-                let upd = make_gossip_update(
-                    &ctx.node_id, ctx.default_ttl,
-                    Arc::from(format!("{ns}{slot}").as_str()), Bytes::new(), true, &ctx.hlc,
-                );
-                apply_and_notify(&ctx.kv_state, &upd);
-                mycelium_core::ops::count_local_write(true);
-                dispatch_gossip_try_send(
-                    &ctx.gossip_txs, make_kv_wire_msg(upd.clone(), ctx.node_id.id_hash(), tls),
-                    ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-                );
-                upd
-            }).collect()
-        }
+        SlotView::Unknown | SlotView::NoRecord => return ReleaseOutcome::Refused,
     };
     let Some(wal) = ctx.wal.get() else { return ReleaseOutcome::Released };
     for (i, upd) in updates.iter().enumerate() {
@@ -1237,7 +1229,7 @@ impl ConsensusEngine {
     /// large value has not arrived yet is still a live decision (review D7), so the engine compares
     /// digests, never "is a value here".
     fn live_digest(&self, slot: &str) -> Option<[u8; 32]> {
-        live_digest(&self.task_ctx.kv_state, slot, causal_now_ms(&self.task_ctx.hlc))
+        live_digest(&self.task_ctx.kv_state, slot)
     }
 
     /// Applies a KV update from within a consensus task (`try_send` gossip; dropped frames recovered
@@ -1334,19 +1326,6 @@ impl ConsensusEngine {
             Some((_, &seen)) if seen >= ballot => papaya::Operation::Abort(()),
             _ => papaya::Operation::Insert(ballot),
         });
-    }
-
-    /// **The legacy reading says the slot's decision is over**: the slot has no decision record (no
-    /// record, no sentinel — design §2.3), and its committed entry is present, data or tombstone, and
-    /// not live. An absent entry is *not* over: the commit may not have arrived yet.
-    fn legacy_over(&self, slot: &str) -> bool {
-        if !matches!(crate::consensus_life::read_slot(&self.task_ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()),
-                     crate::consensus_life::SlotView::NoRecord) {
-            return false;
-        }
-        let present = self.task_ctx.kv_state.store.pin()
-            .get(format!("{}{}", consensus_ns::COMMITTED, slot).as_str()).is_some();
-        present && legacy_live(&self.task_ctx.kv_state, slot, causal_now_ms(&self.task_ctx.hlc)).is_none()
     }
 
     /// The ballot of `slot`'s top decision record when it has ended (design §2.3); `0` when none. A
@@ -1801,10 +1780,12 @@ impl ConsensusEngine {
         opaque_recompute:  Option<OpaqueRecompute>,
     ) -> Proposed {
         let asked = value.clone();
-        own_or_superseded(
-            self.propose_inner(scope, slot, value, quorum_size, config, opaque_recompute, None).await,
+        let (mut end, last_wait) = (Ending::of(&config), config.phase1_timeout);
+        let proposed = own_or_superseded(
+            self.propose_inner(scope, slot, value, quorum_size, config, opaque_recompute, None, &mut end).await,
             &asked,
-        )
+        );
+        self.settle(proposed, &end, last_wait).await
     }
 
     /// [`propose_receipt`](Self::propose_receipt), answering with the outcome alone.
@@ -1832,13 +1813,14 @@ impl ConsensusEngine {
         &self, group: &str, predecessor: &str, slot: &Arc<str>, envelope: Bytes, quorum: usize, above: u64,
     ) -> ConsensusResult {
         let asked = envelope.clone();
-        outcome(own_or_superseded(
-            self.propose_inner(
-                SignalScope::Group(Arc::from(group)), Arc::clone(slot), envelope, quorum,
-                crate::agent::electorate::decision_config(), None, Some((predecessor, above)),
-            ).await,
-            &asked,
-        ))
+        let mut end = Ending::new(Duration::MAX);
+        let proposed = self.propose_inner(
+            SignalScope::Group(Arc::from(group)), Arc::clone(slot), envelope, quorum,
+            crate::agent::electorate::decision_config(), None, Some((predecessor, above)), &mut end,
+        ).await;
+        // Not settled against the slot: a live record there may be the predecessor's, which a carry does not stop at.
+        if proposed.is_err() { end.count_timeout(); }
+        outcome(own_or_superseded(proposed, &asked))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1851,6 +1833,7 @@ impl ConsensusEngine {
         config:            ConsensusConfig,
         opaque_recompute:  Option<OpaqueRecompute>,
         carry_ballot:      Option<(&str, u64)>,
+        end:               &mut Ending,
     ) -> Proposed {
         // A carry ballot starts above every ballot the manifests reported promised or accepted in the predecessor
         // (review 5): the gossiped ballot and decided keys may lag what a retired member holds.
@@ -1968,6 +1951,8 @@ impl ConsensusEngine {
             self.build_carry(&slot, &value, lease_ms, ballot)
         };
         let mut value = if carry_ballot.is_some() { value } else { carry.own.encode() };
+        end.proposes(self, &slot, &carry.own, lease_ms.is_some(), quorum_size);
+        let own_bytes = value.clone();
         // A carry that asks where each acceptance was made (CR30) starts every ballot from the envelope it carries,
         // and adopts only what that ballot's phase 1 hears: a value a refusal reported, or one an earlier ballot's
         // phase 1 adopted and this node never accepted, is no acceptance of the successor's. (What this node did
@@ -1981,7 +1966,9 @@ impl ConsensusEngine {
             _                     => None,
         };
 
+        let mut rivals = Rivals::listen(&self.task_ctx);
         for _attempt in 0..config.max_ballots {
+            end.ballots = _attempt + 1;
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
                 return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
@@ -1989,7 +1976,7 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
+                    return Err(live_decision_refusal(slot, &existing, &carry.own.value_digest, ballot));
                 }
 
             // Early exit when all members are opaque — waiting for votes is futile.
@@ -2037,7 +2024,8 @@ impl ConsensusEngine {
                     value = v;
                     None
                 }
-                Phase1::DecidedOtherwise => {
+                Phase1::DecidedOtherwise(told) => {
+                    note_told(&self.task_ctx, &carry.own, told);
                     return Err(ConsensusResult::Superseded {
                         slot,
                         ballot: self.read_ballot(&ballot_key),
@@ -2060,6 +2048,7 @@ impl ConsensusEngine {
                 Phase1::Closed => return Err(gate_refused(slot, tag.as_ref())),
             };
             if let Some(floor) = retry_floor {
+                if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
@@ -2084,7 +2073,7 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
+                    return Err(live_decision_refusal(slot, &existing, &carry.own.value_digest, ballot));
                 }
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
@@ -2111,6 +2100,7 @@ impl ConsensusEngine {
                 // Already committed to a different value at this ballot. Cannot win here; move up
                 // rather than emit a proposal we are not entitled to support.
                 last = LastAttempt::Contended;
+                if _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, ballot), &mut rivals, end).await; }
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
@@ -2120,6 +2110,7 @@ impl ConsensusEngine {
             // Bookkeeping only (#1116): a lock door that registered a watch for this value learns the token of the
             // envelope its own acceptor just accepted. Changes nothing this proposal does.
             note_own_claim(&self.task_ctx, &slot, &value);
+            end.claimed |= value == own_bytes;
             // Durable before the proposal leaves, for the same reason the voter records before its
             // vote leaves: a proposal is an acceptance, and an acceptance a restart forgets is one
             // this node can contradict.
@@ -2223,7 +2214,7 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
+                    return Err(live_decision_refusal(slot, &existing, &carry.own.value_digest, ballot));
                 }
 
             votes_last_ballot = voters.len();
@@ -2237,6 +2228,7 @@ impl ConsensusEngine {
                     }
             }
 
+            if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                 return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
@@ -2244,6 +2236,8 @@ impl ConsensusEngine {
             ballot = next;
         }
 
+        // This proposer's own vote is in `voters`; the label asks whether anyone *else* answered.
+        end.spent = Some((last, votes_last_ballot.saturating_sub(1)));
         // After exhausting max_ballots: prefer TopologyUnsatisfied over Timeout
         // when the last attempt reached quorum but failed the gate — the caller
         // needs to distinguish "not enough voters" from "voters not diverse enough."
@@ -2259,19 +2253,169 @@ impl ConsensusEngine {
             });
         }
 
-        // This proposer's own vote is in `voters`; the label asks whether anyone *else* answered.
-        #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_consensus_timeouts_total",
-            "reason" => timeout_reason(last, votes_last_ballot.saturating_sub(1)))
-            .increment(1);
-        #[cfg(not(feature = "metrics"))]
-        let _ = last;
         Err(ConsensusResult::Timeout {
             slot,
             ballots_tried: config.max_ballots,
             votes_last_ballot,
             quorum_required: quorum_size,
         })
+    }
+
+    /// **Stand back for the proposer this one lost a ballot to** (#882): wait before drawing the next ballot, because
+    /// drawing it at once pre-empts a rival that is about to win, which then does the same back, until nobody has a ballot
+    /// left. It lasts while [`rival_ahead`](Self::rival_ahead) and no decision is seen here, at most [`STAND_BACK_MAX`],
+    /// and no longer than the caller has left. `lost` is the ballot that was refused, and the one the refusal named.
+    ///
+    /// **It moves only the moment a proposer draws its next ballot.** No promise, no acceptance and no vote depends on it,
+    /// so what can be decided is what could be without it. Proposers that hear each other are in one order, by ballot and
+    /// then by node, so one of them is ahead of all and does not wait; and one whose rival died goes on when the bound ends.
+    async fn stand_back(&self, slot: &str, lost: (u64, u64), rivals: &mut Rivals, end: &Ending) {
+        let since = mycelium_core::sim_seam::mono_instant();
+        while self.live_digest(slot).is_none() && self.rival_ahead(slot, lost, rivals) {
+            let left = STAND_BACK_MAX.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&since)).min(end.left());
+            if left.is_zero() { return; }
+            mycelium_core::sim_seam::sleep_ms("consensus/stand-back", STAND_BACK_POLL_MS.min(left.as_millis().max(1) as u64)).await;
+        }
+    }
+
+    /// Whether another proposer is ahead of this node's ballot `lost.0` for `slot`, which a refusal naming `lost.1` ended:
+    ///
+    /// - this node's own acceptor is promised to it, and the promise is still good: one at or below the slot's floor is
+    ///   over, its ballot decided and that decision ended;
+    /// - or that acceptor has not heard the ballot that refused this one, whose prepare is then on its way;
+    /// - or its prepare was heard here at a higher ballot, or at the same one from a node that sorts higher. Proposers that
+    ///   start together draw the same ballot; each one's own acceptor is then promised to itself and refuses the others, and
+    ///   without this none would let another by.
+    fn rival_ahead(&self, slot: &str, lost: (u64, u64), rivals: &mut Rivals) -> bool {
+        let me = self.task_ctx.node_id.id_hash();
+        rivals.hear(self, slot);
+        if rivals.highest > (lost.0, me) { return true; }
+        let Some((promised, to)) = self.task_ctx.consensus_accepted.pin().get(slot).map(|a| (a.promised, a.promised_to)) else { return true };
+        promised < lost.1 || (promised > self.floor(slot) && to.is_some_and(|to| to != me && to != FLOOR_SENTINEL))
+    }
+
+    /// **What the slot says once a proposal has not committed** (#877, #882). Every proposal of a caller's value ends here;
+    /// a carry ballot does not.
+    ///
+    /// A proposal that spent its ballots used to answer `Timeout` without looking, though a rival may have decided the
+    /// slot meanwhile, for the caller's own value too: a rival's phase 1 adopts what this node accepted. So the slot is
+    /// read now, and when the last ballot was refused, for up to `wait` more and no longer than the caller has
+    /// (`ConsensusConfig::rival_wait`), until it shows a live decision:
+    ///
+    /// - **this proposal's own envelope**, accepted by this node's own acceptor during this proposal: committed, unless the
+    ///   caller takes only votes counted here (`ConsensusConfig::counted_here`);
+    /// - the caller's value in another envelope, or in one this node did not accept: `AlreadyDecided`;
+    /// - another value: `Superseded`.
+    ///
+    /// **The decision that stood when the proposal began is none of these**: a renewal that was not decided finds its own
+    /// earlier term there, and that term says nothing about the renewal. It is a `Timeout`.
+    ///
+    /// Nothing live, and the proposal's own answer stands. An own decision that is over, or that the slot's top record
+    /// has replaced, is not live and is never reported as committed. A refusal inside the loop is read again too: it may
+    /// have named the decision by the value the proposal carried rather than by the caller's.
+    ///
+    /// The read is of gossiped records, as every reading of a decision is; `claimed` is what this node knows itself.
+    async fn settle(&self, proposed: Proposed, end: &Ending, wait: Duration) -> Proposed {
+        let mut refused = match proposed { Ok(receipt) => return Ok(receipt), Err(refused) => refused };
+        let named = matches!(refused, ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. });
+        if let Some(own) = &end.own && (named || end.spent.is_some()) {
+            let wait = if matches!(end.spent, Some((LastAttempt::Contended, _))) { wait } else { Duration::ZERO };
+            let since = mycelium_core::sim_seam::mono_instant();
+            let wait = wait.min(end.left());
+            loop {
+                if let Some(found) = self.decided_meanwhile(own, end).await { return found; }
+                let left = wait.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&since));
+                if left.is_zero() { break; }
+                mycelium_core::sim_seam::sleep_ms("consensus/decision-wait", DECISION_POLL_MS.min(left.as_millis().max(1) as u64)).await;
+            }
+        }
+        // A renewal that had come to carry a rival's value stopped at its own earlier term.
+        let stopped_at_own_term = end.renews && matches!(refused, ConsensusResult::AlreadyDecided { .. });
+        if stopped_at_own_term && let Some(own) = &end.own {
+            refused = ConsensusResult::Timeout {
+                slot: Arc::from(own.slot.as_str()), ballots_tried: end.ballots, votes_last_ballot: 0, quorum_required: end.quorum,
+            };
+        }
+        if matches!(refused, ConsensusResult::Timeout { .. }) {
+            end.count_timeout();
+            if let Some(own) = &end.own && (stopped_at_own_term || matches!(end.spent, Some((LastAttempt::Contended, _)))) {
+                note_contended(&self.task_ctx, own);
+            }
+        }
+        Err(refused)
+    }
+
+    /// The slot's live decision as [`settle`](Self::settle) reads it for the proposal of `own`; `None` when none is live, or
+    /// only the one that stood when the proposal began.
+    async fn decided_meanwhile(&self, own: &crate::consensus_life::Envelope, end: &Ending) -> Option<Proposed> {
+        use crate::consensus_life::SlotView;
+        let slot: Arc<str> = Arc::from(own.slot.as_str());
+        let (ballot, digest, mine) = match crate::consensus_life::read_slot(&self.task_ctx.kv_state, &slot, mycelium_core::sim_seam::wall_now_ms()) {
+            SlotView::Top(top) if !top.ended => {
+                if end.stood.as_ref().is_some_and(|stood| top.env.is_the_same_decision(stood)) { return None; }
+                (top.ballot, top.env.value_digest, end.claimed && !end.counted_here && top.env.is_the_same_decision(own))
+            }
+            SlotView::Top(_) | SlotView::Unknown | SlotView::NoRecord => return None,
+        };
+        if !mine {
+            return Some(Err(live_decision_refusal(slot, &digest, &own.value_digest, ballot)));
+        }
+        let value = own.value.clone()?;
+        let durability = self.sync_decision(own, ballot).await;
+        Some(Ok(crate::CommitReceipt::new(slot, value, ballot, durability)))
+    }
+
+    /// Put the records a reader needs for `own`, decided at `ballot` by another proposer, on this node's stable storage,
+    /// and say what that came to, as `commit_decision` does for a commit of this node's own: one bound for a log that does
+    /// not answer, and the records after it handed over without a wait.
+    async fn sync_decision(&self, own: &crate::consensus_life::Envelope, ballot: u64) -> crate::LocalDurability {
+        // Before the first write, as there.
+        let wal_open = self.task_ctx.wal.get().is_some();
+        let mut keys = vec![crate::consensus_life::sentinel_key(&own.slot)];
+        if own.stored().1.is_some() { keys.push(crate::consensus_life::value_key(&own.slot, &own.value_digest)); }
+        keys.push(crate::consensus_life::record_key(&own.slot, ballot));
+        let mut persisted = Synced::Yes;
+        for key in keys {
+            let held = self.task_ctx.kv_state.store.pin().get(key.as_str()).and_then(|e| e.data.clone().map(|v| (v, e.timestamp)));
+            persisted = match held {
+                Some((value, stamp)) => {
+                    let upd = mycelium_core::framing::make_gossip_update_stamped(
+                        &self.task_ctx.node_id, self.task_ctx.default_ttl, Arc::from(key.as_str()), value, false, stamp);
+                    self.persist_next(persisted, &own.slot, &upd, "a decision another proposer committed").await
+                }
+                // Replaced or gone since it was read: there is nothing to put on the disk.
+                None => Synced::Failed,
+            };
+        }
+        if ballot > self.decided_floor(&own.slot) {
+            let upd = self.decided_update(&own.slot, ballot);
+            persisted = self.persist_next(persisted, &own.slot, &upd, "decided ballot").await;
+        }
+        self.local_durability(wal_open, persisted)
+    }
+
+    /// What a receipt says of this node's disk, given what is known of a commit's records and whether the WAL was open when
+    /// the first of them was written.
+    fn local_durability(&self, wal_open: bool, persisted: Synced) -> crate::LocalDurability {
+        use crate::LocalDurability;
+        match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
+            (false, ..) => LocalDurability::NotConfigured,
+            // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
+            // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
+            (true, true, Synced::Yes) => LocalDurability::OnDisk,
+            (true, true, Synced::Unknown { handed }) => LocalDurability::Unknown(format!(
+                "the log did not answer for the commit's records within {} ms; {}",
+                self.task_ctx.config.wal_ack_timeout_ms,
+                if handed { "it holds them and may still write them" }
+                else { "its queue had no room for at least one, which was not handed to it and which only a snapshot of the store will write" },
+            )),
+            (true, true, Synced::Failed) => LocalDurability::Failed(
+                "the commit's WAL append did not acknowledge; durability not established".into(),
+            ),
+            (true, false, _) => LocalDurability::Failed(
+                "persistence is configured but this node's WAL is not open; nothing was written".into(),
+            ),
+        }
     }
 
     /// **The scope this node's phase-2 vote goes at** — the one place it is chosen, for every proposal its listener
@@ -3547,7 +3691,9 @@ impl ConsensusEngine {
         config: ConsensusConfig,
     ) -> Proposed {
         let asked = value.clone();
-        own_or_superseded(self.cross_propose_inner(slot, value, groups, config).await, &asked)
+        let (mut end, last_wait) = (Ending::of(&config), config.phase1_timeout);
+        let proposed = own_or_superseded(self.cross_propose_inner(slot, value, groups, config, &mut end).await, &asked);
+        self.settle(proposed, &end, last_wait).await
     }
 
     async fn cross_propose_inner(
@@ -3556,6 +3702,7 @@ impl ConsensusEngine {
         value:  Bytes,
         groups: &[GroupQuorum],
         config: ConsensusConfig,
+        end:    &mut Ending,
     ) -> Proposed {
         if groups.is_empty() {
             #[cfg(feature = "metrics")]
@@ -3618,7 +3765,7 @@ impl ConsensusEngine {
         if let Some(existing) = self.live_digest(&slot)
             && !(lease_ms.is_some() && existing == value_digest(&value)) {
                 let ballot = self.read_ballot(&ballot_key);
-                return Err(live_decision_refusal(slot, &existing, &value, ballot));
+                return Err(live_decision_refusal(slot, &existing, &value_digest(&value), ballot));
             }
 
         // Pre-compute voter → group membership for O(1) lookup during vote collection.
@@ -3646,9 +3793,13 @@ impl ConsensusEngine {
         // Row A: the decision envelope (design §2.1), as in `propose`.
         let carry = self.build_carry(&slot, &value, lease_ms, ballot);
         value = carry.own.encode();
+        end.proposes(self, &slot, &carry.own, lease_ms.is_some(), quorum_required);
+        let own_bytes = value.clone();
         let mut last = LastAttempt::None;
 
+        let mut rivals = Rivals::listen(&self.task_ctx);
         for _attempt in 0..config.max_ballots {
+            end.ballots = _attempt + 1;
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
                 return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
             }
@@ -3670,7 +3821,8 @@ impl ConsensusEngine {
                     value = v;
                     None
                 }
-                Phase1::DecidedOtherwise => {
+                Phase1::DecidedOtherwise(told) => {
+                    note_told(&self.task_ctx, &carry.own, told);
                     return Err(ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) });
                 }
                 Phase1::Ready(Phase1Choice::Blocked) => {
@@ -3691,6 +3843,7 @@ impl ConsensusEngine {
                 Phase1::Closed => return Err(gate_refused(slot, None)),
             };
             if let Some(floor) = retry_floor {
+                if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
@@ -3711,12 +3864,14 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             if !claim_envelope_in(&self.task_ctx.consensus_accepted, &slot, ballot, &value, self.task_ctx.node_id.id_hash(), floor, self.made_in(None)) {
                 last = LastAttempt::Contended;
+                if _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, ballot), &mut rivals, end).await; }
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
                 ballot = next;
                 continue;
             }
+            end.claimed |= value == own_bytes;
             if !self.persist_acceptor(&slot).await {
                 return Err(self.unrecorded(slot, _attempt + 1, quorum_required));
             }
@@ -3812,9 +3967,10 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
+                    return Err(live_decision_refusal(slot, &existing, &carry.own.value_digest, ballot));
                 }
 
+            if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
             // Adopt before retrying: a value an acceptor already holds outranks ours.
             if let Some((ab, v, is_env)) = learned.take()
@@ -3833,12 +3989,7 @@ impl ConsensusEngine {
         let votes_last_ballot: usize = group_states.values().map(|gs| gs.accepts).sum();
         // The cross tally counts every member's vote, this node's own included when it is a member that
         // runs a listener (its vote loops back) — so a lone member can read `quorum_short` here.
-        #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_consensus_timeouts_total",
-            "reason" => timeout_reason(last, votes_last_ballot))
-            .increment(1);
-        #[cfg(not(feature = "metrics"))]
-        let _ = last;
+        end.spent = Some((last, votes_last_ballot));
         Err(ConsensusResult::Timeout {
             slot,
             ballots_tried:     config.max_ballots,
@@ -3871,9 +4022,6 @@ impl ConsensusEngine {
     ) -> Phase1 {
         let me = &self.task_ctx.node_id;
         let mut reports: Vec<AcceptReport> = Vec::new();
-        // The ballots whose acceptance was reported **raw** (a legacy value, before it is wrapped) —
-        // the only acceptances the legacy reading may set aside (below).
-        let mut raw_ballots: Vec<u64> = Vec::new();
         let floor = self.floor(slot);
         // This node's own promise passes the electorate's gate like any other claim (P2 round 2, finding 1).
         let gate = tag.map(|t| &t.gate);
@@ -3887,7 +4035,6 @@ impl ConsensusEngine {
             Some((PrepareOutcome::Promised(acc), own_made_in)) => {
                 if let Some((b, a)) = acc {
                     let is_env = matches!(a, Accepted::Envelope(_));
-                    if !is_env && a.value().is_some() { raw_ballots.push(b); }
                     reports.push(carry.report(slot, b, Some(a.digest()), a.value(), is_env));
                     made_in.push(own_made_in);
                 }
@@ -3953,8 +4100,8 @@ impl ConsensusEngine {
                                 // record as decisive: the promiser's live record may be the predecessor's.
                                 let current_raw = raw_of(current);
                                 if tag.is_none_or(|t| t.carry.is_none())
-                                    && committed_digest.is_some_and(|d| Some(d) != current_raw.as_ref().map(value_digest)) {
-                                    return Phase1::DecidedOtherwise;
+                                    && let Some(d) = committed_digest.filter(|d| Some(*d) != current_raw.as_ref().map(value_digest)) {
+                                    return Phase1::DecidedOtherwise(d);
                                 }
                                 if accepted_ballot > 0 {
                                     // A digest is always sent with an acceptance; a value without one is
@@ -3964,7 +4111,6 @@ impl ConsensusEngine {
                                         // us how: do not count this promiser.
                                         continue;
                                     }
-                                    if !accepted_is_envelope && accepted.is_some() { raw_ballots.push(accepted_ballot); }
                                     reports.push(carry.report(slot, accepted_ballot, accepted_digest, accepted, accepted_is_envelope));
                                     made_in.push(reported_in);
                                 }
@@ -4013,16 +4159,6 @@ impl ConsensusEngine {
         // was made, and every report otherwise (`carry_hears`, CR30).
         if let Some(group) = &tagged { reports = carry_hears(reports, &made_in, group, &self.lineage(group)); }
         set_aside_finished(&mut reports, 0, false, self.ended(slot));
-        // `decided` sets aside **only acceptances reported raw** — a legacy proposer's — and only when
-        // the legacy reading says that legacy decision is over (no decision record, the committed entry
-        // present and not live). An envelope is never set aside by `decided` (review D2: `decided`
-        // arrives with a commit's legacy keys ahead of its record and says nothing about whether *that*
-        // decision ended). Without this, a legacy decision released the legacy way came back on the next
-        // proposal, adopted and re-committed (the review of `ee3d9e4b`, finding 1).
-        if self.legacy_over(slot) {
-            let floor = self.decided_floor(slot);
-            reports.retain(|r| !(r.0 <= floor && raw_ballots.contains(&r.0)));
-        }
         Phase1::Ready(phase1_choice(current, &reports, carry))
     }
 
@@ -4107,7 +4243,6 @@ impl ConsensusEngine {
         lease_ms:   Option<u64>,
         written:    Synced,
     ) -> crate::CommitReceipt {
-        use crate::LocalDurability;
         // Read before the first write: a WAL that opens during this commit did not take all of it.
         let wal_open = self.task_ctx.wal.get().is_some();
         let env = crate::consensus_life::Envelope::decode(envelope);
@@ -4142,7 +4277,7 @@ impl ConsensusEngine {
             split.note_record(&self.task_ctx, slot, ballot, crate::agent::split_decision::Door::Proposed, wall);
             persisted = self.persist_next(persisted, slot, &upd, "decision record").await;
         }
-        // The legacy keys, for readers older than row A (design §7). An adopted envelope keeps its
+        // The legacy keys: electorates read the committed one, `GET /consensus/{slot}` reports the lease. An adopted envelope keeps its
         // original window, so the legacy lease follows the envelope, not this proposer's config.
         let legacy_lease = match env.as_ref().map(|e| e.term) {
             Some(crate::consensus_life::Term::Lease { ms, .. }) => Some(ms),
@@ -4162,24 +4297,7 @@ impl ConsensusEngine {
         self.emit_async(
             Arc::from(consensus_kind::COMMIT), scope.clone(), self.sign_payload(encode_consensus_msg(&commit_term)),
         ).await;
-        let durability = match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
-            (false, ..) => LocalDurability::NotConfigured,
-            // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
-            // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
-            (true, true, Synced::Yes) => LocalDurability::OnDisk,
-            (true, true, Synced::Unknown { handed }) => LocalDurability::Unknown(format!(
-                "the log did not answer for the commit's records within {} ms; {}",
-                self.task_ctx.config.wal_ack_timeout_ms,
-                if handed { "it holds them and may still write them" }
-                else { "its queue had no room for at least one, which was not handed to it and which only a snapshot of the store will write" },
-            )),
-            (true, true, Synced::Failed) => LocalDurability::Failed(
-                "the commit's WAL append did not acknowledge; durability not established".into(),
-            ),
-            (true, false, _) => LocalDurability::Failed(
-                "persistence is configured but this node's WAL is not open; nothing was written".into(),
-            ),
-        };
+        let durability = self.local_durability(wal_open, persisted);
         crate::CommitReceipt::new(Arc::clone(slot), envelope.clone(), ballot, durability)
     }
 
@@ -4247,11 +4365,9 @@ impl ConsensusEngine {
 
     /// Writes (or clears) the epoch-lease window for `slot` at commit time.
     ///
-    /// The **legacy** lease, for readers older than row A (design §7). `Some(ms)` → write
+    /// The **legacy** lease, which `GET /consensus/{slot}` reports. `Some(ms)` → write
     /// `consensus/lease/{slot}` (WAL-appended alongside the
-    /// committed value so a restart cannot resurrect an expired slot as
-    /// permanent). `None` → tombstone any stale lease left by a previous
-    /// leased commitment, so the new permanent commit cannot be expired by it.
+    /// committed value). `None` → tombstone the one left by a previous leased commitment.
     ///
     /// Returns what is known of the commit's records with this one (`so_far` before it) — the commit
     /// receipt's `LocalDurability`.
@@ -4464,10 +4580,10 @@ fn top_is_renewed_lineage(reports: &[AcceptReport], carry: &Carry) -> bool {
 /// What a proposal that found a live decision of `existing` (its value's digest) reports: [`ConsensusResult::AlreadyDecided`]
 /// when that decision is of this proposal's own value — the caller's, inside its envelope or bare — and
 /// [`ConsensusResult::Superseded`] when it is another's (ER29, R11-06). Called only where the proposal stops at the live
-/// decision: never for a lease renewal or a carry ballot, which do not stop there.
-fn live_decision_refusal(slot: Arc<str>, existing: &[u8; 32], current: &Bytes, ballot: u64) -> ConsensusResult {
-    let raw = raw_of(current).unwrap_or_else(|| current.clone());
-    if value_digest(&raw) == *existing {
+/// decision: never for a lease renewal or a carry ballot, which do not stop there. `asked` is the digest of the value the
+/// **caller** asked for, not of the one the proposal carries by then, which phase 1 may have adopted from a rival.
+fn live_decision_refusal(slot: Arc<str>, existing: &[u8; 32], asked: &[u8; 32], ballot: u64) -> ConsensusResult {
+    if asked == existing {
         ConsensusResult::AlreadyDecided { slot, ballot }
     } else {
         ConsensusResult::Superseded { slot, ballot }
@@ -4500,11 +4616,69 @@ enum LastAttempt {
     Prepare { others: usize },
     /// A quorum promised, but its highest acceptance is known only by digest and is not this value.
     Blocked,
-    /// An acceptor had promised this ballot or a higher one to someone else, or this node's own acceptor
-    /// refused the claim — another proposer is ahead.
+    /// An acceptor had promised this ballot or a higher one to someone else, whichever phase it said so in, or this node's
+    /// own acceptor refused the claim — another proposer is ahead.
     Contended,
     /// The voting phase ran; the timeout's count of other voters decides.
     Vote,
+}
+
+/// What a proposal's ballot loop leaves for [`ConsensusEngine::settle`]: enough to tell this proposal's decision from any
+/// other in the slot, how its last ballot ended, and what it may still spend on waiting for others.
+struct Ending {
+    /// When the call began, and how long after it the proposal may still wait for a rival (`ConsensusConfig::rival_wait`).
+    began:   std::time::Instant,
+    may:     Duration,
+    /// The envelope this proposal built for the caller's value; `None` when it was refused before its first ballot.
+    own:     Option<crate::consensus_life::Envelope>,
+    /// The live decision that stood when it was built, and whether this proposal renews it: a lease on the same value.
+    stood:   Option<crate::consensus_life::Envelope>,
+    renews:  bool,
+    /// The ballots begun, and the quorum they needed.
+    ballots: u32,
+    quorum:  usize,
+    /// `ConsensusConfig::counted_here`.
+    counted_here: bool,
+    /// Whether this node's own acceptor accepted that envelope during this proposal. Local evidence, which no record a
+    /// member writes can supply (#1116).
+    claimed: bool,
+    /// Set once every ballot is spent: how the last one ended, and how many others answered it.
+    spent:   Option<(LastAttempt, usize)>,
+}
+
+impl Ending {
+    fn new(may: Duration) -> Self {
+        Self {
+            began: mycelium_core::sim_seam::mono_instant(), may, own: None, stood: None, renews: false, ballots: 0, quorum: 0,
+            counted_here: false, claimed: false, spent: None,
+        }
+    }
+
+    fn of(config: &ConsensusConfig) -> Self {
+        Self { counted_here: config.counted_here, ..Self::new(config.rival_wait) }
+    }
+
+    /// The proposal is about to draw its first ballot, for `own`.
+    fn proposes(&mut self, engine: &ConsensusEngine, slot: &str, own: &crate::consensus_life::Envelope, leased: bool, quorum: usize) {
+        use crate::consensus_life::SlotView;
+        self.own = Some(own.clone());
+        self.quorum = quorum;
+        if let SlotView::Top(top) = crate::consensus_life::read_slot(&engine.task_ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms())
+            && !top.ended { self.stood = Some(top.env); }
+        self.renews = leased && engine.live_digest(slot) == Some(own.value_digest);
+    }
+
+    /// What is left of the time this proposal may wait for others.
+    fn left(&self) -> Duration { self.may.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&self.began)) }
+
+    /// Count a proposal that ran out of ballots, by why ([`timeout_reason`]). Nothing for one that ended earlier: its
+    /// own exit counted it.
+    fn count_timeout(&self) {
+        #[cfg(feature = "metrics")]
+        if let Some((last, others)) = self.spent {
+            metrics::counter!("mycelium_consensus_timeouts_total", "reason" => timeout_reason(last, others)).increment(1);
+        }
+    }
 }
 
 /// Why a proposal timed out, as `mycelium_consensus_timeouts_total` labels it — by **how many other
@@ -4579,6 +4753,47 @@ impl CrossState {
     }
 }
 
+/// The other proposers a proposal hears of while it runs, from the prepares they send: read only once it has lost a ballot.
+/// A tap, so it bears no load of this node's; what it loses when full costs a proposer no more than its stand-back.
+struct Rivals {
+    tap:     mpsc::Receiver<Signal>,
+    /// The highest `(ballot, proposer)` heard for the slot.
+    highest: (u64, u64),
+}
+
+impl Rivals {
+    fn listen(ctx: &TaskCtx) -> Self {
+        Self { tap: ctx.signal_handlers.register_tap(Arc::from(consensus_kind::PROPOSE), 64), highest: (0, 0) }
+    }
+
+    fn hear(&mut self, engine: &ConsensusEngine, slot: &str) {
+        while let Ok(sig) = self.tap.try_recv() {
+            // A signature is checked only on a message that names the slot at all.
+            if !sig.payload.windows(slot.len().max(1)).any(|w| w == slot.as_bytes()) { continue; }
+            let Some(
+                ConsensusMsg::PrepareTerm { slot: s, ballot, proposer } | ConsensusMsg::PrepareIn { slot: s, ballot, proposer, .. }
+                | ConsensusMsg::CarryPrepare { slot: s, ballot, proposer, .. } | ConsensusMsg::CarryPrepareTagged { slot: s, ballot, proposer, .. },
+            ) = engine.decode_verify(&sig) else { continue };
+            if &*s == slot && proposer != engine.task_ctx.node_id { self.highest = self.highest.max((ballot, proposer.id_hash())); }
+        }
+    }
+}
+
+/// The longest a proposer stands back between two ballots ([`ConsensusEngine::stand_back`]). It has to outlast the ballot
+/// of the rival it waits for, whose prepare, vote and commit cross the fleet in 0.2 s at the median and under 0.8 s at p95
+/// on a loaded machine: of 240 contended elections, 40 had no leader with 100 ms and 13 with 500 ms, before proposers were
+/// also ordered by the prepares they hear (#882). It is what a rival that died costs, once for each ballot but the last.
+pub(crate) const STAND_BACK_MAX: Duration = Duration::from_millis(500);
+/// How often it looks whether the rival is done.
+const STAND_BACK_POLL_MS: u64 = 10;
+
+/// What a single try for a lock may spend waiting for other acquirers: a stand-back after each ballot but the last, and
+/// no more, so a lock that is free or held costs what it did.
+pub(crate) const SINGLE_TRY_RIVAL_WAIT: Duration = STAND_BACK_MAX.saturating_mul(2);
+
+/// How often [`ConsensusEngine::settle`] reads the slot while it waits.
+const DECISION_POLL_MS: u64 = 25;
+
 /// The random pause before a ballot retry — breaks lock-step livelock between proposers that
 /// increment their ballots in unison. Through the replay seam, so a recording replays its draws.
 async fn ballot_retry_pause(jitter_ms: u64) {
@@ -4592,8 +4807,8 @@ async fn ballot_retry_pause(jitter_ms: u64) {
 enum Phase1 {
     /// A quorum promised; the choice says what this ballot may carry.
     Ready(Phase1Choice),
-    /// A promiser holds a live commit of a different value for the slot.
-    DecidedOtherwise,
+    /// A promiser holds a live commit of a different value for the slot: that value's digest.
+    DecidedOtherwise([u8; 32]),
     /// An acceptor has promised this ballot (to another proposer) or a higher one.
     Refused(u64),
     /// No quorum promised within the timeout; carries how many acceptors **other than this node** did.
@@ -4949,10 +5164,20 @@ pub(crate) fn prewarm_accepted(
 #[cfg(feature = "consensus")]
 pub(crate) type AcceptorMemory = papaya::HashMap<Arc<str>, AcceptorSlot>;
 
-/// The own claims a lock door waits to hear of (`TaskCtx::own_claim_watch`, #1116): `(slot, value digest)` → the
-/// token of the envelope this node's proposer claimed, `None` until it claims.
+/// What a lock door hears of its own proposal (`TaskCtx::own_claim_watch`, #1116): `(slot, value digest)` → [`OwnClaim`].
 #[cfg(feature = "consensus")]
-pub(crate) type OwnClaims = papaya::HashMap<(Arc<str>, [u8; 32]), Option<u64>>;
+pub(crate) type OwnClaims = papaya::HashMap<(Arc<str>, [u8; 32]), OwnClaim>;
+
+#[cfg(feature = "consensus")]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OwnClaim {
+    /// The token of the envelope this node's proposer claimed; `None` until it claims.
+    token:     Option<u64>,
+    /// Whether the proposal ran out of ballots because other proposers were ahead (#882).
+    contended: bool,
+    /// The digest of the value another member's acceptor said was decided instead.
+    told:      Option<[u8; 32]>,
+}
 
 /// **A door's watch on its own proposal's claim** (#1116, review round 1 M1). Registered before the door proposes
 /// `value` for `slot`; the proposer fills it in when **its own acceptor memory** accepts this node's own envelope of
@@ -4969,13 +5194,24 @@ pub(crate) struct OwnClaimWatch<'a> {
 impl<'a> OwnClaimWatch<'a> {
     pub(crate) fn new(claims: &'a OwnClaims, slot: &str, value: &Bytes) -> Self {
         let key = (Arc::<str>::from(slot), value_digest(value));
-        claims.pin().insert(key.clone(), None);
+        claims.pin().insert(key.clone(), OwnClaim::default());
         Self { claims, key }
     }
 
     /// The token of the envelope this node's own acceptor accepted for this proposal, if it got that far.
     pub(crate) fn claimed_token(&self) -> Option<u64> {
-        self.claims.pin().get(&self.key).copied().flatten()
+        self.claims.pin().get(&self.key).and_then(|c| c.token)
+    }
+
+    /// The digest of the value that another member's acceptor said was decided, if that ended this proposal.
+    pub(crate) fn told(&self) -> Option<[u8; 32]> {
+        self.claims.pin().get(&self.key).and_then(|c| c.told)
+    }
+
+    /// Whether this proposal's `Timeout` was contention: other proposers were ahead, so trying again is worth it. A
+    /// `Timeout` for want of answers is not.
+    pub(crate) fn contended(&self) -> bool {
+        self.claims.pin().get(&self.key).is_some_and(|c| c.contended)
     }
 }
 
@@ -4992,7 +5228,19 @@ fn note_own_claim(ctx: &TaskCtx, slot: &Arc<str>, envelope: &Bytes) {
     let Some(env) = crate::consensus_life::Envelope::decode(envelope) else { return };
     if env.proposer != ctx.node_id { return; }
     let token = env.token;
-    ctx.own_claim_watch.pin().update((Arc::clone(slot), env.value_digest), move |_| Some(token));
+    ctx.own_claim_watch.pin().update((Arc::clone(slot), env.value_digest), move |c| OwnClaim { token: Some(token), ..*c });
+}
+
+/// Tell a door's [`OwnClaimWatch`] that its proposal, of `own`, ran out of ballots to other proposers.
+#[cfg(feature = "consensus")]
+fn note_contended(ctx: &TaskCtx, own: &crate::consensus_life::Envelope) {
+    ctx.own_claim_watch.pin().update((Arc::from(own.slot.as_str()), own.value_digest), |c| OwnClaim { contended: true, ..*c });
+}
+
+/// Tell a door's [`OwnClaimWatch`] that its proposal, of `own`, ended because the value of digest `told` is decided.
+#[cfg(feature = "consensus")]
+fn note_told(ctx: &TaskCtx, own: &crate::consensus_life::Envelope, told: [u8; 32]) {
+    ctx.own_claim_watch.pin().update((Arc::from(own.slot.as_str()), own.value_digest), |c| OwnClaim { told: Some(told), ..*c });
 }
 
 /// What this node's acceptor holds for one slot: the ballot it has **promised** not to go below,
@@ -6083,6 +6331,10 @@ pub(crate) async fn run_consensus_listener(
 }
 
 #[cfg(test)]
+#[path = "consensus_settle_tests.rs"]
+mod settle_tests;
+
+#[cfg(test)]
 mod topology_tests {
     use super::*;
     use crate::locality::LocalityPath;
@@ -6198,92 +6450,16 @@ mod lease_tests {
         );
     }
 
+    /// **A slot whose decision record is not here is unknown**, whatever its committed and lease keys say (#1201's review).
+    /// Seen failing first: live, and permanent when the lease key had not arrived.
     #[test]
-    fn no_lease_entry_means_permanent() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        // Arbitrarily far in the future — still live without a lease entry.
-        assert_eq!(
-            live_committed_value(&kv, "cfg", u64::MAX / 2).as_deref(),
-            Some(b"v1".as_slice()),
-        );
-    }
-
-    #[test]
-    fn lease_fresh_then_expired() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000_000);
-        put(&kv, "consensus/lease/cfg", &5_000u64.to_le_bytes(), 1_000_000);
-        // Inside the 5 s window.
-        assert!(live_committed_value(&kv, "cfg", 1_004_999).is_some());
-        // Exactly at the boundary — still fresh (<=).
-        assert!(live_committed_value(&kv, "cfg", 1_005_000).is_some());
-        // One ms past the window — the slot has reopened.
-        assert!(live_committed_value(&kv, "cfg", 1_005_001).is_none());
-    }
-
-    #[test]
-    fn regression_causal_now_reads_on_hlc_domain_not_raw_wall() {
-        // BUG 8 (audit 2026-07-15). A lease's written timestamp is the WRITER's HLC physical, so a
-        // reader must measure elapsed lease time on that same causal-HLC domain — not its raw wall
-        // clock, or two skewed nodes disagree on whether the SAME lease is still live and both can
-        // briefly hold a `distributed_lock`. `causal_now_ms` folds in any peer HLC this node has
-        // observed. Simulate hearing a peer ~1 h ahead and assert the reader's lease clock jumps to
-        // the peer's frame rather than staying on this node's (relatively lagging) wall clock.
-        use crate::hlc::{Hlc, pack, physical_ms};
-        let wall = mycelium_core::sim_seam::wall_now_ms();
-        let peer_ahead_ms = 3_600_000; // 1 h ahead of this node's wall clock
-        let hlc = Hlc::with_max_drift(86_400_000); // 24 h drift budget: accept the observe unclamped
-        hlc.observe(pack(wall + peer_ahead_ms, 0)); // hear a peer from the (near) future
-        assert_eq!(
-            physical_ms(hlc.current()),
-            wall + peer_ahead_ms,
-            "sanity: observing the peer pulled the HLC physical to the peer's time",
-        );
-        let now = causal_now_ms(&hlc);
-        assert!(
-            now >= wall + peer_ahead_ms,
-            "causal_now_ms ({now}) must fold in the observed peer HLC ({}), not read raw wall ({wall})",
-            wall + peer_ahead_ms,
-        );
-
-        // And it never reads BEHIND wall time — single-node lease timing is unchanged: a fresh HLC
-        // that has heard from nobody still reports at least this node's own wall clock.
-        assert!(
-            causal_now_ms(&Hlc::new()) >= wall,
-            "causal_now_ms must never read behind wall time",
-        );
-    }
-
-    #[test]
-    fn malformed_lease_is_treated_as_permanent() {
-        // Never silently expire a commitment because a lease entry was corrupted.
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        put(&kv, "consensus/lease/cfg", b"xyz", 1_000); // < 8 bytes
-        assert!(live_committed_value(&kv, "cfg", u64::MAX / 2).is_some());
-    }
-
-    #[test]
-    fn tombstoned_lease_is_treated_as_permanent() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        kv.store.pin().insert(
-            Arc::from("consensus/lease/cfg"),
-            StoreEntry { data: None, timestamp: crate::hlc::pack(2_000, 0) },
-        );
-        assert!(live_committed_value(&kv, "cfg", u64::MAX / 2).is_some());
-    }
-
-    #[test]
-    fn tombstoned_commit_reads_as_absent() {
-        // LockGuard release tombstones the committed slot — must read as reopened.
-        let kv = KvState::new(1024);
-        kv.store.pin().insert(
-            Arc::from("consensus/committed/lock/x"),
-            StoreEntry { data: None, timestamp: crate::hlc::pack(1_000, 0) },
-        );
-        assert!(live_committed_value(&kv, "lock/x", 2_000).is_none());
+    fn a_committed_key_without_its_record_is_no_decision() {
+        for lease in [None, Some(5_000u64.to_le_bytes())] {
+            let kv = KvState::new(1024);
+            put(&kv, "consensus/committed/cfg", b"v1", mycelium_core::sim_seam::wall_now_ms());
+            if let Some(ms) = lease { put(&kv, "consensus/lease/cfg", &ms, mycelium_core::sim_seam::wall_now_ms()); }
+            assert!(live_committed_value(&kv, "cfg").is_none() && live_digest(&kv, "cfg").is_none(), "read as decided, lease {lease:?}");
+        }
     }
 
     #[test]

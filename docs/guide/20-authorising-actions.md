@@ -181,7 +181,7 @@ the condition the check exists for. Set it to the same string your deployment re
 `Lenient` is weaker, and the point of naming it in the evidence is that it is **legible as weaker**. The guarantee report says so too: under `Lenient`, `ae.recorded_before_dispatch` reads `not_configured`, so a
 profile that requires it (`secure-single-domain`, `secure-multi-domain`) refuses the node ([§223](deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430)).
 
-**A caller must wait longer than the journal does.** A decision is answered only once its record is on the node's disk, or
+**A caller must wait longer than the journal does.** A permit is answered only once its record is on the node's disk, or
 once the journal has waited [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms) for the disk to
 say so, five seconds unless you set it: then `Strict` refuses `evidence_not_recorded` and `Lenient` proceeds. So a permit
 from a provider with a slow disk can take that much longer than the work, under either profile, and a caller that waits no
@@ -565,8 +565,7 @@ writing one is counted by the `sys/` tripwire, not refused.
 
 *Growth.* A tally entry is withdrawn once every time in it has aged out of its window, so tallies hold only the actors
 active within a window. A seat is not collected: its decision record and its slot's sentinel are kept for good, by the
-lock lifecycle's design (`docs/design/lock-lifecycle.md` §2 and §8 — a slot that has had a record must never fall back
-to the legacy reading, where a committed value with no lease reads live for ever, and the top record is what later
+lock lifecycle's design (`docs/design/lock-lifecycle.md` §2 and §8 — the top record is what later
 decisions and the acceptors' shrunk floor are ordered against). So each (counter, kind of point, actor) that ever
 claims holds, on every member, at most `count` slots of three to five keys — sentinel, top record and its marker, and
 the legacy committed and lease keys — and, on every voter, `count` shrunk acceptor entries, for good. That is why the

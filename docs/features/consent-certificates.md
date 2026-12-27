@@ -33,7 +33,7 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
     `not_issued_by_the_fleet_ca`, uncounted. Re-issue such a certificate.
   - **The test switch stays.** The test-only feature `provisional-consent-grade` (which still compiles only with
     `--cfg mycelium_unstable_provisional_oids`, `deprecations.md` §185) now opens no OID path: it exposes the switch
-    that closes the grade's gate on one thread, so the refusals behind it stay tested, and the test signer. The
+    that closes the grade's gate on one thread, so the refusals behind it stay tested. The
     release workflow still refuses a tag whose builds, or a published crate's default, enable it
     (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2).
 
@@ -68,15 +68,19 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
   <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force]`
   ([`tls_issue_consent`](../../src/main.rs)). The grade is what the enrolment told the operator about where the key
   lives, and the operator vouches for it: one of `os_presence(macos, unbound)`, `tty` or `recording`; `service` is
-  refused. The flags go with `--client` only: `--consent` with `--node` is refused before anything is written. It writes `consent-{issuer}-{name}.cert.pem` and no key file. Issuing over an existing
+  refused. The flags go with `--client` only: `--consent` with `--node` is refused before anything is written. It writes `consent-{issuer}-{name}.cert.pem`, the
+  public `consent-{issuer}-{name}.json` that names the principal and the fleet, and no key file. **Send the developer both.** Issuing over an existing
   certificate needs `--force`. The issuer is the fleet's
   [`gateway_identity_issuer`](../reference/configuration.md#gateway_identity_issuer), as for a client certificate.
 - Back on the developer's device: `mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem>
-  [--gateway <url>] [--token <bearer>]`. `dev` refuses a certificate that names another principal
+  [--ca-dir <dir>] [--gateway <url>] [--token <bearer>]`. `dev` refuses a certificate that names another principal
   (`certificate_for_another_principal`), another key (`enrolled_key_mismatch`), **any grade but `tty`**
   (`grade_not_this_keys`), or that is not valid now by this device's clock (`certificate_expired`,
   `certificate_not_yet_valid`; a validity that cannot be read is refused too). It keeps a good one beside the key:
-  the certificate alone, re-encoded, so nothing else in the file given is kept or sent on. With `--gateway` it
+  the certificate alone, re-encoded, so nothing else in the file given is kept or sent on.
+  `dev` signs for one fleet and reads its id from the `.json` beside the certificate, or, for a development node, from the CA
+  certificate in the directory `--ca-dir` names; without it nothing is enrolled or signed (`fleet_unknown`), and `dev` never asks a
+  gateway for it. With `--gateway` it
   publishes the certificate through the door below, under a bearer holding `identity:write`.
 - Upgrade every node first: an older node never reads a consent certificate, and its door refuses one
   ([`deprecations.md` §112](../guide/deprecations.md)).
@@ -115,9 +119,10 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
   `signed_with = ["os_presence(macos, unbound)"]` in a unit file's `[[rule]]`
   ([`RuleDecl`](../../src/capability_config.rs)), or `Rule::accepting_grades` in code.
 - **The decision itself** is the body the [grant](grants.md) decision routes already take, with `signed.k` the
-  base64 of the key's 65-byte uncompressed point, `signed.sig` an ASN.1 DER ECDSA signature over SHA-256, and
+  base64 of the key's 65-byte uncompressed point, `signed.f` the fleet's id, `signed.sig` the signature as
+  [`grant/decision-consent`](../reference/signatures.md#what-a-client-and-a-supervisor-sign), and
   `signed.grade` the certificate's grade, inside the signature
-  ([`grant_decision_message_graded`](../../src/agent/grant_decision.rs)).
+  ([`grant_decision_payload`](../../src/agent/grant_decision.rs)).
 - **To decide, at a terminal:** `mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>]
   [--token <bearer>] [--ttl-secs <n>] <request>… | -` ([`answer_one`](../../src/dev_consent.rs)).
   - It takes request **ids** and nothing else: on the command line, or one per line on a piped standard input with
@@ -321,7 +326,7 @@ gateway.
   No design record exists; the plan row is the record.
 - **Related:** [client certificates for services](client-certificates.md), [grants](grants.md),
   [node identity, proofs and revocation](node-identity.md).
-- **Code:** `consent_identity`, `issue_consent_cert`, `ConsentGrade`, `CONSENT_GRADE_OID` and `verify_consent_p256`
+- **Code:** `consent_identity`, `issue_consent_cert`, `ConsentGrade`, `CONSENT_GRADE_OID` and `consent_file_name`
   in [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs); `SoftwareConsentKey` in
   [`mycelium-core/src/consent_key.rs`](../../mycelium-core/src/consent_key.rs); `dev`'s store, prompt, queue and
   signer in [`src/dev_consent.rs`](../../src/dev_consent.rs); the fold and `consent_key_grade` in

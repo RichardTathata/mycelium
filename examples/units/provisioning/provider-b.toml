@@ -5,12 +5,12 @@ principal = "provider-b"
 kinds                = ["wasm-component"]
 install_budget_bytes = 1073741824
 headroom             = 0.8
-# The suite's test keys, public halves of fixed seeds (`make stem-keys`) — fixtures, not secrets:
-# the operator (42…42) publishes v1; an agent (43…43) proposes v2 (D20).
-trusted_publishers   = ["ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "ed25519:22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6"]
+# The suite's test keys, in examples/units/keys — fixtures anyone can sign with:
+# the operator (publisher.pem) publishes v1; an agent (agent.pem) proposes v2 (D20).
+trusted_publishers   = ["pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "pair:8e119502870a950eadf6b9838227c7bd907924e8ff3ca6fd02b4a26a3e85d970"]
 # SR5: each trusted key bound to the names its signed lines provide here (deprecations.md §240); an unbound
 # key is refused from the release after 2.44.0 (#1060).
-publisher_namespaces = { "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12" = ["route/optimize"], "ed25519:22fc297792f0b6ffc0bfcfdb7edb0c0aa14e025a365ec0e342e86e3829cb74b6" = ["route/optimize"] }
-# The reviewer (44…44): only its acceptance promotes a proposal out of the shadow lane.
-trusted_reviewers    = ["ed25519:d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48"]
+publisher_namespaces = { "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449" = ["route/optimize"], "pair:8e119502870a950eadf6b9838227c7bd907924e8ff3ca6fd02b4a26a3e85d970" = ["route/optimize"] }
+# The reviewer (reviewer.pem): only its acceptance promotes a proposal out of the shadow lane.
+trusted_reviewers    = ["pair:5ec303289a98545d531778d631fbf189ffd6b6a6e25ab7dbb98eb98871f4f47c"]
 placement_root       = "/var/lib/mycelium/artifacts"

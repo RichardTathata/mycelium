@@ -1442,8 +1442,11 @@ pub struct GossipConfig {
     /// How long (seconds) to wait before retrying after a failed connection attempt or
     /// write error to a peer. Must be in `[1, 300]`. At the minimum, one reconnect attempt
     /// is made per second per dead peer. Increase on large clusters to avoid a connect
-    /// storm after a network partition. Frames to the peer are silently dropped while the
-    /// backoff is active, so values above a few seconds can impair convergence.
+    /// storm after a network partition. While the backoff is active a write to the peer is dropped,
+    /// counted, and repaired by anti-entropy, so values above a few seconds slow convergence. A frame
+    /// addressed to the peer (a request, a reply, a vote, an anti-entropy request or answer) dials again
+    /// all the same: after about 100 ms, and at growing gaps up to about a second while nothing answers;
+    /// two to three seconds after a refused handshake.
     pub reconnect_backoff_secs: u64,
     /// Capacity of each sharded gossip worker channel. There are `gossip_shards`
     /// independent channels, each with this depth. `set`/`delete` return `false`
@@ -1472,7 +1475,9 @@ pub struct GossipConfig {
     /// **How long the evidence journal waits for its disk to acknowledge a record** (#1160), in milliseconds. Past it the
     /// record's fate is unknown: under `EvidenceProfile::Strict` the action is refused `evidence_not_recorded`, under
     /// `Lenient` it proceeds and says so. The profile decides that; this decides only how slow a disk may be. A caller of
-    /// an enforcing provider must wait longer than this, and a gateway's own dispatch waits 30 s, so keep it below that.
+    /// an enforcing provider must wait longer than this, and a gateway's own dispatch waits 30 s, so keep it below that. A
+    /// permit's record is written behind up to 32 refusals', each with a sync of its own: a disk may take about 150 ms a sync at
+    /// `5_000`, and about 15 ms at `500`.
     /// Applied to the journal when it is attached (`with_evidence_journal`, or `[authority]`); the other node-local
     /// journals keep 5 s. Default `5_000`; `validate()` refuses `0` and anything above [`LOCAL_WAIT_TIMEOUT_CAP_MS`].
     /// Set via `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`.

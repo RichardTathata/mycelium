@@ -66,6 +66,8 @@ pub(crate) mod gateway_authority;
 pub(crate) mod provider_enforcement;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_use;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_journals;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -142,6 +144,7 @@ mod demand;
 mod emergent_groups;
 mod wiring;
 pub(crate) mod helpers;
+mod parked;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;
@@ -207,6 +210,21 @@ pub(crate) mod audit;
 /// row Q); issued under `compliance`.
 #[cfg(feature = "tls")]
 pub(crate) mod revocation;
+#[cfg(feature = "tls")]
+pub(crate) mod revocation_record;
+#[cfg(feature = "tls")]
+pub(crate) mod ca_ended;
+#[cfg(feature = "tls")]
+pub(crate) mod renewal;
+#[cfg(feature = "tls")]
+pub(crate) mod signed_stamps;
+#[cfg(all(test, feature = "tls"))]
+mod revocation_tests;
+#[cfg(all(test, feature = "tls", not(feature = "sim")))]
+mod renewal_tests;
+/// What this node found in the records it has checked, kept for as long as it holds them.
+#[cfg(feature = "tls")]
+pub(crate) mod record_memory;
 /// One run at a time, with tickets: the identity and client-certificate folds' discipline (#822).
 #[cfg(feature = "tls")]
 pub(crate) mod single_flight;
@@ -534,8 +552,10 @@ pub use audit::{
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSink, AuditVerifyError, SignedAuditRecord,
     AUDIT_PREFIX,
 };
-#[cfg(feature = "compliance")]
-pub use revocation::{RevocationEvent, SignedRevocation, REVOCATION_PREFIX};
+#[cfg(feature = "tls")]
+pub use revocation::REVOCATION_PREFIX;
+#[cfg(feature = "tls")]
+pub use revocation_record::{Revocation, RevocationKind, RevocationRefused, SignedRevocation, MAX_REVOCATION_REASON};
 #[cfg(feature = "compliance")]
 pub use audit::{checkpoint_key, AuditCheckpoint, SignedAuditCheckpoint, AUDIT_CHECKPOINT_PREFIX};
 // WS-D / D2: the client-side revocation inclusion-proof verifier + Merkle primitives, so an SDK or
@@ -1413,10 +1433,6 @@ pub(crate) struct TaskCtx {
     /// [`HistoryScope::FleetTally`] rule, stopped at shutdown.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) ae_tally_heartbeat: std::sync::atomic::AtomicBool,
-    /// The heartbeat's stop (#913): shutdown records its ask as the stop point; the heartbeat takes no wait after the
-    /// ask, and says when it has decided.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) ae_tally_heartbeat_stop: fleet_history::HeartbeatStop,
     /// Orders this node's tally writes (row K2, #642's review N7): a permit's read-modify-write and an aged entry's
     /// read-then-delete. A leaf: nothing is taken under it but the KV store's own apply (lock-order row 67).
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2221,8 +2237,6 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            ae_tally_heartbeat_stop: fleet_history::HeartbeatStop::default(),
-            #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_lock: std::sync::Mutex::new(()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             execution_authority: std::sync::OnceLock::new(),
@@ -2636,6 +2650,7 @@ impl GossipAgent {
                 loop {
                     let interval = sweeper.sweep_interval_ms();
                     tokio::select! {
+                        biased;
                         _ = capability_ops::await_shutdown(&mut shutdown) => break,
                         _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
                     }
@@ -2705,7 +2720,7 @@ impl GossipAgent {
         // Checkpoint freshness is a deadline comparison, so it needs a live clock — a frozen
         // one would make a stale checkpoint look current forever. See `Hlc::decision_now_ms`.
         let now_ms = self.task_ctx.hlc.decision_now_ms();
-        Some(authority.offer_checkpoint(signed, now_ms, &gateway_member_keys(&self.task_ctx)))
+        Some(authority.offer_checkpoint(signed, now_ms, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Record the policy revision an operator has reported as **deployed**.
@@ -3125,21 +3140,18 @@ impl GossipAgent {
     }
 
     /// Sign `msg` with this node's Ed25519 **identity** key — the same key behind TLS and gossip
-    /// `SignedData`. `None` if no `tls` identity is configured. Public so companion crates (e.g.
-    /// WS-F AgentFacts emission) can **self-certify** documents under the node identity without
-    /// reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
+    /// `SignedData`. `None` if no `tls` identity is configured. Public so a caller can **self-certify** a
+    /// document of its own form under the node identity without reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
     ///
     /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
     /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`),
-    /// the consensus payload (`mycelium.consensus/msg/1 ‖ …`) and a mandate possession
-    /// (`mycelium.mandate/possession/1 ‖ …`) are verified over tagged messages, so a signature made
-    /// here cannot be mistaken for one of those unless `msg` begins with that exact tag, which no
-    /// caller should produce. KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
+    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
+    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
+    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
+    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
     /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
-    /// parse as one of those is the caller's to avoid. AgentFacts signs canonical JSON, whose first
-    /// byte is `{`, so it is safe by shape as well as by rule.
+    /// parse as one of those is the caller's to avoid.
     ///
     /// **Refuses a message that begins `mycelium/sig/`** (`None`): that is how the signing envelope's bytes begin, so
     /// this never makes a signature that [`sig::verify`](crate::sig::verify) accepts. To sign an application's data so
@@ -3162,6 +3174,28 @@ impl GossipAgent {
         let name = crate::sig::AppName::new(name).ok_or(SignAppError::Name)?;
         let tls = self.task_ctx.tls.get().ok_or(SignAppError::NoIdentity)?;
         crate::sig::sign_app(tls.fleet(), &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
+    }
+
+    /// Sign `payload` with this node's identity key as a record that **states the fleet it comes from**, for readers that
+    /// may be in none: AgentFacts' two kinds, [`FACTS_DOCUMENT`](crate::sig::domain::FACTS_DOCUMENT) and
+    /// [`FACTS_FIELD`](crate::sig::domain::FACTS_FIELD), are the only ones [`Origin`](crate::sig::Origin) allows. The fleet
+    /// is this node's ([`fleet_id`](Self::fleet_id)), and the record must carry it. **`payload` is signed as given**: nothing
+    /// here checks that it is AgentFacts, or that it is about this node. `None` without a `tls` identity. For the
+    /// `mycelium-agentfacts` companion, which builds and reads the payloads.
+    #[cfg(feature = "tls")]
+    pub fn sign_origin(&self, domain: &crate::sig::Domain<crate::sig::Origin>, payload: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::sig::sign(domain, crate::sig::OriginFleet(tls.fleet()), &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).ok()
+    }
+
+    /// Prove that this node holds `grant`, for one request: what it presents beside a grant made to it
+    /// ([`PresentedMandate`](crate::PresentedMandate)), signed `mandate/possession` with its identity key for its own fleet.
+    /// `request` is [`possession_request`](crate::possession_request)`(operation, resource, arguments_digest)`. `None`
+    /// without a `tls` identity.
+    #[cfg(feature = "tls")]
+    pub fn prove_possession(&self, grant: &crate::mandate::Mandate, request: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::mandate::grant::prove_possession(grant, request, &crate::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
     }
 
     /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and
@@ -3195,6 +3229,37 @@ impl GossipAgent {
             let cur = t.verifying_key_bytes();
             if !keys.contains(&cur) {
                 keys.push(cur);
+            }
+        }
+        keys
+    }
+
+    /// [`trusted_identity_keys`](Self::trusted_identity_keys) as the signing envelope's verifier takes them
+    /// ([`sig::verify`](crate::sig::verify)), each read once and kept.
+    #[cfg(feature = "tls")]
+    pub fn trusted_public_keys(&self, node: &NodeId) -> Vec<crate::sig::PublicKey> {
+        self.trusted_identity_keys(node).iter().filter_map(|raw| self.task_ctx.sig_keys.ed25519(raw)).collect()
+    }
+
+    /// **Carry a revocation made by the fleet's CA into the fleet**: `text` is the file `mycelium tls revoke` wrote
+    /// ([`SignedCaRevocation::from_pem`](mycelium_core::tls::ca_revocation::SignedCaRevocation::from_pem)). Checked first, and
+    /// refused when no CA this node trusts signed it. It needs no other authority, since it proves itself: any member can carry
+    /// it, whichever node's key it ends. **Blocks the calling thread** until
+    /// an identity fold has run: from async code, call it inside `tokio::task::spawn_blocking`.
+    #[cfg(feature = "tls")]
+    pub fn carry_ca_revocation(&self, text: &str) -> Result<mycelium_core::tls::ca_revocation::SignedCaRevocation, crate::error::GossipError> {
+        ca_ended::carry(&self.task_ctx, text)
+    }
+
+    /// The keys that may have signed `node`'s **past**: those of [`trusted_identity_keys`](Self::trusted_identity_keys), and the
+    /// ones it has since retired. Never one it called stolen. For a record kept as history, whose own date the reader looks
+    /// at, never for something that takes effect now: whoever kept a copy of a retired key can still sign with it.
+    #[cfg(feature = "tls")]
+    pub fn past_identity_keys(&self, node: &NodeId) -> Vec<[u8; 32]> {
+        let mut keys = self.trusted_identity_keys(node);
+        for k in self.task_ctx.history_keys(node) {
+            if !keys.contains(&k) {
+                keys.push(k);
             }
         }
         keys
@@ -3291,9 +3356,14 @@ impl GossipAgent {
     ///
     /// Requires `GossipConfig::tls`. Returns the new 32-byte verifying key.
     ///
-    /// **Compromise caveat:** the old key remains accepted (retained-key
-    /// verification, WS5 option B) so historical signatures stay valid; rotating
-    /// away from a *compromised* key needs explicit revocation on top.
+    /// **The old key is retired at the cut-over** (`docs/design/revocation-authority.md`): this node writes a revocation of kind
+    /// [`Retired`](RevocationKind::Retired), and at every node that has it the old key signs nothing more for this one: no
+    /// write, vote, call or handshake. What it signed before stays this node's own. A write still in flight under it is refused
+    /// where the record arrived first, and comes with the next state pull. Grants and mandates this node signed with the old
+    /// key end with it. A role claim is made again under the new key.
+    ///
+    /// Retiring is not enough for a key somebody stole: see
+    /// [`rotate_identity_on_compromise`](Self::rotate_identity_on_compromise).
     pub async fn rotate_identity(
         &self,
         propagation: std::time::Duration,
@@ -3361,7 +3431,20 @@ impl GossipAgent {
 
         // 4. Cut over to the new key/cert.
         // Refused when the roots changed while the new key propagated: rebuild and rotate again.
+        let (old_record, new_record) = (tls.node_record(), material.node_record.clone());
         tls.activate(material)?;
+        // From here nothing is signed with the old key, and what was is stamped before the next tick of the clock: so the
+        // old key retires as of now. Its line in the signed stamps goes first, so a crash between the two leaves the
+        // next start what it needs to do the same.
+        if let Some(stamps) = self.task_ctx.identity_ledger.signed_stamps.load_full() {
+            stamps.rotated(&new_record);
+        }
+        revocation::retire(&self.task_ctx, tls, old_record, None);
+        #[cfg(feature = "compliance")]
+        if let Some(claim) = self.task_ctx.identity_ledger.role_claim.load_full() {
+            // The claim this process made, never one read back: the record in the store is under the old key.
+            let _ = self.advertise_roles(claim.0.iter().cloned(), claim.1);
+        }
 
         // 5. Re-sign the same history with the NEW current key and republish the sealed record and the
         //    proof (#623's confirming check). Step 2's record, signed by the prior key, must reach peers
@@ -3401,6 +3484,8 @@ impl GossipAgent {
             field:  "tls",
             reason: "role advertisement requires the tls identity (set GossipConfig::tls)".into(),
         })?;
+        let roles: Vec<Arc<str>> = roles.into_iter().collect();
+        self.task_ctx.identity_ledger.role_claim.store(Some(Arc::new((roles.clone(), clearance))));
         let issued_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -3426,51 +3511,42 @@ impl GossipAgent {
             .find_map(|vk| rbac::verified_roles(&bytes, node, vk))
     }
 
-    /// **Revoke** one of this node's own verifying keys cluster-wide (WS-D / D1) — for a key known
-    /// to be *compromised*, where WS5 rotation alone is insufficient (a rotated-away key stays
-    /// trusted for verification). Writes a signed v2 revocation to
-    /// `sys/revocation/{self}/{revoked-hex}/{current-hex}` (keyed `(P, S)`), signed by the **current**
-    /// identity key; once it gossips, **every verifier of this node's key**
-    /// at each peer that validates it excludes `revoked_key` — KV writes, identity records, consensus,
-    /// role claims, the audit chain, caller envelopes, knowledge records (post-360 plan row Q) — so
-    /// anything it signed fails verification — "sub-second revocation", bounded by gossip latency.
-    /// Refuses the key this node signs with (rotate first) and a key that is not this node's. The
-    /// revocation counts at a peer only if this node's current key has a certificate record there
-    /// issued after the revoked key's (post-360 plan row Q): a node whose certificate predates row Q
-    /// has no standing until it is re-issued.
+    /// **Call one of this node's earlier keys stolen**, as of `stolen_since_ms` (wall clock, ms since 1970): the last moment it
+    /// was certainly safe. A replaced key is [retired](RevocationKind::Retired) already and signs nothing more; this says that
+    /// somebody else may have used it, so its history no longer verifies either.
     ///
-    /// Typical flow: detect compromise → [`rotate_identity`](Self::rotate_identity) to a fresh key
-    /// → `revoke_identity_key(old_key)` (signed by the new current key). Requires the `tls` identity.
+    /// **There is no default for the time**, because both mistakes cost something. Given too late, what a thief signed between
+    /// the theft and that time counts as this node's own, and nothing can show it. Given too early, honest records of this
+    /// node after that time lose their standing. So when in doubt give an early one; an earlier time can be given later, and a
+    /// later one changes nothing.
+    ///
+    /// Writes a record signed by the node's current key pair to `sys/revocation/{self}/{revoked}/{current}/stolen`, which
+    /// carries both keys' certificates and counts at every node that reads it, also after those certificates end. Refuses the
+    /// key this node signs with (replace it first), a key that is not one of its earlier ones, and a time to come. Returns the
+    /// time that holds.
     ///
     /// **Blocks the calling thread** until an identity fold that started after the revocation was written has run —
     /// on any thread, for as long as one already running takes. From async code, call it inside
     /// `tokio::task::spawn_blocking`, as [`rotate_identity_on_compromise`](Self::rotate_identity_on_compromise) and the
     /// gateway's `POST /gateway/identity/revoke` do (SF-F1).
-    pub fn revoke_identity_key(&self, revoked_key: [u8; 32]) -> Result<(), crate::error::GossipError> {
-        revocation::revoke_key(&self.task_ctx, revoked_key, None)
+    pub fn revoke_identity_key(&self, revoked_key: [u8; 32], stolen_since_ms: u64) -> Result<u64, crate::error::GossipError> {
+        revocation::revoke_key(&self.task_ctx, revoked_key, stolen_since_ms, None)
     }
 
-    /// Rotate identity **and revoke the outgoing key** — the compromise-remediation flow (SOC 2
-    /// WS-B). [`rotate_identity`](Self::rotate_identity) alone is *hygiene*: the retired key stays
-    /// accepted (WS5 retained-set), so it does **not** contain a compromise. This rotates to a
-    /// fresh key, then revokes the old one *with the new key*, so the old key stops verifying
-    /// cluster-wide (KV writes, identity records, roles, audit, **and consensus** — row Q). Use
-    /// when the current key may be compromised.
+    /// Replace this node's key **and call the old one stolen** as of `stolen_since_ms`, the last moment it was certainly safe
+    /// (see [`revoke_identity_key`](Self::revoke_identity_key) for what a wrong time costs). A time to come is refused before
+    /// anything changes.
     ///
-    /// **What it relies on** (post-360 plan row Q, `docs/design/revocation-authority.md`): the new
-    /// key's certificate (minted by the rotation, naming this node by URI) is issued after the old
-    /// key's, so the revocation counts and nothing the old key signs can revoke the new one. It does
-    /// **not** protect against a holder of the fleet CA key — in the development posture every node has
-    /// it, and a host-level thief can issue a key that outranks this node's. In the secure posture the
-    /// CA key is off the node and this call cannot run: recovery is an operator re-issue
-    /// (`mycelium tls issue`), then [`revoke_identity_key`](Self::revoke_identity_key). Unsigned `Data`
-    /// frames and anti-entropy entries are not covered, and a node whose certificate predates row Q has
-    /// no standing until it is re-issued (`docs/operations/cert-rotation.md`).
+    /// It relies on the new key's certificate, which this node makes with the fleet CA's key beside it, and does **not**
+    /// protect against a holder of that key. Where the CA's key is off the node this call cannot run: the operator issues a
+    /// new key (`mycelium tls issue`), the node restarts under it and retires the old one, and then
+    /// [`revoke_identity_key`](Self::revoke_identity_key) says when it was stolen (`docs/operations/cert-rotation.md`).
     /// Returns the new verifying key.
     #[cfg(feature = "compliance")]
     pub async fn rotate_identity_on_compromise(
         &self,
         propagation: std::time::Duration,
+        stolen_since_ms: u64,
     ) -> Result<[u8; 32], crate::error::GossipError> {
         let old_vk = self
             .task_ctx
@@ -3481,16 +3557,17 @@ impl GossipAgent {
                 reason: "rotate_identity_on_compromise requires the tls identity".into(),
             })?
             .verifying_key_bytes();
+        revocation::refuse_time_to_come(stolen_since_ms)?;
         let new_vk = self.rotate_identity(propagation).await?;
         // Off the executor (SF-F1): the revocation waits on this thread for a fold to run.
         let ctx = Arc::clone(&self.task_ctx);
-        match tokio::task::spawn_blocking(move || revocation::revoke_key(&ctx, old_vk, None)).await {
+        match tokio::task::spawn_blocking(move || revocation::revoke_key(&ctx, old_vk, stolen_since_ms, None)).await {
             Ok(revoked) => revoked?,
             // Not a field the caller gave (SF-F1 review): the revocation's thread panicked or was cancelled — the
             // panic carries on here, and a cancellation (the runtime shutting down) is said as one.
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => return Err(crate::error::GossipError::Shutdown),
-        }
+        };
         Ok(new_vk)
     }
 
@@ -3566,7 +3643,10 @@ impl GossipAgent {
     /// at each resolver — **consensus carries the policy, it is not an admission coordinator**.
     ///
     /// Requires `start_consensus_listener` on every voter (multi-node quorum). Returns the
-    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`.
+    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`, and that only when this
+    /// node counted the votes: a decision record carries none, so one that says this policy was decided is not enough to
+    /// put it in force. A policy decided after its proposer was told `Timeout` is therefore `AlreadyDecided` when this is
+    /// called again, and **not applied** (#1127).
     #[cfg(feature = "consensus")]
     pub async fn set_capability_authz_via_consensus(
         &self,
@@ -3579,6 +3659,7 @@ impl GossipAgent {
         let slot = format!("capauthz/{ns}/{name}");
         // A cluster-wide authorisation policy is an exclusive outcome (P2): marked safety-sensitive and decided
         // where the fleet decides those.
+        let config = crate::consensus::ConsensusConfig { counted_here: true, ..config };
         let result = self.consensus().exclusive_propose(&slot, policy.clone(), config).await;
         if matches!(result, crate::consensus::ConsensusResult::Committed { .. }) {
             // Apply the agreed policy to the key resolvers enforce on (D4), signed by this node (ER35 PR B): a signed
@@ -3738,6 +3819,12 @@ mod rbac_agent_tests {
     }
 }
 
+/// This node's fleet, for whom a mandate or a checkpoint has to have been signed to count here. `None` without `[tls]`.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn fleet_of(ctx: &TaskCtx) -> Option<mycelium_core::sig::FleetId> {
+    ctx.tls.get().map(|tls| tls.fleet())
+}
+
 /// The member-key view the gateway's execution authority verifies member-path principals against:
 /// the live identity view under `compliance`, and none without it (configured-external only).
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -3746,7 +3833,7 @@ pub(crate) fn gateway_member_keys(
 ) -> std::collections::HashMap<crate::node_id::NodeId, crate::knowledge::issuer::MemberKeys> {
     #[cfg(feature = "compliance")]
     {
-        knowledge_keys::member_keys_of(ctx)
+        knowledge_keys::live_member_keys_of(ctx)
     }
     #[cfg(not(feature = "compliance"))]
     {

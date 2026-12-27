@@ -9,7 +9,8 @@
  *
  * Refusals are by name (`ArtifactError.kind`, the gateway's own string, spaced or snake_case as it
  * sends it): `unsigned entry`, `untrusted publisher`, `provenance does not verify`, `no trusted
- * publishers configured`, `reserved_namespace` (the line provides a capability in a substrate
+ * publishers configured`, `shadow_name` and `shadow_namespace` (a name or a namespace ending `.shadow`, the
+ * shadow lane's), `line_expired` (by the node's clock: its publisher publishes it again), `reserved_namespace` (the line provides a capability in a substrate
  * namespace or names a plumbing mark, which no publisher may provide; checked ahead of the binding,
  * deprecations §235 and §243), `namespace_not_bound` (the verified signer is bound on this node, in
  * `[hosts].publisher_namespaces`, to other namespaces, or bound nowhere; the node's provisioner would

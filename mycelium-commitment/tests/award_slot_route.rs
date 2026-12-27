@@ -32,9 +32,9 @@ async fn node() -> (Arc<GossipAgent>, String, reqwest::Client) {
 }
 
 fn announced_and_closed(hub: &ContractNet, driver: &ContractNet, requirement: &str) {
-    hub.announce(requirement, "2 crates, 14:00", "delivered before 15:00", FAR_DEADLINE, 0);
+    let announcement = hub.announce(requirement, "2 crates, 14:00", "delivered before 15:00", FAR_DEADLINE, 0).expect("announced");
     assert!(driver.offer(requirement, "5 km", 1).is_some());
-    hub.close(requirement, None, FAR_DEADLINE).expect("the declarer closes");
+    hub.close(&announcement, None, FAR_DEADLINE).expect("the declarer closes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

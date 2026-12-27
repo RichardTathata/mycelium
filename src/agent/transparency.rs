@@ -113,24 +113,38 @@ pub fn verify_inclusion(leaf: &[u8; 32], proof: &[ProofStep], root: &[u8; 32]) -
 // ── Revocation-log views ───────────────────────────────────────────────────────
 
 /// A node's **validated** revocation leaves: `(revoked_key, leaf_hash)` for every revocation that
-/// passes [`revocation`](super::revocation)'s validation rule, sorted by revoked-key hex (so the
-/// root is deterministic). The leaf hash commits to the full signed revocation.
+/// passes [`revocation`](super::revocation)'s validation rule, by revoked key, a theft before a
+/// retirement, and then those of the fleet's CA by path (so the root is deterministic). The leaf hash commits to the full signed revocation.
 #[cfg(feature = "compliance")]
 fn node_leaves(ctx: &TaskCtx, node: &NodeId) -> Vec<([u8; 32], [u8; 32])> {
-    use super::revocation::{validated_signed_revocations, SignedRevocation};
-    let mut entries: Vec<SignedRevocation> = validated_signed_revocations(ctx, node);
-    entries.sort_by_key(|s| s.event.revoked_key);
-    entries
-        .iter()
-        .map(|s| (s.event.revoked_key, leaf_hash(&s.encode())))
-        .collect()
+    leaves(ctx, node, super::revocation::counted_revocations(ctx, node))
+}
+
+#[cfg(feature = "compliance")]
+fn leaves(ctx: &TaskCtx, node: &NodeId, counted: Vec<super::revocation_record::SignedRevocation>) -> Vec<([u8; 32], [u8; 32])> {
+    let own = counted.into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
+    let by_ca = ctx.identity_ledger.ca_ended.records(node).into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
+    own.chain(by_ca).collect()
 }
 
 /// `(root, count)` — a node's revocation-log head: the Merkle root over its validated revocations
 /// and how many there are. Recomputable on any node from its local gossip view.
 #[cfg(feature = "compliance")]
 pub(crate) fn revocation_head(ctx: &TaskCtx, node: &NodeId) -> ([u8; 32], usize) {
-    let leaves = node_leaves(ctx, node);
+    head(&node_leaves(ctx, node))
+}
+
+/// [`revocation_head`] of every node with a revocation, the store read once for all of them.
+#[cfg(all(feature = "compliance", feature = "gateway"))]
+pub(crate) fn revocation_heads(ctx: &TaskCtx) -> Vec<(NodeId, [u8; 32], usize)> {
+    super::revocation::all_counted_revocations(ctx).into_iter().map(|(node, counted)| {
+        let (root, count) = head(&leaves(ctx, &node, counted));
+        (node, root, count)
+    }).collect()
+}
+
+#[cfg(feature = "compliance")]
+fn head(leaves: &[([u8; 32], [u8; 32])]) -> ([u8; 32], usize) {
     let hashes: Vec<[u8; 32]> = leaves.iter().map(|(_, h)| *h).collect();
     (merkle_root(&hashes), hashes.len())
 }

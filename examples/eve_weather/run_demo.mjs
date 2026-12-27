@@ -172,7 +172,16 @@ console.log(`visitor get_weather: REFUSED — ${error.message}`);
 
 // ── 6. The refusal, from the records ─────────────────────────────────────────
 const journal = path.join(work, "node-1", "evidence.log");
-const explained = execFileSync(myceliumBin, ["explain", "--correlation", "eve-refused", journal], { encoding: "utf8" });
+// A refusal is answered at once, and its record follows: ask until it is there.
+let explained = "";
+for (let i = 0; i < 100 && !explained.includes("tools/call"); i++) {
+  if (i) await new Promise((r) => setTimeout(r, 100));
+  try {
+    explained = execFileSync(myceliumBin, ["explain", "--correlation", "eve-refused", journal], { encoding: "utf8" });
+  } catch (e) {
+    explained = `${e.stdout ?? ""}`;
+  }
+}
 process.stdout.write(explained.split("\n").map((l) => `  ${l}`).join("\n") + "\n");
 // The policy names no allowance for the visitor, so authority is not established: the reference evaluator answers
 // *indeterminate* — never a permit for a call it has no rule for — and the gateway refuses it; nothing ran.

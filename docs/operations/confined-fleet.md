@@ -64,6 +64,10 @@ agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerif
 agent.offer_revocation_checkpoint(&checkpoint);
 ```
 
+The authority signs its grants and checkpoints **for this fleet**: give it the fleet's id, the line `fleet` of `mycelium tls show`
+over the fleet's CA certificate ([mandates](../guide/21-mandates.md)). An agent that holds a grant signs its possession proof for that
+id too, and gets it with its key, not from the gateway. What either signed for another fleet is refused here.
+
 Policy rules for protected operations must require the mandate (`Rule::requiring_mandate("depot")`).
 `ReferenceEvaluator::allowances_without_mandate(&[("skill.invoke", "skill:depot/dispatch@…")])` lists any
 allowance that would not, and it must be empty. Callers present `mandate=` from the SDKs (`A2aClient.send`), with a

@@ -26,6 +26,10 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 - [`ExecutionAuthority`](../../src/agent/gateway_authority.rs): verifies a presented mandate; attach it with
   [`with_execution_authority`](../../src/agent/mod.rs), and a call that presents a mandate gets a finding —
   established, refused or unknown — in its action envelope.
+- [`SignedMandateGrant::sign`](../../src/mandate/grant.rs) and
+  [`SignedRevocationCheckpoint::sign`](../../src/mandate/authority.rs): how the authority appoints and revokes, each **for one
+  fleet**, whose id it is given ([guide 21](../guide/21-mandates.md)). What it signed for another fleet counts for nothing here, and
+  a node without `[tls]`, which is in no fleet, establishes no mandate.
 - [`with_durable_epochs`](../../src/agent/gateway_authority.rs), over
   [`DurableEpochs::open`](../../src/mandate/authority.rs): installed epochs journalled first, so a restart does not
   restore revoked authority.
@@ -83,7 +87,8 @@ work.
   revocation is on disk. A cancel the disk refuses has still been
   forwarded: `cancel_call` answers `NotDurableForwarded` with the provider's class (A2A `-32603`, the task kept — it reads as working in `tasks/get` until `A2A_TASK_TTL`, 300 s), the stop held in memory only. At `/a2a` a send that answers while its cancel is recorded is decided by the provider's answer to the forward: `Stopped` — the stop's, the task `canceled`; `NotRunning` on the term's first forward — the call completed, its result kept, the cancel `-32002`; anything else (a lost answer, `Forgotten` among them) — outcome unknown, the task kept and the cancel answered delivery-unknown (§231; `-32603` before), never *canceled* or *completed* ([§208](../guide/deprecations.md), [§211](../guide/deprecations.md)). `cancel_call` returns a
   `CancelReceipt` whose class is the provider's own answer — `Stopped` only where the agent doing the work promised
-  to stop and it ended, `Unbounded` where it made no such promise, `DeliveryUnknown` for no answer (never a
+  to stop and it ended, `StopRequested` where it had not ended when the provider's wait ran out (an end in that very instant
+  included), `Unbounded` where it made no such promise, `DeliveryUnknown` for no answer (never a
   negative), `Forgotten` where the provider saw the call and no longer keeps how it ended (#956). A `not_running`
   is read only from the first attempt of the term's first forward: answered to a repeated cancel or a re-send it is
   `Forgotten`, since the earlier forward may have stopped the work and the provider evicted that stop's record. Tests: [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).

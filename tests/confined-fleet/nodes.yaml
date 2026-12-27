@@ -18,6 +18,7 @@ spec:
       env:
         - { name: ROLE, value: operator }
         - { name: AUTHORITY_SEED, value: "AUTHORITY_SEED_HEX" }
+        - { name: FLEET_ID, value: "FLEET_ID_HEX" }
       ports:
         - { name: api, containerPort: 8400 }
 ---

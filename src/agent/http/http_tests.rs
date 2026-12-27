@@ -447,10 +447,10 @@ async fn test_gateway_units_declare_one_handle_for_a_whole_unit() {
         .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n" })).send().await.unwrap();
     assert_eq!(r.status(), 422);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "hosting sections");
-    // #1086 (§252): a `[hosts]` key that is not `ed25519:<64 hex>` is refused by the loader, by field name, before the
+    // #1086 (§252): a `[hosts]` key that is not `pair:<64 hex>` is refused by the loader, by field name, before the
     // hosting check — as wire-check and the stem refuse it. Seen failing first: 422 `hosting sections`.
     let r = client.post(format!("{base}/gateway/units/declare"))
-        .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:coop-ci\"]\n" })).send().await.unwrap();
+        .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:coop-ci\"]\n" })).send().await.unwrap();
     assert_eq!(r.status(), 400, "the loader refuses a placeholder key");
     let body = r.json::<serde_json::Value>().await.unwrap();
     assert_eq!(body["error"], "invalid unit file");
@@ -1088,11 +1088,11 @@ async fn test_rotate_on_compromise_revokes_old_key() {
 
     assert!(agent.revocation_head().is_none(), "no revocations before the compromise rotation");
 
-    agent.rotate_identity_on_compromise(Duration::from_millis(50)).await.unwrap();
+    agent.rotate_identity_on_compromise(Duration::from_millis(50), mycelium_core::sim_seam::wall_now_ms()).await.unwrap();
 
     let (_root, count) = agent.revocation_head()
         .expect("the outgoing key must be revoked by the compromise flow");
-    assert_eq!(count, 1, "exactly the old key revoked");
+    assert_eq!(count, 2, "the old key retired, and called stolen");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -3465,7 +3465,7 @@ async fn governance_changes_are_sealed_with_an_identity() {
     for (route, body) in [
         ("govern/profile", serde_json::json!({"profile": "observe"})),
         ("govern/topology-override", serde_json::json!({"group": "workers", "override": true})),
-        ("identity/revoke", serde_json::json!({"revoked_key": super::hex32(&old_key)})),
+        ("identity/revoke", serde_json::json!({"revoked_key": super::hex32(&old_key), "stolen_since_ms": 1})),
     ] {
         let r = client.post(format!("{base}/{route}")).header(AUTHORIZATION, "Bearer gov").json(&body).send().await.unwrap();
         assert_eq!(r.status(), 200, "{route}: {}", r.text().await.unwrap_or_default());
@@ -3528,7 +3528,7 @@ async fn a_revocation_waits_for_its_fold_off_the_executor() {
     }
     let request = tokio::spawn(async move {
         client.post(format!("http://127.0.0.1:{http_port}/gateway/identity/revoke"))
-            .header(AUTHORIZATION, "Bearer id").json(&serde_json::json!({"revoked_key": super::hex32(&old_key)}))
+            .header(AUTHORIZATION, "Bearer id").json(&serde_json::json!({"revoked_key": super::hex32(&old_key), "stolen_since_ms": 1}))
             .send().await.map(|r| r.status())
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3830,7 +3830,7 @@ async fn test_gateway_transparency_inclusion_proof_verifies_and_scope_gates() {
     // taller tree; one is enough to prove the inclusion path round-trips).
     let old_key = agent.identity_public_key().unwrap();
     agent.rotate_identity(Duration::from_millis(200)).await.unwrap();
-    agent.revoke_identity_key(old_key).unwrap();
+    agent.revoke_identity_key(old_key, mycelium_core::sim_seam::wall_now_ms()).unwrap();
     tokio::time::sleep(Duration::from_millis(120)).await;
 
     let client = reqwest::Client::new();

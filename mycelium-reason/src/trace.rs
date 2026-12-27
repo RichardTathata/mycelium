@@ -309,8 +309,8 @@ pub struct VerifiedAnchor {
 
 /// **Check a run against the latest anchor `node` sealed for it** (#933). `node`'s audit stream is read **once**
 /// ([`GossipAgent::audit_stream`], which reads a record only at the seq it signs and only if it names `node`); the
-/// anchor is the latest record there that is `node`'s own — its signature verifies under the keys this node trusts
-/// for `node` ([`GossipAgent::trusted_identity_keys`]) — and is an anchor: principal `mycelium-reason`, target
+/// anchor is the latest record there that is `node`'s own — its signature verifies under a key that may have
+/// signed `node`'s past ([`GossipAgent::past_identity_keys`]: one it retired counts, one it called stolen does not) — and is an anchor: principal `mycelium-reason`, target
 /// `reason/{run_id}`, `Invoke`, `Success`, and an anchor's detail. The record is checked by its own signature, which
 /// covers its seq and detail; its chain link is not needed for this decision, so an earlier slot lost or tombstoned
 /// does not hide it. A record that fails the signature (a planted or altered one) is not read. Any other record at
@@ -327,7 +327,7 @@ pub struct VerifiedAnchor {
 #[cfg(feature = "compliance")]
 pub fn verify_anchor(agent: &GossipAgent, node: &NodeId, run_id: &str) -> Result<VerifiedAnchor, AnchorVerifyError> {
     let target = format!("reason/{run_id}");
-    let keys = agent.trusted_identity_keys(node);
+    let keys = agent.past_identity_keys(node);
     let (seq, hlc, (sealed, events, form)) = agent
         .audit_stream(node)
         .iter()

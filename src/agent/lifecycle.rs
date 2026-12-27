@@ -501,6 +501,12 @@ impl GossipAgent {
         if self.config.tls.is_some() {
             super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
         }
+        // A grant journal of Mycelium 2.x refuses here, before anything is opened or written: what it remembers is never
+        // dropped quietly.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        if let Some(p) = &self.config.persistence {
+            super::grant_journals::check(&p.base_path, &self.node_id)?;
+        }
         // External review R7: a bulk fetch from a TLS gateway verifies it, and is never retried in
         // plaintext — so a gateway on an operator certificate must name the roots its peers'
         // gateways are verified with, and a named file must hold some. Refused by name, here, where
@@ -923,7 +929,7 @@ impl GossipAgent {
             // opened here is closed by the guard if the start is refused below (#1069): it holds its file's lock.
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
+                let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -933,7 +939,7 @@ impl GossipAgent {
                 // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                let path = super::grant_journals::decisions_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -985,7 +991,7 @@ impl GossipAgent {
                 match (&self.config.persistence, &audit_sink) {
                     (Some(p), Some(_)) => {
                         let path = super::audit::head_journal_path(p, &self.node_id);
-                        Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
+                        Some(super::audit::HeadJournal::open(&path, journaled).map_err(|e| GossipError::InvalidField {
                             field: "persistence",
                             reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
                         })?)
@@ -1114,15 +1120,16 @@ impl GossipAgent {
         // A node starting with a key its own records show revoked — a key file restored
         // from a backup, or `key_pem` reloading a key a rotation retired — would re-issue a
         // certificate for it. Refuse, loudly: the node has restored a revoked key.
-        if super::revocation::own_key_revoked(&self.task_ctx, &arc_tls) {
-            tracing::error!(
-                node = %self.node_id,
-                "refusing to start: this node's identity key is one its own records show revoked (restored from a backup, or `key_pem` names a key a rotation retired) — start it with its current key, or have the operator issue a new one"
+        if let Some(end) = super::revocation::own_key_ended(&self.task_ctx, &arc_tls) {
+            let how = if end.stolen.is_some() { "called stolen" } else { "retired, because a newer key replaced it" };
+            let reason = format!(
+                "this node's own records say the key it is starting with was {how}: it is a key restored from a backup, \
+                 `key_pem` still names the old one, or the fleet's CA revoked it. No other node accepts it any more. Start with the current key, or issue a \
+                 new one (`mycelium tls issue --node {}`)",
+                self.node_id
             );
-            return Err(crate::error::GossipError::InvalidField {
-                field: "tls",
-                reason: "this node's identity key was revoked by its own records (a key restored from a backup, or `key_pem` naming a key a rotation retired); start with the current key or issue a new one".into(),
-            });
+            tracing::error!(node = %self.node_id, "refusing to start: {reason}");
+            return Err(crate::error::GossipError::InvalidField { field: "tls", reason });
         }
         // Identity-and-lifecycle I2 (PR 2b): the CA's commitment to its successor — pinned from the
         // operator's file only, persisted, refused without `[persistence]`, a second one refused.
@@ -1189,6 +1196,12 @@ impl GossipAgent {
             // counted revocations, the client-certificate journal, the revoked-key refusal and the CA
             // commitment's pin ran in `prepare_identity`, before anything was published.)
             super::revocation::publish_own_certificate(&self.task_ctx, &arc_tls);
+            // Before the first signed write: what is on disk is never below a stamp this node has signed.
+            if let Some(p) = &self.config.persistence {
+                let stamps = Arc::new(super::signed_stamps::SignedStamps::open(p.base_path.join("identity").join("signed-stamps.jsonl"), &arc_tls.node_record()));
+                self.task_ctx.identity_ledger.signed_stamps.store(Some(Arc::clone(&stamps)));
+                arc_tls.set_signed_stamp_sink(Arc::new(move |stamp| stamps.note(stamp)));
+            }
             let _ = self.task_ctx.tls.set(Arc::clone(&arc_tls));
             super::ca_commit::publish(&self.task_ctx);
             // The older identity records — the keys and their proof sealed into one, and the pair it
@@ -1226,10 +1239,16 @@ impl GossipAgent {
             }
             // Seed peer_keys from any sys/identity/ entries already in the local store.
             self.prewarm_peer_keys();
-            // Row Q: take up this node's own revocations (re-issuing v1 ones under its anchored
-            // key), then fold again.
+            // Row Q: take up this node's own revocations, then fold again.
             super::revocation::adopt_own_revocations(&self.task_ctx);
             super::revocation::refresh(&self.task_ctx);
+            // A key this start replaced is retired now, with the last stamp it signed as its cut-off.
+            if let Some(stamps) = self.task_ctx.identity_ledger.signed_stamps.load_full() {
+                stamps.settled(|key| self.task_ctx.key_standing.is_revoked(&self.node_id, key));
+            }
+            if super::revocation::retire_replaced(&self.task_ctx) > 0 {
+                super::revocation::refresh(&self.task_ctx);
+            }
             // Identity-and-lifecycle I1: fold the client certificate records already in the store.
             super::client_cert::refresh(&self.task_ctx);
             // Watch for future identity publications from peers.
@@ -1253,6 +1272,9 @@ impl GossipAgent {
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
             super::audit::restore_chain_head(&self.task_ctx);
+            if audit_head_journal.as_ref().is_some_and(|j| j.found_empty) {
+                super::audit::name_the_never_journaled(&self.task_ctx);
+            }
         }
 
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's
@@ -1297,6 +1319,14 @@ impl GossipAgent {
                 // #1088: transient errors in a row since the journal's last acknowledgement (the chain state's copy is
                 // what `/stats` reads; this one spares the lock on every acknowledged record).
                 let mut unacked: u64 = 0;
+                // Set from a refused append to the next acknowledged one: when to start the journal anew, and what was withheld:
+                // the lowest and the highest seq, and how many. Two seals can arrive swapped, so neither is the first or the last.
+                let mut down: Option<super::audit::HeadDown> = None;
+                let mut withheld: Option<(u64, u64, u64)> = None;
+                let withhold = |w: &mut Option<(u64, u64, u64)>, seq: u64| {
+                    ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    *w = Some(w.map_or((seq, seq, 1), |(low, high, n)| (low.min(seq), high.max(seq), n + 1)));
+                };
                 loop {
                     let rec = tokio::select! {
                         _ = srx.wait_for(|v| *v) => None,
@@ -1305,9 +1335,37 @@ impl GossipAgent {
                     let Some(r) = rec else { break };
                     // #995: the record's seq is journalled, fsynced, before it is offered; a record that cannot be
                     // journalled is not offered (counted unmirrored), so a restart never signs its seq again.
+                    if let (Some(d), Some(j)) = (down, head_journal.as_mut().filter(|j| j.is_down())) {
+                        // Not on the recorder's clock: whether the disk is back is not a choice of the run.
+                        if !d.due(super::journal::clock_ns()) {
+                            withhold(&mut withheld, r.record.seq);
+                            continue;
+                        }
+                        let anew = tokio::select! {
+                            _ = srx.wait_for(|v| *v) => Err("the node is stopping".to_string()),
+                            anew = j.start_anew() => anew,
+                        };
+                        if let Err(e) = anew {
+                            down = Some(super::audit::HeadDown::again_now(down));
+                            withhold(&mut withheld, r.record.seq);
+                            tracing::warn!(error = %e, withheld = withheld.map_or(0, |(_, _, n)| n),
+                                "audit export: the head journal could not be started anew; no record is offered to the sink until it is \
+                                 (each is counted in audit_sink_unmirrored)");
+                            continue;
+                        }
+                    }
                     match head_journal.as_mut() {
                         Some(j) => match j.record(&ctx, &r).await {
                             Ok(()) => {
+                                if down.take().is_some() {
+                                    ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).head_journal_failed = false;
+                                    let (from, to, records) = withheld.unwrap_or_default();
+                                    tracing::warn!(from, to, records,
+                                        "audit export: the head journal was started anew and takes records again, so mirroring resumes \
+                                         (audit_head_journal_failed cleared). `records` of those from `from` to `to` were not offered to \
+                                         the sink: re-export them from sys/audit/");
+                                }
+                                withheld = None;
                                 if unacked > 0 {
                                     unacked = 0;
                                     let was_stalled = {
@@ -1323,12 +1381,13 @@ impl GossipAgent {
                                 sink.export(&r);
                             }
                             Err(e) => {
-                                ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                withhold(&mut withheld, r.record.seq);
                                 if super::audit::HeadJournalError::of(&e).stops_mirroring() {
-                                    // A poisoned or lost writer: every later record is refused too. Said once,
-                                    // loudly, and flagged on `/stats`. It supersedes a stall: a refusal is the
-                                    // writer answering, so the disk is not hung, and no later `Ok` would clear it.
+                                    // A poisoned or lost writer: every later record is refused too, until the journal is
+                                    // started anew. Said once for each time it goes down, loudly, and flagged on `/stats`. It
+                                    // supersedes a stall: a refusal is the writer answering, so the disk is not hung.
                                     unacked = 0;
+                                    down = Some(super::audit::HeadDown::again_now(down));
                                     let first = {
                                         let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
                                         g.head_journal_unacked_streak = 0;
@@ -1338,12 +1397,13 @@ impl GossipAgent {
                                     if first {
                                         tracing::error!(seq = r.record.seq, error = %e,
                                             "audit export: the head journal refused an append, so mirroring to the sink is stopped — \
-                                             no record is offered that the journal does not hold. Fix the disk, then restart the node \
-                                             (the journal is reopened and repaired at start) and re-export the missing seqs from \
-                                             sys/audit/ (audit_head_journal_failed on /stats)");
+                                             no record is offered that the journal does not hold. Look at the disk. The node starts the \
+                                             journal anew by itself, with a record that comes 1 s to 60 s after each failure, and then \
+                                             names the seqs to re-export from sys/audit/ (audit_head_journal_failed on /stats)");
                                     }
-                                    tracing::warn!(seq = r.record.seq, error = %e,
-                                        "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
+                                    if !first {
+                                        tracing::warn!(seq = r.record.seq, error = %e, "audit export: the head journal was started anew and refused an append again");
+                                    }
                                 } else {
                                     // #1088: a full queue or a lost acknowledgement leaves the writer running, so
                                     // only this record is withheld; `head_journal_failed` stays as it was. A run of
@@ -1862,11 +1922,15 @@ impl GossipAgent {
             tick.tick().await;
             loop {
                 tokio::select! {
-                    _ = tick.tick() => {}
+                    biased;
                     _ = shutdown_rx.wait_for(|v| *v) => break,
+                    _ = tick.tick() => {}
                 }
+                super::renewal::round(&ctx);
+                super::ca_ended::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
+                super::revocation::retire_replaced(&ctx);
                 // Identity-and-lifecycle I1: re-judge client certificates and republish this gateway's own records.
                 super::client_cert::refresh(&ctx);
                 // I2 (PR 2b): compare the commitments the KV carries with this node's pin (detection only).
@@ -1892,6 +1956,7 @@ impl GossipAgent {
         // revocation arriving refolds key standing; and a change to this node's own records republishes
         // them if they were overwritten or tombstoned.
         let mut rev_rx  = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::revocation::REVOCATION_PREFIX));
+        let mut ca_rx   = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX));
         // Identity-and-lifecycle I1: a client certificate record arriving raises its principal's mark at once, so a
         // newer record overwritten before anyone asks about its key still supersedes the older key.
         let mut client_rx = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::client_cert::CLIENT_CERT_PREFIX));
@@ -1908,28 +1973,7 @@ impl GossipAgent {
         let ctx         = Arc::clone(&self.task_ctx);
         self.spawn_task(async move {
             let mut shutdown_rx = shutdown_rx;
-            loop {
-                tokio::select! { biased;
-                    _ = shutdown_rx.wait_for(|v| *v) => break,
-                    res = rx.changed() => { if res.is_err() { break; } }
-                    res = rev_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        super::revocation::refresh(&ctx);
-                        continue;
-                    }
-                    res = client_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::client_cert::refresh(&ctx);
-                        continue;
-                    }
-                    res = commit_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::ca_commit::scan(&ctx);
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        continue;
-                    }
-                }
+            let resync = || {
                 // Re-sync from one store snapshot, so a decision never straddles a write.
                 let store_guard = kv_state.store.pin();
                 let mut nodes: Vec<crate::node_id::NodeId> = Vec::new();
@@ -1950,6 +1994,62 @@ impl GossipAgent {
                 drop(store_guard);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
+                // An earlier certificate of this node's own may have come from a peer.
+                super::revocation::retire_replaced(&ctx);
+            };
+            // **After each piece of work this task rests for as long as it took**, so a member that writes records without
+            // end keeps it busy half the time and no more. What changes meanwhile is not lost: each of these channels
+            // remembers that something changed, and one pass takes up all of it. Whoever waits for an answer of its own
+            // folds on its own thread, and never rests (`revocation::refresh_through`, `GossipAgent::change_roots`).
+            let mut rest_ms = 0;
+            loop {
+                if rest_ms > 0 {
+                    tokio::select! { biased;
+                        _ = shutdown_rx.wait_for(|v| *v) => break,
+                        _ = mycelium_core::sim_seam::sleep_ms("identity/watcher-rest", rest_ms) => {}
+                    }
+                }
+                // Which kind woke it, and then every other that has something: were only the first served, a kind that changes
+                // without a pause would starve those after it.
+                let (mut identity, mut revocation, mut by_ca, mut client, mut commitment) = (false, false, false, false, false);
+                let open = tokio::select! { biased;
+                    _ = shutdown_rx.wait_for(|v| *v) => break,
+                    res = rx.changed() => { identity = true; res.is_ok() }
+                    res = rev_rx.changed() => { revocation = true; res.is_ok() }
+                    res = ca_rx.changed() => { by_ca = true; res.is_ok() }
+                    _ = ctx.identity_ledger.more.notified() => { by_ca = true; true }
+                    res = client_rx.changed() => { client = true; res.is_ok() }
+                    res = commit_rx.changed() => { commitment = true; res.is_ok() }
+                };
+                if !open {
+                    break;
+                }
+                for (due, rx) in [(&mut identity, &mut rx), (&mut revocation, &mut rev_rx), (&mut by_ca, &mut ca_rx), (&mut client, &mut client_rx), (&mut commitment, &mut commit_rx)] {
+                    if rx.has_changed().unwrap_or(false) {
+                        rx.mark_unchanged();
+                        *due = true;
+                    }
+                }
+                let began = mycelium_core::sim_seam::mono_now_ns();
+                // Those that take no signature of the pile first. `resync` ends with what the other two do.
+                if client {
+                    super::client_cert::refresh(&ctx);
+                }
+                if commitment {
+                    super::ca_commit::scan(&ctx);
+                }
+                if (commitment || revocation) && !identity {
+                    super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                }
+                if identity {
+                    resync();
+                } else if revocation || by_ca {
+                    super::revocation::refresh(&ctx);
+                }
+                let took = mycelium_core::sim_seam::mono_since(began);
+                rest_ms = took.as_millis() as u64;
+                #[cfg(test)]
+                ctx.identity_ledger.watcher_busy_ns.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
             }
         });
     }
@@ -1987,15 +2087,12 @@ impl GossipAgent {
     /// Tasks that have not exited within the timeout are logged as warnings and abandoned.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
-        // The tally heartbeat's stop, before this shutdown's first recorded choice (#913): a recorded stop point at the
-        // ask, so whether the heartbeat took one more step first is in the trace. No await while recording or in a
-        // shipped build — one here would let any task's overdue choice be recorded inside this section; only a replay
-        // waits, for the heartbeat to take the waits its recording took before the ask, and that wait records nothing.
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
         #[cfg(all(feature = "sim", feature = "test-util"))]
         crate::test_util::before_shutdown().await;
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.ae_tally_heartbeat_stop.stop().await;
+        // This shutdown's place among the loops' recorded waits, before its own first recorded choice (#913, #1107). Nothing in a
+        // shipped build, and no turn for another task while recording: only a replay waits here.
+        mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_BEGIN).await;
         // Close the soft-state gate before the sweep: from here no task re-asserts a key, and a
         // re-assert already under way finishes first — so each tombstone below is the newest write of
         // its key, and the flush delivers it rather than a re-assert landing in between (#627's
@@ -2066,6 +2163,8 @@ impl GossipAgent {
         for key in agent_owned_keys {
             let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
         }
+        #[cfg(all(feature = "gateway", feature = "consensus"))]
+        super::http::release_log_claims(&self.task_ctx);
         // `cap-group/{name}` definitions are gossiped by whichever node
         // currently owns the CapabilityGroupHandle. We cannot tell ownership
         // from the key alone; rely on the persist task's own tombstone path
@@ -2084,6 +2183,7 @@ impl GossipAgent {
         self.flush_outbound_before_shutdown(Duration::from_millis(250)).await;
         // Before the signal: a shard the signal stops is then not counted as a loss by whoever finds it closed (#953's
         // review) — a clean shutdown raises none of #953's doors (a peer writer still counts what it holds at its stop, #867).
+        mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_STOP).await;
         self.task_ctx.gossip_txs.mark_stopping();
         let _ = self.shutdown_tx.send(true);
         // Signal all peer writer tasks to exit. They run as detached tasks and exit
@@ -2132,6 +2232,10 @@ impl GossipAgent {
         let mut journals: Vec<Arc<super::journal::Journal>> = Vec::new();
         #[cfg(feature = "tls")]
         journals.extend([self.task_ctx.identity_ledger.close_journal(), self.task_ctx.client_certs.close_journal()].into_iter().flatten());
+        #[cfg(feature = "tls")]
+        if let Some(stamps) = self.task_ctx.identity_ledger.signed_stamps.swap(None) {
+            stamps.close();
+        }
         // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
         // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]

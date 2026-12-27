@@ -1530,8 +1530,10 @@ fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<Strin
     sign_as(ctx, &sig::domain::CALL_ENVELOPE, &envelope_payload(env, kind, app))
 }
 
+/// This node's signature over `payload` as a record of `domain`, in its fleet, as a record carries it. `None` without a
+/// `tls` identity.
 #[cfg(feature = "tls")]
-fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
+pub(crate) fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
     let tls = ctx.tls.get()?;
     let key = sig::SecretKey::ed25519(&tls.signing_key());
     // Fails only for a key of another suite, or a backend that Ed25519 does not use.
@@ -1688,8 +1690,9 @@ fn beside(env: &Envelope) -> Vec<u8> {
     buf
 }
 
+/// A string of a signed payload: a little-endian `u32` length, then its bytes.
 #[cfg(feature = "tls")]
-fn put_field(buf: &mut Vec<u8>, field: &[u8]) {
+pub(crate) fn put_field(buf: &mut Vec<u8>, field: &[u8]) {
     buf.extend_from_slice(&(field.len() as u32).to_le_bytes());
     buf.extend_from_slice(field);
 }
@@ -1731,6 +1734,44 @@ pub(crate) fn verifying_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<[u8; 32]> 
 #[cfg(feature = "tls")]
 pub(crate) fn verifying_public_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<sig::PublicKey> {
     verifying_keys_for(ctx, node).iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
+}
+
+/// The keys this node itself has retired, each with the last moment (ms) it signed for this node. A key it called stolen is not
+/// among them.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn own_retired_keys(ctx: &TaskCtx) -> Vec<([u8; 32], u64)> {
+    let Some(standing) = ctx.key_standing.get(&ctx.node_id) else { return Vec::new() };
+    let own = standing.ended.iter().filter(|(key, _)| ctx.is_key_retired(&ctx.node_id, key));
+    own.map(|(key, end)| (*key, mycelium_core::hlc::physical_ms(end.cut_off))).collect()
+}
+
+/// Is `carried` a signature of `node`'s over `payload` as a record of `domain`, in this node's fleet, under a key that counts
+/// for `node` now ([`verifying_public_keys_for`])?
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str) -> bool {
+    signed_under(ctx, domain, &verifying_public_keys_for(ctx, node), payload, carried)
+}
+
+/// [`signed_by_node`], and for a record **this** node made at `made_ms`, also under a key it has retired since.
+///
+/// **For two records only: what a door wrote of a grant's use, and the grant an issuer is asked to revoke.** `made_ms` is the record's
+/// own word, so whoever kept a copy of a retired key can date a record back and have it taken here. For these two that wins nothing: a
+/// use read so is still a use, a release the door's memory does not hold reads as a replayed one, and a grant is read here only to
+/// be ended. A call's window or checkpoint read so hid its cancel, and a grant's checkpoint blocked its issue: those count under
+/// today's keys alone.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn signed_by_node_once(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str, made_ms: u64) -> bool {
+    let mut keys = verifying_public_keys_for(ctx, node);
+    if node == &ctx.node_id {
+        keys.extend(own_retired_keys(ctx).iter().filter(|(_, until)| made_ms <= *until).filter_map(|(raw, _)| ctx.sig_keys.ed25519(raw)));
+    }
+    signed_under(ctx, domain, &keys, payload, carried)
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys: &[sig::PublicKey], payload: &[u8], carried: &str) -> bool {
+    let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
+    sig::verify(domain, tls.fleet(), keys, payload, &carried).is_ok()
 }
 
 /// Verify the caller context carried by `req`, if any.
@@ -2812,7 +2853,7 @@ mod tests {
         a.start().await.unwrap();
         let receive = |f: Bytes| verify(&a.task_ctx, &request_from(a.node_id(), "k", f)).map(|c| c.is_some()).map_err(|e| e.code());
         let (m, cm) = (serde_json::json!({"grant": {"b": 1.5, "a": "é"}}), serde_json::json!({"grant": {"term": "c1"}, "seq": 1}));
-        let client = (super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() },
+        let client = (super::super::client_sig::ClientSignature { f: "f".into(), k: "a2V5".into(), sig: "c2ln".into() },
             super::super::client_sig::ClientNonce { t: 1, i: "00000000000000ff".into(), c: 1 });
         let now = a.task_ctx.hlc.decision_now_ms();
         let mint = |_: u64| Some(cm.clone());
@@ -2822,7 +2863,7 @@ mod tests {
         let signed = framed(Some(&m), true, Some(&client));
         let with_token = frame_envelope_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"go"), None, None, None, Some("eyJ.a.b"), now).unwrap();
         let put = |f: &Bytes, k: &'static str, v: serde_json::Value| receive(edit_envelope(f, |e| e[k] = v));
-        let cs = serde_json::json!({"k": "a2V5", "sig": "c2ln"});
+        let cs = serde_json::json!({"f": "f", "k": "a2V5", "sig": "c2ln"});
         let cn = serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 1});
         let got = [
             ("m out", receive(without_envelope_fields(&full, &["m"]))),
@@ -2892,7 +2933,8 @@ mod tests {
         let sent = [(1, named(&gateway, &key(1))), (2, named(&gateway, &key(2)))];
         let stand = |node: &NodeId, anchored: &[u8], revoked: &[u8]| {
             let raw = |seeds: &[u8]| seeds.iter().map(|s| key(*s).verifying_key().to_bytes()).collect::<std::collections::HashSet<_>>();
-            ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), revoked: raw(revoked), counted: Default::default() });
+            let ended = raw(revoked).into_iter().map(|k| (k, mycelium_core::removal::KeyEnd { cut_off: 1, stolen: None })).collect();
+            ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), ended });
         };
         /// What changed, the keys with a certificate, the revoked ones, and those whose envelope is taken.
         type Step = (&'static str, &'static [u8], &'static [u8], &'static [u8]);
@@ -2940,7 +2982,7 @@ mod tests {
         let full = Envelope {
             p: "oidc:https://idp.example/ålice".into(), s: vec!["mesh:write".into(), "tool:*".into()], sig: Some(signature.clone()),
             m: Some(serde_json::json!({"grant": {"action": "tool:pay"}})), r: Some("account/7".into()),
-            cs: Some(super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() }),
+            cs: Some(super::super::client_sig::ClientSignature { f: "f".into(), k: "a2V5".into(), sig: "c2ln".into() }),
             cn: Some(super::super::client_sig::ClientNonce { t: 1_799_999_999_999, i: "00000000000000ff".into(), c: 3 }),
             ot: Some("eyJ.a.b".into()), cm: Some(serde_json::json!({"seq": 1})), ..bare()
         };

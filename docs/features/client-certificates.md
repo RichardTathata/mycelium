@@ -36,7 +36,9 @@ every node that reads it.
   `sys/client-cert/{principal-hex}/{key-hex}` ([`CLIENT_CERT_PREFIX`](../../src/agent/client_cert.rs)). It publishes
   only certificates for its own `gateway_identity_issuer`, and its audit record names the bearer who published.
 - Sign each call with a `ClientSigner` (Rust [`ClientSigner`](../../src/agent/client_sig.rs), Python
-  `mycelium.ClientSigner`, TypeScript `ClientSigner`) and send what it returns as `params._meta.cs` and
+  `mycelium.ClientSigner`, TypeScript `ClientSigner`), **made from the key and the `client-<issuer>-<name>.json` beside it**
+  (`from_client_file`, `fromClientFile`): the client signs for the fleet that file names. Never take the id from a gateway, which
+  could name another fleet. Send what it returns as `params._meta.cs` and
   `params._meta.cn`. A signed call needs the gateway's `gateway_identity_issuer` set, or the door refuses it
   (`gateway_identity_issuer_unset`). Python needs `pip install 'mycelium-py[sign]'`.
 - From the SDKs, give the clients the signer and they sign every call: Python `McpClient(url, signer=…)` and
@@ -45,7 +47,7 @@ every node that reads it.
   skill and `{"text": message}`. A grant the service holds is asked for with `request_grant` / `requestGrant`, read
   with `grant_status` / `grantStatus` (or waited for with `wait_for_grant` / `waitForGrant`), and presented with
   `call_tool(…, grant=…)` / `callTool(…, { grant })`, which proves possession with the same key
-  (`ClientSigner.prove_possession` / `provePossession`, over the grant's canonical bytes — the vector
+  (`ClientSigner.prove_possession` / `provePossession`, for the signer's fleet, over the grant's canonical bytes — the vector
   `tests/fixtures/possession/vector.json`, checked in Rust, jest and pytest; the proof binds the gateway's mandate
   digest, TypeScript `mandateArgumentsDigest`: RFC 8785, the digest the signature binds too)
   ([`mcp.py`](../../mycelium-py/src/mycelium/mcp.py), [`mcp.ts`](../../mycelium-ts/src/mcp.ts)).
@@ -103,7 +105,10 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
 - **Two certificates in one millisecond:** the greater key wins.
 - **A signed call:** the provider checks the signature at its receive boundary, before any cache. The key must be the
   principal's current one, so a superseded or unknown key is refused. The signature must
-  cover this call's operation, resource and arguments (`client_signature_invalid`). The issue time must be inside
+  cover this call's operation, resource and arguments, and have been made for this fleet (`client_signature_invalid`; one that says it
+  is for another is `client_signature_wrong_fleet`, and one whose `f` is no fleet's id, or that is in no
+  [envelope](../reference/signatures.md#what-a-client-and-a-supervisor-sign), `client_signature_malformed`; a `cs` with no `f` is not
+  read, `request_malformed`). The issue time must be inside
   the caller envelope's freshness window. Each `cn` is admitted once per process: a replay is dropped unanswered, a
   reordered pair is admitted, and two processes under one certificate never collide. A kind whose call the provider
   cannot read refuses a signature (`client_signature_unbound`); `tools/call` and `skill.invoke` bind.
@@ -169,12 +174,9 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
 - **A name holding `@`.** The signed message binds the bare resource whole, `tool:weather@v2`, in all three languages
   (the cs vector's `at_case`). The provider reads the tool or skill from the envelope's claim up to its last `@`, so
   such a name binds and is not confused with another.
-- **After a peer restarts, its first calls can time out.** A gateway restarted gracefully can dispatch calls that time
-  out until the provider notices the dead connection (`/stats` reports both peers throughout): 1–2 s measured with a
-  1 s health tick, and a probe each way before calling narrows the window without closing it (five of twelve exit runs
-  still timed out once). A default fleet's window is inferred to be longer from the 10 s default tick; it was not measured. A
-  timed-out call has spent the grant it presents. See [identity and lifecycle §9 O2](../plans/identity-and-lifecycle.md#9--open-items-tracked) and
-  [issue #746](https://github.com/RichardTathata/mycelium/issues/746).
+- **A call in flight when a peer's process ends times out**, and has spent the grant it presents: whether it ran is unknown,
+  so it is not sent again. A call made once the peer is back is answered; it does not wait out the reconnect backoff
+  ([signal mesh](signal-mesh.md)).
 - **A possession proof that does not verify is `WrongHolder`**, whether the key is wrong or the proof binds other
   arguments: the gateway sees only the proof. The digest it binds is RFC 8785 in every language since
   identity-and-lifecycle I3, so a float in exponent form no longer makes an honest proof fail.

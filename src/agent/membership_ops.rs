@@ -86,6 +86,7 @@ impl GossipAgent {
         self.task_ctx.spawn_task(async move {
             loop {
                 tokio::select! {
+                    biased;
                     _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                     _ = mycelium_core::sim_seam::sleep_ms("membership/ingest", INGEST_INTERVAL_MS) => {}
                 }

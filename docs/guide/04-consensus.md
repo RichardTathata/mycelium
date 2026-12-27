@@ -65,7 +65,7 @@ sequenceDiagram
 | `scan_log(stream, from, to)` | `kv()` | Range scan the log by HLC window |
 | `distributed_lock(name, ttl)` | `consensus()` | Acquire an exclusive lock (returns a `LockGuard`); TTL prevents deadlock |
 | `elect_leader(group)` | `consensus()` | Nominate one node as leader — returns the id only, so it cannot tell you *how* it knows. **Leased** (30 s by default, since 2.32.0): call again to renew |
-| `elect_leader_receipt(group)` | `consensus()` | **Prefer this.** Returns `Leadership { leader, epoch, basis }` — the rung the answer reached, and a fencing token |
+| `elect_leader_receipt(group)` | `consensus()` | **Prefer this.** Returns `Leadership { leader, epoch, basis, expires_at_ms, deadline }` — the rung the answer reached, a fencing token, and when the leader must stop |
 | `elect_leader_with(group, term)` | `consensus()` | The same, with a `LeaderTerm`: `Lease(d)`, or `Permanent` by explicit opt-in |
 | `release_leadership(group)` | `consensus()` | Step down: the group reads as leaderless at once, and the next election does not re-elect you from the acceptors' memory |
 | `join_group(name)` / `leave_group(name)` | `mesh()` | Join or leave a group. **An election needs an electorate**: a group nobody has joined is refused, not decided alone |
@@ -691,7 +691,7 @@ match agent.consensus().group_propose_receipt("workers", "shift", Bytes::from("e
 // System-wide proposal (all known peers vote).
 let _ = agent.consensus().cluster_propose("global/epoch", Bytes::from("42"), ConsensusConfig::default()).await;
 
-// Subscribe to a slot — fires whenever the slot is committed.
+// Watch a slot: holds what `consensus_get` reads, and fires on a decision, a renewal and a release (not at a lease's end).
 let mut rx = agent.consensus().consensus_rx("coordinator");
 
 // Quorum trust slices (SCP §3.1). With `use_trust_slices: true` this proposer counts only
@@ -715,7 +715,8 @@ let slices = agent.consensus().group_trust("workers");
 | Signing | With `tls` feature: all consensus payloads are Ed25519-signed; forged ballots are dropped. Without: trusted-domain only; Byzantine fault tolerance is out of scope |
 
 `quorum_size = 0` uses `floor(N/2) + 1` (simple majority). `phase1_timeout` is tunable via
-`ConsensusConfig`; the `max_peers` cap is a `GossipConfig` field.
+`ConsensusConfig`. So is `rival_wait`: how long, in all, a proposal may wait for other proposers. Give it what is left
+of your own deadline; the `max_peers` cap is a `GossipConfig` field.
 
 ---
 
@@ -727,13 +728,27 @@ Mycelium's thesis is **consistency as a service, not a foundation** — the epid
 is always fast; stronger guarantees are opt-in per operation. The overlay layer surfaces these
 as first-class APIs without touching the gossip core.
 
+#### When several propose at once
+
+A proposer that loses a ballot to another stands back, for at most half a second, so that the other can finish. One that
+has no ballot left reads the slot, and waits up to `phase1_timeout` (5 s by default) to hear what the other decided. So of
+several callers of `elect_leader` or `consistent_set`, one wins and the rest are told who, or what, did.
+
+`Timeout` (`504` from the gateway) is what is left when nobody was decided in that time. It is rare, less so on overloaded
+machines, and takes about 5 s to arrive. A leader whose renewal was not decided hears it too, and leads until its earlier lease ends. It means nobody is known to have won. It does not mean your value lost. **Trying again is right**: for an election
+or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
+`rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
+`wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
+all.
+
 #### Consensus KV (`consistent_set` / `consistent_get`)
 
 Runs a prepare and a voting round before writing. When two callers race with **different** values for one key
 and their quorums intersect, at most one sees `Ok(())`; the other gets `Err(Superseded)` — the later proposer
 found the earlier's value already committed, or accepted by a quorum, which it then committed in its own place —
-or `Err(Timeout)`. A timeout does not mean your value lost: a later proposer may have adopted and committed it, so
-read `consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
+or `Err(Timeout)`. A timeout does not mean your value lost: before it answers one, a proposal reads the slot, and a
+value of yours that another proposer committed is `Ok(())`; but the decision may still land later, so read
+`consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
 or against proposers older than 2.30.0, none of this is guaranteed
 ([§ What a successful election means](#what-a-successful-election-means)).
 
@@ -781,6 +796,16 @@ a dead leader was named for ever: a role that escaped evaporation, which the phi
 litmus rules out. 30 s is the default anti-entropy interval (a lease shorter than that can lapse on a
 node before the node has seen it) and the lease the log-consumer claim and the gateway lock default to.
 
+**Lead until `deadline`, and not for a term counted from your call.** The lease may have begun with an earlier call: when a
+first one ended in `Timeout`, a second can commit what the first proposed, and its lease counts from the first.
+`Leadership::deadline`, from `elect_leader_receipt`, is a monotonic instant that is never past the end of the lease that was
+decided; `is_over()` reads it, and `expires_at_ms` is that end on the wall clock.
+
+```rust
+let l = agent.consensus().elect_leader_receipt("shard-0").await?;
+while l.leader == *agent.node_id() && !l.is_over() { /* one unit of work, fenced on l.epoch; renew well before */ }
+```
+
 ```rust
 use mycelium::LeaderTerm;
 use std::time::Duration;
@@ -799,14 +824,18 @@ not read a live leadership of its own (one it originally proposed). A release ca
 leadership, or a later one of this node's: it names its lineage, not a ballot.
 
 **Locks know their deadline.** A `LockGuard` exposes `expires_at_ms()` — the lease's end on the wall clock every
-node judges it by — and `deadline()` / `is_expired()`, a **monotonic** local bound (the acquisition's start plus the
-TTL) by which the holder must stop whatever any clock says. A guard is never issued past its deadline. Fence the
+node judges it by — and `deadline()` / `is_expired()`, a **monotonic** local bound (the end of the lease
+that was decided, by the rule a `Leadership` has) by which the holder must stop whatever any clock says. A guard is never issued past its deadline. Fence the
 resource on `token` regardless. How a decision, its window and its end are recorded is in
 [`docs/design/lock-lifecycle.md`](../design/lock-lifecycle.md): one record per decided ballot, read by the highest
 ballot, so a window always travels with its decision and an adoption keeps the holder's window.
 
-Over HTTP: `POST /gateway/overlay/elect` takes `ttl_secs` (default 30, clamped to 1–3600) or `"permanent": true`,
-and `DELETE /gateway/overlay/elect/{group}` steps the gateway's node down (`200 {"ok": true}` once durable, `404
+Over HTTP: `POST /gateway/overlay/elect` takes `ttl_secs` (default 30, clamped to 1–3600) or `"permanent": true`. It
+answers `leader`, `epoch` (a decimal string), `basis`, `expires_at_ms` and `lease_ends_in_ms`. The last counts **from when the
+node received the request**: add it to the moment you sent it, and the sum is not past the lease's end, with two exceptions: the
+node's clock was set back while it answered, or the client's machine slept since, which stops a monotonic clock on most systems. Both are `null` for
+a permanent leadership. In the SDKs: `elect_leader_receipt`, `electLeaderReceipt`.
+`DELETE /gateway/overlay/elect/{group}` steps the gateway's node down (`200 {"ok": true}` once durable, `404
 not_leader` when nothing was released, `500 release_unrecorded` when the release was applied and gossiped but the
 WAL did not acknowledge it). Both need `consensus:write`, which is **node-wide**: any principal holding it can step this
 node down from any group it leads, or make its leadership permanent.
@@ -860,6 +889,16 @@ while let Some(entry) = rx.recv().await {
     // the position was recorded when this entry entered the channel, not when process() returned
 }
 ```
+
+**A group has one active consumer, on one node or on several.** At the gateway a stream **ends when its consumer's lease does**,
+without an error, and the worker subscribes again ([the loop](10-language-bridges.md)). Two things to know: for up to 30 s after a
+renewal was cut off nobody may hold the claim, and no entry is delivered; and the position says what was handed to the connection,
+so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim (one
+that was being taken at that moment can stay for up to 30 s).
+**A client that vanishes without closing its connection** holds it until the gateway's system gives the connection up, on Linux about
+15 minutes by default, and the position moves past what is sent to it meanwhile. After a hand-over the next consumer starts from the position **its**
+node has: one that has not reached it yet repeats entries. Make the work idempotent by the entry's key, and read what must not be
+missed with `scan_log`.
 
 #### Reliable Delivery (`emit_reliable`)
 

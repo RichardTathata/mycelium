@@ -144,9 +144,9 @@ const promised = () => until(`node 1 holding node 3's caller-context marker`, as
 const readyAt = (i) => until(`node ${i} ready`, async () => (await fetch(`http://127.0.0.1:${node(i).http}/ready`)).ok);
 // The gateway dispatches to the provider over the mesh, so a call is sent only once a write at the gateway reaches the
 // provider. `/stats`'s peer count is not enough: after the gateway's restart it reads 2 while the gateway's writers to
-// its peers are still being re-established, and a call sent then times out (measured: the restart's window below).
+// its peers are still being re-established.
 let probes = 0;
-async function meshed() {
+async function meshed({ back = true } = {}) {
   const key = `probe/${++probes}`;
   const at1 = new sdk.MyceliumAgent("127.0.0.1", node(1).http, 5_000, { token: "prober-token" });
   const at3 = new sdk.MyceliumAgent("127.0.0.1", node(3).http, 5_000, { token: "prober-token" });
@@ -154,9 +154,9 @@ async function meshed() {
     await at1.set(key, Buffer.from(String(Date.now())));
     return (await at3.get(key)) !== null;
   }, 120_000);
-  // And back: the provider's reply travels on its own writer to the gateway. CLIENT_GRANT_NO_BACK_PROBE=1 skips it, to
-  // measure O2 (plan §9) with the provider's writer left as it is.
-  if (process.env.CLIENT_GRANT_NO_BACK_PROBE === "1") return;
+  // And back: the provider's reply travels on its own writer to the gateway. Not after the restart, whose first call must
+  // be answered with the provider's writer left as the restart left it.
+  if (!back) return;
   await until(`a write at node 3 reaching node 1 (${key}/back)`, async () => {
     await at3.set(`${key}/back`, Buffer.from(String(Date.now())));
     return (await at1.get(`${key}/back`)) !== null;
@@ -207,6 +207,8 @@ function issueClient(name, force) {
   return {
     cert: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.cert.pem`), "utf8"),
     key: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.key.pem`), "utf8"),
+    // Who the certificate names and the fleet it is of: what the service signs as, and for.
+    file: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.json`), "utf8"),
   };
 }
 async function publish(cert) {
@@ -219,12 +221,12 @@ async function publish(cert) {
 }
 const first = issueClient("forecaster", false);
 const published = await publish(first.cert);
-const signer = new sdk.ClientSigner(first.key, "token:fleet/forecaster");
+const signer = sdk.ClientSigner.fromClientFile(first.key, first.file);
 const mcp = new sdk.McpClient(gw, { token: "forecaster-token", signer });
 const supervisor = new sdk.MyceliumAgent("127.0.0.1", node(1).http, 30_000, { token: "treasurer-token" });
 const treasurer = issueClient("treasurer", false);
 const treasurerPublished = await publish(treasurer.cert);
-const decider = new sdk.ClientSigner(treasurer.key, "token:fleet/treasurer");
+const decider = sdk.ClientSigner.fromClientFile(treasurer.key, treasurer.file);
 for (const p of [published, treasurerPublished]) console.log(`published: ${p.principal}, key ${p.key.slice(0, 16)}…`);
 
 async function refusal(call) {
@@ -284,20 +286,15 @@ await supervisor.grantDecide(row0, "issue", { signer: decider });
 console.log("the treasurer's decision without its signature: REFUSED — decision_unsigned; signed, it is answered");
 
 // ── A foreign key's signature, refused at the gateway's own check ───────────
-const foreign = new sdk.ClientSigner(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), "token:fleet/forecaster");
+const foreign = sdk.ClientSigner.fromClientFile(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), first.file);
 const foreignRefused = await refusal(() => new sdk.McpClient(gw, { token: "forecaster-token", signer: foreign }).callTool("get_weather", leeds));
 if (reason(foreignRefused) !== "client_key_unknown") fail(`a foreign key: ${reason(foreignRefused)}`);
 console.log(`a foreign key's cs: REFUSED — ${reason(foreignRefused)}`);
 
 // ── A grant across a restart of the gateway ──────────────────────────────────
-// Two grants issued before the restart: a first call after it can time out (plan §9 O2, issue #746 — the provider's
-// reply lost until it notices the gateway's previous process is gone), and a timed-out call has spent its grant. The
-// second grant, also issued before the restart, is presented then; each such timeout is counted on the summary.
+// Issued before the restart; the first call after it is answered, under this one grant.
 const paris = { city: "Paris" };
-const lyon = { city: "Lyon" };
 const g2 = await issued(paris);
-const g2b = await issued(lyon);
-measured.o2_timeouts = 0;
 const restarted = Date.now();
 const gwChild = children.get(1);
 const exited = new Promise((r) => gwChild.on("exit", r));
@@ -307,24 +304,8 @@ startBinary(1);
 await readyAt(1);
 await promised();
 await until("node 1 lists get_weather after its restart", async () => (await plain.listTools()).some((t) => t.name === "get_weather"));
-await meshed();
-// CLIENT_GRANT_SETTLE_MS: a wait after the probes, to measure O2's window (plan §9).
-await sleep(Number(process.env.CLIENT_GRANT_SETTLE_MS ?? 0));
-let afterRestart;
-try {
-  afterRestart = await callRetrying(mcp, "get_weather", paris, { grant: g2.grant });
-} catch (e) {
-  if (!String(e?.message).includes("timed out")) throw e;
-  measured.o2_timeouts++;
-  console.log("the first call after the restart timed out (O2, #746): presenting the second grant issued before the restart");
-  afterRestart = await callRetrying(mcp, "get_weather", lyon, { grant: g2b.grant });
-  // O2's cost, observed: the timed-out call spent its grant at the gateway, so presenting it again is refused as used.
-  const spent = await refusal(() => mcp.callTool("get_weather", paris, { grant: g2.grant }));
-  expectReason(spent, "action_denied", "the grant of the call that timed out");
-  if (!String(spent.message).includes("already used")) fail(`the timed-out call's grant: ${spent.message}`);
-  console.log("the grant of the call that timed out, presented again: REFUSED — already used (O2's cost)");
-  measured.o2_grants_spent = (measured.o2_grants_spent ?? 0) + 1;
-}
+await meshed({ back: false });
+const afterRestart = await callRetrying(mcp, "get_weather", paris, { grant: g2.grant });
 measured.steps.restart_to_granted_call_ms = Date.now() - restarted;
 if (!text(afterRestart).includes("Sunny")) fail(`the grant after the restart: ${JSON.stringify(afterRestart)}`);
 console.log(`a grant issued before the gateway's restart, presented after it: PERMITTED — ${text(afterRestart)}`);
@@ -345,7 +326,7 @@ await publish(second.cert);
 const superseded = await refusal(() => mcp.callTool("get_weather", leeds));
 if (reason(superseded) !== "client_key_superseded") fail(`the superseded key: ${reason(superseded)}`);
 console.log(`the older key after a newer certificate: REFUSED — ${reason(superseded)}`);
-const newMcp = new sdk.McpClient(gw, { token: "forecaster-token", signer: new sdk.ClientSigner(second.key, "token:fleet/forecaster") });
+const newMcp = new sdk.McpClient(gw, { token: "forecaster-token", signer: sdk.ClientSigner.fromClientFile(second.key, second.file) });
 const madrid = { city: "Madrid" };
 const asked4 = await newMcp.requestGrant("get_weather", madrid);
 await until("request 4 pending", async () => (await supervisor.grantsPending()).some((r) => r.request === asked4.request));

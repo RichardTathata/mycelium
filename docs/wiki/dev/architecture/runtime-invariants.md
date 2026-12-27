@@ -95,14 +95,12 @@ The committer writes the record (fsynced) before it emits `CommitTerm`, which ca
 learner writes the record from it; it is the only COMMIT there is. A release names its lineage and
 proposer, no ballot, and tombstones nothing, so it ends that decision and every renewal of its lineage and nothing
 else. Renewal is explicit: only the original proposer renews, keeping the lineage. Slots are escaped and record
-remainders must match exactly, so a slot named `lock/a/<16 hex>` cannot inject a record into `lock/a`. Only a slot
-with no record and no **sentinel** (`…/s`, written with the first record, never collected) falls back to the legacy
-reading. A reader fetches a slot's keys through Layer I's scope index (`KvStore::scope_index`, a read index for
+remainders must match exactly, so a slot named `lock/a/<16 hex>` cannot inject a record into `lock/a`. A slot with
+no record here is undecided, whatever its legacy keys say; its **sentinel** (`…/s`, written with the first record, never collected)
+tells one that had records from one never decided. A reader fetches a slot's keys through Layer I's scope index (`KvStore::scope_index`, a read index for
 `consensus/life/{esc}/`), O(the slot's keys). A renewal keeps its own envelope only when the highest reported
-acceptance is its lineage; `decided` sets aside only acceptances reported raw (a bare value, not an envelope), and only when
-the legacy reading says that decision is over — never an envelope; an adopted legacy value is wrapped in a lease,
-never as permanent (the implementation reviews' D1, D2 and finding 1). A `CommitTerm` above a live decision of another identity is written and counted (D5). The legacy keys are still written; an upgraded
-proposer times out until a quorum is upgraded.
+acceptance is its lineage; `decided` sets no acceptance aside, only the end of the top record does (the implementation reviews' D1 and D2). A `CommitTerm` above a live decision of another identity is written and counted (D5). The legacy keys are still written: electorates read `consensus/committed/electorate/…` with its
+certificate, and nothing else decides by them.
 
 **Acceptor memory is not erased on commit; it shrinks to a node-owned floor once its decision is over** (2.30.0,
 #575; C2 in row A). The record under `sys/consensus-accepted/{node}/{slot}` holds the acceptor's **promise** as well
@@ -230,12 +228,16 @@ a forwarding target or a pin (`connect_peer`) **unless that peer's data writer i
 or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
 it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
 flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
+**An `Individual` frame no peer could be handed to is held, not dropped, if this node emitted it** (`src/agent/parked.rs`):
+no other copy exists, so routing it when the forwarding set changes is its first sending. A request is held only while its
+caller waits (`ForwardHint::Request`); sent later it would run for nobody. Never hold a relayed one, whose
+other copies may have been run by a process that has since restarted with an empty seen-set.
 The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
 after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
 clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
 there is at most one per peer this node cannot dial. A pin outside the
-forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
-only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
+forwarding targets, and a forwarding target, is made to redial beside the flood (a writer dials only when it takes a
+frame). With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
 **A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a **verified electorate**
 (`electorate_view`; a plain `grp/` group opens none) of at most `k` members, from a member in its `peers` that is not
@@ -301,7 +303,7 @@ check and at its re-check after the `peers` insert. `GET /stats` `removed_member
 `a_removed_members_refused_frames_are_counted_by_frame` (`src/lib_tests.rs`). **On a TLS mesh the first door is the
 handshake:** both certificate verifiers refuse a removed member's key (`tls.rs`, `refuse_if_removed`, inside
 `mesh_checks`), and every refusal of `mesh_checks` — `removed`, `no_identity_key`, `unreadable_names`, `client`,
-`consent`, `revoked`; and `other_fleet`, a chain refused whose issuer is named as another fleet's CA — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
+`consent`, `revoked`; and `other_fleet`, a chain refused whose issuer is named as another fleet's CA, and `ended`, one that verifies as of its own issue and has ended since — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
 verifiers already hold the node's `KeyStanding`): `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`),
 `SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. Any other chain the fleet CA
 did not issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
@@ -338,13 +340,13 @@ and for frames a node relays, wrong for a request the node itself sends and wait
 *unknown*, about a request that never left (a gateway's group-committed mints filled its writer to a provider and lost
 client calls). `rpc::call_framed` now sends through `ops::emit_request`: to the target's live, **connected** data writer
 directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::send_counted_until`); with no such writer
-— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard, awaiting shard
+— relays, a first contact, a writer in its backoff — through the shard, awaiting shard
 room. **The shard floods it only since §226:** before, for a pinned or forwarding-target peer, the shard handed the
 request straight back to the same unconnected writer, so it was dropped, and the caller got `Timeout`
 (`a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served`, `src/request_room_tests.rs`). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
-fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
+fallback's own hand-off (a request with no connected writer can still be dropped there, counted `writer_full`), `bulk_call`'s ticket
 (`emit_signal`), replies (`rpc_respond`, PR 2) and every other best-effort signal — `docs/design/gateway-own-flood.md`.
 One deadline bounds the whole wait, so a writer that closes mid-wait leaves the fallback only the time left.
 
@@ -609,7 +611,13 @@ whether a peer refused it; only the receiver can keep itself current, so each no
 `src/agent/tasks.rs`):
 
 - **Under SWIM**, from every member of its forwarding set once per window. The de-pin keeps a seed in only a few
-  forwarding sets (#917), so a responder answers about `k` pulls per window.
+  forwarding sets (#917), so a responder answers about `k` pulls per window. **And in a tick with no pull due, from one
+  member, in turn**: every tick pulls from someone. A pull is queued, not answered. A node that restarts learns its peers
+  from their SWIM acks before they have learned that it is back, and a node ignores a `StateRequest` from a peer it does not
+  know, so its whole first round is lost; counted as made, it left an empty node without the fleet's state for 30 to 40 s.
+  Until 2026-12-26 the shuffle did this by accident, forgetting the pull record of the member it evicted and picked again,
+  but not in a fleet of two, nor for a bootstrap peer a node keeps. Gates: `src/late_joiner_tests.rs`, the in-process twin
+  of the cluster suite's scenario 05.
 - **Without SWIM** (#927; #937's review), from **one** live forwarding member per window, taken in turn (address order,
   `next_in_turn`), plus a newly added member at once (the v1 on-add trigger). Not every member: nothing de-pins the
   bootstrap peers without SWIM, so every node keeps its seed in its set, and a pull from every member made a shared seed
@@ -655,7 +663,43 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   established connection `inbound_idle_timeout_secs` between frames (`mycelium-core/src/connection.rs`).
   A closed socket returns its `max_connections` permit. `validate()` keeps `inbound_idle_timeout_secs`
   above `writer_idle_timeout_secs` — **do not lower it below the fleet's writer idle**: the reader
-  closing a link first costs the writer's next frame.
+  closing a link first costs the writer a new dial, and a frame already on its way is lost.
+- **A writer reads its socket, to learn that its peer has gone** (#746, 2026-12-26). A gossip connection carries frames one
+  way, and TCP takes a write to a process that has ended, so a writer that only wrote lost its first frame after every
+  restart and learned of it at the second. `run_peer_writer` waits on the peer's close beside its queue, and asks the kernel
+  (`is_closed_now`) with a frame in hand, since the runtime's own readiness can lag the close. Four rules go with it:
+  - **What was written is never sent again**: the process that has gone may have acted on it, and the new one's seen-set is
+    empty. Only a frame that has not left goes on the new connection, and only one this node originated: a relayed
+    one, in hand or queued at the close, may have reached the old process by another relay (3 of 28 727 requests ran
+    twice in a probe with two relays), so it is dropped and counted `relay_late`. The hop budget tells the two apart.
+  - **A close is not a failed connect, unless it repeats**: the second connection in a row that ends inside the backoff backs
+    off, or a peer that accepts and closes would be dialled per frame. An addressed frame still asks it about once a second.
+  - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after a
+    gap that grows from 100 ms to a second. A refused handshake waits two yield ticks of the control lane, or the writer
+    would be refused twice past its own node's lane (M1). A failed dial drops the whole queue, so no frame outlives one failure
+    after another and reaches the peer long after a copy that flooded.
+  - **Nothing is inferred from an inbound frame**: a name on one is not authenticated, and an old connection still delivers
+    the old process's frames.
+- **A peer that only leaves the forwarding set is retired, not evicted** (`retire_peer_writer`, #990): the shuffle, the
+  de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And a member the
+  shuffle draws and picks again keeps its link: with every member already a target, each tick closed a healthy connection
+  and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
+- **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
+  `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
+  - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off
+    (a node that is stopping does that once; one that does it twice running is at its connection cap, alive): the frame goes to the writer alone, as while it
+    is dialling, and waits for the next dial. No relay reaches a process that is not there. After a restart every node's
+    writer is in this state, and flooding left the frame by each to the others: in fleets of four and six the first call to a
+    restarted peer was lost 12 times of 12. Flooding *and* keeping a copy is worse: the copy waits out the gap and meets the
+    next process after a relay has served the last (17 930 of 49 382 requests ran twice under a node that kept restarting).
+  - *It may be alive* — the dial timed out, the handshake was refused with a reason or cut off again, a write stalled: the frame floods, since relays may
+    reach it, and the writer gets a `Ping` to redial for (counted `left_to_relays`), or the frame when no relay took it.
+  - A peer passes for gone as long as the configuration may take to declare it dead (`WriterTiming::gone_at_most`, from
+    `declared_dead_within`): one that is down is removed by then, writer and all, and one that is still a member refuses only
+    this node. A fixed five seconds lost the first call after an eight-second outage at four nodes and six, every time.
+  - **A relayed frame never waits for a dial**; between dials it is dropped, counted `relay_late`.
+  - **Test a restart at four nodes and more, and with restarts in quick succession.** With two or three nodes the caller's or
+    the one relay's copy always arrives; with one restart no copy waits long enough to meet a second process.
 - **Writer idle is time since the writer's last activity** (#867) — the end of its last write or failed connect,
   or the last frame it took: `run_peer_writer` refreshes its idle deadline after every batch's write and every
   failed connect, not only when a batch's first frame is taken. A batch drains the queue for as long as it
@@ -896,7 +940,7 @@ Two different patterns keep getting conflated because the word "consumer group" 
   intersect; they need not when the roster changes under a slot (guide 04 § *Changing an electorate*), so
   the return is still **not** trustworthy for mutual exclusion on its own. Commit-keys are
   LWW-by-HLC, so the *converged* holder is deterministic: after committing, read the converged
-  committed holder (`live_committed_value`) and only that node consumes; losers stand by **without
+  committed holder (`live_committed_value`) and only that consumer (`{node}:{nonce}`, so two at one node are two) consumes; losers stand by **without
   releasing** (a tombstone would clear the winner's claim). The winner drains a **private** offset
   (exact-once by construction) and renews the lease → a standby takes over on death. The position is the
   last entry's **`(hlc, key)`** — an HLC-only offset skipped a same-HLC sibling for ever — and it is
@@ -947,7 +991,7 @@ committed value (`{holder}:{nonce}`) so a stale guard never clears a live holder
 **monotonic** across successive holders (Kleppmann). The consensus *ballot* is not: it is
 per-node-local and gossip-lagged, so a later holder can commit at a *lower* ballot — the
 `distributed_lock` example showed it regressing (a legitimate write wrongly fenced). `LockGuard::token`
-is therefore the winning commit's **HLC** (`live_committed_with_hlc`) — strictly increasing across
+is therefore the winning commit's **HLC** (`live_decision`) — strictly increasing across
 holders, because each holder causally observes the prior release. The gateway returns it as a
 **decimal string** (the HLC exceeds JS `MAX_SAFE_INTEGER`; the TS SDK already expected a string,
 Python parses it to `int`). **Reusable lesson:** when you need a monotonic token out of consensus,
@@ -961,7 +1005,7 @@ The runnable demo is `examples/distributed_lock.rs`.
 have its value decided: once it has accepted its own envelope, a rival's phase 1 must carry that acceptance and commits
 it under the rival's ballot, keeping the original proposer and value. So a door that hands out a releasable handle
 cannot read `Timeout` (or `Superseded`, `AlreadyDecided`) as "not mine" — the slot may name it, with nobody holding the
-guard, until the lease ends. `lock_guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
+guard, until the lease ends. `Acquiring::guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
 and the gateway's lock route) grants only on **local evidence first**: this node's own acceptor memory accepted this
 acquire's envelope (the proposer notes the claimed envelope's token for a door's `OwnClaimWatch`, `src/consensus.rs`).
 Only then is the slot read, polled for up to a second and stopping at a live decision that is not this acquire's, and
@@ -974,6 +1018,17 @@ are not stranded. Gates: `an_acquire_whose_own_envelope_a_rival_committed_is_acq
 `an_earlier_acquires_lease_from_this_node_is_not_this_acquires` (`src/agent/lock_lifecycle_api_tests.rs`),
 `the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed` (`src/agent/http/http_tests.rs`). The
 interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/consensus.rs`), not by load.
+
+**A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
+one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
+from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`) is the one rule, for a
+lock's guard (`Acquiring::deadline`), a `Leadership` and the log-group consumer's claim (#1201). It reads the monotonic clock
+before the wall clock. The elect route answers a duration counted from the request's arrival, so a client that adds it to the moment it
+sent the request is early by the network's delay, and never late.
+
+**A decision that stood before a proposal began is no answer to it (#882).** A renewal that was not decided finds its own
+earlier term live. `ConsensusEngine::settle` leaves that decision out (`Ending::stood`) and answers `Timeout`. Gates:
+`a_later_trys_guard_never_outlives_the_lease_that_was_decided`, `a_leader_whose_renewal_was_not_decided_is_told`.
 
 ## Persistence: the store is never behind the WAL, and a snapshot never discards a WAL record
 

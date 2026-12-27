@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
+from mycelium import canonical_json, holds_unsafe_integer
+
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "sig-v3"
 FILES = {f["domain"]: f for f in (json.loads(p.read_text()) for p in sorted(VECTORS.glob("*.json")))}
 ED25519, P256, PAIR = 1, 2, 3
@@ -156,3 +158,58 @@ def test_a_key_that_is_not_sound_is_refused_by_name():
     assert len(SMALL_ORDER) == 8 and len(checked) == 13
     for case in checked:
         assert ed25519_key_refusal(bytes.fromhex(case["key_hex"])) == case["expect"], case["name"]
+
+
+# AgentFacts, read as docs/reference/signatures.md tells a reader outside the fleet to.
+FACTS = json.loads((VECTORS.parent / "agentfacts" / "vector.json").read_text())
+
+
+def facts_refusal(body: dict, public_key_b64: str, at_node: str | None = None) -> str | None:
+    """Why an AgentFacts document, or with ``at_node`` the field that stood at that node's place, is refused."""
+    if "fleet" not in body:
+        return "not_this_form"
+    if at_node is None:
+        if body["domain"] != "facts/document":
+            return "another_kind"
+        domain, payload, carried = "facts/document", body["document"], body["signature_b64"]
+    else:
+        if body["node"] != at_node:
+            return "another_node"
+        domain, carried = "facts/field", body["signature"]
+        payload = {"f": body["field"], "n": body["node"], "t": body["issued_at_ms"], "v": body["value"]}
+    if holds_unsafe_integer(payload):
+        return "unsafe_number"
+    message, fleet = canonical_json(payload).encode(), bytes.fromhex(body["fleet"])
+    why = refusal(ED25519, lambda key: signed_bytes(ED25519, domain, 2, fleet, key, message), base64.b64decode(public_key_b64), base64.b64decode(carried))
+    if why is None and at_node is None and body["document"].get("certification", {}).get("publicKey", public_key_b64) != public_key_b64:
+        return "another_key_named"
+    return why
+
+
+def test_an_agentfacts_document_and_a_board_are_checked_from_what_they_state():
+    document = json.loads(FACTS["document_served"])
+    assert canonical_json(document["document"]) == FACTS["document_payload"]
+    assert facts_refusal(document, document["public_key_b64"]) is None
+    board = json.loads(FACTS["board_served"])
+    assert board["domain"] == "facts/field"
+    [(node, field)] = [(n, f) for n in board["nodes"] for f in n["fields"]]
+    assert canonical_json({"f": field["field"], "n": field["node"], "t": field["issued_at_ms"], "v": field["value"]}) == FACTS["field_payload"]
+    assert facts_refusal(field, node["public_key_b64"], node["node"]) is None
+
+
+@pytest.mark.parametrize("case", FACTS["refused"], ids=lambda c: c["name"])
+def test_a_changed_agentfacts_record_is_refused_by_name(case):
+    assert facts_refusal(case["body"], FACTS["public_key_b64"], case.get("at_node")) == case["expect"]
+
+
+def test_only_a_pinned_key_tells_whose_an_agentfacts_record_is():
+    """Another key's holder states this node and this fleet. Its signatures are good; only a key the reader had before it
+    fetched refuses them."""
+    pinned, other = FACTS["public_key_b64"], FACTS["another_signer"]
+    document, [entry] = other["document"], other["board"]["nodes"]
+    [field] = entry["fields"]
+    assert document["fleet"] == field["fleet"] == FACTS["fleet"] and entry["node"] == field["node"] == FACTS["node"]
+    assert document["document"]["id"] == json.loads(FACTS["document_served"])["document"]["id"]
+    assert facts_refusal(document, document["public_key_b64"]) is None
+    assert facts_refusal(field, entry["public_key_b64"], entry["node"]) is None
+    assert facts_refusal(document, pinned) == facts_refusal(field, pinned, entry["node"]) == "key_hint"

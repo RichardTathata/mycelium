@@ -210,8 +210,7 @@ async fn an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request() {
             issued_at_ms: now,
             revoked: std::iter::once(crate::mandate::TermId::new(request).unwrap()).collect(),
         };
-        let signature = mycelium_core::tls::sign_bytes(key, &cp.canonical_bytes()).to_vec();
-        bytes::Bytes::from(serde_json::to_vec(&crate::mandate::authority::SignedRevocationCheckpoint { checkpoint: cp, signature }).unwrap())
+        bytes::Bytes::from(serde_json::to_vec(&crate::mandate::test_sign::checkpoint(key, cp, a.fleet_id().unwrap())).unwrap())
     };
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
     let own = a.task_ctx.tls.get().unwrap().signing_key();
@@ -376,8 +375,13 @@ async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restar
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while wal.sync().await.is_err() { assert!(std::time::Instant::now() < deadline, "the log never answered again"); }
         if then_refused {
-            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
-            let refused = post_decision(http_port, "relay-secret", &request, refuse).await;
+            // The node's bound of 400 ms is for the issue. The refusal first takes the issue back on the same disk, and one
+            // that needs longer is answered `not_durable`, the request still pending: the treasurer asks again, as told.
+            let refused = loop {
+                let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+                let answer = post_decision(http_port, "relay-secret", &request, refuse).await;
+                if code(&answer) != (503, Some("not_durable".into())) || std::time::Instant::now() > deadline { break answer; }
+            };
             assert_eq!(refused.0, 200, "{}", refused.1);
         }
         // A crash: what the log holds now is what the next start reads, with no snapshot of this process's store over it.
@@ -468,7 +472,7 @@ async fn first_start(dir: &Path, http_port: u16, accept_unnamed: bool) -> (Arc<G
 
 /// The treasurer's signed issue of the forecaster's request `request` at `t`, naming `shown`.
 fn issue_naming(key: &ed25519_dalek::SigningKey, node: &str, request: &str, shown: &crate::Shown, t: u64) -> serde_json::Value {
-    serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(key, DECIDER, node, FORECASTER, request, "issue", Some(600), None, t, shown)})
+    serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(key, grant_test_signer::fleet_of(key, node), DECIDER, node, FORECASTER, request, "issue", Some(600), None, t, shown)})
 }
 
 fn record_at(a: &GossipAgent, key: &str) -> serde_json::Value {
@@ -526,7 +530,7 @@ async fn a_gateways_first_start_lifts_the_fence_only_for_a_request_it_created() 
     let early_t = (shown_3.request_expires_at_ms - 60_000).saturating_sub(ahead).saturating_sub(1);
     let early = post_decision(http_port, "relay-secret", &requests[3], issue_naming(&treasurer, &node, &requests[3], &shown_3, early_t)).await;
     // (f) Signed, naming nothing.
-    let unnamed = post_decision(http_port, "relay-secret", &requests[4], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[4], "issue", Some(600), None, now)})).await;
+    let unnamed = post_decision(http_port, "relay-secret", &requests[4], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[4], "issue", Some(600), None, now)})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -565,7 +569,7 @@ async fn a_request_the_agents_door_created_after_the_start_is_not_fenced() {
     let rec: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     let request = rec["request"].as_str().unwrap().to_string();
     let node = a.node_id().to_string();
-    let signed = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, &agent, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
+    let signed = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, &agent, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
     let answer = http(http_port, "relay-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(&agent), segment(&request)), Some(serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed}))).await;
     let took = tokio::time::timeout(Duration::from_secs(10), waiting).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;

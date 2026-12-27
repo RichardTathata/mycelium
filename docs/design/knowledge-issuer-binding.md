@@ -80,7 +80,7 @@ Rotation is not revocation. A signature under a retained, unrevoked older key is
 
 ## 5. Decision (P2, adopted): signed, portable mandate grants
 
-Implemented as recorded below (`SignedMandateGrant`, `EntitlementTable`, `GrantVerifier::check`, `possession_message`).
+Implemented as recorded below (`SignedMandateGrant`, `EntitlementTable`, `GrantVerifier::check`, `prove_possession`).
 
 - **Issuance.** A `MandateGrant` is a threat-model §6 scoped attestation over the mandate's canonical bytes
   (holder, scope, enumerated operations, epoch, term, validity window). It is signed by `established_by` and

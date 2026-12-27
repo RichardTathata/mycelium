@@ -1079,9 +1079,10 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           }),
         // Rev 2 (§223): only a `Strict` evidence journal counts. Under `Lenient` a dispatch proceeds when its record
         // could not be established (a full queue, a failed write, a lost acknowledgement), so the promise is not kept;
-        // rev 1 read any attached journal as enforced.
-        g("ae.recorded_before_dispatch", 2, "authority", Node,
-          "every authorisation decision is journalled, fsynced, before dispatch",
+        // rev 1 read any attached journal as enforced. Rev 3 (§254): the decisions that let an action run. A refusal's record is
+        // waited for by nobody, and is left out where as many as may wait for the disk already do.
+        g("ae.recorded_before_dispatch", 3, "authority", Node,
+          "every decision that lets an action run is journalled, fsynced, before the action is dispatched",
           "`gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal` with `EvidenceProfile::Strict` (`[authority]` opens one)",
           &["http::ae_record"], "docs/guide/20-authorising-actions.md",
           gateway_role,
@@ -1853,7 +1854,7 @@ mod tests {
 
     /// **`ae.recorded_before_dispatch` rev 2: only a `Strict` evidence journal keeps the promise.** Under `Lenient` a
     /// dispatch proceeds when its record could not be established (a full queue, a failed write, a lost
-    /// acknowledgement), so "every authorisation decision is journalled, fsynced, before dispatch" is not kept, and the
+    /// acknowledgement), so "every decision that lets an action run is journalled, fsynced, before the action is dispatched" is not kept, and the
     /// guarantee reads `not_configured`, naming the `Strict` profile. Every reader of the resolution follows: the report's
     /// entry and `unmet()`, a profile's `check` (what `start()` refuses on), and the confinement report's
     /// `evidence_journal` setting. Seen failing first: the `Lenient` node read `enforced` everywhere.

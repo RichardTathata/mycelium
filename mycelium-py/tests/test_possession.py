@@ -7,6 +7,7 @@ that records what they sent; the signatures in it are verified here, as the prov
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,15 +17,19 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from mycelium import (A2aClient, ClientSigner, GrantNotIssuedError, McpClient, a2a_binding, arguments_digest,
-                      client_signature_message, mandate_canonical_bytes, mandate_digest, mandate_request_bytes, mcp_binding,
-                      possession_message)
+                      client_signature_payload, mandate_canonical_bytes, mandate_digest, mandate_request_bytes, mcp_binding,
+                      possession_payload, signed_bytes)
 
 VECTOR = json.loads((Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "possession" / "vector.json").read_text())
+FLEET = VECTOR["fleet_id_hex"]
 HOLDER = bytes.fromhex(VECTOR["holder_seed_hex"])
 
 
-def _verify(key_b64: str, message: bytes, sig_b64: str) -> None:
-    Ed25519PublicKey.from_public_bytes(base64.b64decode(key_b64)).verify(base64.b64decode(sig_b64), message)
+def _verify(domain: str, key_b64: str, payload: bytes, sig_b64: str) -> None:
+    """The signature ``sig_b64`` as a record carries it, checked as a node of the vector's fleet checks it."""
+    key, carried = base64.b64decode(key_b64), base64.b64decode(sig_b64)
+    assert carried[:9] == b"\x01" + hashlib.sha256(b"mycelium/key/v3\0\x01" + key).digest()[:8]
+    Ed25519PublicKey.from_public_bytes(key).verify(carried[9:], signed_bytes(domain, FLEET, key, payload))
 
 
 def test_the_possession_vector_is_rebuilt_from_its_inputs():
@@ -34,8 +39,9 @@ def test_the_possession_vector_is_rebuilt_from_its_inputs():
     assert arguments_digest(VECTOR["arguments"]).hex() == VECTOR["arguments_digest_hex"]
     request = mandate_request_bytes(VECTOR["operation"], VECTOR["resource"], arguments_digest(VECTOR["arguments"]))
     assert request.hex() == VECTOR["request_hex"]
-    assert possession_message(mandate, request).hex() == VECTOR["possession_message_hex"]
-    _verify(VECTOR["issuer_key_b64"], mandate_canonical_bytes(mandate), base64.b64encode(bytes(VECTOR["grant"]["signature"])).decode())
+    assert possession_payload(mandate, request).hex() == VECTOR["possession_payload_hex"]
+    # The issuer signs the mandate's bytes as `mandate/grant` for one fleet (docs/reference/signatures.md).
+    _verify("mandate/grant", VECTOR["issuer_key_b64"], mandate_canonical_bytes(mandate), VECTOR["grant"]["signature"])
 
 
 def test_the_mandate_digest_is_rfc_8785_and_a_float_grant_is_admitted():
@@ -51,13 +57,13 @@ def test_the_mandate_digest_is_rfc_8785_and_a_float_grant_is_admitted():
             arguments_digest(json.loads(raw))
     f = VECTOR["float_grant"]
     assert arguments_digest(f["arguments"]).hex() == f["arguments_digest_hex"]
-    proof = ClientSigner(HOLDER, VECTOR["principal"]).prove_possession(f["grant"], VECTOR["operation"], VECTOR["resource"], f["arguments"])
-    assert proof["possession"] == f["possession_b64"]
+    proof = ClientSigner(HOLDER, VECTOR["principal"], FLEET).prove_possession(f["grant"], VECTOR["operation"], VECTOR["resource"], f["arguments"])
+    assert proof["possession"] == f["possession"]
 
 
 def test_two_threads_never_sign_with_one_counter():
     # #744's review, item 2: the counter is taken under a lock.
-    signer = ClientSigner(HOLDER, VECTOR["principal"])
+    signer = ClientSigner(HOLDER, VECTOR["principal"], FLEET)
     seen: list = []
     barrier = threading.Barrier(8)
 
@@ -74,11 +80,11 @@ def test_two_threads_never_sign_with_one_counter():
 
 
 def test_the_signer_proves_possession_as_the_vector_does_and_only_for_its_own_grant():
-    signer = ClientSigner(HOLDER, VECTOR["principal"])
+    signer = ClientSigner(HOLDER, VECTOR["principal"], FLEET)
     presented = signer.prove_possession(VECTOR["grant"], VECTOR["operation"], VECTOR["resource"], VECTOR["arguments"])
-    assert presented == {"grant": VECTOR["grant"], "possession": VECTOR["possession_b64"]}
+    assert presented == {"grant": VECTOR["grant"], "possession": VECTOR["possession"]}
     with pytest.raises(ValueError, match="held by"):
-        ClientSigner(HOLDER, "token:fleet/someone-else").prove_possession(VECTOR["grant"], "tools/call", "tool:weather.forecast", {})
+        ClientSigner(HOLDER, "token:fleet/someone-else", FLEET).prove_possession(VECTOR["grant"], "tools/call", "tool:weather.forecast", {})
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -132,12 +138,12 @@ def stub(monkeypatch):
     server.shutdown()
 
 
-def _cs_message(signer: ClientSigner, meta: dict, operation: str, resource: str, digest: bytes) -> bytes:
-    return client_signature_message(signer.principal, operation, resource, digest, meta["cn"]["t"], int(meta["cn"]["i"], 16), meta["cn"]["c"])
+def _cs_payload(signer: ClientSigner, meta: dict, operation: str, resource: str, digest: bytes) -> bytes:
+    return client_signature_payload(signer.principal, operation, resource, digest, meta["cn"]["t"], int(meta["cn"]["i"], 16), meta["cn"]["c"])
 
 
 def test_a_tools_call_is_signed_and_presents_its_grant_with_a_proof_for_this_call(stub):
-    signer = ClientSigner(HOLDER, VECTOR["principal"])
+    signer = ClientSigner(HOLDER, VECTOR["principal"], FLEET)
     mcp = McpClient(stub, token="fc", signer=signer)
     result = mcp.call_tool("weather.forecast", VECTOR["arguments"], grant=VECTOR["grant"], correlation="run-1")
     assert result["content"][0]["text"] == "sunny"
@@ -146,11 +152,11 @@ def test_a_tools_call_is_signed_and_presents_its_grant_with_a_proof_for_this_cal
     meta = body["params"]["_meta"]
     # The client's signature, as the provider checks it: over the tool, the arguments' JCS digest, the nonce.
     op, res, digest = mcp_binding("weather.forecast", body["params"]["arguments"])
-    _verify(meta["cs"]["k"], _cs_message(signer, meta, op, res, digest), meta["cs"]["sig"])
+    _verify("call/client", meta["cs"]["k"], _cs_payload(signer, meta, op, res, digest), meta["cs"]["sig"])
     # The grant, with a possession proof over this call, by the same key.
     assert meta["mandate"]["grant"] == VECTOR["grant"]
     request = mandate_request_bytes("tools/call", "tool:weather.forecast", arguments_digest(body["params"]["arguments"]))
-    _verify(VECTOR["holder_key_b64"], possession_message(VECTOR["grant"]["mandate"], request), meta["mandate"]["possession"])
+    _verify("mandate/possession", VECTOR["holder_key_b64"], possession_payload(VECTOR["grant"]["mandate"], request), meta["mandate"]["possession"])
     assert meta["correlation"] == "run-1"
 
 
@@ -159,7 +165,7 @@ def test_an_unsigned_client_sends_no_meta_and_an_unsafe_integer_is_refused_befor
     assert "_meta" not in _Stub.seen[-1][2]["params"]
     sent = len(_Stub.seen)
     with pytest.raises(ValueError, match="2\\^53"):
-        McpClient(stub, signer=ClientSigner(HOLDER, VECTOR["principal"])).call_tool("weather.forecast", {"id": 2**60})
+        McpClient(stub, signer=ClientSigner(HOLDER, VECTOR["principal"], FLEET)).call_tool("weather.forecast", {"id": 2**60})
     with pytest.raises(ValueError, match="signer"):
         McpClient(stub).call_tool("weather.forecast", {}, grant=VECTOR["grant"])
     assert len(_Stub.seen) == sent, "nothing was sent"
@@ -180,14 +186,14 @@ def test_the_grant_verbs_ask_and_read_the_callers_own_answer(stub):
 
 
 def test_an_a2a_send_and_stream_are_signed_over_the_skill_and_the_text(stub):
-    signer = ClientSigner(HOLDER, VECTOR["principal"])
+    signer = ClientSigner(HOLDER, VECTOR["principal"], FLEET)
     assert A2aClient(stub, signer=signer).send("depot/dispatch", "go") == "done"
     meta = _Stub.seen[-1][2]["params"]["_meta"]
-    _verify(meta["cs"]["k"], _cs_message(signer, meta, *a2a_binding("depot/dispatch", "go")), meta["cs"]["sig"])
+    _verify("call/client", meta["cs"]["k"], _cs_payload(signer, meta, *a2a_binding("depot/dispatch", "go")), meta["cs"]["sig"])
     from mycelium.a2a import _task_params
     streamed = _task_params("t", "depot/dispatch", "go", None, signer=signer)["_meta"]
     assert streamed["cn"]["c"] == meta["cn"]["c"] + 1, "each send takes the next counter"
-    _verify(streamed["cs"]["k"], _cs_message(signer, streamed, *a2a_binding("depot/dispatch", "go")), streamed["cs"]["sig"])
+    _verify("call/client", streamed["cs"]["k"], _cs_payload(signer, streamed, *a2a_binding("depot/dispatch", "go")), streamed["cs"]["sig"])
     assert "_meta" not in _task_params("t", "depot/dispatch", "go", None)
 
 

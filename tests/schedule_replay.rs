@@ -270,23 +270,15 @@ async fn the_checked_in_schedule_run_replays_decision_for_decision() {
     }
 }
 
-/// **Shutdown records the tally heartbeat's stop** (#913): shutdown records the ask, and the heartbeat promises to take
-/// no wait after it. The checked-in recording's node (built with
-/// `gateway` and `tls`, which the corpus's build facts name) records exactly one `stop(0ms)` on the heartbeat's
-/// streams, and nothing of either stream after it — so whether the grace took one more step before shutdown is a
-/// fact of the trace, which the replay above then supplies to the heartbeat, rather than of the paused clock's geometry.
+/// **Shutdown records its place among the loops' waits** (#1107): the checked-in recording holds the two fences, once each and in order,
+/// and no loop ticks after the second. So how many waits each loop took before it was stopped is a fact of the trace.
 #[test]
-fn shutdown_records_the_tally_heartbeats_stop_once_and_last() {
+fn the_checked_in_recording_holds_the_shutdowns_fences() {
     let bundle = Bundle::read(&corpus_dir()).expect("the corpus bundle");
-    assert!(bundle.build.features.iter().any(|f| f == "tls") && bundle.build.features.iter().any(|f| f == "gateway"),
-        "the heartbeat runs only with gateway and tls: {:?}", bundle.build.features);
-    let heartbeat: Vec<_> = bundle.trace.entries().iter()
-        .filter(|c| c.stream == "ae/tally-heartbeat-grace" || c.stream == "ae/tally-heartbeat")
-        .collect();
-    assert!(!heartbeat.is_empty(), "the heartbeat is a recorded stream");
-    let stops: Vec<_> = heartbeat.iter().filter(|c| c.request == "stop(0ms)").collect();
-    assert_eq!(stops.len(), 1, "one recorded stop: {:?}", heartbeat.iter().map(|c| c.to_line()).collect::<Vec<_>>());
-    assert_eq!(heartbeat.last().map(|c| c.request.as_str()), Some("stop(0ms)"), "the stop is the heartbeat's last choice");
+    let at = |of: &str| bundle.trace.entries().iter().enumerate().filter(|(_, c)| c.stream == of).map(|(i, _)| i).collect::<Vec<_>>();
+    let (begin, stop) = (at(mycelium::sim_seam::FENCE_BEGIN), at(mycelium::sim_seam::FENCE_STOP));
+    assert!(begin.len() == 1 && stop.len() == 1 && begin < stop, "the fences: {begin:?}, {stop:?}");
+    assert!(bundle.trace.entries()[stop[0] + 1..].iter().all(|c| !c.request.starts_with("tick(")), "a loop ticked after the stop");
 }
 
 /// A recording made by another build is refused by name before it is replayed — its features or its shard count

@@ -51,6 +51,9 @@ pub struct Shown {
     /// `true` when the issue list in the same directory holds a newer key for the name.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replaced: bool,
+    /// `true` when the issue list in the same directory says the CA revoked this key.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub revoked: bool,
     /// An issue list's length: how many keys the CA has certified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issued_keys: Option<usize>,
@@ -102,6 +105,7 @@ impl Shown {
         line("certified", self.first_issued_ms.map(|ms| format!("first {}", tls::utc(ms))));
         line("endorsed", self.endorsement.map(|e| if e == "valid" { "by the CA here".into() } else { "yes; not checked, its CA is not here".into() }));
         line("replaced", self.replaced.then(|| "the issue list here holds a newer key for this name".into()));
+        line("REVOKED", self.revoked.then(|| "by the CA, says the issue list here".into()));
         line("keys", self.issued_keys.map(|n| n.to_string()));
         line("issued by", self.issued_by.clone());
         line("ends", self.days_left.map(|d| if d < 0 { format!("ENDED {} days ago", -d) } else { format!("in {d} days") }));
@@ -120,6 +124,10 @@ impl Beside {
     fn at(dir: &Path) -> Self {
         let ca = std::fs::read(dir.join("ca-cert.pem")).ok().and_then(|b| CertificateDer::from_pem_slice(&b).ok());
         Self { cas: ca.and_then(|der| tls::fleet_profile(&der).ok()).into_iter().collect(), list: issue_list::read(dir).unwrap_or_default() }
+    }
+
+    fn revoked(&self, key_id: Option<&str>) -> bool {
+        key_id.is_some_and(|id| self.list.iter().any(|i| i.key_id == id && i.revoked.is_some()))
     }
 
     fn replaced(&self, name: &str, first: Option<u64>) -> bool {
@@ -273,6 +281,7 @@ fn endorsed(shown: &mut Shown, record: Result<NodeRecord<'_>, tls::NodeRecordErr
 /// When a certificate's key was first certified, and whether the issue list beside it holds a newer key for its name.
 fn dated(shown: &mut Shown, first: Option<u64>, name: &str, beside: &Beside) {
     (shown.first_issued_ms, shown.replaced) = (first, beside.replaced(name, first));
+    shown.revoked = beside.revoked(shown.key_id.as_deref());
     if first.is_none() && shown.refused.is_none() {
         shown.refused = Some(tls::NodeRecordError::NoFirstIssue.to_string());
     }

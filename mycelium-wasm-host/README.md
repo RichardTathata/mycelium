@@ -54,7 +54,7 @@ landed.
 
 | Feature | What it adds |
 |---|---|
-| `stem` | the binaries `mycelium-stem` (a node that declares and provisions from a unit file) and `mycelium-artifact` (`publish \| list \| verify \| accept` over a library) |
+| `stem` | the binaries `mycelium-stem` (a node that declares and provisions from a unit file) and `mycelium-artifact` (`keygen \| publish \| list \| verify \| accept` over a library) |
 | `gateway` | `POST /gateway/artifacts/publish` (scope `artifact:publish`), mounted by the stem when its `[hosts]` names trusted publishers |
 | `llm` | `[[serve]]`: a stem registers a routable model skill while a local install is live; without it a stem with a `[[serve]]` section refuses to start |
 | `object_store` | `ObjectStoreFetcher`: a library in `s3://`, `gs://` or `file://` for `mycelium-artifact` and the librarian API (Azure and plain HTTPS stores are not built) |
@@ -181,21 +181,21 @@ not); a deadline is wall time, so whether a call reaches it is not replayable (f
 that `Provisioner` loads only into the **shadow lane** — installed and advertised as `{ns}/{name}.shadow`,
 callable by name for comparison, never resolved by the incumbent's filter, taking no demand and keeping
 no presence floor — until a key in `require_reviewers` co-signs it (`mycelium-artifact accept <library>
-<ns/name> --key <reviewer-seed>`; `verify --reviewer` names a forged or unlisted acceptance). The
-acceptance is an Ed25519 signature over the publisher's signed content *and* signature; the line is
-rewritten in place (same KV key). An entry with neither field still encodes as v1 byte for byte.
+<ns/name> --key <reviewer.key>` for that host's fleet; `verify --reviewer` names a forged or unlisted acceptance). The
+acceptance is a key pair's signature over the publisher's id, the fleets it is for and the publisher's signed content; the
+line is rewritten in place (same KV key). In a fleet it does not name, the entry stays in the shadow lane.
 **The gateway door (A3, feature `gateway`):** `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)`
 mounts `POST /gateway/artifacts/publish` (scope `artifact:publish`) through `with_http_routes` before
 `start()`; the body is one already-signed manifest line (`{"entry_hex": …}`), verified against
 `trusted` and `bindings` and written to `installable/`. Refusals by name: 403 unsigned / untrusted / does-not-verify /
-no-trusted-configured / `reserved_namespace` (a substrate namespace or a plumbing mark, ahead of the binding) /
+no-trusted-configured / `shadow_name` / `shadow_namespace` / `line_expired` / `reserved_namespace` (a substrate namespace or a plumbing mark, ahead of the binding) /
 `namespace_not_bound` (a signer bound elsewhere, or bound nowhere), 409 for a librarian-managed
 signer, 400 malformed. The stem binary mounts it from `[hosts].trusted_publishers` and `publisher_namespaces`.
 Gate: `tests/gateway.rs`.
 
 **Provenance (landed):** content-addressing gives *integrity* (the bytes are what the catalog
-named); `InstallableEntry::signed_by(key)` adds *provenance* — an Ed25519 signature over the
-content address by a publisher. `Provisioner::require_provenance(trusted_keys)` then installs only
+named); `InstallableEntry::signed_by(key)` adds *provenance* — the publisher's key pair,
+Ed25519 and ML-DSA-65, over the whole entry but the install estimate, until a date it states (`valid_for_days`). `Provisioner::require_provenance(trusted_keys)` then installs only
 artifacts a trusted publisher vouched for (unsigned / untrusted-signer / swapped-artifact refused), and
 only inside the namespaces `Provisioner::bind_publishers` binds each key to: without `bind_publishers` it
 installs no signed line at all (upgrade note: `docs/guide/deprecations.md`).

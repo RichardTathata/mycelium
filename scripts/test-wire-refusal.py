@@ -42,8 +42,9 @@ def untested(why):
     sys.exit(f'could not download 2.46.0; the wire was not tested: {why}')
 
 
-def fetched(url: str) -> bytes:
-    """What `url` holds, tried once more after each wait in WAITS_S. Each try is over within DOWNLOAD_S."""
+def fetched(url: str, is_it) -> bytes:
+    """What `url` holds, tried once more after each wait in WAITS_S, also where the answer came whole and is another file (a
+    proxy's page, with status 200): `is_it` says. Each try is over within DOWNLOAD_S."""
     for wait in (*WAITS_S, None):
         try:
             end, parts = time.monotonic() + DOWNLOAD_S, []
@@ -56,6 +57,8 @@ def fetched(url: str) -> bytes:
             data = b''.join(parts)
             if length and len(data) != int(length):
                 raise OSError(f'{len(data)} bytes of {length}')
+            if not is_it(data):
+                raise OSError(f'{len(data)} bytes that are not the archive this script pins')
             return data
         except (OSError, http.client.HTTPException) as e:
             if wait is None:
@@ -75,16 +78,20 @@ def released(into: Path, cache: Path) -> Path:
 
     def is_it(data):
         return hashlib.sha256(data).hexdigest() == want
-    # The cache is only ever a shortcut: what it holds is checked as a download is.
-    data = kept.read_bytes() if kept.is_file() else b''
+    # The cache is only ever a shortcut: what it holds is checked as a download is, and a run goes on without it.
+    try:
+        data = kept.read_bytes()
+    except OSError:
+        data = b''
     if not is_it(data):
-        data = fetched(f'{RELEASE}/{name}.tar.gz')
-        if not is_it(data):
-            untested(f'{name}.tar.gz is not the archive this script pins')
-        cache.mkdir(parents=True, exist_ok=True)
-        part = cache / f'{want}.{os.getpid()}'
-        part.write_bytes(data)
-        part.replace(kept)
+        data = fetched(f'{RELEASE}/{name}.tar.gz', is_it)
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            part = cache / f'{want}.{os.getpid()}'
+            part.write_bytes(data)
+            part.replace(kept)
+        except OSError as e:
+            print(f'the 2.46.0 archive is not kept, so the next run downloads it again: {cache} cannot be written ({e})', file=sys.stderr)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extract(f'{name}/mycelium', into, filter='data')
     return into / name / 'mycelium'
