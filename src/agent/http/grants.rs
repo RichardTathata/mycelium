@@ -16,6 +16,9 @@ use crate::mandate::{Mandate, PrincipalId, TermId};
 use mycelium_core::sig;
 use super::super::state_machine::{bounded, grant_tool_name_too_long};
 
+/// The longest id of a request on which a grant is issued; this library's are under 100 bytes.
+const REQUEST_ID_AT_MOST: usize = 256;
+
 /// The route's own vocabulary on a refusal.
 fn refused(status: StatusCode, error: &str, detail: impl Into<String>) -> axum::response::Response {
     (status, Json(json!({ "ok": false, "error": error, "detail": detail.into() }))).into_response()
@@ -762,6 +765,11 @@ async fn decide_grant_checked(
     if request.contains('/') || agent.is_empty() || request.is_empty() {
         return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "the agent is named and the request is one key segment"));
     }
+    // Any member can write a request under an id of its own making. What a provider remembers of a grant's end is bounded by how long a
+    // grant's key can be (`grant_revocations::GRANT_KEY_AT_MOST`), so no grant gets a longer one.
+    if matches!(decision, GrantDecision::Issue { .. }) && (request.len() > REQUEST_ID_AT_MOST || !request.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "malformed_request_id", format!("a request's id is at most {REQUEST_ID_AT_MOST} bytes of printable ASCII, and this library makes no other: no grant is issued on this one")));
+    }
     // A grant is issued for an agent on this node, or on a fleet member this node knows the identity key of (adopter-
     // surface X3, second PR): the grant and its checkpoint travel to the agent's node in the KV, where its authority is
     // fed them, and that node's entitlement table decides whether this node may issue (`entitle_grants_from_fleet`).
@@ -993,7 +1001,7 @@ async fn decide_grant_checked(
             // stands too: a re-issue under it would lower a revocation's checkpoint.
             let spent = &ctx.grant_decisions_spent;
             let issued = crate::agent::grant_spent::Answer::Issued;
-            if let Err(e) = spent.record(&key, issued, held_until(ctx, relayed, &[request_expires_ms, grant.mandate.valid_until_ms]), now_ms).await {
+            if let Err(e) = spent.record_issue(&key, &grant, held_until(ctx, relayed, &[request_expires_ms, grant.mandate.valid_until_ms]), now_ms).await {
                 ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
                 return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the issue was not recorded in this node's decision journal, so no grant is issued: {e}")));
             }
@@ -1374,14 +1382,15 @@ pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(reque
     }
     let tc = &ctx.agent_ctx;
     let now_ms = tc.hlc.decision_now_ms();
-    // By key: the record of a request can be gone while its grant stands.
-    let bases: std::collections::BTreeSet<String> = crate::store::scan_kv_prefix(&tc.kv_state, "grant/")
+    // By key: the record of a request can be gone while its grant stands. And what this node issued, whatever is left of its records.
+    let mut bases: std::collections::BTreeSet<String> = crate::store::scan_kv_prefix(&tc.kv_state, "grant/")
         .iter()
         .filter_map(|(k, _)| {
             let mut parts = k.split('/');
             (parts.nth(2) == Some(request.as_str())).then(|| k.split('/').take(3).collect::<Vec<_>>().join("/"))
         })
         .collect();
+    bases.extend(tc.grant_decisions_spent.issued_for(&request, now_ms));
     let rows: Vec<serde_json::Value> = bases.iter().filter_map(|key| issued_row(tc, key, now_ms)).collect();
     Json(json!({ "ok": true, "request": request, "grants": rows, "now_ms": now_ms })).into_response()
 }
@@ -1390,7 +1399,8 @@ pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(reque
 fn issued_row(ctx: &TaskCtx, key: &str, now_ms: u64) -> Option<serde_json::Value> {
     let read = |suffix: &str| mycelium_core::ops::kv_get(ctx, &format!("{key}{suffix}"));
     let record = read("").and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    if read("/issued").is_none() {
+    let ours = ctx.grant_decisions_spent.issued(key, now_ms);
+    if ours.is_none() && read("/issued").is_none() {
         let state = match &record {
             _ if read("/refused").is_some() => "refused",
             Some(r) if r["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) => "expired",
@@ -1399,7 +1409,7 @@ fn issued_row(ctx: &TaskCtx, key: &str, now_ms: u64) -> Option<serde_json::Value
         };
         return Some(json!({ "key": key, "state": state }));
     }
-    let Some((grant, issuer)) = issued_at(ctx, key) else {
+    let Some((grant, issuer)) = ours.map(|g| ((*g).clone(), ctx.node_id.clone())).or_else(|| issued_at(ctx, key)) else {
         super::gateway_authority::IssuedRefused::note(&ctx.grant_issued_refused.status);
         return Some(json!({ "key": key, "state": "unreadable" }));
     };
@@ -1477,25 +1487,9 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     answered
 }
 
-/// [`revoke_grant`]'s decision, without the record of a refusal before the preflight.
-async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str) -> Result<GrantOutcome, GrantRefusal> {
-    if request.contains('/') || agent.is_empty() || request.is_empty() {
-        return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "the agent is named and the request is one key segment"));
-    }
-    let Some((segment, holder_principal)) = super::gateway_authority::grant_holder_from_path(agent) else {
-        return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", format!("{agent} is neither a node principal, a client principal nor a client principal's hex segment")));
-    };
-    let key = format!("grant/{segment}/{request}");
-    // Before the grant is read, held until the revocation is written (#754's review, finding 1).
-    let _claim = DecisionClaim::take(ctx, &key)?;
-    // This node's own record (I7-S, PR 2). A revocation is on the denial side (#886's review, D-b): the memory never
-    // blocks one. A grant this node revoked whose checkpoint the KV no longer holds — gone, written over, or signed under a key
-    // this node has since replaced, which no reader takes — is revoked again: the revocation re-stated, counted
-    // (`revocations_restated`), rather than refused, so no member leaves the other nodes without it.
-    let spent = &ctx.grant_decisions_spent;
-    let revoked = crate::agent::grant_spent::Answer::Revoked;
-    fresh_under_claim(ctx, relayed, ctx.hlc.decision_now_ms())?;
-    let revoked_before = spent.held(&key, ctx.hlc.decision_now_ms()) == Some(revoked);
+/// The grant at `{key}/issued`, to be revoked by a node whose journal does not hold it: this node's, signed by it for `holder_principal` and
+/// for the request the key names, or the refusal.
+fn issued_here(ctx: &TaskCtx, key: &str, holder_principal: &str) -> Result<SignedMandateGrant, GrantRefusal> {
     let Some(bytes) = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")) else {
         return Err(GrantRefusal::door(StatusCode::NOT_FOUND, "not_issued", format!("no grant was issued at {key}")));
     };
@@ -1517,9 +1511,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     }
     // The record is this node's own signature, or it is not this node's grant: a record any member overwrote under the
     // key is not one this node revokes or reads its resource from (#743's review, item 1).
-    let Some(tls) = ctx.tls.get() else {
+    if ctx.tls.get().is_none() {
         return Err(GrantRefusal::authority(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint", super::action_evaluator::Verdict::Indeterminate));
-    };
+    }
     // A key this node has retired counts, for a grant made before that: a grant issued before a `rotate_identity` is still
     // this node's to revoke (#743's review, round 2). One it called stolen does not. Bytes no key of this node signed are refused.
     if !gateway_caller::signed_by_node_once(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &grant.mandate.canonical_bytes(), &grant.signature.to_base64(), grant.mandate.valid_from_ms) {
@@ -1531,9 +1525,42 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     // The grant must be the one this request was answered with: its term and scope are what the checkpoint below
     // revokes, and a genuine grant of this node's for the same holder copied here from another request verifies above.
     // Revoking on it would revoke that other grant, leave this one live and record this one revoked.
-    if !super::gateway_authority::grant_answers_key(&grant.mandate, &key) {
-        return Err(unreadable(format!("{key}/issued is the grant for term {} (scope {}), not for request {request}: nothing is revoked", grant.mandate.term.as_str(), grant.mandate.scope)));
+    if !super::gateway_authority::grant_answers_key(&grant.mandate, key) {
+        return Err(unreadable(format!("{key}/issued is the grant for term {} (scope {}), not for this request: nothing is revoked", grant.mandate.term.as_str(), grant.mandate.scope)));
     }
+    Ok(grant)
+}
+
+/// [`revoke_grant`]'s decision, without the record of a refusal before the preflight.
+async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str) -> Result<GrantOutcome, GrantRefusal> {
+    if request.contains('/') || agent.is_empty() || request.is_empty() {
+        return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "the agent is named and the request is one key segment"));
+    }
+    let Some((segment, holder_principal)) = super::gateway_authority::grant_holder_from_path(agent) else {
+        return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", format!("{agent} is neither a node principal, a client principal nor a client principal's hex segment")));
+    };
+    let key = format!("grant/{segment}/{request}");
+    // Before the grant is read, held until the revocation is written (#754's review, finding 1).
+    let _claim = DecisionClaim::take(ctx, &key)?;
+    // This node's own record (I7-S, PR 2). A revocation is on the denial side (#886's review, D-b): the memory never
+    // blocks one. A grant this node revoked whose checkpoint the KV no longer holds — gone, written over, or signed under a key
+    // this node has since replaced, which no reader takes — is revoked again: the revocation re-stated, counted
+    // (`revocations_restated`), rather than refused, so no member leaves the other nodes without it.
+    let spent = &ctx.grant_decisions_spent;
+    let revoked = crate::agent::grant_spent::Answer::Revoked;
+    fresh_under_claim(ctx, relayed, ctx.hlc.decision_now_ms())?;
+    let revoked_before = spent.held(&key, ctx.hlc.decision_now_ms()) == Some(revoked);
+    let grant = match spent.issued(&key, ctx.hlc.decision_now_ms()) {
+        // What this node remembers issuing decides, and no record a member can remove or write over (#1219).
+        Some(grant) => {
+            if issued_at(ctx, &key).is_none_or(|(held, _)| held.mandate != grant.mandate) {
+                super::gateway_authority::IssuedRefused::note(&ctx.grant_issued_refused.revoke);
+                tracing::warn!(key, "the record of a grant this node issued is gone, or is not that grant: it is revoked by this node's own journal");
+            }
+            grant
+        }
+        None => Arc::new(issued_here(ctx, &key, &holder_principal)?),
+    };
     // Refused only where this node's signed revocation stands whole, at both its keys, as every reader takes it.
     if grant_revocations::stands_whole(ctx, &key) {
         let refusal = GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Deny);
@@ -1550,6 +1577,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
         spent.restated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::warn!(key, "a grant this node revoked has no revocation of its in the KV: it is re-stated");
     }
+    let Some(tls) = ctx.tls.get() else {
+        return Err(GrantRefusal::authority(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint", super::action_evaluator::Verdict::Indeterminate));
+    };
     // The tool and the resource come from the **signed** grant — its one enumerated operation and its holder — not
     // from the request record, which any member can overwrite and which may be absent here (#678's review, finding 6).
     let Some(tool) = grant.mandate.operations.iter().find_map(|op| op.strip_prefix("tools/call:tool:").map(str::to_string)) else {

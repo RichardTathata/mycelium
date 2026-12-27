@@ -233,7 +233,7 @@ the notice.
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
-| 295 | a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167) | treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
+| 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13455,7 +13455,7 @@ over with the first one, which says that nothing is revoked: a provider that had
   where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
   writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
   is all there is, and the node writes the signed records when there is room. New in `/stats`: `grant_endings`.
-- **`POST /gateway/grants/{agent}/{request}`** has two new refusals of an issue: `409 revocation_key_taken`, where something stands at
+- **`POST /gateway/grants/{agent}/{request}`** has three new refusals of an issue: `400 malformed_request_id`, for an id that is not printable ASCII of at most 256 bytes; `409 revocation_key_taken`, where something stands at
   `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
   were answered as written.
 - **`GET /gateway/grants/request/{request}`** says `issued` and `revoked` only on the signature of the node that issued the grant, under a key that
@@ -13470,12 +13470,16 @@ over with the first one, which says that nothing is revoked: a provider that had
 who revoked a grant and why: that is in the evidence journal of the node that issued the grant, for a token with `audit:read`. A
 program that reads `grant/…/revoked`: it holds a signed checkpoint now.
 
-**Not changed.** A member that removes or writes over the grant itself (`…/issued`) still prevents its revocation, `404 not_issued` or `409
-unreadable_grant` ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)); the grant then ends at its `valid_until`, at most an hour after its issue.
+**The grant's own record prevents none either** ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)). The issuing node journals the grant
+itself, and revokes by that; a member that removes `grant/…/issued`, or writes something else there, no longer causes `404 not_issued` or
+`409 unreadable_grant`. **A gateway that issues grants needs `[persistence]` for this**: without it a restart forgets, and the node goes by
+the record. And an issuer now collects (`collect_expired_records`) the grants it issued before it replaced its key; they stayed for good.
 
 **Will the compiler tell me?** In TypeScript, a `switch` over `GrantStatus["state"]` that has to be exhaustive. Otherwise no.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- a_member_that a_revocation_that_arrived a_provider_that_was_away an_issuing_node records_at
-  a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations`.
+  a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations
+  grants_issued_before_a_rotation an_issue_is_remembered`.
 - **Code:** `src/agent/grant_revocations.rs`, `src/agent/http/grants.rs` (`revoke_grant_checked`, `write_record_durable`),
-  `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`).
+  `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`),
+  `src/agent/grant_spent.rs` (`Entry::Issued`), `src/agent/call_issuer.rs` (`collect`).

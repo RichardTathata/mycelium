@@ -242,11 +242,13 @@ This feature is turned on in code.
     - **`…/checkpoint` is read only as this node's**: an issue refuses `already_revoked` on a checkpoint beside the
       request only when it is signed by a key of this node, for this request's scope; a copy of another grant's or a
       forgery is read as absent and counted (`checkpoints_unverified`; #819's review).
-    - **What the journal does not change:** a member who writes a copy, garbage or a tombstone to `…/issued` still
-      stops this node revoking that request (`unreadable_grant` / `not_issued`) — the revoke route needs the grant's
-      own signed body to sign the revoking checkpoint, and the journal holds no grant body. That denial (v2.40.1's
-      note) stands; the grant lapses at its `valid_until`. **So a member can still prevent a revocation this way** (*not built*,
-      [#1219](https://github.com/RichardTathata/mycelium/issues/1219): the journal has to remember what the grant was for).
+    - **An issue is journaled with the grant itself, and the revoke route goes by that**
+      ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)). A member who removes `…/issued`, or writes a copy or garbage
+      there, prevents no revocation: the node ends the grant it remembers, asks the evaluator about the resource it was issued on, and
+      counts a record that says otherwise (`grant_issued_refused.revoke`). A node that does not remember goes by the
+      record, `404 not_issued` where there is none and `409 unreadable_grant` where it is not the node's grant for this request: one
+      without `[persistence]`, after a restart. **There a member can still prevent a revocation, until the grant ends**, at most an hour
+      after its issue. Give a gateway that issues grants `[persistence]`.
     - **Not built:** two gateways answering one request each remember only their own answer (the claim serialises one
       node's decisions); a journal entry corrupted inside a complete frame is skipped, counted
       (`journal_undecoded`), and raises the start fence.
@@ -464,8 +466,9 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   each door deletes the markers and releases it signed past their time + the retention; nobody deletes another
   agent's record, and unsigned records (the request, `consumed`, `refused`) stay — so the holder's
   `GET /gateway/grants/request/{r}` still answers `expired`, never `unknown_request`. A door keeps its marker at
-  least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window. An issuer that has
-  replaced its key leaves the grants it signed before where they are.
+  least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window. An issuer collects the grants
+  it signed under a key it has replaced since, too. Nothing of a grant goes while the node remembers issuing it, and no checkpoint before
+  its own time says that its grant has ended.
 - **Revocation.** `POST …/revoke` at the issuing node reads the tool and the agent from the **signed** grant (its one
   enumerated operation and its holder), not from the request record, and publishes the next checkpoint for the grant's scope naming the
   term, offers it to its own authority — whose sweep judges work under a grant by that standing and its window, not by
@@ -502,6 +505,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     - A member undoes the revocation within 250 ms of an issuing node's return without `[persistence]`, before that node has taken it up.
     - More than 65,536 deletions in an hour at made-up keys: the provider remembers no more, and has only its store's, 3,000 s each.
     - More than 4,096 copies of a revocation under made-up holders: an issuing node that is back without `[persistence]` takes up no more.
+  - **No grant is issued on a request whose id is over 256 bytes or not printable ASCII**, `400 malformed_request_id`: only a member's own record has
+    one, and a provider would not remember a deletion at its key.
   - **Any member can end any grant**, by writing at its `…/revoked`. The holder is told `barred`, not `revoked`. It can also
     prevent an issue so, `409 revocation_key_taken`: a request's id holds 64 random bits that are new at each start of the node that
     makes it, so nobody knows it beforehand, but every member sees the request, and the ids of one node differ only in their
@@ -516,7 +521,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   | A member writes | What follows |
   |---|---|
   | a `refused` | the waiting agent stops, the request can no longer be answered, and the lists drop it. The holder, the agent and the stream are **told of a refusal nobody made**, with the member's words as its reason |
-  | anything at `issued` | the request can no longer be answered, and the lists drop it. Where a grant stood, it cannot be revoked (above). A waiting agent stops on what is no grant. Shown to nobody as an issue: the holder and the stream are told of a grant only where its issuer signed it |
+  | anything at `issued` | the request can no longer be answered, and the lists drop it. A grant that stood is revoked all the same, except at a node that does not remember issuing it (above). A waiting agent stops on what is no grant. Shown to nobody as an issue: the holder and the stream are told of a grant only where its issuer signed it |
   | anything at `revoked` | the grant ends for new calls, or its request cannot be answered with one (above) |
   | over the request | the lists show what was written; a decision that names something else is refused |
   | a tombstone over `consumed` | the agent can take the same grant once more while its request stands; each door still admits it once |

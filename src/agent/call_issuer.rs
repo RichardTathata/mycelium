@@ -727,24 +727,28 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
             tokio::task::yield_now().await;
         }
         // As the issuer: `issued` and `checkpoint`, each signed under this node's key.
+        // Under a key it has replaced too (#1219). Whoever kept such a key can write a grant that ended long ago over one that has not:
+        // so nothing of a grant goes while this node remembers issuing it, nor before each checkpoint's own age says that its grant
+        // has ended.
         let issued_key = format!("{base}/issued");
         if let Some((key, bytes, stamp)) = records.iter().find(|(k, _, _)| k.as_ref() == issued_key)
-            && let Some((issuer, (from, until))) = fleet.and_then(|f| verified_grant(f, &base, bytes, &members))
-            && issuer == me
+            && let Some((from, until)) = own_grant(ctx, &base, bytes)
+            && ctx.grant_decisions_spent.held(&base, now_ms).is_none()
         {
             let floor = until.saturating_add(skew2).max(from.saturating_add(retention_ms));
-            if now_ms > floor {
+            let of_grant = [format!("{base}/checkpoint"), super::grant_revocations::revocation_key(&base)];
+            let beside: Vec<_> = records.iter().filter(|(k, _, _)| of_grant.iter().any(|of| of == k.as_ref())).map(|r| (r, own_grant_checkpoint(ctx, &base, &r.1))).collect();
+            // Together, or the later pass would not find what is left: without the grant it is nobody's.
+            let old = |at_ms: u64| now_ms > at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000).saturating_add(skew2);
+            if now_ms > floor && beside.iter().filter_map(|(_, at_ms)| *at_ms).all(old) {
                 if delete(key, *stamp) {
                     out.grant_records += 1;
                 }
-                let of_grant = [format!("{base}/checkpoint"), super::grant_revocations::revocation_key(&base)];
-                for (k, b, st) in records.iter().filter(|(k, _, _)| of_grant.iter().any(|of| of == k.as_ref())) {
-                    if fleet.is_some_and(|f| own_grant_checkpoint(f, &base, b, &me, &members)) {
-                        if delete(k, *st) {
-                            out.grant_records += 1;
-                        }
-                    } else {
+                for ((k, _, st), at_ms) in beside {
+                    if at_ms.is_none() {
                         unverifiable();
+                    } else if delete(k, *st) {
+                        out.grant_records += 1;
                     }
                 }
             }
@@ -765,26 +769,27 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
     out
 }
 
-/// A grant's checkpoint at `{base}/checkpoint`, signed by this node (`me`) for the grant's scope.
-fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &impl MemberKeySource) -> bool {
-    let Some(request) = base.rsplit('/').next() else { return false };
-    let Ok(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(bytes) else { return false };
+/// When this node signed the checkpoint at `{base}/checkpoint` for the grant's scope, under today's key or one it has replaced since;
+/// `None` for one that is not this node's.
+fn own_grant_checkpoint(ctx: &TaskCtx, base: &str, bytes: &[u8]) -> Option<u64> {
+    let request = base.rsplit('/').next()?;
+    let signed: SignedRevocationCheckpoint = serde_json::from_slice(bytes).ok()?;
     let c = &signed.checkpoint;
-    c.authority.as_str() == me && c.scope == format!("grant:{request}") && by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()))
+    let ours = c.authority.as_str() == super::gateway_caller::node_principal(&ctx.node_id)
+        && c.scope == format!("grant:{request}")
+        && super::gateway_caller::signed_by_node_once(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.canonical_bytes(), &signed.signature.to_base64(), c.issued_at_ms);
+    ours.then_some(c.issued_at_ms)
 }
 
-/// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
-/// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
+/// The window `(valid_from, valid_until)` of the grant at `{base}/issued`, verified at read: one this node signed, under today's key or one
+/// it has replaced since, whose holder and term are its key's.
+fn own_grant(ctx: &TaskCtx, base: &str, bytes: &[u8]) -> Option<(u64, u64)> {
     let g: SignedMandateGrant = serde_json::from_slice(bytes).ok()?;
     let m = &g.mandate;
-    let (segment, request) = base.strip_prefix("grant/")?.split_once('/')?;
-    if !m.is_grant() || m.term.as_str() != request || grant_holder_segment(m.holder.as_str()) != segment {
-        return None;
-    }
-    let issuer = m.established_by.as_str();
-    (issuer.starts_with("node:") && by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new())))
-        .then(|| (issuer.to_string(), (m.valid_from_ms, m.valid_until_ms)))
+    let ours = super::gateway_authority::grant_answers_key(m, base)
+        && m.established_by.as_str() == super::gateway_caller::node_principal(&ctx.node_id)
+        && super::gateway_caller::signed_by_node_once(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &m.canonical_bytes(), &g.signature.to_base64(), m.valid_from_ms);
+    ours.then_some((m.valid_from_ms, m.valid_until_ms))
 }
 
 /// Start the collector, once per node, if `collect_expired_records` or `gateway_mint_call_mandates` is on: each

@@ -2181,8 +2181,8 @@ records each as *Does not hold* (the request, `consumed`), or *Outside: availabi
 *Delivered of this row (2026-12-27, #1167):* **`revoked` is signed by the issuing node**, the grant's checkpoint at sequence 2 at a key of its own, kept there
 by that node, and shown to nobody on another's word; anything else there refuses at the doors. Its collector removes it with the grant's other
 records. Evidence in the inventory's row. *Not delivered:* the request, `consumed` and `refused` are unsigned as before, and
-[what a member can do with each](../features/grants.md#what-it-guarantees-and-what-it-does-not) is on the feature page; a member
-who removes or writes over `issued` still prevents a revocation (#1219).
+[what a member can do with each](../features/grants.md#what-it-guarantees-and-what-it-does-not) is on the feature page. A member
+who removes or writes over `issued` prevents no revocation at a node that remembers issuing the grant (#1219).
 
 What nothing collects today, the C3 bound of #794's round-2 review, as `deprecations.md` §110 states it: unsigned
 `grant/` records, legacy markers, records whose owner does not run the collector, and a departed gateway's `call/`

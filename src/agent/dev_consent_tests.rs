@@ -495,21 +495,23 @@ async fn what_cannot_be_revoked_is_answered_by_name() {
     assert_eq!(told, [false, true], "the two that could be revoked were the only ones asked about");
 }
 
-/// **No record a member can write hides a live grant or changes what is shown** (#1167). Under the grant's id a member writes a
-/// request of another holder and rewrites the grant's own request to other arguments: the grant is found, its signed fields are
-/// shown, and the arguments, which do not hash to its digest, are not. A record in the grant's own place that is not the
-/// node's signature is not shown at all. And a grant another start of the question revoked while the prompt was up is not
-/// signed for again.
+/// **No record a member can write hides a live grant or changes what is shown** (#1167, #1219). A member writes a request of another
+/// holder under the grant's id and other arguments over the grant's own request; and writes a changed grant, or nothing at all, where the
+/// grant's record was. Each grant is found by what the node remembers issuing, its signed fields are shown, and arguments that do not hash to
+/// its digest are not. A grant that ends while the question stands is not signed for.
 #[tokio::test]
 async fn no_members_record_hides_a_grant_or_changes_what_is_shown() {
-    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-forged", 3).await;
-    let mut approver = Scripted::answering([Approval::Approve, Approval::Approve, Approval::Approve, Approval::Revoke, Approval::Revoke]);
-    for request in &requests {
-        assert!(put(http_port, &enrolment, &mut approver, request, Some(600)).await.admitted());
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-forged", 4).await;
+    let mut approver = Scripted::answering([[Approval::Approve; 4], [Approval::Revoke; 4]].concat());
+    for (request, ttl) in requests.iter().zip([600, 600, 600, 2]) {
+        assert!(put(http_port, &enrolment, &mut approver, request, Some(ttl)).await.admitted());
     }
     let kv = a.kv();
     let read = |key: &str| serde_json::from_slice::<serde_json::Value>(&mycelium_core::ops::kv_get(&a.task_ctx, key).expect("a record")).unwrap();
     let write = |key: String, v: &serde_json::Value| assert!(kv.set(key, bytes::Bytes::from(serde_json::to_vec(v).unwrap())));
+    // The one that ends first, while its prompt is up.
+    approver.during_a_revocation = Some(Box::new(|| std::thread::sleep(Duration::from_millis(2_100))));
+    let ended = put(http_port, &enrolment, &mut approver, &requests[3], None).await;
     let mut asked = read(&grant_key(&requests[0]));
     write(format!("grant/{}/{}", crate::agent::gateway_authority::grant_holder_segment("token:fleet/nobody"), requests[0]), &asked);
     asked["arguments"] = serde_json::json!({"city": "Paris"});
@@ -517,23 +519,24 @@ async fn no_members_record_hides_a_grant_or_changes_what_is_shown() {
     let mut forged = read(&format!("{}/issued", grant_key(&requests[1])));
     forged["mandate"]["valid_until_ms"] = serde_json::json!(u64::MAX);
     write(format!("{}/issued", grant_key(&requests[1])), &forged);
-
-    let hidden = put(http_port, &enrolment, &mut approver, &requests[0], None).await;
-    let shown = approver.to_revoke.borrow()[0].text.clone();
-    let not_ours = put(http_port, &enrolment, &mut approver, &requests[1], None).await;
-    approver.during_a_revocation = Some(Box::new({
-        let (a, key) = (Arc::clone(&a), grant_key(&requests[2]));
-        move || a.kv().delete(format!("{key}/issued")).then_some(()).expect("removed")
-    }));
-    let gone = put(http_port, &enrolment, &mut approver, &requests[2], None).await;
+    for record in ["", "/issued", "/checkpoint"] {
+        assert!(kv.delete(format!("{}{record}", grant_key(&requests[2]))));
+    }
+    let mut revoked = Vec::new();
+    for request in &requests[..3] {
+        revoked.push(put(http_port, &enrolment, &mut approver, request, None).await);
+    }
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(hidden.admitted(), "{hidden:?}");
-    assert!(shown.contains(FORECASTER) && !shown.contains("Paris") && shown.contains("arguments  not shown"), "{shown}");
-    assert_eq!(not_ours.word(), "grant_unreadable", "{not_ours:?}");
-    assert!(!gone.admitted() && !matches!(gone, dc::Answer::Signed { .. }), "a grant that went while the question stood is not signed for: {gone:?}");
-    assert_eq!(decided(&journal, "grant.revoke", ALEX).len(), 1);
+    assert_eq!(ended, dc::Answer::NoGrant(dc::NoGrant::Ended));
+    assert!(revoked.iter().all(|r| r.admitted()), "{revoked:?}");
+    let prompts = approver.to_revoke.borrow();
+    let (other_arguments, changed, gone) = (&prompts[1].text, &prompts[2].text, &prompts[3].text);
+    assert!(other_arguments.contains(FORECASTER) && !other_arguments.contains("Paris") && other_arguments.contains("arguments  not shown"), "{other_arguments}");
+    assert!(!changed.contains(&(u64::MAX / 1_000).to_string()) && changed.contains("Lyon"), "{changed}");
+    assert!(gone.contains(FORECASTER) && gone.contains("arguments  not shown"), "{gone}");
+    assert_eq!(decided(&journal, "grant.revoke", ALEX).len(), 3);
 }
 
 /// **A grant is revoked where it was issued, and `dev` says where that is** (#1167): asked through another member's gateway, it names

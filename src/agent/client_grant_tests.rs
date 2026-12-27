@@ -544,6 +544,8 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
     forged = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]), forged.mandate, a.fleet_id().unwrap());
     let forged_key = format!("{}/issued", asked2["key"].as_str().unwrap());
     assert!(a.kv().set(forged_key, bytes::Bytes::from(serde_json::to_vec(&forged).unwrap())));
+    // As a node goes by that does not remember issuing them.
+    [&asked, &asked2].iter().for_each(|r| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
     let rotated = a.rotate_identity(Duration::from_millis(50)).await;
     let (status, revoked) = revoke(http_port, asked["request"].as_str().unwrap()).await;
     let (fstatus, frevoked) = revoke(http_port, asked2["request"].as_str().unwrap()).await;
@@ -577,6 +579,7 @@ async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_f
         let (_, r) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": city}}))).await;
         open.push(r);
     }
+    asked.iter().for_each(|(r, _)| a.task_ctx.grant_decisions_spent.forget_for_test(r["key"].as_str().unwrap()));
     a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
     let retired = || crate::agent::gateway_caller::own_retired_keys(&a.task_ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
     assert!(until(|| retired().is_some(), Duration::from_secs(20)).await);
@@ -1624,6 +1627,28 @@ fn a_node_without_an_identity_cannot_verify_a_signed_decision() {
     let signed = crate::sign_grant_decision_naming(&key, grant_test_signer::fleet_of(&key, &node), DECIDER, &node, FORECASTER, "r1", "issue", None, None, 1, &crate::Shown::new(TOOL, format!("tool:{TOOL}@{node}"), "00", 2));
     let got = crate::agent::grant_decision::verify(&a.task_ctx, &signed, FORECASTER, "r1", "issue", None, None, 1);
     assert_eq!(got.map_err(|e| e.code()), Err("decision_unverifiable"));
+}
+
+/// **No grant is issued on a request whose id is not one this library could have made** (#1219): a member wrote the request, and a provider
+/// would not remember the deletion at so long a key. One of 256 bytes is issued. Seen failing first: `200` for each.
+#[tokio::test]
+async fn no_grant_is_issued_on_a_request_id_of_another_form() {
+    let (dir, http_port, a, _ran, _treasurer, requests) = decision_fleet("request-id", 1).await;
+    let segment_hex = crate::agent::gateway_authority::grant_holder_segment(FORECASTER);
+    let record: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}", requests[0])).unwrap()).unwrap();
+    let shown = asked_block(&requests[0]).unwrap();
+    let mut answers = Vec::new();
+    for id in ["x".repeat(257), "caf\u{e9}".into(), "a b".into(), "x".repeat(256)] {
+        let mut planted = record.clone();
+        planted["request"] = id.as_str().into();
+        ASKED.lock().unwrap().insert(id.clone(), shown.clone());
+        assert!(a.kv().set(format!("grant/{segment_hex}/{id}"), bytes::Bytes::from(planted.to_string())));
+        answers.push(code(&post_decision(http_port, "treasurer-secret", &id, serde_json::json!({"decision": "issue", "ttl_secs": 60})).await));
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let malformed = (400, Some("malformed_request_id".to_string()));
+    assert_eq!(answers, [malformed.clone(), malformed.clone(), malformed, (200, None)]);
 }
 
 /// **An issue never lowers a later checkpoint** (#754's review, finding 1's open question). Before the claim, a stale

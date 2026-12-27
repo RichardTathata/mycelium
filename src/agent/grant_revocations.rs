@@ -330,7 +330,8 @@ const ENDINGS_QUEUE: usize = 4_096;
 /// How many bytes of keys go into one entry of the journal, one synced write.
 const ENDINGS_BATCH_BYTES: usize = 64 * 1024;
 /// The longest key of a deletion that is remembered. A grant's is shorter: its holder is a node, or `token:{issuer}/{name}` in hex, each
-/// name at most 128 bytes (`tls::valid_client_segment`), and its request's id is this library's.
+/// name at most 128 bytes (`tls::valid_client_segment`), and no grant is issued on a request whose id is longer than 256 bytes or not printable
+/// (`malformed_request_id`).
 const GRANT_KEY_AT_MOST: usize = 1_024;
 
 /// **The deletions at revocation keys, for a provider to remember**: the store drops a deletion after a while, sooner than a grant may

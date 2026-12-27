@@ -284,6 +284,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let mut grant: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &issued_at).unwrap()).unwrap();
     grant["mandate"]["established_by"] = "node:127.0.0.1:1".into();
     assert!(a.kv().set(issued_at.clone(), bytes::Bytes::from(serde_json::to_vec(&grant).unwrap())));
+    a.task_ctx.grant_decisions_spent.forget_for_test(&key(FORECASTER, &requests[2]));
     let elsewhere = revoke(http_port, &requests[2]).await;
     let unsigned = post_revoke(http_port, "relay-secret", &requests[2], serde_json::json!({"reason": "r"})).await;
     let never = revoke(http_port, &requests[3]).await;

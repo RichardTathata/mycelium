@@ -170,7 +170,7 @@ request or the grant and signs what is typed. The macOS Secure Enclave key and i
   the exit codes are those of `approve`, with these differences:
   - **`--gateway` is the node that issued the grant.** Only its key can end the grant. Asked elsewhere, `dev` answers
     `issued_elsewhere` and names the node.
-  - It reads the grant itself (`GET /gateway/grants/issued/{request}`, `grant:read`), and shows what the node signed: the holder, the
+  - It reads the grant itself (`GET /gateway/grants/issued/{request}`, `grant:read`), and shows what the node issued: the holder, the
     tool, the resource, the digest of the arguments, and when the grant ends by itself. The arguments come from the request's
     record, which is not signed, so they are shown only where they hash to that digest. A grant that is `barred` can be revoked too:
     a member's record refuses it for new calls already, and only the revocation stops the work under way.
@@ -178,9 +178,9 @@ request or the grant and signs what is typed. The macOS Secure Enclave key and i
   - It reads the grant again before it signs. The signature names the holder, the request and the node.
   - **What cannot be revoked is answered by name, with no prompt:** `unknown_request`, `not_issued` (the request is open, was
     refused or lapsed), `grant_ended`, `already_revoked`, `issued_elsewhere`, and `grant_unreadable`: what stands there is not
-    a grant the node signed for this request. **A member can cause that by writing over the grant's record, or `not_issued` by
-    removing it, and the grant then cannot be revoked before it ends** (*not built*,
-    [#1219](https://github.com/RichardTathata/mycelium/issues/1219)); tell the fleet's operator.
+    a grant the node signed for this request. A node with `[persistence]`
+    goes by what it remembers issuing, so a member that removes or writes over the grant's record changes neither what is shown nor what is
+    revoked ([grants](grants.md)).
   - The person needs what an approver needs, an entry in `gateway_consent_principals`, and a rule that lets the
     principal do `grant.revoke` on the tool.
 

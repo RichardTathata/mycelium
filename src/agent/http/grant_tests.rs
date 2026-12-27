@@ -914,6 +914,32 @@ async fn a_member_that_writes_a_revocation_prevents_none() {
     }
 }
 
+/// **Nor by what it does to the grant's own record** (#1219): a member removes it, writes something else there, and the issuing node
+/// restarts in one case. The supervisor revokes, by what the node remembers issuing; the grant ends at the provider, and the evaluator was
+/// asked about the resource the grant was issued on. Seen failing first: `404 not_issued`, `409 unreadable_grant`, and the call ran.
+#[tokio::test]
+async fn a_member_that_removes_or_overwrites_a_grants_record_prevents_no_revocation() {
+    for (what, restart) in [("removed", false), ("removed", true), ("overwritten", false), ("another node's", false)] {
+        let mut f = GrantedAcross::up().await;
+        let genuine = mycelium_core::ops::kv_get(&f.a.task_ctx, &f.at("issued")).unwrap();
+        let mut forged: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        forged["mandate"]["established_by"] = crate::agent::gateway_caller::node_principal(f.b.node_id()).into();
+        let forged = serde_json::to_vec(&forged).unwrap();
+        f.planted(&f.b, &f.a, "issued", match what { "removed" => DELETED, "overwritten" => JUNK, _ => Some(&forged) }).await;
+        if restart {
+            f.restart_a().await;
+        }
+        let (status, body) = f.revoke().await;
+        let journal = records(&std::env::temp_dir().join(format!("x3-grant-{}", f.opts[0].gossip_port.unwrap())).join("evidence.log"));
+        let on = format!("tool:deploy@{}", f.b.node_id());
+        let asked_about = journal.iter().any(|r| r.operation == "grant.revoke" && r.resource == on);
+        let arrived = until(|| f.revoked_at(&f.b, "revoked"), Duration::from_secs(10)).await;
+        let said = f.call().await;
+        f.down().await;
+        assert!(status == 200 && arrived && ended(&said) && asked_about, "{what}, restarted {restart}: {status} {body}; at the provider: {said}; about {on}: {asked_about}");
+    }
+}
+
 /// **Two revocations at once are one** (#1167): one is answered, and the other told so.
 #[tokio::test]
 async fn two_revocations_at_once_are_one() {
@@ -1929,7 +1955,8 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
 /// Node B, a member, copies `r2`'s genuine issued record over `r1`'s; the copy reaches A by gossip. The supervisor
 /// revokes `r1` at A: the record at `r1`'s key verifies under A's key and names B as holder, but its term is `r2`.
 /// It is refused `unreadable_grant` by name and counted, nothing is written under `r1` (no
-/// checkpoint), both grants still run at B, and the honest revoke of `r2` at its own key is answered `200`. Seen
+/// checkpoint), both grants still run at B, and the honest revoke of `r2` at its own key is answered `200`.
+/// (A has forgotten issuing `r1`, as a node without `[persistence]` does over a restart; one that remembers goes by that.) Seen
 /// failing first with the term and scope check removed: the revoke answered `200`, `r1`'s revocation was written,
 /// and `r2` — the grant nobody revoked — was refused `revoked` at B while `r1` ran.
 #[tokio::test]
@@ -1965,6 +1992,8 @@ async fn a_revoke_refuses_a_genuine_grant_copied_under_another_request() {
         let genuine2 = get(&b, &issued2).unwrap();
         assert!(b.kv().set(issued1.clone(), genuine2.clone()));
         assert!(until(|| get(&a, &issued1).as_deref() == Some(&genuine2[..]), Duration::from_secs(10)).await, "the copy reached A");
+        // What a node that does not remember issuing it has to go by.
+        a.task_ctx.grant_decisions_spent.forget_for_test(&format!("grant/{agent_b}/{r1}"));
         let (status, body) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{r1}/revoke"), Some(serde_json::json!({"reason": "freeze"}))).await;
         // Whatever A now holds at r1's checkpoint key has reached B before the grants are presented there.
         assert!(until(|| get(&a, &cp1).is_some() && get(&b, &cp1) == get(&a, &cp1), Duration::from_secs(10)).await, "A's checkpoint at r1 reached B");
