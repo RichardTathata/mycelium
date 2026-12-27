@@ -1530,8 +1530,10 @@ fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<Strin
     sign_as(ctx, &sig::domain::CALL_ENVELOPE, &envelope_payload(env, kind, app))
 }
 
+/// This node's signature over `payload` as a record of `domain`, in its fleet, as a record carries it. `None` without a
+/// `tls` identity.
 #[cfg(feature = "tls")]
-fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
+pub(crate) fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
     let tls = ctx.tls.get()?;
     let key = sig::SecretKey::ed25519(&tls.signing_key());
     // Fails only for a key of another suite, or a backend that Ed25519 does not use.
@@ -1688,8 +1690,9 @@ fn beside(env: &Envelope) -> Vec<u8> {
     buf
 }
 
+/// A string of a signed payload: a little-endian `u32` length, then its bytes.
 #[cfg(feature = "tls")]
-fn put_field(buf: &mut Vec<u8>, field: &[u8]) {
+pub(crate) fn put_field(buf: &mut Vec<u8>, field: &[u8]) {
     buf.extend_from_slice(&(field.len() as u32).to_le_bytes());
     buf.extend_from_slice(field);
 }
@@ -1731,6 +1734,14 @@ pub(crate) fn verifying_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<[u8; 32]> 
 #[cfg(feature = "tls")]
 pub(crate) fn verifying_public_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<sig::PublicKey> {
     verifying_keys_for(ctx, node).iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
+}
+
+/// Is `carried` a signature of `node`'s over `payload` as a record of `domain`, in this node's fleet, under a key that counts
+/// for `node` now ([`verifying_public_keys_for`])?
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str) -> bool {
+    let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
+    sig::verify(domain, tls.fleet(), &verifying_public_keys_for(ctx, node), payload, &carried).is_ok()
 }
 
 /// Verify the caller context carried by `req`, if any.

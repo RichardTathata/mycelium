@@ -250,6 +250,20 @@ agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerif
 agent.offer_revocation_checkpoint(&checkpoint);
 ```
 
+**The appointing authority signs for one fleet.** A grant or a checkpoint counts in the fleet whose id it was signed with, and
+nowhere else, so the authority needs that id: 64 hex digits, from `mycelium tls show` over the fleet's CA certificate, or
+`GossipAgent::fleet_id()` in a node. A node without `[tls]` is in no fleet and establishes no mandate.
+
+```rust
+use mycelium::mandate::authority::SignedRevocationCheckpoint;
+use mycelium::mandate::grant::SignedMandateGrant;
+use mycelium::sig::SecretKey;
+
+let key = SecretKey::ed25519(&authority_key);                      // an ed25519_dalek::SigningKey
+let grant = SignedMandateGrant::sign(mandate, &key, fleet)?;       // `fleet`: `"<64 hex digits>".parse::<mycelium::sig::FleetId>()?`
+let checkpoint = SignedRevocationCheckpoint::sign(checkpoint, &key, fleet)?;
+```
+
 `with_execution_authority` needs `--features gateway,tls` (`compliance` implies both). It also marks
 the revocation view as *started now*, so a checkpoint replayed from before the start cannot refresh
 it (C8), and `with_durable_epochs` keeps installed epochs across a restart so a **restart does not
@@ -307,7 +321,7 @@ for longer than the freshness bound. `ExecutionGateAuthority` covers those three
   `FsStore::open(root, group)?.with_authority(..)` for the filesystem store. `GitStore` asks before
   every commit attempt and every push attempt; `FsStore` asks before each mutation. `None` (the
   default) behaves exactly as before.
-- **Feed:** `offer_checkpoint(&signed, &members)` with each `SignedRevocationCheckpoint` the
+- **Feed:** `offer_checkpoint(&signed, fleet, &members)` with each `SignedRevocationCheckpoint` the
   authority issues; `install_epoch(epoch)` (or `install_epoch_durably`, with `with_durable_epochs`
   attached) when a later epoch is installed.
 - **Fails closed.** Until a checkpoint is accepted, and again once it goes stale, every write is
@@ -348,8 +362,8 @@ let store = GitStore::open(store_cfg)?;
 let fs = FsStore::open("coop-wiki-fs", "riverside-coop")?.with_authority(Arc::clone(&authority) as _);
 
 // Nothing is written until a fresh checkpoint is accepted. `members` is your live
-// member-key view (any `MemberKeySource`).
-let offer = authority.offer_checkpoint(&signed_checkpoint, &members);
+// member-key view (any `MemberKeySource`), and `fleet` your node's own (`agent.fleet_id()`).
+let offer = authority.offer_checkpoint(&signed_checkpoint, fleet, &members);
 ```
 
 The runnable reference is

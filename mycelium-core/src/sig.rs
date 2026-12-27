@@ -245,6 +245,37 @@ impl fmt::Display for FleetId {
     }
 }
 
+/// Why a text is no fleet's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAFleetId;
+
+impl fmt::Display for NotAFleetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a fleet's id: 64 lowercase hex digits, not all zero, as `mycelium tls show` gives it")
+    }
+}
+
+impl std::error::Error for NotAFleetId {}
+
+/// From the text [`Display`](fmt::Display) writes, and from no other.
+impl std::str::FromStr for FleetId {
+    type Err = NotAFleetId;
+
+    fn from_str(text: &str) -> Result<FleetId, NotAFleetId> {
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            _ => Err(NotAFleetId),
+        };
+        let text: &[u8; 64] = text.as_bytes().try_into().map_err(|_| NotAFleetId)?;
+        let mut id = [0u8; 32];
+        for (byte, pair) in id.iter_mut().zip(text.chunks_exact(2)) {
+            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+        }
+        FleetId::from_bytes(id).ok_or(NotAFleetId)
+    }
+}
+
 impl fmt::Debug for FleetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "FleetId({self})")

@@ -126,6 +126,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
   refused by name. The log is rewritten while changes go on. Not used by a companion yet.
 
+- **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
+  network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
+  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
+  lost. Checked step by step
+  against a model of the design (`mycelium-model`). Nothing drives it yet.
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
@@ -142,6 +148,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **Breaking: a grant and a revocation checkpoint are signed for one fleet** (`deprecations.md` §280), in the signing envelope, as
+  `mandate/grant` and `mandate/checkpoint`: one of another fleet counts for nothing, also under the same authority's key. An
+  authority signs with the fleet's id (`SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`), and a verifier takes its
+  own. In JSON the signature is one base64 string; the TypeScript type `SignedMandateGrant.signature` changes with it, from
+  `number[]` to `string`. A node without `[tls]` establishes no mandate.
+- **A gateway that restarted can cancel an earlier call from either of its two signed records**, the call's window or its checkpoint. One
+  that a member had written over made the call unknown.
+- **A node with a grant journal of 2.x does not start** (§280). `grants/uses.journal` and `grants/decisions.journal` mark their entries as
+  3.0's; the refusal, and `mycelium doctor`, name the file and what to do. A journal that cannot be read, or that a later version wrote,
+  refuses too.
+- **A presented mandate that does not parse is refused by its form** (§280), where it was taken for none presented.
+- **`sig::FleetId` reads from its 64 hex digits** (`FromStr`).
+- **A gateway's record of a call's window, and a door's record that a grant was used, count in their own fleet only.** Both are
+  signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
+  the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and
+  `mycelium_grant_use_reads_total` (a timestamp at the key now counts as `unverifiable`, and reads used as before), and `GET
+  /stats` `grant_markers_without_window` (`deprecations.md` §288): remove an alert on `legacy`. Otherwise nobody has to act: a window that does not
+  verify still reads as absent, and a use record as a use.
 - **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
   the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a
   provider admits it once, so the call never runs twice. A cancelled call is not sent again, and its cancel is. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,
@@ -223,6 +247,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
   requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second. It
   is dropped when a key it was judged by is no longer trusted. A new field can show a second later.
+- **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
+  signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
+  machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
+  the CA keys it was tried against, for as long as the node holds the record. The chain and the dates are judged each time, as before.
+- **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
+  judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
+  clock was right again.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

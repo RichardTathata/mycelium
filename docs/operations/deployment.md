@@ -335,7 +335,7 @@ the door in `wire_version_refused_by_door`, and warns at most once a minute:
 
 ```
 WARN refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0
-fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md
+fleet: stop it, and start it on 3.0 with a certificate of the new CA and without its 2.x data (docs/guide/deprecations.md
 §268, §276) (0 more refused since the last warning) from=10.0.0.7:7946 door="frame" received=12 spoken=13
 ```
 

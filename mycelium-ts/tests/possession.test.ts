@@ -4,7 +4,7 @@
  * check it with the gateway's own functions and verifier) and the Python SDK. The clients run against a replaced
  * fetch that records what they sent; the signatures in it are verified here, as the provider would.
  */
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { A2aClient, argumentsDigest, mandateArgumentsDigest, mandateRequestBytes, taskParams } from "../src/a2a";
@@ -57,7 +57,13 @@ test("the possession vector is rebuilt from its inputs", () => {
   const request = mandateRequestBytes(V.operation, V.resource, mandateArgumentsDigest(V.arguments));
   expect(hex(request)).toBe(V.request_hex);
   expect(hex(possessionMessage(GRANT.mandate, request))).toBe(V.possession_message_hex);
-  expect(verifies(V.issuer_key_b64, mandateCanonicalBytes(GRANT.mandate), Buffer.from(GRANT.signature).toString("base64"))).toBe(true);
+  // The issuer signs the mandate's bytes as `mandate/grant` for one fleet (docs/reference/signatures.md).
+  const [carried, payload, length] = [Buffer.from(GRANT.signature, "base64"), mandateCanonicalBytes(GRANT.mandate), Buffer.alloc(8)];
+  length.writeBigUInt64LE(BigInt(payload.length));
+  const keyId = createHash("sha256").update("mycelium/key/v3\0\x01").update(Buffer.from(V.issuer_key_b64, "base64")).digest();
+  const signed = Buffer.concat([Buffer.from("mycelium/sig/v3\0\x01\x0dmandate/grant\x01"), Buffer.from(V.fleet_id_hex, "hex"), keyId, length, payload]);
+  expect(carried.subarray(0, 9).equals(Buffer.concat([Buffer.from([1]), keyId.subarray(0, 8)]))).toBe(true);
+  expect(verifies(V.issuer_key_b64, signed, carried.subarray(9).toString("base64"))).toBe(true);
 });
 
 test("the mandate digest is RFC 8785, an unsafe integer is refused, and a float grant is admitted", () => {

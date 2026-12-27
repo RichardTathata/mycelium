@@ -66,6 +66,8 @@ pub(crate) mod gateway_authority;
 pub(crate) mod provider_enforcement;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_use;
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_journals;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -207,6 +209,9 @@ pub(crate) mod audit;
 /// row Q); issued under `compliance`.
 #[cfg(feature = "tls")]
 pub(crate) mod revocation;
+/// What this node found in the records it has checked, kept for as long as it holds them.
+#[cfg(feature = "tls")]
+pub(crate) mod record_memory;
 /// One run at a time, with tickets: the identity and client-certificate folds' discipline (#822).
 #[cfg(feature = "tls")]
 pub(crate) mod single_flight;
@@ -2705,7 +2710,7 @@ impl GossipAgent {
         // Checkpoint freshness is a deadline comparison, so it needs a live clock — a frozen
         // one would make a stale checkpoint look current forever. See `Hlc::decision_now_ms`.
         let now_ms = self.task_ctx.hlc.decision_now_ms();
-        Some(authority.offer_checkpoint(signed, now_ms, &gateway_member_keys(&self.task_ctx)))
+        Some(authority.offer_checkpoint(signed, now_ms, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Record the policy revision an operator has reported as **deployed**.
@@ -3753,6 +3758,12 @@ mod rbac_agent_tests {
         // Explicit NodeId entry admits.
         assert!(agent.caller_authorized(&caller, &[caller_str]));
     }
+}
+
+/// This node's fleet, for whom a mandate or a checkpoint has to have been signed to count here. `None` without `[tls]`.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn fleet_of(ctx: &TaskCtx) -> Option<mycelium_core::sig::FleetId> {
+    ctx.tls.get().map(|tls| tls.fleet())
 }
 
 /// The member-key view the gateway's execution authority verifies member-path principals against:

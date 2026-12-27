@@ -1369,7 +1369,8 @@ a snapshot back and touching the file).
   key under the domain tag `mycelium:call-window:v1\n`"*, *"a record verifies only when its signature is under the
   node key of the principal its key's `{gateway segment}` names … and its body's `scope` and `term` equal the
   key's"*, *"the signed message's encoding is pinned in a golden"*: `call_issuer::{CallWindow, window_message,
-  verified_window, verified_checkpoint}`; `the_window_records_signed_message_is_pinned` and
+  verified_window, verified_checkpoint}`; `the_window_records_signed_message_is_pinned` (since 3.0.0
+  `a_window_records_payload_is_the_vectors`, the record signed as `call/window` and naming its gateway) and
   `a_call_key_names_its_gateway_and_term_and_nothing_else_does` (`src/agent/call_issuer.rs`).
 - *The gateway re-asserting its checkpoint (H1)* and the ledger's *"each with a test that rewrites the key as
   another member would and shows the call still cancelled within bound 1"*: `call_issuer::reassert` and
@@ -1443,7 +1444,7 @@ whatever `grant_retention_secs` — the door's own promise about its own record;
 `grant:` windows, which would change what an issuer may promise. The door's signed marker body carries the window
 (`UseRecord::until_ms`, additive; round 3, D3: the collector reads it there, needing neither the ledger nor the
 journal — `rev794c_a_journal_less_doors_marker_is_collected_after_a_later_use_prunes_its_use`, the reviewer's test, seen
-failing on `62467e7c`; a body without it kept and counted, `a_marker_without_its_grants_window_is_kept_and_counted`), and
+failing on `62467e7c`; a body without it kept and counted, until 3.0.0, where every record states it), and
 so does its journal entry (format pinned, `the_grant_use_journal_format_is_pinned_by_a_golden_file`).
 `a_doors_marker_is_kept_to_its_grants_window_whatever_the_retention`. C3: the mint implies
 collecting the gateway's own `call/` records (`the_collector_runs_only_where_it_is_turned_on`). C4:

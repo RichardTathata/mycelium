@@ -7,7 +7,7 @@
 //! | `operator` | The mandate authority of the food co-op: appoints one courier to dispatch — one grant, signed at start for the holder its configuration names (`APPOINT`), served to that holder only (`GET /grant`) — and issues a revocation checkpoint every second (`GET /checkpoint`) |
 //! | `node` | A fleet member: a gateway with `/a2a`, the action evaluator, the mandate authority's verifier, an evidence journal and a consensus voter, serving one skill |
 //!
-//! and three helpers the driver runs: `ca-init <dir>` (the fleet CA), `pubkey <seed-hex>` (the authority's public
+//! and three helpers the driver runs: `ca-init <dir>` (the fleet CA, and the fleet's id in `fleet-id`), `pubkey <seed-hex>` (the authority's public
 //! key), `evidence <journal>` (this node's evidence records, one JSON object a line).
 //!
 //! ```bash
@@ -34,7 +34,7 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mycelium::capability::Capability;
 use mycelium::config::{GatewayNamedToken, PersistenceConfig, TlsConfig};
 use mycelium::knowledge::issuer::TrustedExternalIssuers;
@@ -44,6 +44,7 @@ use mycelium::mandate::authority::{
 };
 use mycelium::mandate::grant::{EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{
     AeEvidence, EvidenceJournal, EvidenceProfile, ExecutionAuthority, GossipAgent, GossipConfig, NodeId,
     ReferenceEvaluator, Rule,
@@ -124,6 +125,8 @@ async fn ca_init(dir: &str) {
     });
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
     agent.start().await.expect("start");
+    let fleet = agent.fleet_id().expect("a node with [tls] is in a fleet");
+    std::fs::write(std::path::Path::new(dir).join("fleet-id"), fleet.to_string()).expect("write the fleet's id");
     agent.shutdown().await;
     for f in ["ca-cert.pem", "ca-key.pem"] {
         assert!(std::path::Path::new(dir).join(f).exists(), "{f} was not written");
@@ -142,6 +145,8 @@ fn evidence(path: &str) {
 
 struct Operator {
     key: SigningKey,
+    /// The fleet it signs for: `FLEET_ID`, which `ca-init` leaves beside the CA as `fleet-id`. What it signs counts nowhere else.
+    fleet: FleetId,
     seq: AtomicU64,
     latest: Mutex<Option<SignedRevocationCheckpoint>>,
     /// The one appointment: signed once, at start. Re-signing on request would make each fetch a second grant at
@@ -159,13 +164,14 @@ impl Operator {
             issued_at_ms: wall_ms(),
             revoked: Default::default(),
         };
-        let signed = SignedRevocationCheckpoint { signature: self.key.sign(&c.canonical_bytes()).to_bytes().to_vec(), checkpoint: c };
+        let signed = SignedRevocationCheckpoint::sign(c, &SecretKey::ed25519(&self.key), self.fleet).expect("an Ed25519 key signs");
         *self.latest.lock().unwrap() = Some(signed);
     }
 }
 
 async fn operator() {
     let key = SigningKey::from_bytes(&key_from_hex(&env("AUTHORITY_SEED")));
+    let fleet = env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id");
     // Whom the co-op appoints, and to what: configuration, not whoever asks.
     let mandate = Mandate {
         holder: PrincipalId::new(format!("token:{ISSUER}/{}", env("APPOINT"))).unwrap(),
@@ -178,8 +184,8 @@ async fn operator() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 12 * 3_600_000,
     };
-    let appointment = SignedMandateGrant { signature: key.sign(&mandate.canonical_bytes()).to_bytes().to_vec(), mandate };
-    let op = Arc::new(Operator { key, seq: AtomicU64::new(0), latest: Mutex::new(None), appointment });
+    let appointment = SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&key), fleet).expect("an Ed25519 key signs");
+    let op = Arc::new(Operator { key, fleet, seq: AtomicU64::new(0), latest: Mutex::new(None), appointment });
     op.issue();
     {
         let op = Arc::clone(&op);

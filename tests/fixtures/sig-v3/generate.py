@@ -231,8 +231,52 @@ def caller_envelope(c: dict) -> bytes:
             + bytes([resource is not None]) + text(resource or '') + hashlib.sha256(beside(c)).digest())
 
 
+# The end of a `call:` mandate's window, as its gateway wrote it.
+CALL_WINDOW = {'gateway': 'node:10.0.0.1:7946', 'term': 'c113718690000000001', 'valid_until_ms': 1735214700123}
+
+
+def call_window(w: dict) -> bytes:
+    return text(w['gateway']) + text(w['term']) + struct.pack('<Q', w['valid_until_ms'])
+
+
+# A door's use of a grant, or its release. `grant` is the holder and the term as the record's key names them.
+GRANT_USE = {'kind': 'use', 'grant': 'bm9kZToxMC4wLjAuMzo3OTQ2/r1', 'door': 'gateway', 'node': '10.0.0.1:7946',
+             'use': '00112233445566778899aabbccddeeff', 'at_ms': 1735214400123, 'until_ms': 1735218000000}
+
+
+def grant_use(u: dict) -> bytes:
+    return (bytes([{'use': 1, 'release': 2}[u['kind']]]) + b''.join(text(u[k]) for k in ('grant', 'door', 'node', 'use'))
+            + struct.pack('<QQ', u['at_ms'], u['until_ms']))
+
+
+# A mandate, as its authority grants it, and that authority's statement of what it has revoked in the scope.
+GRANT = {'holder': 'token:fleet/forecaster', 'established_by': 'node:10.0.0.1:7946', 'purpose': 'grant for request r1', 'scope': 'grant:r1',
+         'operations': ['tools/call:tool:weather.forecast', 'bound:policy:rev-9'], 'epoch': 1, 'term': 'r1',
+         'valid_from_ms': 1735214400123, 'valid_until_ms': 1735218000000}
+
+
+def mandate_grant(m: dict) -> bytes:
+    return (text('mycelium.mandate/grant/1') + b''.join(text(m[k]) for k in ('holder', 'established_by', 'purpose', 'scope'))
+            + struct.pack('<I', len(m['operations'])) + b''.join(map(text, m['operations'])) + struct.pack('<Q', m['epoch'])
+            + text(m['term']) + struct.pack('<QQ', m['valid_from_ms'], m['valid_until_ms']))
+
+
+CHECKPOINT = {'authority': 'node:10.0.0.1:7946', 'scope': 'grant:r1', 'seq': 1, 'issued_at_ms': 1735214400123, 'revoked': []}
+
+
+def mandate_checkpoint(c: dict) -> bytes:
+    return (text('mycelium.mandate/revocation-checkpoint/1') + text(c['authority']) + text(c['scope'])
+            + struct.pack('<QQI', c['seq'], c['issued_at_ms'], len(c['revoked'])) + b''.join(map(text, c['revoked'])))
+
+
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
-STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}])}
+STATED = {
+    'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
+    'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
+    'mandate/grant': (mandate_grant, [GRANT, {**GRANT, 'holder': 'node:10.0.0.3:7946', 'scope': 'call:c7', 'term': 'c7', 'operations': []}]),
+    'mandate/checkpoint': (mandate_checkpoint, [CHECKPOINT, {**CHECKPOINT, 'seq': 2, 'revoked': ['r1', 'r2']}]),
+    'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
+}
 
 
 def flipped(carried: bytes, at: int) -> dict:

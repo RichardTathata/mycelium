@@ -25,8 +25,9 @@ static OWN: std::sync::LazyLock<IdSource> = std::sync::LazyLock::new(|| IdSource
 fn honest() -> Judge<'static> {
     Judge::new(NOW, &OWN)
 }
+/// To the last id there can be.
 fn new_pass() -> Pass {
-    Pass::new(OWN.term())
+    Pass::new(OWN.term(), ItemId::from_u128(u128::MAX - 1), &[])
 }
 const HEAD: usize = ENTRY_BYTES;
 
@@ -376,7 +377,7 @@ fn size(c: &Change<Text>) -> usize {
 
 /// Walk a whole pass of `a` over `b`, carrying each message out; the largest message of each side, and the questions.
 fn walk(a: &mut L, b: &mut L, judge: [&Judge<'_>; 2], limits: &Limits) -> (Pass, usize, usize) {
-    let (mut pass, mut most, mut asks) = (Pass::new(judge[1].own.term()), 0, 0);
+    let (mut pass, mut most, mut asks) = (Pass::new(judge[1].own.term(), a.newest().max(b.newest()), &[]), 0, 0);
     while let Some(ask) = pass.ask(a, limits) {
         asks += 1;
         assert!(asks < 10_000, "a pass that does not get on");
@@ -442,7 +443,7 @@ fn a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores() {
         for l in [&mut a, &mut b] {
             (0..r.below(5)).for_each(|_| set(l, change(&mut r, 1, 4)));
         }
-        let (had_a, had_b, mut pass) = (Plain::of(&a), Plain::of(&b), new_pass());
+        let (had_a, had_b, mut pass) = (Plain::of(&a), Plain::of(&b), Pass::new(OWN.term(), a.newest().max(b.newest()), &[]));
         loop {
             let limits = Limits::new(1 + r.below(5) as usize, r.below(5) as usize * ENTRY_BYTES);
             let Some(ask) = pass.ask(&a, &limits) else { break };
@@ -641,7 +642,7 @@ fn a_pass_ends_with_the_life_it_was_made_with() {
     let (first, second) = (IdSource::for_test(term(100)), IdSource::for_test(term(200)));
     let (before, after) = (Judge::new(NOW, &first), Judge::new(NOW, &second));
     let limits = Limits::new(5, 10_000);
-    let (mut b, mut pass) = (L::new(), Pass::new(first.term()));
+    let (mut b, mut pass) = (L::new(), Pass::new(first.term(), a.newest(), &[]));
     let ask = pass.ask(&a, &limits).unwrap();
     let (answer, _) = b.answer(&ask, &before, &limits).unwrap();
     let mut step = pass.take(&a, &ask, answer.clone(), &honest(), &limits).unwrap();
@@ -685,6 +686,81 @@ fn a_step_of_an_earlier_pass_does_not_confirm_a_new_one() {
     let (earlier, mut now) = (new_pass(), new_pass());
     assert_eq!(now.confirm(step(&earlier), &[]), Err(PageError::Range));
     now.confirm(step(&now), &[]).unwrap();
+}
+
+/// The other store takes in two items for each one that a page brings, all with new ids, which sort last. What it held when
+/// the pass began is still compared in a bounded number of questions.
+#[test]
+fn a_pass_ends_though_the_other_store_grows_faster_than_it_walks() {
+    let (mut a, mut b) = (L::new(), L::new());
+    (0..40).for_each(|c| set(&mut b, live(at(0, c, 0), Text("item", 1))));
+    let limits = Limits::new(4, 10_000);
+    let (mut pass, mut asks, mut next) = (Pass::new(OWN.term(), a.newest().max(b.newest()), &[]), 0, 40);
+    while let Some(ask) = pass.ask(&a, &limits) {
+        asks += 1;
+        assert!(asks <= 11, "question {asks} asks from {}", ask.from);
+        let (answer, _) = b.answer(&ask, &honest(), &limits).unwrap();
+        (0..8).for_each(|_| {
+            set(&mut b, live(at(0, next, 0), Text("new", 1)));
+            next += 1;
+        });
+        let step = pass.take(&a, &ask, answer, &honest(), &limits).unwrap();
+        step.changes.into_iter().for_each(|c| set(&mut a, c));
+        pass.confirm(step.then, &[]).unwrap();
+    }
+    assert!((0..40).all(|c| a.value(id(0, c)).is_some()));
+}
+
+/// The other store holds an item of a clock that is a day ahead, so its own new ids sort before the pass's end, and it takes
+/// in more than a page brings. The pass ends all the same, and has compared what is behind that term.
+#[test]
+fn a_pass_does_not_wait_for_ids_that_a_store_has_yet_to_issue() {
+    let (mut a, mut b) = (L::new(), L::new());
+    let far = Term::for_test(NOW + 86_000_000, None, 9);
+    let beyond = ItemRef { id: ItemId::new(far, 3).unwrap(), hop: 0 };
+    set(&mut b, live(beyond, Text("of a fast clock", 1)));
+    let mut own = IdSource::for_test(Term::for_test(NOW, None, 4));
+    let mut put = |b: &mut L| {
+        let at = ItemRef { id: own.issue().unwrap(), hop: 0 };
+        set(b, live(at, Text("new", 1)));
+        (at, own.upcoming().unwrap())
+    };
+    let first: Vec<ItemRef> = (0..10).map(|_| put(&mut b).0).collect();
+    let next = put(&mut b).1;
+    let limits = Limits::new(4, 10_000);
+    let (mut pass, mut asks) = (Pass::new(OWN.term(), a.newest().max(b.newest()), &[next]), 0);
+    while let Some(ask) = pass.ask(&a, &limits) {
+        asks += 1;
+        assert!(asks < 8, "question {asks} asks from {}", ask.from);
+        let (answer, _) = b.answer(&ask, &honest(), &limits).unwrap();
+        (0..8).for_each(|_| {
+            put(&mut b);
+        });
+        let step = pass.take(&a, &ask, answer, &honest(), &limits).unwrap();
+        step.changes.into_iter().for_each(|c| set(&mut a, c));
+        pass.confirm(step.then, &[]).unwrap();
+    }
+    assert!(pass.is_over() && first.iter().chain([&beyond]).all(|at| a.value(at.id).is_some()));
+}
+
+#[test]
+fn the_newest_id_is_the_last_of_the_last_run_or_item_and_the_one_after_it_may_be_of_the_next_term() {
+    let mut l = L::new();
+    assert_eq!(l.newest(), None);
+    set(&mut l, done(0, 3, 10, 0));
+    assert_eq!(l.newest(), Some(id(0, 12)));
+    set(&mut l, live(at(0, 40, 0), Text("item", 1)));
+    assert_eq!(l.newest(), Some(id(0, 40)));
+    let last = id(0, LAST_COUNTER);
+    assert_eq!(id(0, 40).following(), Some(id(0, 41)));
+    let next = last.following().unwrap();
+    assert!(next > last && next.counter() == 0 && next.to_u128() >> 32 == (last.to_u128() >> 32) + 1);
+    assert_eq!(ItemId::from_u128(u128::MAX - 1).unwrap().following(), None);
+    // an item with the very last id of a term is still inside the pass
+    let (mut a, mut b) = (L::new(), L::new());
+    set(&mut b, live(ItemRef { id: last, hop: 0 }, Text("last", 1)));
+    walk(&mut a, &mut b, [&honest(), &honest()], &Limits::default());
+    assert_eq!(a.live_len(), 1);
 }
 
 // ── what another node may send ──

@@ -52,13 +52,13 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "73a6e0a9b9cc";
+pub const WIRE_DIGEST: &str = "a737e095d2db";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
     if received < spoken {
         "the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a \
-         certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276)"
+         certificate of the new CA and without its 2.x data (docs/guide/deprecations.md §268, §276)"
     } else {
         "the peer runs a later release of Mycelium: upgrade this node"
     }

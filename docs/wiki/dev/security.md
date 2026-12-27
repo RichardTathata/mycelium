@@ -135,7 +135,11 @@ Human-operator auth, not agent identity.
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
 `docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`) and **the
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
-messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, AgentFacts' two (document, field;
+messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
+own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
+`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
+revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
+member view or its configured external issuers (`knowledge::issuer::verify_record_by`); AgentFacts' two (document, field;
 `mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only) and the contract net's six (announcement, offer,
 close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
@@ -834,7 +838,14 @@ the node's *current* key over a set of roots with no CA key; `activate` swaps th
 generation (`Release`); a reader loads the generation (`Acquire`) before the verifier (`verify_member_cert_tagged`), and
 the revocation fold's and the client-certificate fold's verdict caches treat an older generation as a miss — **never
 clear such a cache at a change of roots instead**: a judgment running across `activate` inserts its old verdict after
-the clear. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
+the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
+while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
+(`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. **It is no
+defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
+4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
+10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
+until the certificate's end, a refusal made while a clock was far ahead or behind outlived the wrong clock. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
 follows. `activate` is one writer at a time (`activate_lock`) and refuses same-CA rotation material built over
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
@@ -853,7 +864,7 @@ record is refused `client_signature_required` at the gateway's doors and at the 
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
 issuance, so interleaved feeds cannot restore a superseded key). **A client key is never an issuer's:**
-`verify_signed_by` reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
+`verify_record_by` (and `verify_signed_by`, for a record not in the envelope yet) reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
 possession step (`verify_client`) — so no mandate, checkpoint, cohort declaration, head, record or removal verifies
 under one. The issue signs the resource it evaluated into the grant (`bound:resource:`); the revocation evaluates that.
 The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A2aClient` with a `ClientSigner`; the

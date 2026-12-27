@@ -301,8 +301,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
         valid_from_ms: 0,
         valid_until_ms: u64::MAX,
     };
-    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &mandate.canonical_bytes()).to_vec();
-    let older = crate::mandate::grant::SignedMandateGrant { mandate, signature };
+    let older = crate::mandate::test_sign::grant(&a.task_ctx.tls.get().unwrap().signing_key(), mandate, a.fleet_id().unwrap());
     assert!(a.kv().set(format!("grant/{me}/old1/issued"), bytes::Bytes::from(serde_json::to_vec(&older).unwrap())));
     assert!(a.kv().set(format!("grant/{me}/old1/revoked"), bytes::Bytes::from_static(b"{}")));
     let older_twice = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/old1/revoke", segment(&me)), Some(serde_json::json!({"reason": "r"}))).await;
@@ -397,7 +396,7 @@ async fn a_revocation_at_a_node_with_no_identity_is_recorded_indeterminate() {
         valid_from_ms: 0,
         valid_until_ms: u64::MAX,
     };
-    let grant = crate::mandate::grant::SignedMandateGrant { mandate, signature: vec![0; 64] };
+    let grant = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[0; 32]), mandate, crate::mandate::test_sign::FLEET);
     assert!(a.kv().set(format!("grant/{me}/r1/issued"), bytes::Bytes::from(serde_json::to_vec(&grant).unwrap())));
     let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: "token:fleet/auditor".into(), scopes: vec!["grant:issue".into()], subject_token: None };
     let answered = crate::agent::http::grants::revoke_grant(&a.task_ctx, Some(&caller), None, &me, "r1", None).await;

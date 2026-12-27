@@ -536,3 +536,25 @@ mod tests {
         assert_eq!(TermId::new(""), None);
     }
 }
+
+/// Grants and checkpoints as an authority signs them (tests).
+#[cfg(all(test, feature = "tls"))]
+pub(crate) mod test_sign {
+    use super::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
+    use super::grant::SignedMandateGrant;
+    use mycelium_core::sig::{FleetId, SecretKey};
+
+    /// The fleet of a test that has no node.
+    pub(crate) const FLEET: FleetId = match FleetId::from_bytes([1; 32]) {
+        Some(fleet) => fleet,
+        None => panic!("not zero"),
+    };
+
+    pub(crate) fn grant(key: &ed25519_dalek::SigningKey, mandate: super::Mandate, fleet: FleetId) -> SignedMandateGrant {
+        SignedMandateGrant::sign(mandate, &SecretKey::ed25519(key), fleet).unwrap()
+    }
+
+    pub(crate) fn checkpoint(key: &ed25519_dalek::SigningKey, checkpoint: RevocationCheckpoint, fleet: FleetId) -> SignedRevocationCheckpoint {
+        SignedRevocationCheckpoint::sign(checkpoint, &SecretKey::ed25519(key), fleet).unwrap()
+    }
+}

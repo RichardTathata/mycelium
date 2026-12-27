@@ -1327,8 +1327,9 @@ fn admit(ctx: &TaskCtx, req: &super::rpc::RpcRequest) -> Result<Admitted, Vec<u8
     let Ok(v) = serde_json::from_slice::<Value>(&req.payload()) else {
         return Err(refused(ctx, "malformed", "the cancel-forward is not JSON"));
     };
-    let Some(signed) = v.get("checkpoint").cloned().and_then(|c| serde_json::from_value::<SignedRevocationCheckpoint>(c).ok()) else {
-        return Err(refused(ctx, "malformed", "the cancel-forward carries no revocation checkpoint"));
+    let Some(carried) = v.get("checkpoint") else { return Err(refused(ctx, "malformed", "the cancel-forward carries no revocation checkpoint")) };
+    let Ok(signed) = serde_json::from_value::<SignedRevocationCheckpoint>(carried.clone()) else {
+        return Err(refused(ctx, "malformed", "the cancel-forward's revocation checkpoint is not in the 3.0 form (docs/guide/deprecations.md §280)"));
     };
     let (sender, via_is_sender) = match super::gateway_caller::verify(ctx, req) {
         Ok(Some(c)) if matches!(c.attestation, super::gateway_caller::CallerAttestation::Signed { .. }) && c.principal == node_principal(&c.via) => {
@@ -1371,7 +1372,7 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
         return json!({ "v": 1, "class": "not_registered" }).to_string().into_bytes();
     }
     let now = ctx.hlc.decision_now_ms();
-    let class = match authority.hold_call_revocation(by, signed, now, &super::gateway_member_keys(ctx)) {
+    let class = match authority.hold_call_revocation(by, signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx)) {
         CallRevocationHeld::Malformed => return refused(ctx, "malformed", "not a revoking checkpoint for one call: scope"),
         CallRevocationHeld::NotVerified => return refused(ctx, "not_verified", "the checkpoint does not verify under the issuing gateway's node key"),
         CallRevocationHeld::NotHeld => "not_held",

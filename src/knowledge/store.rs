@@ -230,6 +230,7 @@ impl PutRefusal {
             Self::Unverifiable(UnverifiableReason::MalformedMemberIssuer) => "malformed_member_issuer",
             Self::Unverifiable(UnverifiableReason::UntrustedExternal) => "untrusted_external",
             Self::Unverifiable(UnverifiableReason::BadSignature) => "bad_signature",
+            Self::Unverifiable(UnverifiableReason::NoFleet) => "no_fleet",
             Self::NotPersisted(_) => "not_persisted",
         }
     }

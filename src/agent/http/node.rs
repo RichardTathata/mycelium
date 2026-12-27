@@ -474,7 +474,6 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["call_records_collected"] = json!(n(&c.call_records_collected));
         body["call_records_unverifiable"] = json!(n(&c.call_records_unverifiable));
         body["grant_records_collected"] = json!(n(&c.grant_records_collected));
-        body["grant_markers_without_window"] = json!(n(&c.markers_without_window));
         // Identity-and-lifecycle I4, PR 3: this gateway's cancel receipts by class — what each provider answered for
         // its own stop, or why there is no answer (`delivery_unknown` is never a negative); the cancel-forwards this
         // node refused as a provider, by reason; and the `/mcp` door's `notifications/cancelled` table: cancels made,
