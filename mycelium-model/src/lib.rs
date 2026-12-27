@@ -66,8 +66,17 @@
 //! a depth cut. `tests/model.rs` pins the number of distinct states of each, so a change to a bound is made
 //! in the open; `docs/operations/what-is-proven.md` states them.
 
+//! # A second subject: a companion's stores
+//!
+//! [`store`], [`feed`] and [`world`] are about `mycelium::item_ledger`: which node of a namespace serves, and how two stores
+//! become one (issues #1176, #1181). `store` is a model of the design; `feed` of one order inside it. `world` is not a
+//! model: it runs the code itself, `item_ledger::role::Machine`, on a simulated network, and holds each step to `store`.
+
 #![deny(unsafe_code)]
 
+pub mod feed;
 pub mod migration;
 pub mod shared;
 pub mod slot;
+pub mod store;
+pub mod world;

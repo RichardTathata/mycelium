@@ -220,6 +220,7 @@ pub enum History {
 /// Why a log takes no changes until it is rewritten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Refused {
     /// A write failed, and what of it is in the file could not be taken back.
     Write = 1,
@@ -606,6 +607,37 @@ pub struct Log {
     _only: Option<crate::OwnershipLock>,
 }
 
+/// A sync of the file `number` is under way: ends that, and wakes who waits, however it ends. If it did not come back, what is
+/// on the disk is not known.
+struct UnderWay<'a> {
+    log: &'a Log,
+    number: u64,
+    ended: bool,
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        let mut c = self.log.current.lock();
+        c.syncing = false;
+        if !self.ended && c.number == self.number {
+            c.refusing = Some(Refused::Sync);
+            self.log.shown.show(&c);
+        }
+        self.log.synced.notify_all();
+    }
+}
+
+/// A rewrite is under way: ends that, however it ends.
+struct Rewriting<'a>(&'a Log);
+
+impl Drop for Rewriting<'_> {
+    fn drop(&mut self) {
+        let mut c = self.0.current.lock();
+        c.rewriting = false;
+        self.0.shown.show(&c);
+    }
+}
+
 /// What a [rewrite](Log::rewrite) did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -880,27 +912,32 @@ impl Log {
 
     /// Put on the disk all that was written before this was called, and mark it. Appends go on meanwhile.
     pub fn sync(&self) -> Result<(), LogError> {
-        let (file, number, upto) = {
-            let mut c = self.current.lock();
-            while c.syncing {
-                self.synced.wait(&mut c);
-            }
-            if let Some(why) = &c.refusing {
-                return Err(LogError::Refusing(*why));
-            }
-            if c.synced >= c.said {
+        let mut c = self.current.lock();
+        // What this caller asks for. Work goes on, and it does not wait for what is written after.
+        let (asked_of, asked) = (c.number, c.said);
+        loop {
+            // Reached, or the file was rewritten meanwhile and synced with all of this in it. Neither helps if the file's name may
+            // be lost with the power.
+            if c.refusing != Some(Refused::Name) && (c.number != asked_of || c.synced >= asked) {
                 return Ok(());
             }
-            c.syncing = true;
-            (Arc::clone(&c.file), c.number, c.said)
-        };
+            if let Some(why) = c.refusing {
+                return Err(LogError::Refusing(why));
+            }
+            if !c.syncing {
+                break;
+            }
+            self.synced.wait(&mut c);
+        }
+        c.syncing = true;
+        let (file, number, upto) = (Arc::clone(&c.file), c.number, c.said);
+        drop(c);
+        let mut under_way = UnderWay { log: self, number, ended: false };
         let done = file.sync();
+        under_way.ended = true;
         let mut c = self.current.lock();
-        c.syncing = false;
-        self.synced.notify_all();
         if c.number != number {
-            // Rewritten meanwhile, and the new file was synced with all of this in it. Its name may not have been.
-            return c.refusing.map_or(Ok(()), |why| Err(LogError::Refusing(why)));
+            return if c.refusing == Some(Refused::Name) { Err(LogError::Refusing(Refused::Name)) } else { Ok(()) };
         }
         if let Err(error) = done {
             // The kernel may have dropped what it could not write, and would call the next sync a success.
@@ -974,14 +1011,12 @@ impl Log {
                 return Err(LogError::Busy);
             }
             c.rewriting = true;
+            self.shown.show(&c);
             (Arc::clone(&c.file), c.number, c.end)
         };
+        let under_way = Rewriting(self);
         let done = self.rewrite_from(from, number, end);
-        {
-            let mut c = self.current.lock();
-            c.rewriting = false;
-            self.shown.show(&c);
-        }
+        drop(under_way);
         if done.is_err() {
             // `new` is taken away by the next rewrite or opening, if not here
             let _ = self.disk.remove(UNFINISHED);
