@@ -963,6 +963,135 @@ fn of_two_syncs_at_once_neither_says_ok_for_what_the_other_was_told_is_lost() {
     }
 }
 
+/// The disk's driver panics in a sync. The next caller is not left waiting for ever, and no change is taken: what is on the
+/// disk is not known.
+#[test]
+fn a_sync_that_panics_leaves_no_caller_waiting() {
+    let disk = Mem::new();
+    let store = Arc::new(open(&disk).0);
+    let t = store.put(text("item")).unwrap();
+    let n = AtomicUsize::new(0);
+    disk.hook(move |what| assert!(!(what.starts_with("sync log") && n.fetch_add(1, SeqCst) == 0), "a planned panic"));
+    let s = Arc::clone(&store);
+    assert!(std::thread::spawn(move || s.log().unwrap().sync()).join().is_err());
+    assert_eq!(store.log().unwrap().refusing(), Some(Refused::Sync));
+    let sync = || {
+        let (told, tells) = std::sync::mpsc::channel();
+        let s = Arc::clone(&store);
+        std::thread::spawn(move || told.send(s.log().unwrap().sync().is_ok()));
+        tells.recv_timeout(std::time::Duration::from_secs(5))
+    };
+    assert_eq!(sync(), Ok(false));
+    store.maintain().unwrap();
+    assert_eq!(store.log().unwrap().refusing(), None);
+    store.put(text("after")).unwrap();
+    assert_eq!(sync(), Ok(true), "and the rewrite mends it");
+    assert!(known(&open(&disk.after_power_loss(Left::Nothing)).0).contains_key(&t.at.id));
+}
+
+/// The same in a rewrite: it does not bar the next.
+#[test]
+fn a_rewrite_that_panics_does_not_bar_the_next() {
+    let disk = Mem::new();
+    let store = Arc::new(open(&disk).0);
+    store.put(text("item")).unwrap();
+    let n = AtomicUsize::new(0);
+    disk.hook(move |what| assert!(!(what == "create new" && n.fetch_add(1, SeqCst) == 0), "a planned panic"));
+    let s = Arc::clone(&store);
+    assert!(std::thread::spawn(move || s.log().unwrap().rewrite()).join().is_err());
+    assert!(store.log().unwrap().rewrite().is_ok());
+}
+
+/// Eight callers ask while a sync is under way and work goes on. One more sync covers what they all asked for, and nobody waits
+/// for what was written after it asked.
+#[test]
+fn callers_that_wait_share_the_next_sync() {
+    let disk = Mem::new();
+    let store = Arc::new(open(&disk).0);
+    store.put(text("first")).unwrap();
+    let (syncs, waiting, s) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::downgrade(&store));
+    let (n, w) = (Arc::clone(&syncs), Arc::clone(&waiting));
+    disk.hook(move |what| if what.starts_with("sync log") {
+        // the first sync goes on until all have asked, and each one sees more written while it runs
+        if n.fetch_add(1, SeqCst) == 0 {
+            while w.load(SeqCst) < 8 {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        s.upgrade().unwrap().put(text("more")).unwrap();
+    });
+    std::thread::scope(|scope| {
+        scope.spawn(|| store.log().unwrap().sync().unwrap());
+        while syncs.load(SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        for _ in 0..8 {
+            scope.spawn(|| {
+                store.put(text("mine")).unwrap();
+                waiting.fetch_add(1, SeqCst);
+                store.log().unwrap().sync().unwrap();
+            });
+        }
+    });
+    assert!(syncs.load(SeqCst) <= 3, "{} syncs for nine callers", syncs.load(SeqCst));
+}
+
+/// A store does not ask for a rewrite while one runs.
+#[test]
+fn a_rewrite_under_way_is_seen() {
+    let disk = Mem::new();
+    let store = Arc::new(open(&disk).0);
+    store.put(text("item")).unwrap();
+    disk.plan(|_, what| if what.starts_with("sync log") { Fault::Fails } else { Fault::None });
+    assert!(store.log().unwrap().sync().is_err());
+    assert!(store.log().unwrap().wants_rewrite(0));
+    let (s, seen) = (Arc::downgrade(&store), Arc::new(Mutex::new(Vec::new())));
+    let log = Arc::clone(&seen);
+    disk.hook(move |what| if what == "create new" {
+        log.lock().unwrap().push(s.upgrade().unwrap().log().unwrap().wants_rewrite(0));
+    });
+    store.log().unwrap().rewrite().unwrap();
+    assert_eq!(*seen.lock().unwrap(), [false]);
+}
+
+/// Damaged, opened, and damaged again before any rewrite: two files are kept, and the new one takes the place of neither.
+#[test]
+fn a_second_damage_keeps_a_second_file() {
+    let (_, mut first, _) = closed();
+    first[FIRST + 20] ^= 1;
+    let disk = Mem::with(&[(FILE, first.clone())]);
+    drop(open(&disk));
+    let mut second = disk.bytes("log-0000000000000002");
+    second[HEAD + 20] ^= 1;
+    let disk = Mem::with(&[("damaged-0000000000000001", first.clone()), ("log-0000000000000002", second.clone())]);
+    let (_, opening) = open(&disk);
+    assert_eq!(opening.kept, [PathBuf::from("/log/damaged-0000000000000002")]);
+    assert_eq!(disk.names(), ["damaged-0000000000000001", "damaged-0000000000000002", "log-0000000000000003"]);
+    assert_eq!((disk.bytes("damaged-0000000000000001"), disk.bytes("damaged-0000000000000002")), (first, second));
+}
+
+/// An incomplete history stays incomplete when a crash's hole has the file written anew at the next opening.
+#[test]
+fn a_hole_in_the_tail_does_not_make_an_incomplete_history_whole() {
+    let (_, mut bytes, _) = closed();
+    bytes[FIRST + 20] ^= 1;
+    let disk = Mem::with(&[(FILE, bytes)]);
+    let (store, opening) = open(&disk);
+    assert_eq!(opening.history, History::Incomplete);
+    let hole = disk.bytes("log-0000000000000002").len();
+    store.put(text("lost")).unwrap();
+    store.put(text("behind")).unwrap();
+    let mut bytes = disk.bytes("log-0000000000000002");
+    bytes[hole..hole + 8].fill(0);
+    let disk = Mem::with(&[("log-0000000000000002", bytes)]);
+    for time in 0..2 {
+        let (_, opening) = open(&disk);
+        assert_eq!((opening.history, opening.cut.is_some()), (History::Incomplete, time == 0));
+    }
+    assert_eq!(disk.names(), ["log-0000000000000003"]);
+}
+
 /// Nothing is synced after the rewrite or the opening but by them. The power goes, and one bit turns near the start of the
 /// file: only its record is gone, and the store knows that.
 #[test]

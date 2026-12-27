@@ -98,7 +98,7 @@ fn a_pass_is_carried_by_what_a_companion_can_build_and_read() {
     }
     let (here, there) = (Judge::new(now, &ours), Judge::new(now, &theirs));
     let limits = Limits::new(1, 10 * ENTRY_BYTES);
-    let mut pass = Pass::new(theirs.term());
+    let mut pass = Pass::new(theirs.term(), a.newest().max(b.newest()), &[ours.upcoming().unwrap(), theirs.upcoming().unwrap()]);
     while let Some(ask) = pass.ask(&a, &limits) {
         let (answer, changes) = b.answer(&ask_over_the_wire(&ask), &there, &Limits::default()).unwrap();
         for c in changes {

@@ -53,6 +53,7 @@ mod lane;
 mod ledger;
 mod log;
 mod page;
+pub mod role;
 mod store;
 
 #[cfg(test)]
