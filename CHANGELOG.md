@@ -203,6 +203,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
+- **A stem no longer fetches the bytes of a catalogue line no trusted publisher signed** (2026-12-27). Any member can gossip one, and
+  the stem pulled and served its bytes, though it never installed them.
 - **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character
   across a pair of digits, and took `+f` for a byte; a host policy built in code took white space.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard

@@ -841,11 +841,12 @@ impl StageBackoff {
 /// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
 /// SR9), or a line its verified signer's binding does not cover, or whose signer no binding names
 /// (`namespace_not_bound`, SR5, #1060), or a line that has expired by this node's clock — which can not be
-/// installed here, so its bytes are neither pulled nor re-served. It reads no other provenance: an unsigned or untrusted
-/// line is still staged until critique plan CR7 item 1, whose provenance filter goes here beside this.
+/// installed here, so its bytes are neither pulled nor re-served. Nor does a line no trusted publisher signed stage: any member
+/// can gossip one. A stem that trusts no key (`accept_unsigned`) installs such lines, and stages them.
 fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bool {
     prov.kind_declared(entry.kind)
         && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+        && prov.provenance_ok(entry)
         && !prov.refused_by_binding(entry)
         && !prov.refused_by_expiry(entry)
 }
@@ -2349,13 +2350,13 @@ mod tests {
         let prov = Provisioner::new(unstarted(), Arc::new(WasmHost::new().unwrap()), InstallableCatalog::new(),
             Arc::new(crate::InMemorySource::new()), 1.0).unwrap();
         let id = crate::artifact::ArtifactId::of(ECHO_COMPONENT);
-        assert!(stageable(&prov, &InstallableEntry::new(Capability::new("text", "echo"), id)), "an ordinary line stages");
+        assert!(stageable(&prov, &InstallableEntry::new(Capability::new("text", "echo"), id)), "no key is trusted: an unsigned line installs, and stages");
         for (ns, name) in [("schedule", "nightly"), ("artifact", "librarian"), ("locality", "x"), ("tuple", "orders.primary"),
                            ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")] {
             assert!(!stageable(&prov, &InstallableEntry::new(Capability::new(ns, name), id)), "{ns}/{name} is not staged");
         }
         // SR5: nor a line whose verified signer is bound to other namespaces, nor (#1060, §243) one whose trusted signer
-        // no binding names; an unsigned line still stages (provenance before staging is critique plan CR7 item 1). The
+        // no binding names. The
         // unbound key's assertion seen failing first with `PublisherStanding::refuses` planted to read only `NotBound`.
         let (bound, unbound) = (PairKey::for_demo(76), PairKey::for_demo(77));
         let mut prov = prov;
@@ -2368,7 +2369,16 @@ mod tests {
         assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
         assert!(!stageable(&prov, &line("route", &unbound)), "an unbound key's line is not staged");
         assert!(!stageable(&prov, &line("text", &unbound)), "in no namespace: an unbound key provides nothing here");
-        assert!(stageable(&prov, &InstallableEntry::new(Capability::new("route", "echo"), id)), "an unsigned line stages until CR7 item 1");
+        // Nor one nobody it trusts signed: any member can gossip such a line. Seen failing first on the unsigned one: it was staged.
+        let mut altered = line("text", &bound);
+        altered.requires.disk_bytes += 1;
+        for (what, entry) in [
+            ("unsigned", InstallableEntry::new(Capability::new("text", "echo"), id)),
+            ("a stranger's", line("text", &PairKey::for_demo(78))),
+            ("altered after signing", altered),
+        ] {
+            assert!(!stageable(&prov, &entry), "{what}: its bytes were pulled");
+        }
         let expired = InstallableEntry::new(Capability::new("text", "echo"), id).with_validity(1, 1).signed_by(&bound).unwrap();
         assert!(!stageable(&prov, &expired), "an expired line is not staged: nothing installs from it");
     }

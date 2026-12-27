@@ -914,7 +914,7 @@ impl Provisioner {
     }
 
     /// True if `entry` may be installed under the current provenance policy.
-    fn provenance_ok(&self, entry: &InstallableEntry) -> bool {
+    pub(crate) fn provenance_ok(&self, entry: &InstallableEntry) -> bool {
         self.trusted_publishers.is_empty() || entry.verify_provenance(&self.trusted_publishers)
     }
 
