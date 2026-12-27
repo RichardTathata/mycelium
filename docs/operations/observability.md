@@ -88,7 +88,8 @@ curl -s http://node:8080/stats | jq
   `no_identity_key` (no Ed25519 key: no member's certificate), `unreadable_names`, `client` / `consent` (a client or
   consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted),
   `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
-  fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
+  fleet's), `ended` (a certificate of this fleet that has ended: [renew it](cert-rotation.md#renewing-a-certificate); the log
+  names whose, once a minute at the most). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
   counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
   key pointed at the gossip port; `revoked` = a key its node retired or called stolen, still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,

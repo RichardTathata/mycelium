@@ -12853,6 +12853,8 @@ replaced key.
 - **A node that signs for itself keeps its certificate**, in `<node>.own-cert.pem` in `auto_cert_dir`. It made another at every start.
 - **`GET /health`, `GET /stats`, the log and `mycelium doctor` say when the certificate ends.** New: `certificate` on `/health`,
   `identity_cert_ends_ms` and `identity_cert_days_left` on `/stats`, the gauge `gossip_identity_cert_days_left`.
+- **A connection refused because the peer's certificate has ended is counted by that name**, `ended`, in
+  `mesh_handshakes_refused_by_reason`, and the log says whose it is and since when. It was counted under no reason.
 - **`GET /gateway/identity/revoked`** also has `fleet_id` and `removed_members`.
 
 **What to do.** Nothing now: the certificates this release makes end in 2099.

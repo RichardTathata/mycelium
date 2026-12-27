@@ -359,6 +359,7 @@ async fn after_the_old_end_a_new_connection_needs_the_renewed_certificate() {
     let _ = nodes[0].1.kv().set("late/renewed".to_string(), b"v".to_vec());
     let _ = nodes[1].1.kv().set("late/ended".to_string(), b"v".to_vec());
     let wrote = within(20, || late.kv().get("late/renewed").is_some()).await;
+    let named = late.task_ctx.key_standing.handshakes_refused_at(mycelium_core::bounds::HandshakeRefusal::Ended);
     let ended = late.kv().get("late/ended").is_some() || late.trusted_identity_keys(&nodes[1].0).contains(&nodes[1].1.identity_public_key().unwrap());
     late.shutdown().await;
     for (_, n) in nodes {
@@ -367,4 +368,5 @@ async fn after_the_old_end_a_new_connection_needs_the_renewed_certificate() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(reached && wrote, "REFUSED: the renewed node: {reached} {wrote}");
     assert!(!ended, "plant: a node whose certificate ended was believed");
+    assert!(named > 0, "UNNAMED: the refusal says nothing of an end");
 }

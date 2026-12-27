@@ -181,11 +181,14 @@ pub struct KeyStanding {
     /// no verifier is given a new handle. **Detection, not prevention**: the refusal is unchanged. Handshakes, not
     /// peers: a removed member that keeps redialling counts once a dial. Both sides: a peer dialling in and a peer this
     /// node (or its bulk fetch) dials. `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`).
-    handshake_refusals: [std::sync::atomic::AtomicU64; 7],
+    handshake_refusals: [std::sync::atomic::AtomicU64; 8],
+    /// When a peer's ended certificate was last named in the log, on the monotonic clock, ns; 0 for never.
+    #[cfg(feature = "tls")]
+    ended_named_at: std::sync::atomic::AtomicU64,
 }
 
 // One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build here.
-const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 7);
+const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 8);
 
 /// The most records [`KeyStanding::judge_again`] and [`KeyStanding::proven`] each remember.
 #[cfg(feature = "tls")]
@@ -222,6 +225,21 @@ impl KeyStanding {
         self.handshake_refusals[reason as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_mesh_handshakes_refused_total", "reason" => reason.name()).increment(1);
+    }
+
+    /// Count a handshake refused because the peer's certificate has ended, and say whose and since when, once a minute at the most.
+    #[cfg(feature = "tls")]
+    pub(crate) fn name_ended(&self, names: &[String], ended_ms: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.count_handshake_refusal(crate::bounds::HandshakeRefusal::Ended);
+        let (now, last) = (crate::sim_seam::mono_now_ns().max(1), self.ended_named_at.load(Relaxed));
+        if (last == 0 || now.saturating_sub(last) >= 60_000_000_000) && self.ended_named_at.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            tracing::warn!(
+                peer = names.join(", "),
+                "refused a peer whose certificate ended {}: renew it (`mycelium tls renew` on the CA's host) and put the file in its place there",
+                crate::tls::utc(ended_ms)
+            );
+        }
     }
 
     /// Handshakes refused for `reason` ([`Self::count_handshake_refusal`]).

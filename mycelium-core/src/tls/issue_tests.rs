@@ -347,3 +347,32 @@ fn der_in(pem: &str) -> rustls::pki_types::CertificateDer<'static> {
     use rustls::pki_types::pem::PemObject;
     rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap()
 }
+
+/// **A peer's ended certificate is refused by that name**, at whichever end of the connection reads it, and only where a trusted CA
+/// issued it: one that another CA made in this fleet's name is refused as before, and counted under no end.
+///
+/// Seen failing first: the refusal was counted under no reason.
+#[test]
+fn an_ended_certificate_is_refused_by_that_name() {
+    use crate::bounds::HandshakeRefusal::Ended;
+    use rustls::pki_types::UnixTime;
+    let dir = fresh("named");
+    let (ca, other) = (dir.join("ca"), dir.join("other"));
+    let node = start(&over(&ca)).unwrap();
+    mint_ca(&other).unwrap();
+    let peer = NodeId::new("127.0.0.1", 9001).unwrap();
+    let hour = wall_now_ms() + DAY / 24;
+    let made = |ca: &Path, out: &str| der_in(&std::fs::read_to_string(with_not_after_for_test(hour, || issue_node_cert(ca, &peer, &dir.join(out))).unwrap().0).unwrap());
+    let (ours, theirs) = (made(&ca, "p"), made(&other, "q"));
+    let later = UnixTime::since_unix_epoch(std::time::Duration::from_millis(hour + 1_000));
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+    let dialled = |cert: &rustls::pki_types::CertificateDer<'_>, at| node.fleet_server_verifier().verify_server_cert(cert, &[], &name, &[], at).map(drop);
+    let count = || node.standing_for_test().handshakes_refused_at(Ended);
+    assert!(dialled(&ours, UnixTime::now()).is_ok() && count() == 0, "setup");
+    let refused = dialled(&ours, later).unwrap_err();
+    assert!(matches!(refused, rustls::Error::InvalidCertificate(rustls::CertificateError::Expired | rustls::CertificateError::ExpiredContext { .. })), "{refused:?}");
+    assert_eq!(count(), 1, "UNNAMED: an ended certificate");
+    assert!(dialled(&theirs, later).is_err());
+    assert_eq!(count(), 1, "another CA's was counted as ended");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

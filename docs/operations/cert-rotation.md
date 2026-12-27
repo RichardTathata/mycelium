@@ -129,8 +129,8 @@ Then put each file in the place of the old one:
 `mycelium doctor`.
 
 **What an end does.** The certificates this release makes end in 2099, so for now a renewal gives the same end, and the command
-says so and writes nothing. Once a certificate has ended, no peer believes what its key signs, and none opens a new connection to the node. The
-node runs on, a start under that certificate is not refused, and its open sessions are not closed.
+says so and writes nothing. Once a certificate has ended, no peer believes what its key signs, and none opens a new connection to the node: the
+peers count that as `ended` in `mesh_handshakes_refused_by_reason` and log whose certificate it is. The node runs on, a start under that certificate is not refused, and its open sessions are not closed.
 
 ### Whose CA, and which fleet
 

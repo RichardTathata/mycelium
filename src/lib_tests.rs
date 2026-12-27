@@ -2251,7 +2251,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
     assert_eq!(stats["sessions_closed_by_removal"], 0, "{stats}");
     assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
-        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0,
+        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0, "ended": 0,
     }), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.

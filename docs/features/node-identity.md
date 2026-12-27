@@ -49,7 +49,7 @@ certificate where the CA key is. The two-domain scaffold's
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
   [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
   reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`,
-  `revoked` and `other_fleet` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
+  `revoked`, `other_fleet` and `ended` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
   [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
   member's frames that still reach a node — on a session it opened before its removal, until the removal closes it (a
   short window: that session's next frame, counted in `sessions_closed_by_removal`); otherwise on a session without TLS;

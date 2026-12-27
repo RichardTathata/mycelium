@@ -246,8 +246,9 @@ impl StampDoor {
 
 /// Why a mesh TLS handshake was refused by the fleet's own checks — the checks both certificate verifiers
 /// (`tls.rs`, `RemovalAwareClientVerifier` for a peer dialling in, `RemovalAwareServerVerifier` for a peer this node
-/// dials) run **after** the CA chain verified: the breakdown of `KeyStanding::handshakes_refused`. A chain the fleet CA
-/// did not issue is rustls's own refusal and is not among them.
+/// dials) run **after** the CA chain verified, and the two causes named where it did not (another fleet's CA, a certificate that
+/// ended): the breakdown of `KeyStanding::handshakes_refused`. Any other chain the fleet CA did not issue is rustls's own refusal and
+/// is not among them.
 ///
 /// `#[non_exhaustive]`, as [`StampDoor`] is: a `match` outside this crate takes a wildcard arm, and
 /// [`HandshakeRefusal::ALL`] is to be iterated, not indexed by length.
@@ -269,6 +270,8 @@ pub enum HandshakeRefusal {
     Revoked,
     /// The certificate's issuer is another fleet's CA, by name.
     OtherFleet,
+    /// The certificate has ended. Counted only where a CA this node trusts issued it.
+    Ended,
 }
 
 // One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build at the holder.
@@ -277,6 +280,7 @@ impl HandshakeRefusal {
     pub const ALL: &'static [HandshakeRefusal] = &[
         HandshakeRefusal::Removed, HandshakeRefusal::NoIdentityKey, HandshakeRefusal::UnreadableNames,
         HandshakeRefusal::Client, HandshakeRefusal::Consent, HandshakeRefusal::Revoked, HandshakeRefusal::OtherFleet,
+        HandshakeRefusal::Ended,
     ];
 
     /// The reason's name on `/stats` (`mesh_handshakes_refused_by_reason`) and as the metric's `reason` label.
@@ -289,6 +293,7 @@ impl HandshakeRefusal {
             HandshakeRefusal::Consent => "consent",
             HandshakeRefusal::Revoked => "revoked",
             HandshakeRefusal::OtherFleet => "other_fleet",
+            HandshakeRefusal::Ended => "ended",
         }
     }
 }

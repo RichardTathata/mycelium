@@ -323,6 +323,11 @@ impl NodeTls {
         imp::renewal_material(self, node_record, generation, roots)
     }
 
+    #[cfg(test)]
+    pub(crate) fn standing_for_test(&self) -> &crate::removal::KeyStanding {
+        &self.standing
+    }
+
     /// This node's current certificate, DER: what it presents in a handshake.
     pub fn node_cert_der(&self) -> Vec<u8> {
         let record = self.node_record.load();
@@ -4258,6 +4263,21 @@ mod imp {
         }
     }
 
+    /// Name a refusal whose cause is the certificate's end. The library looks at the dates before it looks at who signed, so the
+    /// same chain is asked again as of the certificate's own issue (`valid_at`): one that no trusted CA issued is not counted. The
+    /// refusal itself stays the library's, whose alert tells the peer the same.
+    fn name_if_ended(standing: &crate::removal::KeyStanding, end_entity: &CertificateDer<'_>, refused: &rustls::Error, valid_at: impl FnOnce(rustls::pki_types::UnixTime) -> bool) {
+        use rustls::CertificateError::{Expired, ExpiredContext};
+        if !matches!(refused, rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) {
+            return;
+        }
+        let (Some(id), Some(ended_ms)) = (super::cert_identity(end_entity.as_ref()), super::cert_not_after_ms(end_entity.as_ref())) else { return };
+        let issued = std::time::Duration::from_millis(id.issued_ms.unwrap_or(0));
+        if valid_at(rustls::pki_types::UnixTime::since_unix_epoch(issued)) {
+            standing.name_ended(&id.node_uris, ended_ms);
+        }
+    }
+
     /// The name the verifiers give a certificate the CA check refused as **another fleet's**: its issuer is a fleet CA by
     /// name, and of none of `fleets`, this node's. Counted, and said with both names. The check has already refused the
     /// certificate; the issuer's name is what the peer wrote, so it is for a person to read and decides nothing.
@@ -4406,6 +4426,7 @@ mod imp {
             let verified = self
                 .inner
                 .verify_client_cert(end_entity, intermediates, now)
+                .inspect_err(|e| name_if_ended(&self.standing, end_entity, e, |at| self.inner.verify_client_cert(end_entity, intermediates, at).is_ok()))
                 .map_err(|e| name_other_fleet(&self.fleets, &self.standing, end_entity, e))?;
             mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
@@ -4453,6 +4474,7 @@ mod imp {
             let verified = self
                 .inner
                 .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .inspect_err(|e| name_if_ended(&self.standing, end_entity, e, |at| self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at).is_ok()))
                 .map_err(|e| name_other_fleet(&self.fleets, &self.standing, end_entity, e))?;
             mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
@@ -6092,7 +6114,7 @@ mod ca_race_tests {
         let other = super::imp::load_or_generate(&TlsConfig { auto_cert_dir: dir.join("other"), ..TlsConfig::default() }, &nc, Default::default(), Default::default()).unwrap();
         assert!(handshake(b.client_config(), other.server_config()).is_err_and(|e| e.starts_with("client refused")), "B does not dial another fleet's node");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(counts(), vec![("removed", 2), ("no_identity_key", 1), ("unreadable_names", 1), ("client", 1), ("consent", 1), ("revoked", 1), ("other_fleet", 1)],
+        assert_eq!(counts(), vec![("removed", 2), ("no_identity_key", 1), ("unreadable_names", 1), ("client", 1), ("consent", 1), ("revoked", 1), ("other_fleet", 1), ("ended", 0)],
             "each refusal counted once under its own reason");
         assert_eq!(b_standing.handshakes_refused(), 8);
     }
