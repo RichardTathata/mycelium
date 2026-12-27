@@ -1064,6 +1064,6 @@ mod identity {
         assert_golden("tls-renew.json", &doc, vars);
         assert_eq!(names, ["127_0_0_1_9100.cert.pem", "client-fleet-svc.cert.pem"]);
         assert!(same, "the old file was changed");
-        assert!(over.status.code() == Some(1) && err(&over).contains("exists"), "WRITTEN OVER: {}", err(&over));
+        assert!(over.status.code() == Some(1) && err(&over).contains("exists: give --out another directory"), "WRITTEN OVER: {}", err(&over));
     }
 }

@@ -332,7 +332,7 @@ fn a_certificate_is_made_again_for_the_same_key_and_for_no_ended_one() {
     assert!(ended.contains("its key was revoked"), "{ended}");
     step(0);
     step(-(DAY as i64));
-    assert!(renew(&ca, &client).unwrap_err().contains("clock"), "dated ahead of the clock");
+    assert!(renew(&ca, &client).unwrap_err().contains("this certificate is not renewed: it is dated"), "dated ahead of the clock");
     step(DAY as i64 / 2);
     assert_eq!(list().len(), kept.len(), "a refusal lists nothing");
     let replaced = issue_node_cert(&ca, &id(), &dir.join("n2")).unwrap().0;
