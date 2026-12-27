@@ -2857,7 +2857,9 @@ fn just_now() -> u64 {
 async fn revocation_seen(x: &GossipAgent, node: &NodeId, old: [u8; 32], new: [u8; 32]) -> bool {
     for _ in 0..400 {
         let trusted = crate::agent::helpers::known_verifying_keys(&x.task_ctx, node);
-        if !trusted.contains(&old) && trusted.contains(&new) { return true; }
+        // Called stolen, and not only retired: the rotation says that first, and a frame under a retired key is counted apart.
+        let stolen = x.task_ctx.key_standing.end_of(node, &old).is_some_and(|e| e.stolen.is_some());
+        if stolen && !trusted.contains(&old) && trusted.contains(&new) { return true; }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     false
