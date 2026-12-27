@@ -125,8 +125,8 @@ transition (Tier B), and an unauthorized caller rejected and sealed at a provide
 
 The strong mechanisms below the guardrail compose without new code:
 
-- **Self-sovereign key revocation** (`GossipAgent::revoke_identity_key`, `compliance`). A node revokes
-  one of *its own* Ed25519 keys; once the revocation gossips, that key fails verification fleet-wide
+- **Self-sovereign key revocation** (`GossipAgent::revoke_identity_key`, `compliance`). A node says
+  that one of *its own* earlier keys was stolen, and since when; once the revocation gossips, that key fails verification fleet-wide
   (`known_verifying_keys` minus the revoked set), and this flows transitively — a role claim or audit
   record signed by the revoked key reads back as void. This is the key-hygiene / compromise-recovery
   path. It is **self-sovereign** on purpose: no node can revoke another's key (that would be the

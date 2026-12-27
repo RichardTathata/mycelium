@@ -406,8 +406,7 @@ async fn a_clients_call_through_the_gateway_is_minted_admitted_and_stopped_by_a_
     let (cp, win) = (call_checkpoint_key(&g.gateway(), &term), call_window_key(&g.gateway(), &term));
     assert!(g.kv(&cp).is_some() && g.kv(&win).is_some(), "the gateway wrote both records");
     assert!(until(|| p.kv(&cp).is_some() && p.kv(&win).is_some(), Duration::from_secs(10)).await, "both reached the provider");
-    let members = call_issuer::record_keys(p.ctx());
-    assert!(call_issuer::verified_window(&win, &p.kv(&win).unwrap(), &members).is_some(), "the provider verifies the window record under the gateway's key");
+    assert!(call_issuer::verified_window(p.ctx(), &win, &p.kv(&win).unwrap()).is_some(), "the provider verifies the window record under the gateway's key");
     assert_eq!(p.authority.view_sizes().2, 1, "the provider holds the call's window");
 
     let asked = std::time::Instant::now();
@@ -567,11 +566,62 @@ fn forged_checkpoint(key: &ed25519_dalek::SigningKey, gateway: &str, term: &str,
     serde_json::to_vec(&super::gateway_authority::call_mint::checkpoint(key, gateway, &format!("call:{term}"), seq, at_ms, &[])).unwrap()
 }
 
-/// A window record for `term`, signed by `key`.
-fn forged_window(key: &ed25519_dalek::SigningKey, term: &str, until_ms: u64) -> Vec<u8> {
-    let window = CallWindow { v: 1, scope: format!("call:{term}"), term: term.into(), valid_until_ms: until_ms };
-    let signature = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(key, &call_issuer::window_message(&window)));
-    serde_json::to_vec(&SignedCallWindow { window, signature }).unwrap()
+/// A window record of `gateway`'s for `term`, signed by `key` as a record of `fleet`.
+fn window_record(key: &ed25519_dalek::SigningKey, fleet: mycelium_core::sig::FleetId, gateway: &str, term: &str, until_ms: u64) -> Vec<u8> {
+    use mycelium_core::sig;
+    let window = CallWindow { gateway: gateway.into(), term: term.into(), valid_until_ms: until_ms };
+    let sig = sig::sign(&sig::domain::CALL_WINDOW, fleet, &sig::SecretKey::ed25519(key), &call_issuer::window_payload(&window)).unwrap().to_base64();
+    serde_json::to_vec(&SignedCallWindow { window, sig }).unwrap()
+}
+
+/// **A window and a use record count in the fleet they were signed in, and as what they were signed as.** Two fleets can have
+/// a node of one name and one key: a machine moved from one to the other, or a copy of a node's directory. What it signed in
+/// the first says nothing in the second: the window reads as absent, so the collector keeps the call's records to the later
+/// floor, and the use record is not this door's. Nor does either record count under the other's domain, or in the form that
+/// states no fleet.
+///
+/// Seen failing first: each record of the other fleet was taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
+    use super::grant_use::{own_record_at, UseKind, UseRecord};
+    use mycelium_core::sig;
+    let n = node(Opts { mint: true, tools: true, collect: true, ..Opts::default() }).await;
+    let ctx = n.ctx();
+    let me = n.a.node_id().clone();
+    let (key, here) = (ctx.tls.get().unwrap().signing_key(), ctx.tls.get().unwrap().fleet());
+    let elsewhere = sig::FleetId::from_bytes([7; 32]).unwrap();
+
+    let (_framed, term) = n.framed(&me, "quick").await;
+    let win = call_window_key(&n.gateway(), &term);
+    let ends = n.now();
+    let window = |fleet| window_record(&key, fleet, &n.gateway(), &term, ends);
+    let read = |bytes: &[u8]| call_issuer::verified_window(ctx, &win, bytes).is_some();
+    let mut old: serde_json::Value = serde_json::from_slice(&window(here)).unwrap();
+    old["sig"] = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&key, b"any")).into();
+    let of_another_gateway = window_record(&key, here, "node:127.0.0.1:1", &term, ends);
+    let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap()), read(&of_another_gateway)];
+    super::state_machine::write_owned_kv(ctx, &win, window(elsewhere));
+    let collected = call_issuer::collect(ctx, ends + 2 * SKEW_MS + ctx.config.max_drain_secs * 1_000 + 1).await.call_records;
+
+    let marker = format!("grant/{}/rF/used/provider", grant_holder_segment("token:gw/alice"));
+    let until = n.now() + 300_000;
+    let mine = UseRecord::signed(ctx, UseKind::Use, &marker, "uF", until).unwrap();
+    let taken = |r: &UseRecord| own_record_at(ctx, &marker, &r.to_bytes()).is_some();
+    let mut other = mine.clone();
+    other.sign_with(&key, elsewhere);
+    let mut as_window = mine.clone();
+    as_window.sig = Some(sig::sign(&sig::domain::CALL_WINDOW, here, &sig::SecretKey::ed25519(&key), &mine.payload()).unwrap().to_base64());
+    let mut released = mine.clone();
+    released.kind = UseKind::Release;
+    let uses = [&mine, &other, &as_window, &released].map(taken);
+    // The genuine record, at the key of another grant and of another door.
+    let moved = [marker.replace("/rF/", "/rG/"), marker.replace("/provider", "/gateway")].map(|k| own_record_at(ctx, &k, &mine.to_bytes()).is_some());
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!(moved, [false, false], "a use record at another grant's key, or another door's");
+    assert_eq!(windows, [true, false, false, false], "the window: signed here, in another fleet, in no envelope, naming another gateway");
+    assert_eq!(collected, 0, "the other fleet's window hastened the collection");
+    assert_eq!(uses, [true, false, false, false], "the use: signed here, in another fleet, as a window, and a use read as its release");
 }
 
 /// **The owner-signed rule over the two records PR 2 writes** (hot invariant; the plan's H1). Each is written as
@@ -603,20 +653,20 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
 
     // The window: genuine first, to read its end.
     let members = call_issuer::record_keys(n.ctx());
-    let genuine = call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &members).expect("the gateway's own window verifies");
+    let genuine = call_issuer::verified_window(n.ctx(), &win, &n.kv(&win).unwrap()).expect("the gateway's own window verifies");
     let checkpoint = call_issuer::verified_checkpoint(&cp, &ours, &members).unwrap();
     let drain = n.ctx().config.max_drain_secs * 1_000;
     let floor = genuine.valid_until_ms + 2 * SKEW_MS + drain;
     let fallback = checkpoint.issued_at_ms + GRANT_TTL_CAP_SECS * 1_000 + 2 * SKEW_MS + drain;
     assert!(fallback > floor);
     // Forged, ending now: read as absent — kept to the fallback floor, not the forged one.
-    super::state_machine::write_owned_kv(n.ctx(), &win, forged_window(&other, &term, n.now()));
-    assert!(call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &members).is_none());
+    super::state_machine::write_owned_kv(n.ctx(), &win, window_record(&other, n.ctx().tls.get().unwrap().fleet(), &n.gateway(), &term, n.now()));
+    assert!(call_issuer::verified_window(n.ctx(), &win, &n.kv(&win).unwrap()).is_none());
     assert_eq!(call_issuer::collect(n.ctx(), floor + 1).await.call_records, 0, "a forged window does not hasten collection");
     // Naming another term, signed by the gateway: absent too.
     let tls = n.ctx().tls.get().unwrap().signing_key();
-    super::state_machine::write_owned_kv(n.ctx(), &win, forged_window(&tls, "c1", n.now()));
-    assert!(call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &members).is_none(), "a window for another term at this key");
+    super::state_machine::write_owned_kv(n.ctx(), &win, window_record(&tls, n.ctx().tls.get().unwrap().fleet(), &n.gateway(), "c1", n.now()));
+    assert!(call_issuer::verified_window(n.ctx(), &win, &n.kv(&win).unwrap()).is_none(), "a window for another term at this key");
     assert_eq!(call_issuer::collect(n.ctx(), floor + 1).await.call_records, 0);
     assert_eq!(call_issuer::collect(n.ctx(), fallback).await.call_records, 0, "kept up to the fallback floor");
     let before = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
@@ -628,7 +678,7 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // A pair neither of whose records verifies: never collected, counted.
     let junk = "c4242";
     super::state_machine::write_owned_kv(n.ctx(), &call_checkpoint_key(&n.gateway(), junk), forged_checkpoint(&other, &n.gateway(), junk, 1, 0));
-    super::state_machine::write_owned_kv(n.ctx(), &call_window_key(&n.gateway(), junk), forged_window(&other, junk, 0));
+    super::state_machine::write_owned_kv(n.ctx(), &call_window_key(&n.gateway(), junk), window_record(&other, n.ctx().tls.get().unwrap().fleet(), &n.gateway(), junk, 0));
     let before = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
     assert_eq!(call_issuer::collect(n.ctx(), u64::MAX / 2).await.call_records, 0);
     assert!(n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) > before, "counted");
@@ -681,9 +731,8 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
     let target = p.a.node_id().clone();
     let (_a, issuer_term) = g.framed(&target, "quick").await;
     let (_b, orphan_term) = g.framed(&target, "quick").await;
-    let members = call_issuer::record_keys(g.ctx());
     let win = call_window_key(&g.gateway(), &issuer_term);
-    let until_ms = call_issuer::verified_window(&win, &g.kv(&win).unwrap(), &members).unwrap().valid_until_ms;
+    let until_ms = call_issuer::verified_window(g.ctx(), &win, &g.kv(&win).unwrap()).unwrap().valid_until_ms;
     let floor = until_ms + 2 * SKEW_MS + g.ctx().config.max_drain_secs * 1_000;
     assert_eq!(call_issuer::collect(g.ctx(), floor).await.call_records, 0, "kept at the floor");
     assert_eq!(g.call_keys().len(), 4);
@@ -697,7 +746,7 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
     let (_c, term) = g.framed(&target, "quick").await;
     let (cp, win) = (call_checkpoint_key(&g.gateway(), &term), call_window_key(&g.gateway(), &term));
     assert!(until(|| p.kv(&cp).is_some() && p.kv(&win).is_some(), Duration::from_secs(10)).await, "the provider holds the records");
-    let until_ms = call_issuer::verified_window(&win, &p.kv(&win).unwrap(), &call_issuer::record_keys(p.ctx())).unwrap().valid_until_ms;
+    let until_ms = call_issuer::verified_window(p.ctx(), &win, &p.kv(&win).unwrap()).unwrap().valid_until_ms;
     let floor = until_ms + 2 * SKEW_MS + p.ctx().config.max_drain_secs * 1_000;
     g.a.shutdown().await;
     assert_eq!(call_issuer::collect(p.ctx(), floor + 1).await.call_records, 0, "not the provider's to delete");
@@ -768,11 +817,11 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     let mut theirs = own.clone();
     theirs.node = "127.0.0.1:1".into();
     theirs.door = "gateway".into();
-    theirs.sign_with(&other);
+    theirs.sign_with(&other, ctx.tls.get().unwrap().fleet());
     super::state_machine::write_owned_kv(ctx, &marker(&genuine, "gateway"), theirs.to_bytes());
     let mut fake = own.clone();
     fake.door = "relay".into();
-    fake.sign_with(&other);
+    fake.sign_with(&other, ctx.tls.get().unwrap().fleet());
     super::state_machine::write_owned_kv(ctx, &marker(&genuine, "relay"), fake.to_bytes());
     let held = |k: &str| n.kv(k).is_some();
     let retention = ctx.config.grant_retention_secs * 1_000;
@@ -826,7 +875,7 @@ async fn with_the_issuer_down_a_running_call_ends_at_its_mandates_window() {
     let term = g.ctx().call_issuer.issued_terms().pop().unwrap();
     let keys = call_issuer::record_keys(g.ctx());
     let win = call_window_key(&g.gateway(), &term);
-    let w = call_issuer::verified_window(&win, &g.kv(&win).unwrap(), &keys).unwrap();
+    let w = call_issuer::verified_window(g.ctx(), &win, &g.kv(&win).unwrap()).unwrap();
     let cp_key = call_checkpoint_key(&g.gateway(), &term);
     let minted_ms = call_issuer::verified_checkpoint(&cp_key, &g.kv(&cp_key).unwrap(), &keys).unwrap().issued_at_ms;
     assert_eq!(w.valid_until_ms - minted_ms, 2_000, "the window is call_mandate_ttl_secs after the mint");
@@ -855,7 +904,7 @@ async fn at_the_default_window_a_running_call_ends_300_s_after_its_mint() {
     let me = n.a.node_id().clone();
     let (framed, term) = n.framed(&me, "slow").await;
     let win = call_window_key(&n.gateway(), &term);
-    let w = call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &call_issuer::record_keys(n.ctx())).unwrap();
+    let w = call_issuer::verified_window(n.ctx(), &win, &n.kv(&win).unwrap()).unwrap();
     let cp = call_issuer::verified_checkpoint(&call_checkpoint_key(&n.gateway(), &term), &n.kv(&call_checkpoint_key(&n.gateway(), &term)).unwrap(), &call_issuer::record_keys(n.ctx())).unwrap();
     assert_eq!(w.valid_until_ms - cp.issued_at_ms, 300_000, "the default window is 300 s from the mint");
     let (n2, me2) = (Arc::clone(&n), me.clone());
@@ -1061,8 +1110,7 @@ async fn a_provider_publishes_its_caller_context_marker_before_it_advertises_wor
 /// (`GrantUseLedger::record_use`'s `retain`). Far past the retention and `rA`'s window, the collector found no use held
 /// and no journal and kept the marker — at every later collection too. The reviewer's test, seen failing on
 /// `62467e7c` (`(0, true)`); fixed by the grant's window in the door's own signed marker body (`UseRecord::until_ms`),
-/// which the collector reads without the ledger. A marker without it (a pre-release build's) is kept and counted:
-/// `a_marker_without_its_grants_window_is_kept_and_counted`.
+/// which the collector reads without the ledger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rev794c_a_journal_less_doors_marker_is_collected_after_a_later_use_prunes_its_use() {
     let n = node(Opts { collect: true, ..Opts::default() }).await;
@@ -1087,26 +1135,9 @@ async fn rev794c_a_journal_less_doors_marker_is_collected_after_a_later_use_prun
     assert_eq!((collected, held), (1, false), "this door's own marker, past its retention and its grant's window, is collected");
 }
 
-/// **A door's own marker with no grant window in its signed body is kept and counted** (#794's round-3 review, D3): such
-/// a body comes only from a build before `UseRecord::until_ms`, never released, and the door cannot tell how long its
-/// grant lasts, so it keeps the marker (`grant_markers_without_window` on `/stats`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_marker_without_its_grants_window_is_kept_and_counted() {
-    let n = node(Opts { collect: true, ..Opts::default() }).await;
-    let ctx = n.ctx();
-    let marker = format!("grant/{}/rC/used/provider", grant_holder_segment("token:gw/alice"));
-    let rec = super::grant_use::UseRecord::signed(ctx, super::grant_use::UseKind::Use, &marker, "uC", 0).unwrap();
-    super::state_machine::write_owned_kv(ctx, &marker, rec.to_bytes());
-    assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "kept");
-    assert!(n.kv(&marker).is_some());
-    assert_eq!(ctx.call_issuer.markers_without_window.load(Ordering::Relaxed), 1, "counted");
-    n.a.shutdown().await;
-    let _ = std::fs::remove_dir_all(&n.dir);
-}
-
 /// rev794 round 4, T1 — **a door's marker cannot lose, gain or change its grant window and still read as its own.**
-/// A windowed marker with `until_ms` stripped (re-encoded without the field), one with the window moved, and a
-/// window-less marker given a window all fail `own_record_at`: the window's presence and value are signed.
+/// A marker with `until_ms` taken out, set to 0 or moved, and one signed with 0 and given a window, all fail
+/// `own_record_at`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rev794d_a_markers_window_is_signed_and_cannot_be_stripped_or_moved() {
     let n = node(Opts::default()).await;
@@ -1122,10 +1153,13 @@ async fn rev794d_a_markers_window_is_signed_and_cannot_be_stripped_or_moved() {
     let plain = super::grant_use::UseRecord::signed(ctx, super::grant_use::UseKind::Use, &marker, "uP", 0).unwrap();
     let mut given = plain.clone();
     given.until_ms = until;
-    let verdicts = [stripped, moved, given].map(|r| super::grant_use::own_record_at(ctx, &marker, &r.to_bytes()));
+    let mut absent = serde_json::to_value(&rec).unwrap();
+    absent.as_object_mut().unwrap().remove("until_ms").expect("the window is in the record");
+    let mut verdicts = [stripped, moved, given].map(|r| super::grant_use::own_record_at(ctx, &marker, &r.to_bytes())).to_vec();
+    verdicts.push(super::grant_use::own_record_at(ctx, &marker, &serde_json::to_vec(&absent).unwrap()));
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
-    assert_eq!(verdicts, [None, None, None], "stripped, moved and added windows are not this door's signed body");
+    assert_eq!(verdicts, [None, None, None, None], "zeroed, moved, added and missing windows are not this door's signed body");
 }
 
 /// **A release carries its use's window by construction** (#794's round-4 review, E4): `release_use` takes the window

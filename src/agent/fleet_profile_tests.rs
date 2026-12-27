@@ -632,24 +632,26 @@ async fn a_record_sent_again_and_again_is_judged_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
     let dir = fresh("passed-on");
-    let mk = |boot: Vec<NodeId>| {
+    let mk = |boot: Vec<NodeId>, tick: u64| {
         let (id, mut cfg) = over(&dir.join("tls"));
         cfg.bootstrap_peers = boot;
         cfg.reconnect_backoff_secs = 1;
-        cfg.health_check_interval_secs = 1;
-        // The pull's window: 30 s, as at the defaults, with a tick every second.
+        cfg.health_check_interval_secs = tick;
+        // No jitter, or a first tick at random within half a minute brings a pull inside the test's time.
+        cfg.health_check_max_jitter_ms = 1;
         cfg.peer_eviction_intervals = 30;
         (id.clone(), GossipAgent::new(id, cfg))
     };
-    let (ir, r) = mk(vec![]);
+    let (ir, r) = mk(vec![], 1);
     r.start().await.unwrap();
-    let (ic, c) = mk(vec![ir.clone()]);
+    // Every tick pulls from a member: C's is a minute, or a pull would bring what was not passed on.
+    let (ic, c) = mk(vec![ir.clone()], 60);
     c.start().await.unwrap();
     let met = within(30, || !r.trusted_identity_keys(&ic).is_empty() && !c.trusted_identity_keys(&ir).is_empty()
         && r.connected_peers().contains(&ic) && c.connected_peers().contains(&ir)).await;
-    // C pulls from R when R joins its peers, and then once in 30 s.
+    // C pulls from R when R joins its peers.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let (ix, x) = mk(vec![]);
+    let (ix, x) = mk(vec![], 1);
     let to_c = mycelium_core::writer::test_dial_key(&x.kv_state.dropped_frames, &ic.to_string());
     mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(to_c.clone(), 600_000);
     x.start().await.unwrap();

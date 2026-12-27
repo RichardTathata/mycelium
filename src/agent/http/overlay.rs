@@ -295,41 +295,37 @@ pub(super) async fn gw_overlay_lock_acquire(
     Json(body):  Json<LockAcquireBody>,
 ) -> impl IntoResponse {
     let ttl_secs = body.ttl_secs.unwrap_or(30).clamp(1, 3600);
-    let slot  = format!("lock/{}", body.name);
     // #164: `{holder}:{nonce}` value + a real consensus lease from ttl + converged-holder
-    // confirmation — the same fix as the Rust `distributed_lock`. The pre-fix gateway lock had
-    // all three bugs (no mutual exclusion, decorative ttl, unreleasable slot).
-    let value = Bytes::from(
-        format!("{}:{:016x}", ctx.agent_ctx.node_id, crate::agent::consensus_handle::lock_nonce()).into_bytes(),
-    );
+    // confirmation — the same fix as the Rust `distributed_lock`, through the same `Acquiring`. The pre-fix gateway lock
+    // had all three bugs (no mutual exclusion, decorative ttl, unreleasable slot).
+    let mut acquiring = crate::agent::ConsensusHandle { ctx: Arc::clone(&ctx.agent_ctx) }.acquiring(&body.name);
+    let (slot, value) = (acquiring.slot().to_string(), acquiring.value().clone());
     let cfg = crate::consensus::ConsensusConfig {
         committed_lease_secs: Some(ttl_secs),
+        rival_wait: crate::consensus::SINGLE_TRY_RIVAL_WAIT, // a single try, as `distributed_lock`
         ..crate::consensus::ConsensusConfig::default()
     };
 
     let started = mycelium_core::sim_seam::mono_instant();
     // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
     let watch = crate::consensus::OwnClaimWatch::new(&ctx.agent_ctx.own_claim_watch, &slot, &value);
-    let result = crate::consensus::outcome(overlay_exclusive_propose(&ctx.agent_ctx, &slot, value.clone(), cfg).await);
+    let result = crate::consensus::outcome(overlay_exclusive_propose(&ctx.agent_ctx, &slot, value, cfg).await);
+    acquiring.tried(watch.claimed_token(), started);
 
     let ttl = std::time::Duration::from_secs(ttl_secs);
     // The same guard the library issues (row A): ours only if the slot's top decision record says so; the token is
     // the decision's. A proposal that did not commit is read too (#1116): a rival may have committed this acquire's
     // own envelope, and the slot then names this node — `distributed_lock`'s rule, through the same helper.
     let granted = match &result {
-        crate::consensus::ConsensusResult::Committed { .. } => Some(crate::agent::consensus_handle::lock_guard_after_commit(
-            &ctx.agent_ctx, &body.name, &slot, value, started, ttl,
-        ).await),
+        crate::consensus::ConsensusResult::Committed { .. } => Some(acquiring.guard_after_commit(started, ttl).await),
         crate::consensus::ConsensusResult::Timeout { .. }
         | crate::consensus::ConsensusResult::Superseded { .. }
-        | crate::consensus::ConsensusResult::AlreadyDecided { .. } => crate::agent::consensus_handle::lock_guard_after_refusal(
-            &ctx.agent_ctx, &body.name, &slot, &value, watch.claimed_token(), started, ttl,
-        ).await,
+        | crate::consensus::ConsensusResult::AlreadyDecided { .. } => acquiring.guard_after_refusal(watch.claimed_token(), started, ttl).await,
         _ => None,
     };
     if let Some(granted) = granted {
         let guard = match granted {
-            Ok(g) => g,
+            Ok(g) => { acquiring.granted(); g }
             // The decision converged after the guard's own deadline (review D7): its own code.
             Err(crate::ConsistencyError::Timeout { .. }) => return (StatusCode::CONFLICT,
                 Json(json!({ "ok": false, "error": "expired_before_grant" }))).into_response(),
@@ -433,9 +429,17 @@ pub(super) async fn gw_overlay_elect(
             if converge {
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
-            // The live leader: a leadership whose lease lapsed or that was released is no leader.
-            if let Some(raw) = crate::consensus::live_committed_value(
-                    &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc))
+            // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
+            // its way when another member's acceptor has said that the slot is decided, so it is waited for as the library does.
+            let read = || crate::consensus::live_committed_value(
+                &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc));
+            let mut raw = read();
+            for _ in 0..40 {
+                if raw.is_some() { break; }
+                mycelium_core::sim_seam::sleep_ms("elect/converge", 25).await;
+                raw = read();
+            }
+            if let Some(raw) = raw
                 && let Ok(s) = std::str::from_utf8(&raw) {
                     return Json(json!({ "ok": true, "leader": s.to_string() })).into_response();
                 }
@@ -819,6 +823,7 @@ pub(super) fn log_group_task(
         let mk_cfg = || crate::consensus::ConsensusConfig {
             committed_lease_secs: Some(lease_secs),
             safety_sensitive: true,
+            counted_here: true, // a claim another proposer carried through is renewed on the next pass, by votes counted here
             ..crate::consensus::ConsensusConfig::default()
         };
 

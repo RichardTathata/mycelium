@@ -1093,7 +1093,8 @@ mod revoke {
         // The rotation and the revocation, seen at B.
         let t = crate::sim_seam::mono_instant();
         let agent_c = fleet.agent(c);
-        let rotated = fleet.on(c, async move { agent_c.rotate_identity_on_compromise(Duration::from_millis(500)).await });
+        let stolen_since = crate::sim_seam::wall_now_ms();
+        let rotated = fleet.on(c, async move { agent_c.rotate_identity_on_compromise(Duration::from_millis(500), stolen_since).await });
         let k1 = match rotated {
             Ok(k1) => k1,
             Err(e) => { check(rep, &t, "the compromised node rotates and revokes its key", Some(false), e.to_string()); return; }

@@ -75,6 +75,17 @@ impl AsyncWrite for GossipStream {
 impl Unpin for GossipStream {}
 
 impl GossipStream {
+    /// The socket under the stream.
+    pub(crate) fn tcp(&self) -> &TcpStream {
+        match self {
+            GossipStream::Plain(s) => s,
+            #[cfg(feature = "tls")]
+            GossipStream::TlsServer(s) => s.get_ref().0,
+            #[cfg(feature = "tls")]
+            GossipStream::TlsClient(s) => s.get_ref().0,
+        }
+    }
+
     /// The peer's **CA-validated** Ed25519 identity key, harvested from its cert after the
     /// handshake (identity-auth Phase 1b, `docs/design/identity-authentication.md`).
     ///

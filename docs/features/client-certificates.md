@@ -169,12 +169,9 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
 - **A name holding `@`.** The signed message binds the bare resource whole, `tool:weather@v2`, in all three languages
   (the cs vector's `at_case`). The provider reads the tool or skill from the envelope's claim up to its last `@`, so
   such a name binds and is not confused with another.
-- **After a peer restarts, its first calls can time out.** A gateway restarted gracefully can dispatch calls that time
-  out until the provider notices the dead connection (`/stats` reports both peers throughout): 1–2 s measured with a
-  1 s health tick, and a probe each way before calling narrows the window without closing it (five of twelve exit runs
-  still timed out once). A default fleet's window is inferred to be longer from the 10 s default tick; it was not measured. A
-  timed-out call has spent the grant it presents. See [identity and lifecycle §9 O2](../plans/identity-and-lifecycle.md#9--open-items-tracked) and
-  [issue #746](https://github.com/RichardTathata/mycelium/issues/746).
+- **A call in flight when a peer's process ends times out**, and has spent the grant it presents: whether it ran is unknown,
+  so it is not sent again. A call made once the peer is back is answered; it does not wait out the reconnect backoff
+  ([signal mesh](signal-mesh.md)).
 - **A possession proof that does not verify is `WrongHolder`**, whether the key is wrong or the proof binds other
   arguments: the gateway sees only the proof. The digest it binds is RFC 8785 in every language since
   identity-and-lifecycle I3, so a float in exponent form no longer makes an honest proof fail.

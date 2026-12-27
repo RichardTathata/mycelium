@@ -135,7 +135,9 @@ Human-operator auth, not agent identity.
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
 `docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`) and **the
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
-messages (`src/consensus.rs` → `sign_payload`) and the CA's endorsement of a node's key. The other
+messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
+own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
+`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use. The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
@@ -349,6 +351,33 @@ nobody has met. Audit verification still reads the history set.
   record. The reader of the second copy waits for the first one's judging (`connection::judged_elsewhere`); without that a call on
   the second connection was refused `unknown_signer`. It lets go of its own `judging` guard first, or two readers would wait for each
   other.
+- **A key has three standings, and each reader picks one** (§277). *Live* (`trusted_keys`): neither retired nor stolen; for whatever takes
+  effect now, mandates and grants included (`knowledge_keys::live_member_keys_of`). *Past* (`history_keys`, `past_identity_keys`,
+  `member_keys_of`): retired keys too, never a stolen one; for a record that stands and says when it was made. A new reader that takes
+  the past set for something live gives a replaced key back to whoever copied it.
+- **A replaced key retires because the node says so**, not because a newer certificate exists: `rotate_identity` after `activate`, and
+  `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
+  stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
+  back from a peer.
+- **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`). What the ended key
+  itself ended stands, unless that key was certified after the cut-off (`Ends::upholds`). Never decide it by a record's stamp: the thief
+  writes it. `EndedKeys` keeps the records of up to four signers for one key, since dropping an honest one that a thief's outbids would
+  bring the key back once the thief's falls.
+- **A slice of checks needs a memory that junk cannot empty, something that asks for the next slice** (`RecordMemory`, `IdentityLedger::more`),
+  **and a size that grows with the pile** (`ca_ended::slice`): every pass reads the pile, so a fixed slice costs its square. The large
+  slice is checked before the judging lock, which connections wait for.
+  Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
+  directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
+  answer never does, since it folds on its own thread.
+- **A task that serves several channels in a fixed order starves the later ones** when a pass outlasts the pause between two changes: take
+  every channel that has something in each pass (`start_identity_watcher`).
+- **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
+  same records are offered to the anchors only when valid now.
+- **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).
+  Whatever is in the store may be the thief's, and signing it would launder it.
+- **Work limits on untrusted records count what is new, not what is there.** The fold looked at the first eight records of a key, in
+  an order a member could choose with the certificates it claimed. Now each is checked once and remembered, so junk delays a genuine
+  record and cannot hide it.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.

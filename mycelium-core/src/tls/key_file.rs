@@ -84,6 +84,11 @@ impl PairKey {
         Self::from_seeds(SigningKey::from_bytes(&[n; 32]), Zeroizing::new([n; 32])).expect("any 32 bytes are a seed of either half")
     }
 
+    /// Its Ed25519 half, and the pair.
+    pub fn into_parts(self) -> (SigningKey, SecretKey) {
+        (self.ed25519, self.secret)
+    }
+
     /// The file's text.
     pub fn to_pem(&self) -> Result<Zeroizing<String>, String> {
         let pkcs8 = self.ed25519.to_pkcs8_der().map_err(|e| format!("encode the Ed25519 key: {e}"))?;
