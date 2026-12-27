@@ -1007,7 +1007,7 @@ The runnable demo is `examples/distributed_lock.rs`.
 have its value decided: once it has accepted its own envelope, a rival's phase 1 must carry that acceptance and commits
 it under the rival's ballot, keeping the original proposer and value. So a door that hands out a releasable handle
 cannot read `Timeout` (or `Superseded`, `AlreadyDecided`) as "not mine" — the slot may name it, with nobody holding the
-guard, until the lease ends. `lock_guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
+guard, until the lease ends. `Acquiring::guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
 and the gateway's lock route) grants only on **local evidence first**: this node's own acceptor memory accepted this
 acquire's envelope (the proposer notes the claimed envelope's token for a door's `OwnClaimWatch`, `src/consensus.rs`).
 Only then is the slot read, polled for up to a second and stopping at a live decision that is not this acquire's, and
@@ -1020,6 +1020,16 @@ are not stranded. Gates: `an_acquire_whose_own_envelope_a_rival_committed_is_acq
 `an_earlier_acquires_lease_from_this_node_is_not_this_acquires` (`src/agent/lock_lifecycle_api_tests.rs`),
 `the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed` (`src/agent/http/http_tests.rs`). The
 interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/consensus.rs`), not by load.
+
+**A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
+one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
+from its own call outlives the lease every reader judges by. `Acquiring::deadline` (`src/agent/consensus_handle.rs`) is the
+one place a lock's is computed. `elect_leader` and the log-group claim name no deadline to their caller and re-propose one
+value, so the same holds for whoever assumes one: fence on the epoch.
+
+**A decision that stood before a proposal began is no answer to it (#882).** A renewal that was not decided finds its own
+earlier term live. `ConsensusEngine::settle` leaves that decision out (`Ending::stood`) and answers `Timeout`. Gates:
+`a_later_trys_guard_never_outlives_the_lease_that_was_decided`, `a_leader_whose_renewal_was_not_decided_is_told`.
 
 ## Persistence: the store is never behind the WAL, and a snapshot never discards a WAL record
 

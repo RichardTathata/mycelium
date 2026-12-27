@@ -22778,41 +22778,75 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
 }
 
-/// **Members that elect a leader at the same moment run out of ballots** (#877; #882's second shape). Three members call
-/// `elect_leader` together, 60 rounds. Each has three ballots, pre-empts the others' and is pre-empted, and answers
-/// `Timeout` in a fraction of a second, long before any phase's 5 s. 2026-12-26: in 59 of 60 rounds at least one member
-/// did, in 18 of them all three, so nobody led; the median `Timeout` took 0.16 s and no consensus message was lost. The
-/// gateway answers it `504`, which is what S12 saw. A reproduction, not a gate: the engine change that ends it is decided
-/// on #877 and not built.
+/// **Members that elect a leader at the same moment learn who leads** (#877; #882's second shape). Three and then five
+/// members call `elect_leader` together, 20 rounds each. Nobody names another leader, and nobody is told `Timeout` in a round
+/// somebody won. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
+/// meshes at once on a machine under a load of 65. So what is held is a bound, 10 of 40.
+/// Before proposers stood back for one another it was a third of the rounds with three and over half with five.
+/// `MYCELIUM_ELECT_ROUNDS` runs more, to measure.
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "reproduces #877: cargo test --lib members_that_elect_at_once_run_out_of_ballots -- --ignored --nocapture"]
-async fn members_that_elect_at_once_run_out_of_ballots() {
-    const ROUNDS: usize = 60;
-    let (agents, _l, _serial) = electorate_mesh(3, |_| {}).await;
-    let (mut rounds_with_a_timeout, mut rounds_with_no_leader, mut slowest) = (0, 0, Duration::ZERO);
-    for round in 0..ROUNDS {
+async fn members_that_elect_at_once_learn_who_leads() {
+    let rounds = std::env::var("MYCELIUM_ELECT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20);
+    let (mut told_timeout, mut no_leader) = (0, 0);
+    for members in [3, 5] {
+        let (t, n) = elect_at_once(members, members, rounds, false).await;
+        (told_timeout, no_leader) = (told_timeout + t, no_leader + n);
+    }
+    assert_eq!(told_timeout, no_leader, "a member was told Timeout in a round somebody won");
+    assert!(no_leader * 4 <= rounds * 2, "{no_leader} of {} rounds had no leader", rounds * 2);
+}
+
+/// **A rival that died after it was promised a ballot delays the next election and does not stop it** (#882). Every member's
+/// acceptor is promised to a node that will never speak again; one member then calls `elect_leader` and leads, after it has
+/// stood back once for the dead node.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_is_elected_although_a_promised_rival_died() {
+    for members in [3, 5] {
+        assert_eq!(elect_at_once(members, 1, 5, true).await, (0, 0), "{members} members: told Timeout for a rival that had died");
+    }
+}
+
+/// `rounds` elections by the first `callers` of `members` nodes at once — with `dead_rival`, each member's acceptor promised first to a
+/// node that is gone — and the rounds in which any was told `Timeout`, and in which all were.
+#[cfg(feature = "consensus")]
+async fn elect_at_once(members: usize, callers: usize, rounds: usize, dead_rival: bool) -> (usize, usize) {
+    let (agents, _l, _serial) = electorate_mesh(members, |_| {}).await;
+    let (mut with_timeout, mut with_no_leader, mut took) = (0, 0, Vec::new());
+    for round in 0..rounds {
         let group = format!("elect-{round}");
         for n in &agents { n.mesh().join_group(group.as_str()); }
         roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
-        let calls: Vec<_> = agents.iter().map(|a| {
-            let (consensus, group) = (a.consensus(), group.clone());
-            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
-        }).collect();
-        let mut timeouts = 0;
-        for call in calls {
-            match call.await.unwrap() {
-                (Err(crate::ConsistencyError::Timeout { .. }), took) => { timeouts += 1; slowest = slowest.max(took); }
-                (other, _) => assert!(other.is_ok(), "round {round}: {other:?}"),
+        if dead_rival {
+            let gone = NodeId::new("127.0.0.1", 15_700).unwrap().id_hash();
+            for n in &agents {
+                let promise = crate::consensus::AcceptorSlot { promised: 5, promised_to: Some(gone), ..Default::default() };
+                n.task_ctx.consensus_accepted.pin().insert(Arc::from(format!("leader/{group}")), promise);
             }
         }
-        rounds_with_a_timeout += usize::from(timeouts > 0);
-        rounds_with_no_leader += usize::from(timeouts == agents.len());
+        let calls: Vec<_> = agents.iter().take(callers).map(|a| {
+            let (consensus, group) = (a.consensus(), group.clone());
+            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader_receipt(&group).await, t.elapsed()) })
+        }).collect();
+        let mut told = Vec::new();
+        for call in calls { told.push(call.await.unwrap()); }
+        took.extend(told.iter().map(|(_, t)| t.as_millis()));
+        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
+        let timeouts = told.iter().filter(|(said, _)| matches!(said, Err(crate::ConsistencyError::Timeout { .. }))).count();
+        // Everything a reader needs to tell two leaders from one who was told late: each answer, and the slot as each member has it.
+        let all = || agents.iter().enumerate().map(|(i, n)| format!("\n  {}: told {:?}; reads {:?}", n.node_id(), told.get(i),
+            crate::consensus_life::read_slot(&n.task_ctx.kv_state, &format!("leader/{group}"), mycelium_core::sim_seam::wall_now_ms()))).collect::<String>();
+        assert!(leaders.len() <= 1, "round {round}: TWO LEADERS: {leaders:?}{}", all());
+        assert!(told.iter().all(|(said, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
+        with_timeout += usize::from(timeouts > 0);
+        with_no_leader += usize::from(timeouts == callers);
     }
-    let drops: Vec<_> = agents.iter().map(|a| a.system_stats().consensus_signal_drops).collect();
-    println!("{rounds_with_a_timeout} of {ROUNDS} rounds had a Timeout, {rounds_with_no_leader} no leader; slowest Timeout {slowest:?}; consensus messages lost: {drops:?}");
+    took.sort_unstable();
+    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+        if dead_rival { ", a promised rival dead" } else { "" }, took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
-    assert_eq!(rounds_with_a_timeout, 0, "members that contend for one slot are told Timeout");
+    (with_timeout, with_no_leader)
 }
 
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's

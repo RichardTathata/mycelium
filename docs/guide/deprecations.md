@@ -222,6 +222,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
+| 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11554,7 +11555,7 @@ plus `ttl`. Past the deadline, the decision is released and the answer is `Timeo
 `504`, `Err(Superseded)` / `409 superseded`.
 
 - **Where:** `ConsensusHandle::distributed_lock`, and so `LockService::try_lock` and `LockService::lock`, which call
-  it; and `POST /gateway/overlay/lock/acquire`. Both doors use one helper, `lock_guard_after_refusal`
+  it; and `POST /gateway/overlay/lock/acquire`. Both doors use one helper, `Acquiring::guard_after_refusal`
   (`src/agent/consensus_handle.rs`).
 - **Latency, exactly.**
   - When this node's own acceptor never accepted the acquire's envelope, the refusal path reads nothing and adds
@@ -11591,7 +11592,7 @@ door's `Timeout` poll largely redundant, and that PR should shrink or remove the
   does not replay.** The `lock/converge` timer stream now has a second consumer, and the nonce is a recorded input.
 
 **The read and owner-signed records.** The slot is read with `consensus_life::read_slot`, the read
-`lock_guard_after_commit` makes after a `Committed`. `consensus/life/` records are not signed
+`Acquiring::guard_after_commit` makes after a `Committed`. `consensus/life/` records are not signed
 ([owner-signed-records](../wiki/dev/owner-signed-records.md), the `consensus/life/` row says *does not hold*), and the
 envelope this node proposed travels inline in its proposal, value and token included. So the record alone proves
 nothing: any member that heard the proposal can write it. That is why the grant also needs this node's own acceptance
@@ -12877,6 +12878,60 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+## 278. A contended proposal can take longer, and its answer says what was decided (3.0.0)
+
+**What changes.** A proposal that loses a ballot to another proposer waits before its next one, at most 500 ms each time. When its
+last ballot was refused too, it reads the slot, and waits up to `phase1_timeout` (5 s) to hear what the other decided. A slot
+nobody else wants, and a lock that is held, answer as fast as before.
+
+| The answer | Before | Now |
+|---|---|---|
+| `Timeout` after a contended slot | in about 0.2 s, often although somebody had won | only when no decision was seen; about 5 s, 6 s at most with the defaults, beyond the time its ballots take |
+| your own proposal, committed by another proposer | `Timeout` | `Committed`; with `consistent_set`, `Ok(())` |
+| your value, decided by another proposal | `Timeout` | `AlreadyDecided` |
+| another value was decided, after your proposal had carried it | `AlreadyDecided`, which reads "decided for your value" | `Superseded` |
+| a single try for a lock (`try_lock`, `distributed_lock`, the gateway's lock route), contended | `Timeout` in about 0.2 s | waits for other acquirers at most 1 s in all |
+| `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
+| a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
+| `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
+| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader |
+| a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
+| the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
+
+**What you do.** `ConsensusConfig` is `#[non_exhaustive]` ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)), so the new
+field breaks no code. A caller with a deadline of its own tells the proposal:
+
+```rust
+let mut config = ConsensusConfig::default();
+config.rival_wait = deadline.saturating_duration_since(Instant::now());   // Duration::ZERO waits for nobody
+```
+
+`rival_wait` bounds the waits for other proposers, not the ballots. `elect_leader`, `consistent_set` and their gateway routes take no
+such setting. **Raise a proxy's deadline, or that of an HTTP client you wrote, to 10 s or more in front of them** where it is lower: that
+covers members that contend and all answer, whose slowest call took 7.5 s when measured on a loaded machine. To cover members that do not answer, the bound
+with the defaults is 36 s, where it was 30 s, and one more for an election: three ballots of two phases, 5 s each, then 1 s of standing
+back and the 5 s wait. A node whose own disk has stalled takes longer ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)).
+
+**Three more things to check in your code.** A leader that renews, and then does its work only after the answer, must not wait for it past
+its lease: renew in a task of its own, or set `rival_wait` on `group_propose`. A holder that computed its stop from its own TTL reads
+`LockGuard::deadline` instead. And `Committed` no longer always means that this node counted the votes
+([what-is-proven](../operations/what-is-proven.md#committed-read-from-a-record)): where a decision confers authority, fence at the resource.
+
+An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` answers fires less often; re-baseline it.
+
+**Both SDKs wait 45 s** for `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose`, and keep
+the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 37 s, or leave it out.
+
+Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
+needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `cargo test --lib --features tls -- settle_tests members_that_elect_at_once_learn_who_leads a_leader_whose_renewal_was_not_decided_is_told`;
+  `f2_a_renewal_adopts_a_higher_foreign_acceptance`, which pinned the `Observed` of 2.46 and pins the `Timeout` now.
+- **Code:** `src/consensus.rs` (`settle`, `stand_back`, `ConsensusConfig::rival_wait`), `src/agent/lock_service.rs` (`lock`); `_CONSENSUS_TIMEOUT`
+  in `mycelium-py/src/mycelium/agent.py`, `CONSENSUS_TIMEOUT_MS` in `mycelium-ts/src/agent.ts`.
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

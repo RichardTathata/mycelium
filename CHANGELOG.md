@@ -276,6 +276,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
+  another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
+  that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at
+  most 500 ms, before it draws the next. One with no ballot left reads the slot, and waits up to `phase1_timeout` for the
+  decision. A `Timeout` that nobody won can so take about 5 s longer than it did, and trying again is right.
+  `ConsensusConfig::rival_wait` (new) bounds both waits for a caller with less time. The caller's own proposal, committed by
+  another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
+  try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
+  `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
+  releases a lock decided for it meanwhile. An election that another member won names the winner when the decision's record is late,
+  and no longer answers `Superseded`. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  votes this node counted. What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the
+  calls that wait on consensus 45 s, above the gateway's own bound of 37 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does

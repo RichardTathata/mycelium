@@ -214,6 +214,7 @@ async fn a_bad_vote_decoded_by_two_proposals_counts_once() {
     let mut prepares = a.task_ctx.signal_handlers.register_tap(Arc::from("consensus.propose"), 16);
     let cfg = crate::ConsensusConfig {
         quorum_size: 3, max_ballots: 1, phase1_timeout: Duration::from_secs(60), ballot_retry_jitter_ms: 0,
+        rival_wait: Duration::ZERO, // nobody decides these slots, and a refused proposal would wait 60 s for it
         ..crate::ConsensusConfig::default()
     };
     let run = |slot: &'static str| {
