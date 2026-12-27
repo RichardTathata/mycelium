@@ -2173,6 +2173,39 @@ mod tests {
         assert_ne!(anew.sha256(), first.sha256());
     }
 
+    /// **A close that names an offer on other terms does not make it a candidate**: on the plain path any member can append such a close.
+    #[tokio::test]
+    async fn a_forged_close_cannot_bring_back_an_offer_on_an_earlier_announcement() {
+        let agent = live().await;
+        let (hub, driver) = (ContractNet::new(Arc::clone(&agent), "hub"), ContractNet::new(Arc::clone(&agent), "driver-a"));
+        hub.announce("r", "1 crate", "any", 10, 1).unwrap();
+        driver.offer("r", "2 km", 2).expect("announced");
+        let second = hub.announce("r", "9 crates", "any", 20, 11).unwrap();
+        let old: Vec<ClosedOffer> = hub.offers("r").iter().map(|(hlc, o)| ClosedOffer::of(*hlc, o)).collect();
+        let named = old.len();
+        forge_close(&agent, "r", serde_json::to_value(Close {
+            requirement: "r".into(), declarer: "hub".into(), deadline_ms: 20, announcement_sha256: second.sha256(), closed_at_ms: 20,
+            offers: old, signature: None,
+        }).unwrap());
+        let counted = hub.close_of("r").map(|c| c.offers.len());
+        let planned = hub.plan_award("r", AwardRule::LowestParticipant, 20);
+        agent.shutdown().await;
+        assert_eq!((named, counted), (1, Some(1)), "the premise: the plain path counts the forged close");
+        assert!(matches!(planned, Err(CommitmentRefusal::NoOffers)), "{planned:?}");
+    }
+
+    /// An announcement the store refuses is not reported as made.
+    #[tokio::test]
+    async fn an_announcement_that_was_not_written_is_refused_by_name() {
+        let agent = live().await;
+        let hub = ContractNet::new(Arc::clone(&agent), "hub");
+        let made = hub.announce("r", "x".repeat(MAX_CLOSE_WRITE_BYTES + 1), "any", 10, 1).err();
+        let stands = hub.announcement("r");
+        agent.shutdown().await;
+        assert!(matches!(made, Some(CommitmentRefusal::AnnouncementNotWritten)), "{made:?}");
+        assert_eq!(stands, None);
+    }
+
     /// **The same words by somebody else, or unsigned, are not this declarer's announcement**: signed `announce` writes its own over them.
     #[tokio::test]
     async fn announcing_the_same_words_does_not_adopt_a_head_the_declarer_did_not_sign() {
@@ -2198,7 +2231,10 @@ mod tests {
         let fleet = hub.fleet_id().unwrap();
         let bare = Announcement { signature: None, ..first.clone() };
         let theirs = Announcement { declarer: "mallory".into(), ..bare.clone() }.signed(fleet, &keys["mallory"]);
-        let forged = [bare.clone(), bare.clone().signed(fleet, &keys["mallory"]), theirs, Announcement { terms: "90 crates".into(), ..first.clone() }];
+        // One key may act under two names: what it signed as another declarer is not the hub's.
+        let other_name = Announcement { declarer: "hub-west".into(), ..bare.clone() }.signed(fleet, &keys["hub"]);
+        assert_eq!(bare.sha256(), first.sha256(), "the digest is of the text, not of who signed it");
+        let forged = [bare.clone(), bare.clone().signed(fleet, &keys["mallory"]), theirs, other_name, Announcement { terms: "90 crates".into(), ..first.clone() }];
         let seen: Vec<_> = forged.iter().map(|f| {
             let _ = agent.kv().set("cn/r", encode(f));
             (
@@ -2212,7 +2248,7 @@ mod tests {
         let _ = agent.kv().set("cn/r", encode(&first));
         let genuine = hub.announcement_of_verified("r", "hub", resolve);
         agent.shutdown().await;
-        assert_eq!(seen, [(true, true, true); 4], "(head refused, plan refused by name, close and award not found)");
+        assert_eq!(seen, [(true, true, true); 5], "(head refused, plan refused by name, close and award not found)");
         assert!(matches!(closed, Some(CommitmentRefusal::AnnouncementUnproven)), "a signed close of an unsigned announcement: {closed:?}");
         assert_eq!(genuine, Some(first));
     }
