@@ -464,6 +464,9 @@ jobs:
       # per-process seed on the replay path diverges — decision for decision; a recording from another feature set or shard
       # count is refused by name. The recorder is `#[ignore]` (re-record with `-- --ignored record_the_schedule_run_into_the_corpus`).
       - run: cargo test --features sim --test schedule_replay
+      # The library's own tests of a replay: those whose name holds "replay". A test inside `src/` that needs `sim` has no other
+      # line, so it takes such a name.
+      - run: cargo test --lib --features sim,test-util,compliance,a2a -- replay
       # The item log's effects on the disk go through the replay seam: a recorded run, a failed rewrite included, replays to
       # the same ids and the same bytes in another directory.
       - run: cargo test --features sim --test item_log_replay

@@ -130,6 +130,45 @@ async fn cancel_call_returns_the_providers_receipt_and_counts_it() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **A recording of a provider answering a cancel replays** (#833). The provider's answer runs on this test's thread under a
+/// kernel: it stops the call, waits for the work to end, and says `stopped`; then the same for a second call, from the
+/// first one's recording. The work's end wins the wait, so the recording holds no wait. Seen failing first, as `replay
+/// diverged at timer authority/cancel-confirm`.
+#[cfg(feature = "sim")]
+#[tokio::test]
+async fn a_recorded_answer_to_a_cancel_replays() {
+    use mycelium_core::sim_seam::{install, take, SimContext};
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let by = crate::mandate::PrincipalId::new(super::gateway_caller::node_principal(g.a.node_id())).expect("a principal");
+    let mut recorded = None;
+    for run in 1..=2 {
+        let g2 = Arc::clone(&g);
+        let answered = tokio::spawn(async move { g2.client_call("slow").await });
+        p.running(1).await;
+        p.began(run).await;
+        let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+        let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+        let sources = mycelium_sim::Sources::seeded(9, g.now());
+        let kernel = recorded.clone().map_or_else(mycelium_sim::Kernel::recording, mycelium_sim::Kernel::replaying);
+        install(SimContext { kernel, sources, node: "p".into(), offsets: Default::default() });
+        let said = call_cancel::answer(p.ctx(), &by, &revoking, true).await;
+        let kernel = take().expect("installed").kernel;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&said).unwrap()["class"], "stopped", "run {run}");
+        let trace = kernel.trace().clone();
+        if run == 1 {
+            assert!(!trace.entries().is_empty() && !trace.to_text().contains("cancel-confirm"), "the work's end did not win the wait:\n{}", trace.to_text());
+            recorded = Some(trace);
+        } else {
+            assert!(kernel.is_exhausted(), "the replay stopped at {} of {}", kernel.position(), trace.entries().len());
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call was stopped");
+    }
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
 /// **A cancel-forward from a node other than the term's issuing gateway is refused `cancel_not_from_issuer`, and the
 /// call keeps running** (exit 7). `p` itself relays the gateway's genuine, gateway-signed revoking checkpoint to
 /// itself: refused by name, counted, nothing held — and the call still runs. Then the gateway's own forward stops it.

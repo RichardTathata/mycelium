@@ -139,7 +139,7 @@ impl DoorWrite {
     }
 
     /// How the write ended, waiting no later than `deadline` for it; `None` at the deadline.
-    pub(crate) async fn settled_by(&self, deadline: std::time::Instant) -> Option<DoorSettled> {
+    pub(crate) async fn settled_by(&self, deadline: &mut mycelium_core::sim_seam::Deadline) -> Option<DoorSettled> {
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -147,14 +147,10 @@ impl DoorWrite {
             if let Some(settled) = self.settled.get() {
                 return Some(settled.clone());
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
+            if deadline.passed() {
                 return None;
             }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-answer-bound", left.as_millis() as u64) => {}
-            }
+            let _ = deadline.unless(noted).await;
         }
     }
 }
@@ -511,7 +507,7 @@ impl InFlight {
 
     /// The running forward's receipt class, waiting up to `within_ms` for it.
     async fn receipt(&self, within_ms: u64) -> Option<CancelClass> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-forward-joined", within_ms);
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -519,14 +515,10 @@ impl InFlight {
             if let Some(class) = self.class.get() {
                 return Some(class.clone());
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
+            if deadline.passed() {
                 return None;
             }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-forward-joined", left.as_millis() as u64) => {}
-            }
+            let _ = deadline.unless(noted).await;
         }
     }
 }
@@ -959,7 +951,7 @@ impl CallSink {
     /// answer was noted in time — read as no stop seen.
     #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
     pub(crate) async fn forwarded_class(&self, after: u64, within_ms: u64) -> Option<CancelClass> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-forwarded", within_ms);
         loop {
             let noted = self.forwarded_note.notified();
             tokio::pin!(noted);
@@ -967,14 +959,10 @@ impl CallSink {
             if let Some(class) = self.answer_after(after) {
                 return Some(class);
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
+            if deadline.passed() {
                 return None;
             }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-forwarded", left.as_millis() as u64) => {}
-            }
+            let _ = deadline.unless(noted).await;
         }
     }
 
@@ -1072,7 +1060,7 @@ pub(crate) fn not_to_be_sent(ctx: &TaskCtx, term: Option<&str>) -> bool {
 /// counted (`revokes_past_bound`). A write the disk refuses is logged, as before. Without the node's context to run it
 /// on (`CallIssuer::owner`, set at start) it runs here, unbounded, as before §9 O17.
 pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'static str) {
-    let started = mycelium_core::sim_seam::mono_instant();
+    let mut bound = mycelium_core::sim_seam::deadline_ms("authority/revoke-bound", cancel_answer_bound_ms(ctx));
     let report = move |term: &str, r: Result<bool, super::call_issuer::RevokeRefusal>| {
         if let Err(e) = r {
             tracing::warn!(term, site, "a call not sent could not be revoked on disk: {e:?}");
@@ -1094,13 +1082,9 @@ pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'stati
             let _ = tx.send(());
         }
     });
-    let left = (started + Duration::from_millis(cancel_answer_bound_ms(ctx))).saturating_duration_since(mycelium_core::sim_seam::mono_instant());
     // Written only on the task's own word: a sender dropped without it (the task dropped — spawned at shutdown, or
     // aborted) is not a write done, and is answered and counted as one past the bound (#1028's review, M5).
-    let written = tokio::select! {
-        done = done_rx => done.is_ok(),
-        _ = mycelium_core::sim_seam::sleep_ms("authority/revoke-bound", left.as_millis() as u64) => false,
-    };
+    let written = matches!(bound.unless(done_rx).await, Some(Ok(())));
     if !written {
         ctx.call_issuer.cancel_forwards.revokes_past_bound.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
@@ -1359,7 +1343,7 @@ fn predating(_ctx: &TaskCtx) -> bool {
 
 /// Hold the revocation, ask the work to stop, and say what happened — waiting up to [`CANCEL_CONFIRM_WAIT_MS`] for
 /// work whose agent promised to stop to end, if `wait`.
-async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckpoint, wait: bool) -> Vec<u8> {
+pub(super) async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckpoint, wait: bool) -> Vec<u8> {
     #[cfg(test)]
     if test_hooks::take_panic(&test_hooks::PANIC_IN_ANSWER, &ctx.node_id) {
         panic!("a test's planted panic in the provider's answer");
@@ -1397,7 +1381,7 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
                 (_, u) if u > 0 => "unbounded",
                 _ if !wait => "stop_requested",
                 _ => {
-                    let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(CANCEL_CONFIRM_WAIT_MS);
+                    let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-confirm", CANCEL_CONFIRM_WAIT_MS);
                     loop {
                         let ended = authority.work_ended();
                         // A registration whose agent promised to stop can still end as a release the provider cannot
@@ -1411,14 +1395,10 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
                             }
                             _ => {}
                         }
-                        let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-                        if left.is_zero() {
+                        if deadline.passed() {
                             break "stop_requested";
                         }
-                        tokio::select! {
-                            _ = ended => {}
-                            _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-confirm", left.as_millis() as u64) => {}
-                        }
+                        let _ = deadline.unless(ended).await;
                     }
                 }
             }
@@ -1544,7 +1524,7 @@ impl Answering {
 
     /// The answer, once given, waiting up to `within_ms` for it.
     async fn wait(&self, within_ms: u64) -> Option<Vec<u8>> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-answer-joined", within_ms);
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -1555,14 +1535,10 @@ impl Answering {
             if self.abandoned.load(Ordering::SeqCst) {
                 return None;
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
+            if deadline.passed() {
                 return None;
             }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-answer-joined", left.as_millis() as u64) => {}
-            }
+            let _ = deadline.unless(noted).await;
         }
     }
 }

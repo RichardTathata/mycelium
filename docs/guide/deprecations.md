@@ -6842,6 +6842,8 @@ counter lives in the `Seams` built for each call). Making draws differ also need
 health monitor and the membership governor share `jitter`; `consensus.ballot_jitter`, `consensus/collect*` and
 `nonce` have several callers each — and that changes the paused-clock timer interleaving: `mycelium test --faults
 replay` over the co-op fixture diverged on every run. It waits for the replay harness's owner (the ER33 wiki entry).
+**Closed in 3.0.0 (#891)**: a stream's draws advance, the governor's has a name of its own (`membership/jitter`), and the fixture
+replays. The callers of the other shared names still share their streams.
 
 **Will the compiler tell me?** For an exhaustive `match` on `TraceError`, yes.
 

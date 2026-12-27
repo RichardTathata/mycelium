@@ -1305,6 +1305,15 @@ fn record_parked_completion(state: &A2aState, task_id: &str, parked: Task) {
     });
 }
 
+/// The bound on a cancel's answer (§9 O17), counted from now.
+fn cancel_bound(state: &A2aState) -> mycelium_core::sim_seam::Deadline {
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    let ms = super::call_cancel::cancel_answer_bound_ms(&state.task_ctx);
+    #[cfg(not(all(feature = "gateway", feature = "tls")))]
+    let ms = state.task_ctx.config.cancel_answer_timeout_ms;
+    mycelium_core::sim_seam::deadline_ms("authority/cancel-answer-bound", ms)
+}
+
 /// [`handle_tasks_cancel_from`], its bound counted from now: the tests' entry (the door passes its request's arrival).
 #[cfg(test)]
 async fn handle_tasks_cancel(
@@ -1314,7 +1323,7 @@ async fn handle_tasks_cancel(
     params: &Value,
     asked:  Option<Generation>,
 ) -> Value {
-    handle_tasks_cancel_from(state, caller, id, params, asked, mycelium_core::sim_seam::mono_instant()).await
+    handle_tasks_cancel_from(state, caller, id, params, asked, cancel_bound(state)).await
 }
 
 /// `tasks/cancel` / `CancelTask`: the same owner rule as `tasks/get`, checked before the task's state,
@@ -1361,14 +1370,14 @@ async fn handle_tasks_cancel(
 /// read an unknown outcome as one). An answer that arrives after the cancel recorded `canceled` is discarded: its send
 /// is answered `canceled`.
 ///
-/// `arrived`: the request's arrival at the door's handler, from which the bound is counted (§9 O17).
+/// `bound`: how long the answer may take, counted from the request's arrival at the door's handler (§9 O17).
 async fn handle_tasks_cancel_from(
     state:   &A2aState,
     caller:  Option<&ResolvedPrincipal>,
     id:      Option<Value>,
     params:  &Value,
     asked:   Option<Generation>,
-    arrived: std::time::Instant,
+    bound:   mycelium_core::sim_seam::Deadline,
 ) -> Value {
     let task_id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let owner = task_owner(caller);
@@ -1414,8 +1423,8 @@ async fn handle_tasks_cancel_from(
             } else {
                 state.task_ctx.call_issuer.cancel_forwards.door_writes_joined.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            let bound = std::time::Duration::from_millis(super::call_cancel::cancel_answer_bound_ms(&state.task_ctx));
-            return match write.settled_by(arrived + bound).await {
+            let mut bound = bound;
+            return match write.settled_by(&mut bound).await {
                 Some(super::call_cancel::DoorSettled::Record(pending)) => answer_from_record(state, task_id, id, generation, &pending),
                 // Past the bound, or an outcome not known here: the same delivery-unknown result (M1).
                 Some(super::call_cancel::DoorSettled::Unknown) | None => answer_delivery_unknown(state, task_id, id, generation),
@@ -1423,7 +1432,7 @@ async fn handle_tasks_cancel_from(
         }
     }
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
-    let _ = arrived;
+    let _ = bound;
     // Recorded `canceled` unless its send completed meanwhile: a completed task is not cancelled. The record stays
     // (ER26), so `tasks/get` and the send read what this answers; `A2A_TASK_TTL` removes it like any other.
     match record_canceled(state, task_id) {
@@ -1914,7 +1923,7 @@ pub(crate) async fn a2a_jsonrpc_full(
     raw:          axum::body::Bytes,
 ) -> axum::response::Response {
     // §9 O17: a cancel's answer is bounded from here — the request's arrival at this handler, its body read.
-    let arrived = mycelium_core::sim_seam::mono_instant();
+    let bound = cancel_bound(&state);
     // X4: a causal field carried as a header is never read — counted against this door.
     super::http::note_misplaced_causal_headers(&state.task_ctx, &headers, "a2a");
     let body: Value = match serde_json::from_slice(&raw) {
@@ -2008,7 +2017,7 @@ pub(crate) async fn a2a_jsonrpc_full(
             Err(error) => error,
         },
         Verb::Get    => handle_tasks_get(&state, caller.as_ref(), id.clone(), &params, generation),
-        Verb::Cancel => handle_tasks_cancel_from(&state, caller.as_ref(), id.clone(), &params, generation, arrived).await,
+        Verb::Cancel => handle_tasks_cancel_from(&state, caller.as_ref(), id.clone(), &params, generation, bound).await,
     };
     Json(result).into_response()
 }

@@ -167,8 +167,8 @@ iteration of the writer's `select!`, which a frame's arrival cancelled: `Record`
 and an unpaused `Replay` asks for it on its first poll, so the first recording with an idle lane would have diverged.
 The ticker's state moves only after a tick completes, so a tick a sibling arm cancels is asked again, not skipped — the
 same contract as every other periodic loop here. **What remains, stated:** an unpaused replay still consults the
-ticker's next entry on the first poll of a tick, as it does for every ticker; and `call_cancel::answer` keeps the
-cancellable-sleep shape the lane had (a `sleep_ms` raced against the work's end), a known instance outside B1, so a recording of a provider answering a cancel diverges on unpaused replay: tracked in #833. The
+ticker's next entry on the first poll of a tick, as it does for every ticker; `call_cancel::answer` had the
+cancellable-sleep shape too; it waits on a seam `Deadline` now (§3.1.7). The
 lane's `run_peer_writer` otherwise reuses the data writer's sites (the `jitter` draw, `mono_now_ns`), so the gate's
 baseline row for `writer.rs` does not move. The name is formatted per control frame — a cold path, at most 64
 in flight per peer — not cached as the gossip streams' are. Two sockets to one peer are real network timing, which is
@@ -435,10 +435,14 @@ fell due in the same timer turn: a phase set by wall time at start-up. So a re-r
 six choices (reproduced every time with the poll replaced by a yield). The driver now ends when the gap has run **and**
 both advertisements have been rewritten since the work ran: three re-records are byte-identical.
 
-**A second defect, seen while tracing it and not fixed here (#891):** a named RNG stream's counter
-lives on `Seams`, which `installed::with_seams` builds per read, so every draw on a stream under a kernel is the
-stream's first — the governor's jitter and the health monitor's are both 56 ms in every recording, which is what put
-the two waits side by side.
+**A second defect, seen while tracing it, closed 2026-12-27 (#891):** a named RNG stream's counter lived on `Seams`, which
+`installed::with_seams` builds per read, so every draw on a stream under a kernel was the stream's first — the governor's jitter and the
+health monitor's were both 56 ms in every recording, which is what put the two waits side by side. The counter is on
+`Sources` now, per node and stream. A replay reads recorded values, so older recordings replay as before; a new recording
+draws other values from a stream's second draw on. Neither checked-in corpus draws twice from one stream, so neither changed. It was built
+once before and taken out again (ER33, R10-06, `ace5e286`): the co-op fixture's replay then diverged on timer order. The causes found
+since (#887, ER45, #892, #913) are closed, and it replays: 6 of 6 runs. The membership governor's jitter has a stream of its own,
+`membership/jitter`, so that its draw and the health monitor's do not depend on which of the two starts first.
 
 ### 3.1.5 A chain of seamed waits drifts in the recording and not in the replay (2026-12-06, #892)
 
@@ -561,6 +565,27 @@ heartbeat's `stop(0ms)` in shutdown; re-record it. The y2 corpus was re-recorded
 unrecorded (`swim/probe`, `gc/tick`, the governor, the emergent debounce, `kv-persist/*`, `sched/close` among those on
 the corpus's recorded path). A general recorded stop fence for every task at shutdown is a follow-up design question (#1107).
 The agent's `Drop` (no shutdown) still stops the heartbeat by the unrecorded shutdown signal.
+
+### 3.1.7 A bound on work, raced against the work's end (2026-12-27, #833)
+
+**What it was.** "Wait for the work to end, at most 2 s" was `select! { ended, sleep_ms(stream, left) }` in a loop that computed `left`
+again each time. A sleep is recorded only when it completes. So a sleep that the work's end cancelled left no entry, and an
+unpaused replay asked for it on its first poll and diverged; a paused replay ran the race again. And `left` was a span of the
+real clock, so a bound that did run out asked the replay for another number of milliseconds than it had recorded.
+
+**The rule now: the bound is one wait with one length, and the trace says who won.** `sim_seam::deadline_ms(site, ms)` is made
+once, before the loop, and `Deadline::unless(other)` waits. While recording, a bound that runs out writes `sleep(ms)`; one the
+work beat writes nothing. A replay asks what its stream holds next: a wait, and it takes the bound, whatever the work does
+meanwhile; nothing, and it waits for the work. Each `Deadline` has a stream of its own, `site#n`, `n` its number under this
+kernel, because several cancels wait at once and a stream's next entry is all that says whose it is.
+
+**On it:** every bounded wait on a cancel's path — `authority/cancel-confirm`, `…/cancel-answer-bound`, `…/cancel-forward-joined`,
+`…/cancel-forwarded`, `…/cancel-answer-joined`, `…/revoke-bound`, `…/exact-repeat-joined`. Pinned by
+`sim_seam::tests::a_bounded_wait_replays_whoever_won_it` (who wins, how often the loop comes round, both clocks) with its two
+`before_833_*` plants, and by `a_recorded_answer_to_a_cancel_replays`, a provider's real answer. **Limit:** `n` is the order
+in which one site's bounds were made, so two of one site made in another order in the replay take each other's streams.
+**Not on it:** the waits raced against a *stop* (#1107), and the expiry waits of the watch streams, whose other side is a change
+of the watched records.
 
 ## 4. Sleeps whose duration is a correctness assumption
 
