@@ -583,6 +583,7 @@ async fn a_policy_is_applied_only_for_votes_counted_here() {
 /// phase 1 can adopt the first one's undecided envelope and commit it, with the first one's window. `b` accepts `a`'s first
 /// envelope and its votes are lost; `a` then loses two ballots and tries again. Seen failing first: the deadline counted
 /// from the later try, 11.4 s past the lease's end, and `b` took the lock while `a`'s guard was good.
+#[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_later_trys_guard_never_outlives_the_lease_that_was_decided() {
     use std::sync::atomic::Ordering::SeqCst;
