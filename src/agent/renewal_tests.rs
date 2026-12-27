@@ -170,7 +170,7 @@ async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(known, "setup");
-    assert!(cut.is_err() && alone.is_err() && foreign.as_ref().is_err_and(|e| e.to_string().contains("another key")), "{cut:?} {alone:?} {foreign:?}");
+    assert!(cut.is_err() && alone.is_err() && foreign.as_ref().is_err_and(|e| e.to_string().contains("restart the node")), "{cut:?} {alone:?} {foreign:?}");
     assert!(unchanged, "CHANGED by a file it refused");
     assert_eq!(same.unwrap(), None);
     assert!(taken != was && shown, "NOT TAKEN: the renewed certificate");
