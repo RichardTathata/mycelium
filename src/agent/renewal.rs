@@ -62,7 +62,8 @@ pub(crate) fn days_left(ends_ms: u64, now_ms: u64) -> i64 {
     (ends_ms as i64).saturating_sub(now_ms as i64).div_euclid(DAY_MS as i64)
 }
 
-/// When the certificate this node presents ends, and where that stands.
+/// When the certificate this node presents ends, and where that stands: for `/health` and `/stats`.
+#[cfg(feature = "gateway")]
 pub(crate) fn own_end(ctx: &TaskCtx) -> Option<(u64, End)> {
     let ends = record_ends_ms(&ctx.tls.get()?.node_record())?;
     Some((ends, End::at(ends, wall_now_ms())))

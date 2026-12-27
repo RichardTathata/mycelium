@@ -1,7 +1,7 @@
 //! **`mycelium tls renew`**: certificates made again before they end, at the CA's directory and from the certificates alone.
 //!
 //! The CA's host sees no fleet, so it cannot know which keys were revoked or which members removed. The operator brings that as a
-//! file, [`Ended`], read from a gateway (`mycelium identity revocations --records --format json`), or says that there is none.
+//! file, [`Ended`](crate::tls_renew::Ended), read from a gateway (`mycelium identity revocations --records --format json`), or says that there is none.
 //! Each revocation in it proves itself and is checked here; the gateway is trusted for the list being whole. **A mistake is
 //! soft**: the fleet counts a revocation of a key whatever certificate the key has, so a renewed one brings nothing back.
 
