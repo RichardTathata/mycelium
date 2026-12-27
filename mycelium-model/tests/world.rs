@@ -81,11 +81,16 @@ fn three_nodes() {
     all("three", three);
 }
 
-/// Runs that found something once, far from seed 0. The first four: a node opened beside a mirror that it had heard of a moment
-/// before. The last two: the model had no step for a node that leaves the role to a candidate, as its log refuses.
+/// Runs that found something once, far from seed 0. Three nodes, the first four: a node opened beside a mirror that it had heard of a
+/// moment before. The next two: the model had no step for a node that leaves the role to a candidate, as its log refuses. The
+/// others: here a machine that takes "it has taken in all" for "it has given all" opens beside one that holds more.
 #[test]
 fn seeds_that_found_something() {
-    for seed in [9_003_470, 20_011_025, 30_025_289, 40_006_290, 61_039_514, 83_006_038] {
+    for seed in [9_003_470, 20_011_025, 30_025_289, 40_006_290, 61_039_514, 83_006_038, 44_424, 200_065_602] {
         one("three", three(seed), seed);
     }
+    for seed in [94_484, 200_065_548] {
+        one("configured", random(&[Primary, Mirror], seed), seed);
+    }
+    one("two configured", random(&[Primary, Primary], 69_708), 69_708);
 }

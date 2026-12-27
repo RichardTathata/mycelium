@@ -47,3 +47,6 @@ Added 2026-12-27, from the fourth review:
   primary shut for 451 looks.
 - **"It was empty" is old news.** A store with a history need not wait for a mirror that says so. An empty store has to: opened beside
   it, it would hide what the mirror was given since. The tie found that in the first version of the rule.
+- **A tie that never failed on a planted fault proves nothing about it.** "Ended" was at first taken from any time in the mirror's life.
+  That let pass a node which opened after the mirror had taken "ended" back. Asked for harm, the plant shows about once in 70,000
+  runs of a kind, so its seeds are in the fixed test.
