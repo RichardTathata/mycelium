@@ -12823,8 +12823,8 @@ mycelium-artifact accept library route/optimize --key reviewer.key            # 
 mycelium-artifact verify library --unit deploy/units/host.toml --fleet-ca ca-cert.pem
 ```
 
-The blobs stay where they are. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, monthly
-or oftener: it does nothing until a line has thirty days left, and then renews it
+The blobs stay where they are. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, every
+week: it does nothing until a line has thirty days left, and then renews it
 ([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry), with what a wrong clock does).
 
 | Rust, before | Now |

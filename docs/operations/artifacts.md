@@ -153,7 +153,8 @@ withdrawal. Then it does not come back, so renew lines in time:
 
 To renew, run the same `publish` again. More than 30 days before the expiry it changes nothing (*unchanged*), and a reviewer's
 acceptance stands. Within them it signs the line anew, and a proposal has to be accepted again, since the reviewer accepted the
-old date. So a publish job that runs every week or month renews by itself. Passing `--expires-in-days` always signs anew.
+old date. So a publish job that runs every week renews by itself; one that runs
+monthly can miss the thirty days. Passing `--expires-in-days` always signs anew.
 
 **Each node reads the expiry by its own clock.** A node whose clock is behind goes on installing from an expired line for as long
 as it is behind. One whose clock is ahead refuses a good line early, by that much, and says `line_expired` with the number of
