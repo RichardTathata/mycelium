@@ -49,10 +49,9 @@ pub enum GossipError {
 
     /// A peer sent a frame using an unsupported wire-protocol version.
     ///
-    /// `received` is the peer's version; `current` and `prev` are the versions this node
-    /// accepts. `hint` suggests whether the peer is too old or too new.
-    #[error("Unsupported wire version {received} (expected {current} or {prev}; {hint})")]
-    UnsupportedWireVersion { received: u8, current: u8, prev: u8, hint: &'static str },
+    /// `received` is the peer's version, `current` the one this node speaks, and `hint` what to do about it.
+    #[error("Unsupported wire version {received} (this node speaks {current}): {hint}")]
+    UnsupportedWireVersion { received: u8, current: u8, hint: &'static str },
 
     /// `start()` was called on an agent that is already running.
     #[error("Agent is already running; call start() only once")]

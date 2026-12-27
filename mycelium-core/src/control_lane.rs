@@ -478,7 +478,7 @@ impl ControlLane {
     ///
     /// The writer, so flagged, connects and writes an empty `StateResponse` as the lane's first frame — a receiver
     /// closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`, and an empty
-    /// `StateResponse` (a v12 frame, the answer to an anti-entropy probe whose digests match) changes nothing there
+    /// `StateResponse` (the answer to an anti-entropy probe whose digests match) changes nothing there
     /// but its `gossip_anti_entropy_rounds_total`. **A warm-up on a live lane stamps it** (#955's review, round 2): the
     /// lane's idle arm, finding a warm-up within its last idle window, writes another empty `StateResponse` and re-arms
     /// instead of closing — so the lane stays open while cancellable calls keep coming to `target`, and the keepalive

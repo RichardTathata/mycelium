@@ -7,6 +7,8 @@ cluster, a group, or one node — that spreads epidemically through the mesh. Fo
 relays a signal with hops left whether or not it acts on it; the two carve-outs are a frame addressed to this node,
 which terminates here, and a removed member's frames, dropped at the connection (each counted: `removed_member_frames_refused`
 by frame, `mesh_handshakes_refused` and `sessions_closed_by_removal` on TLS — [observability](../operations/observability.md#reading-stats)).
+A node of another wire version is no peer at all: its connection is closed at the first frame
+([deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades)).
 What a node acts on is decided by its [boundary](../guide/00-concepts.md#boundary), the groups it has joined:
 admission is scoped, and under load a node sheds group and cluster signals before they reach its handlers, never an
 individual one and never one of the four consensus kinds (below). A node can suppress a kind for a while: until then its signals are dropped at delivery, not held.

@@ -526,7 +526,7 @@ mod tests {
         let (_tx_commit, rx_commit) = tokio::sync::mpsc::channel(4);
         let listener = tokio::spawn(run_consensus_listener(engine(&x), cancel_rx, x.shutdown_tx.subscribe(), rx_propose, rx_commit));
         let slot = "app/rescoped";
-        let prepare = encode_consensus_msg(&ConsensusMsg::Prepare { slot: Arc::from(slot), ballot: 1, proposer: p.clone() });
+        let prepare = encode_consensus_msg(&ConsensusMsg::PrepareTerm { slot: Arc::from(slot), ballot: 1, proposer: p.clone() });
         tx_propose.send(crate::Signal {
             kind: Arc::from(consensus_kind::PROPOSE), scope: SignalScope::Group(Arc::from("h")), payload: prepare,
             sender: forger, nonce: 1,
@@ -551,7 +551,7 @@ mod tests {
         let listener = tokio::spawn(run_consensus_listener(engine(x), cancel_rx, x.shutdown_tx.subscribe(), rx_propose, rx_commit));
         let sentinel = "app/sentinel";
         let someone = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
-        let tail = (SignalScope::Cluster, ConsensusMsg::Prepare { slot: Arc::from(sentinel), ballot: 1, proposer: someone });
+        let tail = (SignalScope::Cluster, ConsensusMsg::PrepareTerm { slot: Arc::from(sentinel), ballot: 1, proposer: someone });
         for (n, (scope, msg)) in msgs.into_iter().chain([tail]).enumerate() {
             tx_propose.send(crate::Signal {
                 kind: Arc::from(consensus_kind::PROPOSE), scope, payload: encode_consensus_msg(&msg),
@@ -579,8 +579,8 @@ mod tests {
         roster(&x, "h", &[&me, &p]);
         let forger = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
         through_the_listener(&x, &forger, vec![
-            (SignalScope::Group(Arc::from("h")), ConsensusMsg::Prepare { slot: Arc::from("leader/h"), ballot: 1, proposer: p.clone() }),
-            (SignalScope::Group(Arc::from("r")), ConsensusMsg::Prepare { slot: Arc::from("leader/r"), ballot: 1, proposer: p.clone() }),
+            (SignalScope::Group(Arc::from("h")), ConsensusMsg::PrepareTerm { slot: Arc::from("leader/h"), ballot: 1, proposer: p.clone() }),
+            (SignalScope::Group(Arc::from("r")), ConsensusMsg::PrepareTerm { slot: Arc::from("leader/r"), ballot: 1, proposer: p.clone() }),
         ]).await;
         assert!(!x.task_ctx.electorate_routes.contains(&p), "a plain group's leader slot aimed a route at P");
     }

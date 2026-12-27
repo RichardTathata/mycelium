@@ -121,9 +121,9 @@ don't want that dependency.
   start unless you set a credential or the explicit `gateway_allow_unauthenticated` opt-in
   (since 2.32.0). Put mTLS / a proxy in front on untrusted networks — see guide
   [09-security.md](09-security.md) and [operations](../operations/README.md).
-- **Rolling upgrades are wire-version gated.** One version step per rollout
-  (`WIRE_VERSION`/`PREV_WIRE_VERSION`); mixed clusters spanning two steps won't
-  talk. See guide [13-cluster-topology.md](13-cluster-topology.md).
+- **Rolling upgrades are wire-version gated.** A node speaks one wire version and refuses the others by name. Two
+  releases with the same one can run together while you upgrade; two with different ones cannot, and the fleet is stopped
+  in between. See [deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades).
 - **Opacity/load is emergent, not commanded.** You don't "mark a node down"; nodes
   advertise load and peers route around it. See [00-concepts.md](00-concepts.md).
 - **Consistency is opt-in.** `kv()` is eventually consistent; reach for

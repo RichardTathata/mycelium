@@ -22,96 +22,54 @@ pub const MAX_FRAME_BYTES: usize = 10 * 1024 * 1024;
 /// silent permanent divergence. 64 KiB of headroom is far above the worst-case envelope.
 /// Payloads larger than this belong on the bulk transport (`bulk_call` / `bulk_serve`).
 pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
-/// Framing-level protocol version. Written before every serialized payload.
-/// v2: switched serialization from bincode 1.x to bincode 2.x (incompatible wire format).
-/// v3: timestamps changed from second to millisecond granularity (incompatible LWW semantics).
-/// v4: GossipUpdate.sender changed from NodeId (string) to u64 id_hash (compact wire identity).
-/// v5: integer encoding changed from varint to fixed-width (faster encode/decode).
-/// v6: GossipUpdate field order changed (nonce, sender, ttl, is_tombstone, timestamp, key, value)
-///     to place all fixed-width fields before variable-length fields, enabling in-place TTL
-///     decrement and zero-copy forwarding without re-encoding on each hop.
-/// v7: WireMessage::StateRequest gained `store_hash: u64` for anti-entropy fast-path skipping.
-///     v6 peers send `StateRequest { sender }` (no `store_hash` bytes). Bincode fixed-int
-///     cannot decode a struct with missing trailing fields; v6 frames are decoded into
-///     `WireMessageV6` and converted via `From`, producing `store_hash = 0` — the "no
-///     digest" sentinel that always triggers a full snapshot (correct graceful downgrade).
-/// v8: WireMessage::StateRequest gained `key_timestamps: Vec<(Arc<str>, u64)>` for two-round
-///     delta anti-entropy. The sender includes its full key→timestamp index so the responder
-///     only sends entries that are newer or absent on the sender's side. v7 peers send
-///     StateRequest without this field; they are decoded via `WireMessageV7` and converted
-///     with `key_timestamps = vec![]` — the "no digest" sentinel that triggers a full snapshot.
-/// v9: `GossipUpdate.timestamp` is now a Hybrid Logical Clock value packed as
-///     `(physical_ms_48 << 16) | logical_16` rather than a raw wall-clock millisecond.
-///     LWW comparisons are unchanged — `>` on the packed `u64` is still equivalent to
-///     `(phys, logical)` lex order. Receivers feed every incoming timestamp through
-///     `Hlc::observe` so locally-originated updates after an observed remote always
-///     have a strictly greater HLC, preserving causal happens-before under clock skew.
-///     v8 timestamps cannot be safely reinterpreted as HLC (they'd parse as a far-past
-///     physical with logical=0 and lose every LWW comparison), so v8 acceptance was
-///     closed when v9 shipped — `PREV_WIRE_VERSION = WIRE_VERSION = 9`. Mixed-version
-///     clusters must perform a stop-the-world upgrade.
-/// v10: Ed25519 signatures on locally-originated KV writes under the `tls` feature.
-///     A new `WireMessage::SignedData { update: GossipUpdate, signer: u64, signature: [u8; 64] }`
-///     variant carries the originator's Ed25519 signature over the hop-invariant fields
-///     (nonce, sender, is_tombstone, timestamp, key, value — excludes TTL). Receivers
-///     that know the signer's public key drop frames whose signature does not verify;
-///     receivers that have not yet received the signer's identity key accept the frame
-///     (fail-open). `WireMessage::Data` continues to be accepted unconditionally for
-///     non-TLS clusters and during rolling upgrades. v9 peers send only `Data` frames
-///     (never `SignedData`); since `Data` is variant 0 and `SignedData` is variant 5,
-///     no WireMessageV9 shim is needed — v9 frames decode cleanly with the v10 decoder.
+/// **The version of the mesh's TCP frames: one byte, before every payload.** A node speaks this one and no other.
 ///
-/// Rolling-upgrade policy: `read_frame` accepts frames at both `WIRE_VERSION` and
-/// `PREV_WIRE_VERSION`. When bumping WIRE_VERSION to N+1:
-///   1. Add a `WireMessageVN` / `GossipUpdateVN` struct with the *old* field layout if
-///      the binary layout of existing variants changed.
-///   2. Set `PREV_WIRE_VERSION = old WIRE_VERSION` (N).
-///   3. In the `FrameVersion::Previous` decode path, deserialize into `WireMessageVN`
-///      and convert to `WireMessage` via `From`.
-///   4. Forwarding always re-encodes at `WIRE_VERSION` so the cluster converges quickly.
-///   5. After all nodes are upgraded, set `PREV_WIRE_VERSION = WIRE_VERSION` to close
-///      the acceptance window.
+/// [`read_frame`] refuses a frame that names another version from its five-byte header, without reading what follows
+/// ([`GossipError::UnsupportedWireVersion`]); the connection handler counts it, names the peer at a bounded rate, and
+/// closes. Nothing of such a peer's is decoded, stored or passed on. The failure detector's datagrams carry a byte of
+/// their own under the same rule ([`SWIM_DATAGRAM_VERSION`](crate::swim::SWIM_DATAGRAM_VERSION)).
 ///
-/// v11: `hlc_seq: Option<u64>` added to `WireMessage::Signal` for causal ordering
-///     (`emit_ordered`).
-/// v12: anti-entropy switched from a full key→timestamp index to a Merkle digest.
-///     `WireMessage::StateRequest.key_timestamps: Vec<(Arc<str>, u64)>` (`O(keys)`)
-///     is replaced by `bucket_hashes: Vec<u64>` — a fixed `ANTI_ENTROPY_BUCKETS`-wide
-///     per-bucket XOR digest of the sender's live store (`O(buckets)`, see
-///     `store::store_bucket_hashes`). The responder compares its own digest and
-///     returns only entries in divergent buckets (`O(divergence)`). An empty
-///     `bucket_hashes` is the "no digest" sentinel → full snapshot. v11 peers send
-///     a `key_timestamps` StateRequest; `codec::decode_wire_v11` decodes it and
-///     drops the index (`bucket_hashes = vec![]` → full snapshot), the same graceful
-///     downgrade the v7→v8 and v6→v7 sentinels used. The serialization itself is the
-///     in-tree fixed-int codec (M11) — byte-identical to the former bincode, so the
-///     only v12 change is this struct shape, not the encoding.
+/// The layout is `codec`'s fixed-width integers and declaration order; the consensus messages inside a `Signal` and the
+/// datagrams are `serde_fixint`'s, the same rules. **Every frame, datagram and consensus message has its bytes pinned** in
+/// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code. [`WIRE_DIGEST`] is
+/// that file's.
 ///
-/// **Current state**: `PREV_WIRE_VERSION = 11`, `WIRE_VERSION = 12`. A dedicated
-/// `codec::decode_wire_v11` path is required because changing a variant's field layout changes the encoding.
-pub const WIRE_VERSION: u8 = 12;
-/// Previous wire version accepted during rolling upgrades.
-pub const PREV_WIRE_VERSION: u8 = 11;
+/// # Changing a frame
+///
+/// - **Until 3.0.0 is released**, version 13 is whatever `main` says it is. A change to a frame's bytes keeps the number 13
+///   and changes the fixture and [`WIRE_DIGEST`] in the same commit; two builds of `main` from either side of it do not
+///   understand each other, and nothing promises that they do: compare their digests. The signed entries, the signed messages and the authenticated datagrams
+///   that 3.0 still needs arrive this way.
+/// - **From 3.0.0 on**, no byte of a released version changes. A different layout of an existing frame is a new number,
+///   and the release that takes it says in its notes whether it also reads the one before.
+/// - A variant's number is its place in its enum: add one at the end, and never give a removed one's number away within
+///   a version.
+///
+/// Versions 2 to 12 were 2.x's. 2.46.0 speaks 12 and refuses 13 the same way.
+pub const WIRE_VERSION: u8 = 13;
 
-/// Which wire version a received frame was encoded with.
-/// Used by `handle_connection` to select the appropriate decoder and to decide
-/// whether the zero-copy Data forward path is safe (current version only).
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub enum FrameVersion {
-    /// Encoded at `WIRE_VERSION` — decode via `codec::decode_wire` and use the
-    /// zero-copy Data forwarding path.
-    Current,
-    /// Encoded at `PREV_WIRE_VERSION` — decode via `codec::decode_wire_v11` and
-    /// full re-encode on forward.
-    Previous,
+/// Which bytes this build means by version 13: the first 12 hex digits of the SHA-256 of `tests/fixtures/wire/13.txt`. In the
+/// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
+/// wire, and no peer checks it.
+pub const WIRE_DIGEST: &str = "4a3fe2c455f2";
+
+/// What a refusal of a frame or a datagram of another version tells the operator to do.
+pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
+    if received < spoken {
+        "the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a \
+         certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276)"
+    } else {
+        "the peer runs a later release of Mycelium: upgrade this node"
+    }
 }
+
 /// Fallback shard count used in unit tests that build `ConnContext` directly.
 /// `test-support` exposes it to the full crate's tests across the crate boundary
 /// (`#[cfg(test)]` items are invisible to dependents).
 #[cfg(any(test, feature = "test-support"))]
 pub const N_GOSSIP_SHARDS: usize = 4;
 
-/// Layout of a bincode-encoded `WireMessage::Data` payload (fixed-int encoding):
+/// Layout of an encoded `WireMessage::Data` payload:
 ///
 /// ```text
 ///   [0..4]  WireMessage variant tag (u32 LE) = 0 for Data  ← DATA_TAG
@@ -129,7 +87,7 @@ pub const N_GOSSIP_SHARDS: usize = 4;
 /// byte offsets — update them alongside these constants.
 ///
 /// Used by the early-dedup path to read the nonce directly from the wire buffer
-/// without a full bincode decode.
+/// without a full decode.
 pub const NONCE_OFFSET: usize = 4;
 /// Byte offset of the `ttl` field. Used for in-place TTL decrement during zero-copy forwarding.
 pub const TTL_OFFSET: usize = 20;
@@ -145,7 +103,7 @@ pub const ANTI_ENTROPY_NONCE: u64 = 0;
 
 /// A gossip data update propagated between nodes.
 ///
-/// Field order is load-bearing for the wire format (v6): fixed-width fields
+/// Field order is load-bearing for the wire format: fixed-width fields
 /// (nonce, sender, ttl, is_tombstone, timestamp) come first so the TTL can be
 /// decremented in-place at a known byte offset without a full decode/re-encode.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -182,8 +140,7 @@ pub enum WireMessage {
     /// (`store::store_bucket_hashes`, `ANTI_ENTROPY_BUCKETS` entries). The receiver
     /// computes its own digest and replies with the entries in every bucket whose
     /// hash differs — `O(divergence)` rather than `O(keys)`. An empty vec means
-    /// "no digest" — the receiver sends a full snapshot (backward-compat sentinel
-    /// for v11 peers downgraded via `codec::decode_wire_v11`, and for a fresh/empty store).
+    /// "no digest" — the receiver sends a full snapshot (what a fresh or empty store asks for).
     StateRequest { sender: NodeId, store_hash: u64, bucket_hashes: Vec<u64> },
     /// Response to `StateRequest`; contains the responder's current store.
     StateResponse { entries: Vec<SyncEntry> },
@@ -200,7 +157,7 @@ pub enum WireMessage {
         kind:    Arc<str>,
         payload: bytes::Bytes,
         /// HLC timestamp stamped by the sender at `emit_ordered()` time.
-        /// `None` = unordered emission (v10 compat); receiver delivers immediately.
+        /// `None` = unordered emission; receiver delivers immediately.
         /// `Some(ts)` = ordered; receiver may buffer to ensure causal delivery.
         hlc_seq: Option<u64>,
     },
@@ -405,12 +362,6 @@ pub async fn dispatch_gossip_send(
     }
 }
 
-// Previous-version (v11) frames are decoded by the hand-rolled `crate::codec::decode_wire_v11`: the
-// v11 layout is identical to v12 except `StateRequest` carries the old `key_timestamps` full index
-// instead of the `bucket_hashes` Merkle digest, which `decode_wire_v11` reads and discards, downgrading
-// to `bucket_hashes = vec![]` — the "no digest" sentinel, so a v11 peer's anti-entropy request simply
-// triggers a full snapshot during the rolling-upgrade window. (Signal already has `hlc_seq` in v11.)
-
 /// Writes a length-prefixed frame: `[4-byte len][WIRE_VERSION][payload]`.
 /// The 5-byte header and payload are written as two consecutive `write_all` calls;
 /// through the caller's `BufWriter` both land in the same kernel write on flush.
@@ -436,13 +387,11 @@ where
 const FRAME_INITIAL_RESERVE: usize = 64 * 1024;
 
 /// Reads one length-prefixed frame into `buf`, reusing its allocation.
-/// Returns [`FrameVersion`] so the caller can select the appropriate decoder.
-/// Accepts frames at both `WIRE_VERSION` and `PREV_WIRE_VERSION` to support
-/// rolling upgrades — see the `WIRE_VERSION` doc for the upgrade policy.
+/// A frame of another version than [`WIRE_VERSION`] is refused from its header, before a byte of its body is read.
 ///
 /// Uses `read_buf` with a `BufMut::limit` guard to avoid zero-initialising the
 /// destination region before `read_exact` fills it (safe, no unsafe code needed).
-pub async fn read_frame<R>(stream: &mut R, buf: &mut BytesMut) -> Result<FrameVersion, GossipError>
+pub async fn read_frame<R>(stream: &mut R, buf: &mut BytesMut) -> Result<(), GossipError>
 where
     R: AsyncRead + Unpin,
 {
@@ -452,23 +401,13 @@ where
     if total == 0 || total > MAX_FRAME_BYTES {
         return Err(GossipError::FrameTooLarge { size: total, limit: MAX_FRAME_BYTES });
     }
-    let frame_version = if header[4] == WIRE_VERSION {
-        FrameVersion::Current
-    } else if header[4] == PREV_WIRE_VERSION {
-        FrameVersion::Previous
-    } else {
-        let hint: &'static str = if header[4] < PREV_WIRE_VERSION {
-            "peer is running a significantly older version"
-        } else {
-            "peer is running a newer version"
-        };
+    if header[4] != WIRE_VERSION {
         return Err(GossipError::UnsupportedWireVersion {
             received: header[4],
             current:  WIRE_VERSION,
-            prev:     PREV_WIRE_VERSION,
-            hint,
+            hint:     version_hint(header[4], WIRE_VERSION),
         });
-    };
+    }
     let payload_len = total - 1;
     buf.clear();
     // Reserve what a frame usually needs, not what the header claims (#602's re-review, finding 8): a
@@ -491,7 +430,7 @@ where
             }
         }
     }
-    Ok(frame_version)
+    Ok(())
 }
 
 /// Forwarding hint passed alongside pre-encoded signal bytes into the gossip shard.
@@ -585,16 +524,15 @@ pub fn canonical_sign_bytes(u: &GossipUpdate) -> Vec<u8> {
 
 /// The domain tag of a KV `SignedData` signature (post-360 plan row F, 2.33.0): the signed message
 /// is `mycelium.kv/update/1 ‖ u32 len ‖ canonical` ([`kv_signing_message`]), beside the identity
-/// proof's `mycelium.identity/proof/1`, the consensus payload's `mycelium.consensus/msg/1` and the
+/// proof's `mycelium.identity/proof/1`, and the
 /// mandate's `mycelium.mandate/possession/1`, so a signature a node makes for one purpose is not a
-/// signature for another. The frame is unchanged (wire v12): `SignedData` carries the same bytes;
+/// signature for another. `SignedData` carries the same bytes;
 /// only the message under the signature gains the prefix.
 pub const KV_UPDATE_DOMAIN: &[u8] = b"mycelium.kv/update/1";
 
 /// The message a KV `SignedData` signature is made and verified over: [`KV_UPDATE_DOMAIN`], then the
 /// canonical bytes' length as a little-endian `u32`, then the canonical bytes
-/// ([`canonical_sign_bytes`]). Same shape as `helpers::identity_proof_message` and
-/// `consensus::consensus_signing_message`.
+/// ([`canonical_sign_bytes`]). Same shape as `helpers::identity_proof_message`.
 #[cfg_attr(not(feature = "tls"), allow(dead_code))]
 pub fn kv_signing_message(canonical: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(KV_UPDATE_DOMAIN.len() + 4 + canonical.len());
@@ -962,284 +900,23 @@ mod tests {
         assert!(matches!(msg, WireMessage::Data(_)), "no-tls path must return Data variant");
     }
 
-    /// Verifies the rolling-upgrade invariant: a frame encoded at PREV_WIRE_VERSION
-    /// (v11) is accepted by read_frame (returns FrameVersion::Previous) and the payload
-    /// decodes correctly via the live [`crate::codec::decode_wire_v11`] path. Specifically
-    /// confirms that a v11 StateRequest (carrying the old `key_timestamps` index)
-    /// downgrades to `bucket_hashes = vec![]` — the "no digest" sentinel that
-    /// triggers a full snapshot during the upgrade window.
+    /// **One version is spoken.** Every other version byte is refused from the header alone — here nothing follows it, and
+    /// the read does not wait for the 10 MB it announces — with the version, and what to do.
     #[tokio::test]
-    async fn read_frame_accepts_prev_wire_version() {
-        use tokio::io::AsyncWriteExt;
-
-        // Golden bincode-era v11 StateRequest bytes (sender 127.0.0.1:7000, store_hash 0x99, full
-        // key→timestamp index [("a",1),("bb",2)]) — captured when the codec was proven byte-identical
-        // to bincode fixed-int (WS-B M11). No dependency on the retired `bincode`.
-        const V11_STATE_REQUEST: &[u8] = &[
-            0x02, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x31, 0x32, 0x37,
-            0x2e, 0x30, 0x2e, 0x30, 0x2e, 0x31, 0x3a, 0x37, 0x30, 0x30, 0x30, 0x99, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x62, 0x62, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00,
-        ];
-
-        // Write a frame header stamped with PREV_WIRE_VERSION.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let mut writer = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let (mut reader, _) = listener.accept().await.unwrap();
-
-        let payload_len = V11_STATE_REQUEST.len() as u32 + 1; // +1 for the version byte
-        writer.write_all(&payload_len.to_be_bytes()).await.unwrap();
-        writer.write_all(&[PREV_WIRE_VERSION]).await.unwrap();
-        writer.write_all(V11_STATE_REQUEST).await.unwrap();
-
-        // read_frame must accept the v11 frame and report FrameVersion::Previous.
-        let mut buf = BytesMut::new();
-        let frame_ver = read_frame(&mut reader, &mut buf).await
-            .expect("read_frame must accept PREV_WIRE_VERSION frame");
-        assert_eq!(frame_ver, FrameVersion::Previous,
-            "v11 frame must be reported as FrameVersion::Previous");
-
-        // The live previous-decode path (codec) must downgrade it cleanly to the no-digest sentinel.
-        match crate::codec::decode_wire_v11(&buf).expect("v11 codec decode must succeed") {
-            WireMessage::StateRequest { store_hash, bucket_hashes, .. } => {
-                assert_eq!(store_hash, 0x99);
-                assert!(bucket_hashes.is_empty(),
-                    "v11 StateRequest must downgrade to bucket_hashes=vec![] (full-snapshot sentinel)");
-            }
-            other => panic!("expected WireMessage::StateRequest, got {other:?}"),
-        }
-    }
-
-    /// **Rolling-upgrade interop spike.** Proves the claim v2.1.0's release notes make:
-    /// a node at the CURRENT wire version (`WIRE_VERSION = 12`) *accepts AND APPLIES* a KV
-    /// write from a peer speaking the PREVIOUS wire version (`PREV_WIRE_VERSION = 11`), so
-    /// the two converge across the version boundary — end-to-end, not just codec-parse.
-    ///
-    /// This drives the exact path a live peer connection uses when it receives a v11 frame:
-    ///   1. a real `WireMessage::Data` KV `set` is built via [`make_gossip_update`] (HLC
-    ///      timestamp and all), then serialized. The `Data` payload is byte-identical across
-    ///      v11 and v12 — only `StateRequest` changed at v12 (full key→timestamp index →
-    ///      Merkle `bucket_hashes`), so these bytes *are* valid v11 wire bytes. (There is no
-    ///      `encode_wire_v11`; none is needed for `Data`.)
-    ///   2. the frame is written with `header[4] = PREV_WIRE_VERSION` — a v11 peer's stamp.
-    ///   3. [`read_frame`] accepts it and reports [`FrameVersion::Previous`] (the v11 path).
-    ///   4. the payload is decoded through the live [`crate::codec::decode_wire_v11`] path.
-    ///   5. the decoded update is applied via [`crate::store::apply_and_notify`] — the same
-    ///      LWW-merge apply a connection handler performs.
-    ///   6. the receiving node's store now returns the value → **converged across v11↔v12**.
-    ///
-    /// This *exceeds* `read_frame_accepts_prev_wire_version` (which only asserts a v11 frame
-    /// parses and downgrades a `StateRequest` to the no-digest sentinel): here a v11-encoded
-    /// KV value is decoded AND merged so the v12 store is readable at the key.
-    ///
-    /// Productionization step this spike de-risks: a *full two-binary cluster* — git-worktree
-    /// an old (`WIRE_VERSION = 11`) binary, run it alongside a v12 binary, and observe a real
-    /// gossip round converge over TCP. This test isolates the decode→apply boundary that a
-    /// two-binary run would exercise, with real v11 bytes, without the process orchestration.
-    #[tokio::test]
-    async fn prev_wire_version_kv_write_is_applied_and_converges() {
-        use crate::hlc::Hlc;
-        use crate::node_id::NodeId;
-        use crate::store::{scan_kv_prefix, KvState};
-
-        // (1) Build a genuine KV `set` the way every local write site does: through the
-        // canonical factory, which stamps an HLC timestamp. This is a v11-originated write.
-        let sender = NodeId::new("127.0.0.1", 7011).unwrap();
-        let hlc = Hlc::new();
-        let key: Arc<str> = Arc::from("spike/rolling-upgrade");
-        let value = Bytes::from_static(b"converged-across-v11-v12");
-        let update = make_gossip_update(&sender, 4, Arc::clone(&key), value.clone(), false, &hlc);
-        // The `Data` payload layout is identical in v11 and v12, so encoding the current
-        // message yields the exact bytes a v11 peer would put on the wire.
-        let payload = crate::codec::wire_to_bytes(&WireMessage::Data(update));
-
-        // (2) Write a frame stamped with PREV_WIRE_VERSION (write_frame hard-codes the
-        // CURRENT version, so we stamp the header by hand to impersonate a v11 peer).
-        let (mut w, mut r) = tokio::io::duplex(64 * 1024);
-        let total = (1u32 + payload.len() as u32).to_be_bytes();
-        w.write_all(&total).await.unwrap();
-        w.write_all(&[PREV_WIRE_VERSION]).await.unwrap();
-        w.write_all(&payload).await.unwrap();
-        drop(w);
-
-        // (3) The v12 receiver accepts the frame and routes it to the previous-version path.
-        let mut buf = BytesMut::new();
-        let frame_ver = read_frame(&mut r, &mut buf).await
-            .expect("v12 node must accept a PREV_WIRE_VERSION frame during a rolling upgrade");
-        assert_eq!(frame_ver, FrameVersion::Previous,
-            "the v11 frame must be reported as FrameVersion::Previous (the decode_wire_v11 path)");
-
-        // (4) Decode via the live v11 codec path a connection handler uses for Previous frames.
-        let decoded = crate::codec::decode_wire_v11(&buf)
-            .expect("v11 KV write must decode on the current node");
-        let recovered = match decoded {
-            WireMessage::Data(u) => u,
-            other => panic!("expected WireMessage::Data from the v11 KV write, got {other:?}"),
-        };
-        assert_eq!(&*recovered.key, &*key, "decoded key must survive the version boundary");
-        assert_eq!(recovered.value, value, "decoded value must survive the version boundary");
-
-        // (5) Apply through the real LWW-merge apply path onto a fresh (empty) v12 store.
-        let kv = KvState::new(0);
-        crate::store::apply_and_notify(&kv, &recovered);
-
-        // (6) Convergence: the v12 store now returns the value the v11 peer wrote.
-        let stored = kv.store.pin().get(key.as_ref()).and_then(|e| e.data.clone());
-        assert_eq!(stored, Some(value.clone()),
-            "v12 store must converge to the v11-encoded value (rolling-upgrade interop)");
-        // …and it is visible to the read path higher layers use.
-        let scanned = scan_kv_prefix(&kv, "spike/");
-        assert_eq!(scanned, vec![(key, value)],
-            "the converged v11 write must be readable via scan_kv_prefix");
-    }
-
-    /// **Rolling-upgrade policy clause 4** — *"Forwarding always re-encodes at
-    /// `WIRE_VERSION` so the cluster converges quickly."* The invariant: whatever
-    /// version a frame arrived at, when a node re-broadcasts it the outbound frame is
-    /// stamped the CURRENT version (v12). That is what lets a v11 write injected
-    /// anywhere pull the whole cluster to v12 — the first v12 node to forward it
-    /// re-stamps it current.
-    ///
-    /// [`write_frame`] is the sole frame-writer and takes no version parameter: it
-    /// hard-codes `header[4] = WIRE_VERSION` unconditionally, so the
-    /// `write_frame`-always-stamps-current property *is* the forwarding guarantee —
-    /// there is no higher-level re-forward path that stamps a different version. We
-    /// prove it along the real forward shape: take the bytes a v11 peer put on the
-    /// wire, decode them through the previous-version path, re-encode with the current
-    /// codec (what a forwarding node emits), frame them with `write_frame`, and assert
-    /// byte 4 is `WIRE_VERSION` (12) — not the arrival version.
-    #[tokio::test]
-    async fn rolling_upgrade_forwarding_re_encodes_at_current_version() {
-        use crate::hlc::Hlc;
-        use crate::node_id::NodeId;
-
-        // A KV write as a v11 peer would originate it (the Data layout is v11/v12-identical).
-        let sender = NodeId::new("127.0.0.1", 7011).unwrap();
-        let hlc = Hlc::new();
-        let update = make_gossip_update(
-            &sender, 4, Arc::from("fwd/reencode"), Bytes::from_static(b"payload"), false, &hlc,
-        );
-        let v11_bytes = crate::codec::wire_to_bytes(&WireMessage::Data(update));
-
-        // Receive-side of a forward: decode via the previous-version path, then
-        // re-encode with the current codec — exactly what a forwarding node does.
-        let decoded = crate::codec::decode_wire_v11(&v11_bytes)
-            .expect("v11 Data must decode on the current node");
-        let reencoded = crate::codec::wire_to_bytes(&decoded);
-
-        // Frame it for the outbound hop. write_frame stamps the version byte itself.
-        let mut out: Vec<u8> = Vec::new();
-        write_frame(&mut out, &reencoded).await.expect("write_frame must succeed");
-
-        assert_eq!(out[4], WIRE_VERSION,
-            "a forwarded frame must be stamped at WIRE_VERSION (current), not the arrival version");
-        assert_eq!(WIRE_VERSION, 12, "current wire version is v12");
-    }
-
-    /// **Rolling-upgrade data-plane interchangeability.** Clause 4 (lossless
-    /// re-encode on forward) and cluster-wide convergence only hold if a v11 peer's
-    /// KV write and a v12 peer's KV write are the *same bytes* on the data plane.
-    /// Two directions, one test:
-    ///   (a) a v12-encoded `Data` frame decodes via the CURRENT decoder
-    ///       ([`crate::codec::decode_wire`]) with key/value intact — the ordinary
-    ///       same-version receive path.
-    ///   (b) that same `Data` payload decoded via BOTH `decode_wire` and
-    ///       [`crate::codec::decode_wire_v11`] recovers a byte-identical update
-    ///       (nonce, sender, ttl, is_tombstone, HLC timestamp, key, value). This is
-    ///       what makes a v11 peer's write and a v12 peer's write interchangeable, so
-    ///       either can be re-encoded on forward without perturbing any Data field.
-    #[test]
-    fn rolling_upgrade_data_round_trips_losslessly_both_directions() {
-        use crate::hlc::Hlc;
-        use crate::node_id::NodeId;
-
-        let sender = NodeId::new("127.0.0.1", 7012).unwrap();
-        let hlc = Hlc::new();
-        let key: Arc<str> = Arc::from("rt/lossless");
-        let value = Bytes::from_static(b"interchangeable-across-v11-v12");
-        let update = make_gossip_update(&sender, 4, Arc::clone(&key), value.clone(), false, &hlc);
-        let encoded = crate::codec::wire_to_bytes(&WireMessage::Data(update.clone()));
-
-        // (a) The current decoder recovers key/value intact.
-        let cur = match crate::codec::decode_wire(&encoded).expect("current decode must succeed") {
-            WireMessage::Data(u) => u,
-            other => panic!("expected WireMessage::Data, got {other:?}"),
-        };
-        assert_eq!(&*cur.key, &*key, "current decoder must recover the key");
-        assert_eq!(cur.value, value, "current decoder must recover the value");
-
-        // (b) Both decoders recover an identical update — every Data field.
-        let prev = match crate::codec::decode_wire_v11(&encoded).expect("previous decode must succeed") {
-            WireMessage::Data(u) => u,
-            other => panic!("expected WireMessage::Data, got {other:?}"),
-        };
-        for (label, u) in [("current", &cur), ("previous", &prev)] {
-            assert_eq!(u.nonce, update.nonce, "{label}: nonce survives the version boundary");
-            assert_eq!(u.sender, update.sender, "{label}: sender survives");
-            assert_eq!(u.ttl, update.ttl, "{label}: ttl survives");
-            assert_eq!(u.is_tombstone, update.is_tombstone, "{label}: tombstone flag survives");
-            assert_eq!(u.timestamp, update.timestamp, "{label}: HLC timestamp survives (LWW-critical)");
-            assert_eq!(&*u.key, &*key, "{label}: key survives");
-            assert_eq!(u.value, value, "{label}: value survives");
-        }
-    }
-
-    /// **Rolling-upgrade accept-window boundaries.** Policy: [`read_frame`] accepts
-    /// frames at both `WIRE_VERSION` and `PREV_WIRE_VERSION`; everything else is
-    /// rejected. Pins all three boundary cases in one place so the accept window
-    /// cannot silently widen or narrow:
-    ///   - a `PREV_WIRE_VERSION` (v11) frame → [`FrameVersion::Previous`];
-    ///   - a `WIRE_VERSION` (v12) frame → [`FrameVersion::Current`];
-    ///   - a frame *below* `PREV_WIRE_VERSION` (v10) → rejected with
-    ///     [`GossipError::UnsupportedWireVersion`], carrying the "significantly older
-    ///     version" hint that `read_frame` attaches when `header[4] < PREV_WIRE_VERSION`.
-    #[tokio::test]
-    async fn rolling_upgrade_read_frame_version_boundaries() {
-        // Frame `payload` stamped with `version`, then read it back through read_frame.
-        async fn read_stamped(
-            version: u8,
-            payload: &[u8],
-        ) -> Result<FrameVersion, GossipError> {
-            let (mut w, mut r) = tokio::io::duplex(64 * 1024);
-            let total = (1u32 + payload.len() as u32).to_be_bytes();
-            w.write_all(&total).await.unwrap();
+    async fn every_other_version_is_refused_from_the_header() {
+        for version in (0..=u8::MAX).filter(|v| *v != WIRE_VERSION) {
+            let (mut w, mut r) = tokio::io::duplex(64);
+            w.write_all(&(MAX_FRAME_BYTES as u32).to_be_bytes()).await.unwrap();
             w.write_all(&[version]).await.unwrap();
-            w.write_all(payload).await.unwrap();
-            drop(w);
-            let mut buf = BytesMut::new();
-            read_frame(&mut r, &mut buf).await
-        }
-
-        let payload = b"boundary-probe";
-
-        // PREV_WIRE_VERSION (v11) sits at the low edge of the accept window → Previous.
-        let fv_prev = read_stamped(PREV_WIRE_VERSION, payload).await
-            .expect("a PREV_WIRE_VERSION frame must be accepted");
-        assert_eq!(fv_prev, FrameVersion::Previous,
-            "a PREV_WIRE_VERSION frame must be reported as FrameVersion::Previous");
-
-        // WIRE_VERSION (v12) is the current version → Current.
-        let fv_cur = read_stamped(WIRE_VERSION, payload).await
-            .expect("a WIRE_VERSION frame must be accepted");
-        assert_eq!(fv_cur, FrameVersion::Current,
-            "a WIRE_VERSION frame must be reported as FrameVersion::Current");
-
-        // One below the window (v10) → rejected with the documented error + hint.
-        let older = PREV_WIRE_VERSION - 1;
-        let err = read_stamped(older, payload).await
-            .expect_err("a version below PREV_WIRE_VERSION must be rejected");
-        match err {
-            GossipError::UnsupportedWireVersion { received, current, prev, hint } => {
-                assert_eq!(received, older, "error must report the received version");
-                assert_eq!(current, WIRE_VERSION, "error must report the current version");
-                assert_eq!(prev, PREV_WIRE_VERSION, "error must report the accepted previous version");
-                assert_eq!(hint, "peer is running a significantly older version",
-                    "a sub-PREV_WIRE_VERSION frame must get the 'significantly older' hint");
+            let read = tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut r, &mut BytesMut::new())).await;
+            match read.expect("refused without waiting for the body") {
+                Err(GossipError::UnsupportedWireVersion { received, current, hint }) => {
+                    assert_eq!((received, current), (version, WIRE_VERSION));
+                    let what_to_do = if version < WIRE_VERSION { "2.x" } else { "upgrade this node" };
+                    assert!(hint.contains(what_to_do), "{version}: {hint}");
+                }
+                other => panic!("version {version}: {other:?}"),
             }
-            other => panic!("expected UnsupportedWireVersion, got {other:?}"),
         }
     }
 }
@@ -1270,7 +947,7 @@ mod prop_tests {
 
     proptest! {
         /// Any payload up to 4 KiB survives write_frame + read_frame unchanged.
-        /// Tests the length-prefix framing layer independently of bincode encoding.
+        /// Tests the length-prefix framing layer independently of the codec.
         #[test]
         fn framing_round_trip(payload in prop::collection::vec(any::<u8>(), 0..=4096usize)) {
             let result = tokio::runtime::Builder::new_current_thread()

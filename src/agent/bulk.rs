@@ -1029,6 +1029,14 @@ mod tests {
         assert!(std::str::from_utf8(&tls[10..]).is_err(), "a pre-R7 responder reads the kind as invalid UTF-8 and drops it");
     }
 
+    /// **The bytes of a ticket**, as `tests/fixtures/wire/13.txt` pins them.
+    #[test]
+    fn every_bulk_ticket_is_the_pinned_bytes() {
+        let ticket = |https| encode_ticket(0x0102_0304_0506_0708, if https { 8443 } else { 8080 }, https, "echo").to_vec();
+        let pinned = mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "bulk-ticket/");
+        assert_eq!(pinned, [("http".to_string(), ticket(false)), ("https".to_string(), ticket(true))]);
+    }
+
     #[test]
     fn a_ticket_with_an_unknown_flag_or_too_short_is_refused() {
         let mut t = encode_ticket(7, 8443, true, "echo").to_vec();

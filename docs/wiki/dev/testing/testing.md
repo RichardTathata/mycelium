@@ -311,13 +311,18 @@ parsers" reads as a list of vulnerabilities; this one overstated the risk, so ea
 | `control/ledger.rs:362` + `serde_fixint` | Live, and **survives**: 20k mutations, 3,808 decodes, 0 panics. The unchecked `remaining()` subtraction is unreachable — reads check length first. Fuzz-targeted anyway, because a hand-rolled binary decoder on disk is the M2 Run-20 shape. |
 | `mycelium-commitment/src/lib.rs:482` | `serde_json`, memory-safe. The gap is **provenance, not a decoder bound**: `Offer`/`Award` are unsigned and `award()` picks from them. A design question for an open contract net, still open. |
 
-**Wire back-compat gate.** `codec::tests::decode_wire_v11_agrees_with_v12_on_every_shared_variant`
-proves the current decoder reads a **PREV-version (v11)** frame for every shared `WireMessage` variant
-— the rolling-upgrade contract (`StateRequest`'s deliberate Merkle-digest change is covered separately
-by `decode_wire_v11_downgrades_state_request`). **Corpus discipline** on a `WIRE_VERSION` bump:
-regenerate `GOLDENS`, freeze the *outgoing* version's bytes as `V{N}_*` fixtures, add a
-`decode_wire_v{N}`, and extend the gate so new code still decodes vN frames. A live two-binary
-mixed-version *cluster* test remains a documented (unbuilt) nightly-tier follow-up.
+**The wire's bytes are pinned, and one version is spoken.** `tests/fixtures/wire/13.txt` holds every TCP frame, UDP datagram and
+consensus message, written by `generate.py` beside it, which uses no Mycelium code. It also holds a real decision envelope,
+leased and permanent, and the bulk ticket; the caller envelope and the store's values are pinned elsewhere. `WIRE_DIGEST` must be
+the file's. Four tests read it, one where each is encoded: `every_frame_is_the_pinned_bytes` (`codec.rs`), `every_datagram_is_the_pinned_bytes` (`swim.rs`),
+`every_consensus_message_is_the_pinned_bytes` (`src/consensus.rs`), `every_bulk_ticket_is_the_pinned_bytes` (`src/agent/bulk.rs`). The first three fail on a variant that is not in the file. When the
+bytes may change is at `WIRE_VERSION` (`framing.rs`).
+
+**Refusal of 2.x** has two tests. `src/wire_refusal_tests.rs` sends a live node the bytes a released 2.46.0 sent
+(`tests/fixtures/wire/2.46.0.txt`, a capture) at both doors. `scripts/test-wire-refusal.py` runs the released 2.46.0 binary beside this
+build, both directions, and is CI's job `wire-refusal`, alone because it downloads that release: a failure to
+download says so. **The datagram door was found by the first one:** the failure detector has a version byte of its own,
+so moving the frames' alone left a 2.46 node a member here, over UDP.
 
 ## A local gate predicts CI only where it runs the same things (2026-09-22)
 
@@ -491,7 +496,7 @@ test that pins "the refusal ends the ballot" pins one interleaving. Assert what 
 in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
 `Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
 node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping the remote member's vote frames at the
-proposer (a frame filter on `VoteForValue` and `Vote`, letting its promises through) forces the
+proposer (a frame filter on `VoteForValue`, letting its promises through) forces the
 refusal-first order (`…_whose_own_refusal_is_first_…`). Forcing only one order leaves the other unpinned.
 
 ### The ballot key is an LWW liveness aid, not a max-register (#876, 2026-12-22)

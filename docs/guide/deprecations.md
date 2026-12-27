@@ -220,6 +220,7 @@ the notice.
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12070,8 +12071,8 @@ Wire: this change alters no frame.
 - **The second vote form is gone.** A voter sent two frames for each vote: `VoteForValue`, bound to the value it
   accepted, and the unbound `VoteWithLocality`, for a proposer older than 2.14.0. No proposer since 2.14.0 counts the
   second, and the voter's locality, which a Hard topology policy reads, travels in the first. Only `VoteForValue` is
-  sent now. The old message's number on the wire stays reserved: it decodes to nothing and is not given to another
-  message.
+  sent now. (The numbers of the messages start again at wire version 13,
+  [§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300).)
 
 **Why.** The switch existed so that a fleet could turn the new address on one node at a time, and off again; the second
 form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
@@ -12639,7 +12640,7 @@ longest, with the defaults and every shard full:
 |---|---|---|
 | a receipt write | log + shard | 7 s |
 | a call mint | (log + shard) × 2 | 14 s, before the call is sent |
-| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 5 and 8 | 35 to 51 s; 15 to 21 s if the log does not answer at all |
+| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 4 and 7 | 33 to 49 s; 13 to 19 s if the log does not answer at all |
 | a grant's refusal | evidence + decision journal + log + shard + evidence | 22 s |
 | a grant's issue or revocation | evidence + decision journal + (log + shard) × 2 + evidence | 29 s |
 
@@ -12749,3 +12750,70 @@ every node holds it twice for each key of each node
 - **Code:** `mycelium-core/src/tls/node_record.rs` (`NodeRecord`), `mycelium-core/src/tls/issue_list.rs`,
   `mycelium-core/src/tls.rs` (`FIRST_ISSUED_OID`, `verify_node_record`, `date_issue`); `src/agent/revocation.rs`
   (`judge_cert_tagged`), `src/agent/client_cert.rs` (`Mark`).
+
+## 276. A node speaks wire version 13 and no other, and a consensus message counts in its own fleet only (3.0.0)
+
+**What changes.**
+
+- **One wire version.** 2.x read its own version and the one before. A 3.0 node speaks 13 and refuses every other from a
+  frame's first five bytes: it closes the connection and decodes nothing. 2.46.0 refuses 13 the same way. The failure
+  detector's datagrams have a version byte of their own; it goes from 2 to 3, and a datagram with another is dropped. No node
+  of one release stores, answers or passes on anything of the other's.
+- **A refusal is counted and named.** `GET /stats` `wire_version_refused`, with `wire_version_refused_by_door` (`frame`,
+  `datagram`); `SystemStats::wire_version_refused`; the metric `gossip_wire_version_refused_total{door}`. The log names the
+  address and says what to do, at most once a minute for the node. With `[tls]`, a 2.x node fails the handshake first,
+  because its CA is not this fleet's ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+- **A consensus message is signed in the signing envelope**, as `consensus/message`
+  ([signatures.md](../reference/signatures.md)), so the signature covers the fleet's id and the key's. A vote, a promise or a
+  proposal made in another fleet is refused, whatever its key and address, and counted in `consensus_messages_refused.unverified`.
+- **What only a 2.x peer sent or read is gone:** the reader of version 11; the consensus messages `Propose`, `Prepare`,
+  `PrepareAck`, `Promise`, `Vote` and `Commit`, and the number kept free for the vote removed in
+  [§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874);
+  the check that told a KV signature of 2.32's form from a bad one, with its counter, and two counters that always read 0.
+  The messages that remain are numbered from 0 again. A decision is announced by one COMMIT, not two.
+
+**Why.** A 3.0 fleet has no 2.x node in it, and reads no 2.x data, so every form kept for one was a second way in. A vote that did
+not name its fleet counted in any fleet that knew the key.
+
+**Who is affected.** Every fleet: **there is no rolling upgrade from 2.x to 3.0.**
+
+**What you do.** Stop every node, then start the fleet on 3.0 as [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)
+says. Then look for one left behind:
+
+```bash
+curl -s $NODE/stats | jq '{wire_version_refused, wire_version_refused_by_door}'     # 0 on every node
+```
+
+If it climbs, the log line beside it has the address:
+
+```
+WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
+```
+
+On the 2.x node the log says `Unsupported wire version 13 (expected 12 or 11; peer is running a newer version)`.
+
+| Rust, before | Now |
+|---|---|
+| `framing::PREV_WIRE_VERSION`, `framing::FrameVersion`, `codec::decode_wire_v11` | none: one version is read |
+| `read_frame(..)` answers `FrameVersion` | answers `()`; another version is the error |
+| `GossipError::UnsupportedWireVersion { received, current, prev, hint }` | no `prev` |
+| `TransportBounds::{kv_untagged_signatures, kv_unsigned_accepted, kv_untagged_refused}` | none; `kv_unsigned_refused` stays |
+| a `SystemStats` literal; a `CoreCtx` literal | `wire_version_refused`; `sig_keys` (`tls`) |
+
+The `/stats` fields `kv_untagged_signatures`, `kv_unsigned_frames_accepted` and `kv_untagged_signatures_refused` are gone, with the metric
+`mycelium_kv_untagged_refused_total`. One signal less for each decision, of kind `consensus.commit`: re-baseline
+`gossip_signals_delivered_total{kind="consensus.commit"}` to half.
+
+**Not covered.** The signed bytes of a consensus message hold no scope and no time, so inside its fleet a member can still send a
+genuine one again ([what-is-proven](../operations/what-is-proven.md#signed-consensus-frame-replay)). **Until 3.0.0 is
+released**, two builds of `main` can differ in version 13's bytes: run one build across a test fleet. `GET /stats` `wire_digest`, also
+in the start log, is the same on nodes that agree; `wire_unreadable` counts what a node could not read of its own version.
+
+**Will the compiler tell me?** Yes for the Rust items. No for a node left behind, which is refused as above.
+
+- ***Check:*** `cargo test --lib --features tls -- consensus_fleet_tests wire_refusal_tests pinned_bytes`;
+  `cargo test -p mycelium-core --lib -- pinned_bytes every_other_version`;
+  `scripts/test-wire-refusal.py --new target/debug/mycelium`, which runs a released 2.46.0 beside this build.
+- **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
+  `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
+  bytes: `tests/fixtures/wire/13.txt`.

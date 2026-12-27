@@ -16,8 +16,8 @@ is part of a cluster if two things hold:
 2. **It passes admission** — with the `tls` feature, a peer is admitted only if it presents a
    certificate signed by the cluster's **CA** (`tls.ca_cert`). *That CA is the real definition
    of "this cluster"*: the set of mutually-reachable nodes holding a cert from the same CA.
-   Without TLS there is no cryptographic gate — any node that can reach the port and speak wire
-   v12 joins.
+   Without TLS there is no cryptographic gate — any node that can reach the port and speak its wire
+   version joins.
 
 > **`cluster_name` does NOT define membership.** It is a **label only** — surfaced on `/stats`,
 > as a `/metrics` `cluster` label, and in AgentFacts. It has *no effect on gossip or identity*.
