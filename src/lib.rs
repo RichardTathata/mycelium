@@ -367,7 +367,7 @@ pub use agent::ca_commit::{ca_commit_key, CA_COMMIT_PREFIX};
 /// mesh by both verifiers; published by `POST /gateway/identity/client-cert`; a newer one supersedes the older
 /// key ([`GossipAgent::client_key_standing`]).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{client_file, client_file_name, client_identity, consent_file_name, read_client_file, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
+pub use mycelium_core::tls::{client_file, client_file_name, client_identity, issued_by_ca, consent_file_name, read_client_file, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
 /// Identity-and-lifecycle I1: where a client principal's key stands — current, superseded by a newer
 /// certificate, or unknown — and the record path a client certificate is published under.
 #[cfg(feature = "tls")]

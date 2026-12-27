@@ -216,7 +216,7 @@ function text(value: string): Uint8Array[] {
 }
 
 /**
- * The bytes a mandate's establishing authority signs — the gateway's `Mandate::canonical_bytes`: the tag
+ * What the signature of a mandate's establishing authority states, inside the signing envelope — the gateway's `Mandate::canonical_bytes`: the tag
  * `mycelium.mandate/grant/1`, `holder`, `established_by`, `purpose` and `scope` each as a `u32` little-endian length
  * and its UTF-8 bytes; the number of `operations` as a `u32` and each operation so; then `epoch` as a `u64`, `term`
  * length-prefixed, `valid_from_ms` and `valid_until_ms` as `u64`, all little-endian.
@@ -260,8 +260,8 @@ export class ClientSigner {
    */
   static fromClientFile(key: string | Uint8Array, clientFile: string, opts?: { instance?: bigint }): ClientSigner {
     const file = JSON.parse(clientFile);
-    if (file?.schema !== "mycelium.client/1" || typeof file.principal !== "string") {
-      throw new Error("not the client-<issuer>-<name>.json that `mycelium tls issue --client` writes");
+    if (file?.schema !== "mycelium.client/1" || typeof file.principal !== "string" || !/^token:[^/]+\/.+$/.test(file.principal)) {
+      throw new Error("not a service's client-<issuer>-<name>.json, which `mycelium tls issue --client` writes");
     }
     return new ClientSigner(key, file.principal, file.fleet_id, opts);
   }

@@ -589,13 +589,14 @@ stream whose cancel was not recorded, or whose outcome the gateway does not know
 (`A2aError`) or a final event with no `status`, which ends the stream (engineering review ER26). **Type change:**
 `TaskStatusUpdate.status` is optional for that event, so under `strictNullChecks` read `event.status?.state`.
 
-### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
+### A service's own key: signed calls and its own grants
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
 fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
 `tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
-the id: it could name another fleet.
+the id: it could name another fleet. Against a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused
+`request_malformed` ([upgrade note](../docs/guide/deprecations.md)).
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
 `new A2aClient(url, { signer })` signs every `send` and `stream`. A tool that needs a grant is called under one the
 service holds:
@@ -620,7 +621,7 @@ door answers `400 unsafe_integer`, and a call presenting a grant over it is refu
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
 `McpError` otherwise, with the provider's reason in `.data.reason`: `client_key_unknown` (the gateway has not read
-the certificate yet — retry), `client_key_superseded`, `client_signature_invalid`, `client_signature_unsafe_integer`
+the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, thrown as an `Error` whose message names the status and `error`: `not_a_client_holder` (publish the
 certificate first), `too_many_pending` (retry after an answer or an expiry), `not_durable` (retry), `no_provider`.
@@ -881,7 +882,8 @@ The SDK is a client of one gateway; it carries what the doors it calls carry, an
   the client's side only, and a dropped stream is not resumed.
 - **Presenting a grant.** A grant's holder is the agent's node, so this SDK's client — a bearer, not the node — cannot
   present one: the supervisor's verbs are carried, the presenting side is the node's own (adopter-surface X3).
-- **Identity is the bearer's.** The principal the gateway resolves is the token's; this SDK signs nothing.
+- **Identity is the bearer's.** The principal the gateway resolves is the token's; a `ClientSigner` adds the client's
+  own signature, which the provider checks against the principal's current key.
 - **A receipt names the gateway node's rung and nothing above it** — never replication, never a peer's state.
 - **64-bit values are exact and the shapes match the gateway's** (0.2.0); what the gateway does not return — a
   provider's own record, a peer's durability — this SDK cannot show.

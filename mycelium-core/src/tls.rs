@@ -744,6 +744,18 @@ pub fn read_client_file(text: &str) -> Result<(String, crate::sig::FleetId), Str
     Ok((principal, fleet))
 }
 
+/// Whether the CA whose certificate is `ca` issued the certificate `der`, and it is valid at `at_ms`: the check a node makes of a
+/// member's certificate ([`NodeTls::verify_member_cert`]), for a program that holds the CA's certificate and is no node.
+#[cfg(feature = "tls")]
+pub fn issued_by_ca(ca: &[u8], der: &[u8], at_ms: u64) -> bool {
+    let mut roots = rustls::RootCertStore::empty();
+    if roots.add(rustls::pki_types::CertificateDer::from(ca.to_vec())).is_err() {
+        return false;
+    }
+    let chain = rustls::server::WebPkiClientVerifier::builder_with_provider(std::sync::Arc::new(roots), crypto_provider()).build();
+    chain.is_ok_and(|chain| MemberCheck::new(chain, &[]).chains(der, at_ms))
+}
+
 /// Read a client certificate's [`ClientIdentity`]: exactly one `mycelium-client://{issuer}/{name}` URI
 /// with two valid segments, a name not in [`RESERVED_CLIENT_NAMES`], and no `mycelium://` (node) or
 /// `mycelium-consent://` (I7) URI — a certificate naming both is no client's, no node's and no consent's. `None` otherwise. Says nothing about who issued it: judge

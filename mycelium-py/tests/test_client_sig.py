@@ -40,8 +40,9 @@ def test_a_signer_signs_for_one_fleet_and_says_where_its_id_is():
             ClientSigner(key, VECTOR["principal"], no_fleet)
         with pytest.raises(ValueError, match="mycelium tls issue --client"):
             ClientSigner.from_client_file(key, json.dumps({**file, "fleet_id": no_fleet}))
-    with pytest.raises(ValueError, match="mycelium tls issue --client"):
-        ClientSigner.from_client_file(key, json.dumps({**file, "schema": "another"}))
+    for wrong in ({"schema": "another"}, {"principal": ""}, {"principal": "consent:fleet/richard"}, {"principal": "token:/forecaster"}, {"principal": "token:fleet"}):
+        with pytest.raises(ValueError, match="mycelium tls issue --client"):
+            ClientSigner.from_client_file(key, json.dumps({**file, **wrong}))
 
 
 def test_the_payload_is_the_vectors():

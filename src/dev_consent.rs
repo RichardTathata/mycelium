@@ -206,7 +206,7 @@ impl std::fmt::Display for Refusal {
             ),
             Self::NoFleet { principal, file, why } => write!(
                 f,
-                "{}: {why}. A decision is signed for one fleet, and nothing is signed without its id. `mycelium tls issue --consent` writes it in `{}` beside the certificate: bring both, and run `mycelium dev consent enrol` again with --cert. For a development node, --ca-dir names its own certificate directory instead. A gateway is never asked",
+                "{}: {why}. A decision is signed for one fleet, and nothing is signed without its id. `mycelium tls issue --consent` writes it in `{}` beside the certificate: bring both, and run `mycelium dev consent enrol` again with --cert. For a development node, --ca-dir names its own certificate directory instead. A gateway is never asked (docs/guide/deprecations.md §281)",
                 file.display(),
                 file_beside_certificate(principal)
             ),
@@ -377,11 +377,11 @@ impl Store {
         self.dir.join(format!("{}.v3.json", self.stem()))
     }
 
-    /// The fleet the file at `file` names for this principal, from the file's text (`None`: there is no such file).
-    pub fn fleet_in(&self, file: &Path, text: Option<&str>) -> Result<FleetId, Refusal> {
+    /// The fleet the file at `file` names for this principal, from what reading the file gave.
+    pub fn fleet_in(&self, file: &Path, text: std::io::Result<String>) -> Result<FleetId, Refusal> {
         let no_fleet = |why: String| Refusal::NoFleet { principal: self.principal(), file: file.to_path_buf(), why };
-        let text = text.ok_or_else(|| no_fleet("there is no such file".into()))?;
-        match mycelium_core::tls::read_client_file(text).map_err(no_fleet)? {
+        let text = text.map_err(|e| no_fleet(if e.kind() == std::io::ErrorKind::NotFound { "there is no such file".into() } else { format!("it cannot be read: {e}") }))?;
+        match mycelium_core::tls::read_client_file(&text).map_err(no_fleet)? {
             (principal, fleet) if principal == self.principal() => Ok(fleet),
             (principal, _) => Err(no_fleet(format!("it is {principal}'s, not {}'s", self.principal()))),
         }
@@ -430,7 +430,8 @@ impl Store {
         let pem = consent_key::load_public(&self.cert_path())?.ok_or_else(not_enrolled)?;
         let pem = String::from_utf8(pem).map_err(|_| Refusal::NotAConsentCertificate("the stored certificate is not text".into()))?;
         let file = consent_key::load_public(&self.fleet_path())?;
-        let fleet = self.fleet_in(&self.fleet_path(), file.as_deref().map(String::from_utf8_lossy).as_deref())?;
+        let file = file.map(|text| String::from_utf8_lossy(&text).into_owned()).ok_or(std::io::ErrorKind::NotFound.into());
+        let fleet = self.fleet_in(&self.fleet_path(), file)?;
         Enrolment::check(key, &self.principal(), &pem, fleet)
     }
 }

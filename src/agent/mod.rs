@@ -3147,11 +3147,10 @@ impl GossipAgent {
     ///
     /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
     /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`),
-    /// the consensus payload (`mycelium.consensus/msg/1 ‖ …`) and a mandate possession
-    /// (`mycelium.mandate/possession/1 ‖ …`) are verified over tagged messages, so a signature made
-    /// here cannot be mistaken for one of those unless `msg` begins with that exact tag, which no
-    /// caller should produce. KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
+    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
+    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
+    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
+    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
     /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
     /// parse as one of those is the caller's to avoid. AgentFacts signs canonical JSON, whose first

@@ -11,8 +11,8 @@
 //! The signature is `call/client` in the signing envelope, for **one fleet** (`docs/reference/signatures.md`): two fleets
 //! can hold a certificate for one key, and what a client signs for the first says nothing in the second. It is over
 //! [`client_signature_payload`]: the principal the call is made as, the operation, the
-//! resource before `@`, the arguments' digest over their canonical form (`serde_json`'s compact, key-sorted
-//! encoding — the digest the possession proof already uses), and `cn`. **Published format**: the SDKs compute the
+//! resource before `@`, the arguments' digest over their canonical form (RFC 8785, [`canonical_json`]; the possession
+//! proof holds the same digest), and `cn`. **Published format**: the SDKs compute the
 //! same bytes, and `tests/fixtures/sig-v3/call__client.json` pins them in Rust, jest and pytest.
 //!
 //! ## Where it is checked
@@ -354,6 +354,9 @@ impl ClientSigner {
     /// beside `key`: it names the principal and the fleet. `Err` says why the text is not one.
     pub fn from_client_file(key: ed25519_dalek::SigningKey, client_file: &str) -> Result<Self, String> {
         let (principal, fleet) = mycelium_core::tls::read_client_file(client_file)?;
+        if !principal.strip_prefix("token:").and_then(|p| p.split_once('/')).is_some_and(|(issuer, name)| !issuer.is_empty() && !name.is_empty()) {
+            return Err(format!("its principal is {principal:?}, not a service's (token:<issuer>/<name>)"));
+        }
         Ok(Self::new(key, principal, fleet))
     }
 
@@ -426,6 +429,11 @@ impl ClientSigner {
     }
 }
 
+/// Added to the refusal of a signature or a decision with no `f`, which is what 2.x and its SDKs send.
+#[cfg(feature = "gateway")]
+pub(crate) const SIGNED_FOR_NO_FLEET: &str = ". It names no fleet, as a signature made for Mycelium 2.x does not: sign with mycelium-py or \
+     mycelium-ts 1.0 or later, for the fleet whose id `mycelium tls issue` wrote beside the certificate (docs/guide/deprecations.md §281)";
+
 #[cfg(feature = "gateway")]
 /// `cs` and `cn` from a request's `params._meta`: both or neither. `Err` names what is malformed.
 pub(crate) fn from_params(params: &serde_json::Value) -> Result<Option<(ClientSignature, ClientNonce)>, String> {
@@ -435,7 +443,8 @@ pub(crate) fn from_params(params: &serde_json::Value) -> Result<Option<(ClientSi
     match (cs, cn) {
         (None, None) => Ok(None),
         (Some(cs), Some(cn)) => {
-            let cs: ClientSignature = serde_json::from_value(cs.clone()).map_err(|e| format!("_meta.cs: {e}"))?;
+            let of_2_x = if cs.get("f").is_none() { SIGNED_FOR_NO_FLEET } else { "" };
+            let cs: ClientSignature = serde_json::from_value(cs.clone()).map_err(|e| format!("_meta.cs: {e}{of_2_x}"))?;
             let cn: ClientNonce = serde_json::from_value(cn.clone()).map_err(|e| format!("_meta.cn: {e}"))?;
             if cn.instance().is_none() {
                 return Err("_meta.cn.i: 16 lowercase hex digits".into());

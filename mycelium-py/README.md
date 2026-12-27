@@ -227,13 +227,15 @@ mandate = signer.prove_possession(grant, "skill.invoke", "skill:depot/dispatch",
 client.send("depot/dispatch", message, mandate=mandate)
 ```
 
-### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.15)
+### A service's own key: signed calls and its own grants
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
 (`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
 `client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
-they are. Never ask a gateway for the id: it could name another fleet. `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
+they are. Never ask a gateway for the id: it could name another fleet. Against
+a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
+([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
 grant is called under one the service holds:
 

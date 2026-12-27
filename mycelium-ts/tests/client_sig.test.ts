@@ -33,7 +33,9 @@ test("a signer signs for one fleet, and says where its id is", () => {
     expect(() => new ClientSigner(key, V.principal, none as string)).toThrow(/mycelium tls issue --client/);
     expect(() => ClientSigner.fromClientFile(key, JSON.stringify({ ...file, fleet_id: none }))).toThrow(/mycelium tls issue --client/);
   }
-  expect(() => ClientSigner.fromClientFile(key, JSON.stringify({ ...file, schema: "another" }))).toThrow(/mycelium tls issue --client/);
+  for (const wrong of [{ schema: "another" }, { principal: "" }, { principal: "consent:fleet/richard" }, { principal: "token:/forecaster" }, { principal: "token:fleet" }]) {
+    expect(() => ClientSigner.fromClientFile(key, JSON.stringify({ ...file, ...wrong }))).toThrow(/mycelium tls issue --client/);
+  }
 });
 
 test("the payload is the vector's", () => {

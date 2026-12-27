@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import struct
 import threading
 import time
@@ -236,7 +237,7 @@ def _lp(out: bytearray, b: bytes) -> None:
 
 
 def mandate_canonical_bytes(mandate: Dict[str, Any]) -> bytes:
-    """The bytes a mandate's establishing authority signs — the gateway's ``Mandate::canonical_bytes``: the tag
+    """What the signature of a mandate's establishing authority states, inside the signing envelope — the gateway's ``Mandate::canonical_bytes``: the tag
     ``mycelium.mandate/grant/1``, ``holder``, ``established_by``, ``purpose`` and ``scope`` each as a ``u32``
     little-endian length and its UTF-8 bytes; the number of ``operations`` as a ``u32`` and each operation so; then
     ``epoch`` as a ``u64``, ``term`` length-prefixed, ``valid_from_ms`` and ``valid_until_ms`` as ``u64``, all
@@ -285,9 +286,10 @@ class ClientSigner:
         import json
 
         file = json.loads(client_file)
-        if not isinstance(file, dict) or file.get("schema") != "mycelium.client/1" or not isinstance(file.get("principal"), str):
-            raise ValueError("not the client-<issuer>-<name>.json that `mycelium tls issue --client` writes")
-        return cls(key, file["principal"], file.get("fleet_id"), instance=instance)
+        principal = file.get("principal") if isinstance(file, dict) and file.get("schema") == "mycelium.client/1" else None
+        if not isinstance(principal, str) or not re.fullmatch(r"token:[^/]+/.+", principal):
+            raise ValueError("not a service's client-<issuer>-<name>.json, which `mycelium tls issue --client` writes")
+        return cls(key, principal, file.get("fleet_id"), instance=instance)
 
     def __init__(self, key: bytes, principal: str, fleet_id: str, *, instance: Optional[int] = None) -> None:
         _fleet(fleet_id)

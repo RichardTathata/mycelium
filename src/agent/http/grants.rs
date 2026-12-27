@@ -60,6 +60,14 @@ fn set_pending_gauge(ctx: &TaskCtx, now_ms: u64) {
     let _ = (ctx, now_ms);
 }
 
+/// The signed decision in a body. One with no `f` was signed for 2.x, and its refusal says what to do.
+fn read_signed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::agent::grant_decision::SignedDecision>, D::Error> {
+    use serde::{de::Error as _, Deserialize as _};
+    let Some(signed) = Option::<serde_json::Value>::deserialize(d)? else { return Ok(None) };
+    let of_2_x = if signed.get("f").is_none() { crate::agent::client_sig::SIGNED_FOR_NO_FLEET } else { "" };
+    serde_json::from_value(signed).map(Some).map_err(|e| D::Error::custom(format!("{e}{of_2_x}")))
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct GrantDecisionBody {
     /// `"issue"` or `"refuse"`.
@@ -72,7 +80,7 @@ pub(super) struct GrantDecisionBody {
     reason: Option<String>,
     /// The decider's signature over this decision (identity-and-lifecycle I3, D3): required, whichever scope the bearer
     /// holds (§9 O6). Optional here so its absence is refused by name (`decision_unsigned`), not as a parse error.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_signed")]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
     /// Where a bearer's unsigned decision named what it was made on (identity-and-lifecycle I7-S, D4). A signed
     /// decision names its block inside `signed`, and a body carrying both is refused.
@@ -1326,7 +1334,7 @@ pub(super) struct GrantRevokeBody {
     #[serde(default)]
     reason: Option<String>,
     /// The decider's signature over this revocation (identity-and-lifecycle I3, D3): required (§9 O6).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_signed")]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
 }
 

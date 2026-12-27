@@ -898,6 +898,15 @@ fn enrol_takes_the_fleet_from_the_issuers_file_or_a_ca_directory_and_from_no_gat
     assert!(!tree(&home).iter().any(|p| p.to_string_lossy().contains(".v3.cert") || p.to_string_lossy().ends_with(".v3.json")), "nothing was kept");
     let o = enrol(&["--ca-dir", out.to_str().unwrap()]);
     assert!(o.status.code() == Some(2) && text(&o).contains("CA certificate"), "a directory with no CA: {}", text(&o));
+    let other = root.join("other-ca");
+    mycelium::mint_ca(&other).expect("another fleet's CA");
+    let o = enrol(&["--ca-dir", other.to_str().unwrap()]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("did not issue"), "a CA that did not issue it: {}", text(&o));
+    // There and unreadable, which is not absent.
+    std::fs::write(&file, [0xff, 0xfe]).unwrap();
+    let o = enrol(&[]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("it cannot be read") && text(&o).contains("§281"), "{}", text(&o));
+    std::fs::remove_file(&file).unwrap();
     let o = enrol(&["--ca-dir", ca.to_str().unwrap()]);
     assert!(o.status.success() && text(&o).contains(&fleet.to_string()), "from the CA's directory: {}", text(&o));
     std::fs::rename(root.join("left-behind.json"), &file).unwrap();

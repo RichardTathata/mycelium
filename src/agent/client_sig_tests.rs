@@ -645,6 +645,7 @@ async fn a_signature_for_another_fleet_or_made_as_another_record_is_refused_at_t
     ];
     assert_eq!(got, expected.map(|(what, code)| (what, code.to_string(), code)));
     assert_eq!(unnamed["error"]["data"]["reason"], "request_malformed", "no field for the fleet: {unnamed}");
+    assert!(["§281", "mycelium-py", "1.0"].iter().all(|w| unnamed["error"]["message"].as_str().unwrap().contains(w)), "and says what to do: {unnamed}");
     assert!(unnamed.to_string().contains("missing field `f`"), "{unnamed}");
     assert_eq!(ran_before, 0, "none of them ran");
     assert!(honest.get("result").is_some(), "signed for this fleet, it runs: {honest}");
@@ -664,7 +665,7 @@ fn a_signer_is_made_from_the_file_the_issuer_wrote() {
     let signer = ClientSigner::from_client_file(key(), &file).expect("the issuer's file");
     let decision = signer.sign_grant_decision("n", "a", "r", "revoke", None, None);
     assert_eq!((decision.decider.as_str(), decision.f), (PRINCIPAL, crate::fleet_profile(&ca).unwrap().fleet.to_string()));
-    for (what, text) in [("not JSON", "hello".to_string()), ("another schema", file.replace("mycelium.client/1", "other/1")), ("no fleet", file.replace("fleet_id", "fleet")), ("no principal", file.replace("\"principal\"", "\"who\"")), ("a cut id", file.replacen(&decision_fleet_prefix(&file), "", 1))] {
+    for (what, text) in [("not JSON", "hello".to_string()), ("another schema", file.replace("mycelium.client/1", "other/1")), ("no fleet", file.replace("fleet_id", "fleet")), ("no principal", file.replace("\"principal\"", "\"who\"")), ("a person's", file.replace("token:", "consent:")), ("an empty principal", file.replace(PRINCIPAL, "")), ("no issuer", file.replace(PRINCIPAL, "token:/forecaster")), ("a cut id", file.replacen(&decision_fleet_prefix(&file), "", 1))] {
         assert!(ClientSigner::from_client_file(key(), &text).is_err(), "{what} read as a client's file");
     }
 }

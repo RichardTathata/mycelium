@@ -13068,7 +13068,7 @@ none: two fleets that held a certificate for one key took each other's.
    three; the file is public.
 2. **For a person's certificate**, `mycelium tls issue --client … --consent` writes `consent-{issuer}-{name}.json` too. Send it back
    with the certificate. `mycelium dev consent enrol --cert` reads it from beside the certificate; for a development node,
-   `--ca-dir <its certificate directory>` stands for it. Without either, nothing is enrolled: `fleet_unknown`.
+   `--ca-dir <its certificate directory>` stands for it, and the certificate has to be that CA's. Without either, nothing is enrolled: `fleet_unknown`.
 3. **Upgrade the SDK packages with the gateways**: `mycelium-py` 1.0 and `mycelium-ts` 1.0. Neither older one signs a call that 3.0
    accepts.
 
@@ -13099,7 +13099,7 @@ fleet the record is of, not the `f` in the record.
 
 **New refusals**, each `403` or the door's JSON-RPC error with the reason: `client_signature_wrong_fleet` and `decision_wrong_fleet`
 say that the signer signed for another fleet. A `cs` in the form of 2.x is `request_malformed`, naming the
-missing `f`, and a `signed` in that form `422`. A possession proof of 2.x leaves the grant *not established*, with *"the possession proof is not
+missing `f`, and a `signed` in that form `422`; both name this section and the SDK version to use. A possession proof of 2.x leaves the grant *not established*, with *"the possession proof is not
 a signature in the form a record carries"*; one for another fleet, with `WrongHolder`.
 
 **Will the compiler tell me?** Yes for Rust and TypeScript. Python raises `TypeError` when the signer is made. No for a signer you

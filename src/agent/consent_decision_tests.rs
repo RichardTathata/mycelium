@@ -1006,7 +1006,15 @@ async fn a_decision_signed_for_another_fleet_is_refused_at_the_door_and_the_requ
         let bare = crate::SignedDecision { sig: bare, ..for_fleet(here) };
         let mut no_field = issue_body(for_fleet(here));
         no_field["signed"].as_object_mut().unwrap().remove("f");
-        let (status, _) = post_decision(http_port, "relay-secret", request, no_field).await;
+        let revocation = serde_json::json!({"signed": no_field["signed"]});
+        let mut status = 0;
+        for (route, body) in [("", &no_field), ("/revoke", &revocation)] {
+            let url = format!("http://127.0.0.1:{http_port}/gateway/grants/{}/{}{route}", segment(FORECASTER), segment(request));
+            let resp = reqwest::Client::new().post(url).bearer_auth("relay-secret").json(body).send().await.unwrap();
+            status = resp.status().as_u16();
+            let said = resp.text().await.unwrap();
+            assert!(status == 422 && said.contains("§281"), "{route}: {status} {said}");
+        }
         got.push((decider, status, "no field for the fleet".to_string()));
         for signed in [named, hidden, no_id, bare, for_fleet(here)] {
             let (status, body) = post_decision(http_port, "relay-secret", request, issue_body(signed)).await;

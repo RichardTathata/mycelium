@@ -525,8 +525,7 @@ pub fn canonical_sign_bytes(u: &GossipUpdate) -> Vec<u8> {
 
 /// The domain tag of a KV `SignedData` signature (post-360 plan row F, 2.33.0): the signed message
 /// is `mycelium.kv/update/1 ‖ u32 len ‖ canonical` ([`kv_signing_message`]), beside the identity
-/// proof's `mycelium.identity/proof/1`, and the
-/// mandate's `mycelium.mandate/possession/1`, so a signature a node makes for one purpose is not a
+/// proof's `mycelium.identity/proof/1`, so a signature a node makes for one purpose is not a
 /// signature for another. `SignedData` carries the same bytes;
 /// only the message under the signature gains the prefix.
 pub const KV_UPDATE_DOMAIN: &[u8] = b"mycelium.kv/update/1";

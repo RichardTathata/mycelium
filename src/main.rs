@@ -1438,7 +1438,13 @@ fn pin_of_pem(pem: &str) -> Result<String, String> {
 /// recording — `docs/design/replay-nondeterminism-inventory.md` §2).
 #[cfg(feature = "tls")]
 fn read_cert_file(path: &std::path::Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+    read_text(path).map_err(|e| e.to_string())
+}
+
+/// The one file reader `tls` and `dev consent` use.
+#[cfg(feature = "tls")]
+fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
 }
 
 /// The DER of the one PEM certificate in `pem`.
@@ -1602,14 +1608,21 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
             let fleet = match ca_dir {
                 Some(dir) => {
                     let ca = std::path::Path::new(&dir).join("ca-cert.pem");
-                    match fleet_of(&ca).as_deref().and_then(|id| id.parse::<mycelium::sig::FleetId>().ok()) {
-                        Some(fleet) => fleet,
-                        None => { eprintln!("--ca-dir {dir}: {} is not a fleet's CA certificate", ca.display()); return 2; }
+                    let ca_der = read_cert_file(&ca).and_then(|pem| der_of_pem(&pem)).ok();
+                    let Some((ca_der, fleet)) = ca_der.and_then(|der| mycelium::fleet_profile(&der).ok().map(|p| (der, p.fleet))) else {
+                        eprintln!("--ca-dir {dir}: {} is not a fleet's CA certificate", ca.display());
+                        return 2;
+                    };
+                    // Else dev would sign for this fleet under a certificate no node of it takes.
+                    if !der_of_pem(&pem).is_ok_and(|der| mycelium::issued_by_ca(&ca_der, &der, mycelium_core::sim_seam::wall_now_ms())) {
+                        eprintln!("--ca-dir {dir}: the CA there did not issue {cert}, or the certificate is not valid now. Name the directory of the CA that issued it");
+                        return 2;
                     }
+                    fleet
                 }
                 None => {
                     let file = std::path::Path::new(&cert).with_file_name(mycelium::consent_file_name(&issuer, &name));
-                    match store.fleet_in(&file, read_cert_file(&file).ok().as_deref()) {
+                    match store.fleet_in(&file, read_text(&file)) {
                         Ok(fleet) => fleet,
                         Err(r) => return refused(&r, r.code()),
                     }

@@ -293,7 +293,7 @@ mod with_a_key {
         let pem = std::fs::read_to_string(crate::issue_consent_cert(&ca, "fleet", "alex", &key.spki_pem(), ConsentGrade::Tty, &out).unwrap()).unwrap();
         let beside = out.join(mycelium_core::tls::consent_file_name("fleet", "alex"));
         let issued = std::fs::read_to_string(&beside).expect("the issuer writes it beside the certificate");
-        let fleet = store.fleet_in(&beside, Some(&issued)).expect("the fleet it names");
+        let fleet = store.fleet_in(&beside, Ok(issued.clone())).expect("the fleet it names");
         let ca_der = rustls::pki_types::CertificateDer::from_pem_slice(&std::fs::read(ca.join("ca-cert.pem")).unwrap()).unwrap();
         assert_eq!(fleet, mycelium_core::tls::fleet_profile(&ca_der).unwrap().fleet, "the CA's");
 
