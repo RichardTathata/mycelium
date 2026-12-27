@@ -129,6 +129,7 @@ impl Assembly {
         let keys = MemberKeys {
             retained: vec![self.first_key.verifying_key().to_bytes(), self.second_key.verifying_key().to_bytes()],
             revoked: revoked.iter().map(|k| k.verifying_key().to_bytes()).collect::<HashSet<_>>(),
+            retired: HashMap::new(), // no node here has said when it replaced a key
         };
         HashMap::from([(self.node.clone(), keys)])
     }

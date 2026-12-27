@@ -421,8 +421,8 @@ embedding process it also holds the member's key (Boundary A, once per agent).
     two paths, member (`node:{id}`, the reader's retained keys) or configured external (never inside `node:`), and
     the reader reports `Current`, `Revoked` or `Unverifiable`. A member's record is signed for its fleet and is not attributed in
     another; a stolen key's is `Revoked` whatever its date. *Limits:* member-path strength rests on
-    the fleet CA, whose certificate names the member; what a retired key signs after its retirement counts as what it signed
-    before. *Gate:* `issuer::tests` and the two-node
+    the fleet CA, whose certificate names the member; a record made with a retired key and dated before its retirement
+    counts, while a later date, a head and a cohort declaration under it do not. *Gate:* `issuer::tests` and the two-node
     `test_boundary_h_p1_issuer_binding_on_live_nodes`.
   - **K1, verify on storage** (#387; ADR `design/knowledge-validity.md` §1). `put_signed` checks integrity (the id
     is the content digest; a deserialised record is re-checked) and attribution, and refusals are counted. *Limit:*

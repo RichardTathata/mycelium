@@ -171,7 +171,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
   (`deprecations.md` §289). A member's are for its fleet and count in no other, also under the same name and key; an outside
   issuer's name no fleet and read everywhere. The form follows from the issuer's name. Every reader takes its own fleet's id.
-  `sign_knowledge_head` is new: a node had no call to sign its own stream's head. A record journal of 2.x does not open, and says so.
+  `sign_knowledge_head` is new: a node had no call to sign its own stream's head. A record under a key its member replaced counts up
+  to the replacement; a head and a cohort declaration need the present key, and `own_knowledge_heads` gives a node's heads under it after
+  a rotation or a start. A record journal of 2.x does not open, and says so.
   `mycelium-wasm-host` turns on `mycelium`'s `tls` feature; `PublishedRightsHead::verify` answers why where
   `verify_published_head` answered `false`.
 - **A knowledge record its issuer signed again counts again** (§289). A reader kept the first signature for good, so after a

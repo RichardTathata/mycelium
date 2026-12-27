@@ -96,6 +96,12 @@ pub enum UnverifiableReason {
     BadSignature,
     /// This reader has no `[tls]` identity, so it is in no fleet, and a record signed for one says nothing to it.
     NoFleet,
+    /// It was signed with a key the member replaced at `until_ms`, and is dated after that, or is a kind of statement that key can no longer
+    /// make at all.
+    AfterKeyEnded {
+        /// When the member replaced the key.
+        until_ms: u64,
+    },
 }
 
 /// What a reader can say about who signed a record. **Three outcomes, and the middle one is the
@@ -118,6 +124,16 @@ pub enum Authenticity {
         /// The revoked key that verified it.
         key: [u8; 32],
     },
+    /// Signed under a key the member **replaced** at `until_ms`. It is the member's word if it was given by then, and somebody who
+    /// kept a copy of the key could have given it since. So it is no word on how things are now, as a stream's head is.
+    Retired {
+        /// Which path verified it.
+        path: IssuerPath,
+        /// The replaced key that verified it.
+        key: [u8; 32],
+        /// When the member replaced it.
+        until_ms: u64,
+    },
     /// Not attributable. Never a silent drop: the reason says why.
     Unverifiable(UnverifiableReason),
 }
@@ -130,7 +146,7 @@ impl Authenticity {
 
     /// Authentic as history: signed by this issuer, whether or not the key is still trusted.
     pub fn is_attributable(&self) -> bool {
-        matches!(self, Authenticity::Current { .. } | Authenticity::Revoked { .. })
+        matches!(self, Authenticity::Current { .. } | Authenticity::Revoked { .. } | Authenticity::Retired { .. })
     }
 }
 
@@ -143,6 +159,9 @@ pub struct MemberKeys {
     pub retained: Vec<[u8; 32]>,
     /// The subset of those the reader has seen **validly** revoked.
     pub revoked: HashSet<[u8; 32]>,
+    /// The subset the member has replaced, each with the time its replacement was made (ms). A record it signed up to then stands. It
+    /// says nothing new after that, and nothing about how things are now.
+    pub retired: HashMap<[u8; 32], u64>,
 }
 
 /// Where a reader's view of member identity keys comes from.
@@ -162,7 +181,7 @@ impl MemberKeySource for HashMap<NodeId, MemberKeys> {
     }
 }
 
-/// Why a node refused to sign a knowledge record.
+/// Why a node refused to sign a knowledge record or a head.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignAsMemberError {
@@ -174,6 +193,16 @@ pub enum SignAsMemberError {
         /// The issuer the record names.
         issuer: IssuerId,
     },
+    /// The head points at another issuer's record, so no reader would take it.
+    MismatchedRecord,
+    /// The head does not continue the one this node signed last on the stream, at `held`: it is no later, or its `prev` is another
+    /// head's. Signed, the two would be a fork of the node's own making.
+    NotContinued {
+        /// The sequence number of the head this node signed last.
+        held: u64,
+    },
+    /// What this node signed last could not be read from its disk, or the head could not be written there, so it is not signed.
+    NotKept(String),
 }
 
 impl std::fmt::Display for SignAsMemberError {
@@ -183,6 +212,11 @@ impl std::fmt::Display for SignAsMemberError {
             Self::NotThisMember { issuer } => {
                 write!(f, "this node signs knowledge records only as itself, not as {issuer}")
             }
+            Self::MismatchedRecord => write!(f, "the head points at another issuer's record"),
+            Self::NotContinued { held } => {
+                write!(f, "the head does not continue the one this node signed last on the stream, which is number {held}")
+            }
+            Self::NotKept(e) => write!(f, "the node's own heads could not be kept, so this one is not signed: {e}"),
         }
     }
 }
@@ -439,6 +473,10 @@ impl std::error::Error for SignIssuedError {}
 /// Takes the key from the reader's own view (`members`, `external`), never from the record or from whoever presents it. `fleet`
 /// is the reader's own (`GossipAgent::fleet_id`): a member's record made in another fleet is not attributed. An outside
 /// issuer's record names no fleet and reads the same everywhere. See the module docs for the two paths and the outcomes.
+///
+/// **Under a key the member replaced**, a record dated up to the replacement is [`Authenticity::Current`], and a later one
+/// [`UnverifiableReason::AfterKeyEnded`]. The date is its signer's word: whoever kept a copy of the key can write an earlier one, and
+/// nothing in the record tells. A member that fears a copy calls the key stolen, and then nothing it signed counts.
 pub fn verify_issuer(
     record: &KnowledgeRecord,
     signature: &sig::Signature,
@@ -446,13 +484,18 @@ pub fn verify_issuer(
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Authenticity {
-    Issued::Record.verify(record.issuer(), &record.canonical_bytes(), signature, fleet, members, external)
+    match Issued::Record.verify(record.issuer(), &record.canonical_bytes(), signature, fleet, members, external) {
+        Authenticity::Retired { path, key, until_ms } if record.at_ms() <= until_ms => Authenticity::Current { path, key },
+        Authenticity::Retired { until_ms, .. } => Authenticity::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
+        other => other,
+    }
 }
 
 /// **The same two paths, for bytes signed without the envelope**: a member's removal, a capability policy, a holder's
 /// possession proof. They carry their own domain-separation tag.
 ///
-/// The caller supplies the canonical bytes; the key always comes from the reader's view.
+/// The caller supplies the canonical bytes; the key always comes from the reader's view. A key the member replaced counts as any other it
+/// holds: these records say when they were made in ways of their own, or are read with a view that leaves such keys out.
 pub fn verify_signed_by(
     issuer: &IssuerId,
     canonical_bytes: &[u8],
@@ -507,7 +550,8 @@ static KEYS_READ: std::sync::LazyLock<sig::KeyCache> = std::sync::LazyLock::new(
 /// **The same two paths, for a record signed in the signing envelope**: `domain`'s, in `fleet`. An authority outside the fleet
 /// signs for the fleet its record is read in, too.
 ///
-/// The key comes from the reader's view, as in [`verify_signed_by`]; a key of the issuer's that it has revoked is answered
+/// A record of these kinds says how things are **now**, so one under a key the member replaced is [`Authenticity::Retired`] and does not
+/// count. The key comes from the reader's view, as in [`verify_signed_by`]; a key of the issuer's that it has revoked is answered
 /// [`Authenticity::Revoked`].
 pub fn verify_record_by(
     issuer: &IssuerId,
@@ -547,7 +591,10 @@ fn attribute(
         let (revoked, current): (Vec<_>, Vec<_>) = keys.retained.iter().copied().partition(|k| keys.revoked.contains(k));
         // A record under a current key, as a rule: the revoked ones are tried only once none of those made it.
         return match as_member(&current) {
-            Some(key) => Authenticity::Current { path: IssuerPath::Member(node), key },
+            Some(key) => match keys.retired.get(&key) {
+                Some(&until_ms) => Authenticity::Retired { path: IssuerPath::Member(node), key, until_ms },
+                None => Authenticity::Current { path: IssuerPath::Member(node), key },
+            },
             None => match (!revoked.is_empty()).then(|| as_member(&revoked)).flatten() {
                 Some(key) => Authenticity::Revoked { path: IssuerPath::Member(node), key },
                 None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
@@ -597,7 +644,7 @@ mod tests {
         entries
             .into_iter()
             .map(|(n, retained, revoked)| {
-                (n, MemberKeys { retained, revoked: revoked.into_iter().collect() })
+                (n, MemberKeys { retained, revoked: revoked.into_iter().collect(), ..Default::default() })
             })
             .collect()
     }
@@ -883,5 +930,29 @@ mod tests {
             }
         }
         assert_eq!(store.len(), 4);
+    }
+
+    /// **A record under a key its member replaced counts up to the replacement and no further.** Somebody who has left can still sign with
+    /// a copy, and dates it as he likes; the later date is refused by name. What is said of the present, a head, needs the present key.
+    #[test]
+    fn a_replaced_keys_record_counts_up_to_the_replacement() {
+        let ((old_sk, old_pk), (_, new_pk)) = (keypair(1), keypair(2));
+        let a = node(7001);
+        let member = IssuerId::for_node(&a);
+        let mut view = members(vec![(a.clone(), vec![new_pk, old_pk], vec![])]);
+        view.get_mut(&a).unwrap().retired.insert(old_pk, 5_000);
+        let none = TrustedExternalIssuers::new();
+        let at = |at_ms| {
+            let r = KnowledgeRecord::new(member.clone(), RecordKind::Assessment, at_ms, "release/x", b"j".to_vec(), vec![]).unwrap();
+            verify_issuer(&r, &sign(&old_sk, &r), Some(FLEET), &view, &none)
+        };
+        let counts = Authenticity::Current { path: IssuerPath::Member(a.clone()), key: old_pk };
+        assert_eq!([at(1), at(5_000)], [counts.clone(), counts]);
+        assert_eq!(at(5_001), Authenticity::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms: 5_000 }));
+        let bytes = b"how things stand";
+        let now = Issued::Head.sign(&member, bytes, &sig::SecretKey::ed25519(&old_sk), Some(FLEET)).unwrap();
+        let read = Issued::Head.verify(&member, bytes, &now, Some(FLEET), &view, &none);
+        assert_eq!(read, Authenticity::Retired { path: IssuerPath::Member(a), key: old_pk, until_ms: 5_000 });
+        assert!(!read.is_current() && read.is_attributable());
     }
 }

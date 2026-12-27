@@ -538,7 +538,7 @@ mod tests {
         let old_pk = f.sk.verifying_key().to_bytes();
         let stolen = HashMap::from([(
             f.node.clone(),
-            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect() },
+            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect(), ..Default::default() },
         )]);
         {
             let mut s = DurableKnowledgeStore::open(&path).unwrap();

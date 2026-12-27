@@ -605,6 +605,8 @@ operator's, not the integrator's:
 - **The durable stores.** `DurableKnowledgeStore` and `DurableHeadCheckpoints` are node-local files
   (the paths you passed to `open`), never gossiped; they go in the backup set beside `auto_cert_dir`
   ([deployment.md § Backup & restore](deployment.md#backup--restore)).
+- **A rotated node key.** Records dated up to the rotation still count. The node's stream heads are refused until its application sends them
+  again ([when](../guide/23-knowledge.md#after-a-rotation-and-after-a-start)): plan rotations with its developer.
 - **A stolen node key.** Once you [call it stolen](cert-rotation.md), that node's knowledge records and heads stop counting, whatever
   their dates, until the node [signs them again](../guide/23-knowledge.md#after-a-key-is-stolen). Tell its developer.
 

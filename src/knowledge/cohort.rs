@@ -178,6 +178,7 @@ impl CohortView {
             Authenticity::Revoked { .. } => {
                 return CohortOffer::Unverifiable(UnverifiableReason::BadSignature);
             }
+            Authenticity::Retired { until_ms, .. } => return CohortOffer::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
             Authenticity::Unverifiable(r) => return CohortOffer::Unverifiable(r),
         }
         let held = self.declarations.entry(d.key()).or_default();
@@ -358,5 +359,19 @@ mod tests {
         assert_eq!(v.offer(&d, None, &no_members(), &ext), CohortOffer::Unverifiable(UnverifiableReason::NoFleet));
         assert!(v.is_empty());
         assert_eq!(v.offer(&d, Some(FLEET), &no_members(), &ext), CohortOffer::Accepted);
+    }
+
+    /// A member that declares cohorts says how they are now, so under a key it has replaced it says nothing.
+    #[test]
+    fn a_declaration_under_a_replaced_key_is_refused() {
+        let sk = SigningKey::from_bytes(&[12; 32]);
+        let (node, key) = (NodeId::new("127.0.0.1", 7002).unwrap(), sk.verifying_key().to_bytes());
+        let op = IssuerId::for_node(&node);
+        let d = declare(&sk, &op, "fleet", 1, &["a"], 0, 10);
+        let mut view = HashMap::from([(node.clone(), MemberKeys { retained: vec![key], ..Default::default() })]);
+        let offer = |view: &HashMap<NodeId, MemberKeys>| CohortView::trusting([op.clone()]).offer(&d, Some(FLEET), view, &TrustedExternalIssuers::new());
+        assert_eq!(offer(&view), CohortOffer::Accepted);
+        view.get_mut(&node).unwrap().retired.insert(key, 7);
+        assert_eq!(offer(&view), CohortOffer::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms: 7 }));
     }
 }

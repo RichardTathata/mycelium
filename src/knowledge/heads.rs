@@ -14,7 +14,8 @@
 //!
 //! 1. **Authenticate it** through issuer binding's two admissible paths
 //!    ([`SignedHead::authenticity`]). A head that fails reads as absent. A head signed under a revoked key is
-//!    refused: a head is a *present-tense* claim, and a revoked key has no present standing.
+//!    refused: a head is a *present-tense* claim, and a revoked key has no present standing. So is one under a key the member has
+//!    replaced; below a head under the present key, which fixes it by digest, either still links.
 //! 2. **Compare it with the checkpoint** — the latest head this reader has verified *by ancestry* for
 //!    the stream:
 //!    - lower `seq` → [`HeadVerdict::StaleHead`];
@@ -146,6 +147,9 @@ pub enum HeadVerdict {
     Unverifiable(UnverifiableReason),
     /// Authentic, but signed under a key its issuer has revoked. A head is a present-tense claim.
     SignedUnderRevokedKey,
+    /// Signed under a key its issuer has replaced, so whoever kept a copy of it could have. A head says how the stream stands now: the
+    /// issuer signs it again under its present key.
+    SignedUnderRetiredKey,
     /// The advance was verified but could not be persisted, so it was **not** taken.
     CheckpointNotPersisted(String),
 }
@@ -325,7 +329,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         if head.record.issuer != head.issuer {
             return Evaluation::Final(HeadVerdict::MismatchedRecord);
         }
-        if let Some(refusal) = authenticate(offered, fleet, members, external) {
+        if let Some(refusal) = authenticate(offered, false, fleet, members, external) {
             return Evaluation::Final(refusal);
         }
 
@@ -371,7 +375,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
                         c.head.issuer == head.issuer
                             && c.head.stream == head.stream
                             && c.head.digest() == prev
-                            && authenticate(c, fleet, members, external).is_none()
+                            && authenticate(c, true, fleet, members, external).is_none()
                     });
                     let Some(parent) = parent else { return unavailable };
                     if parent.head.seq >= current.seq {
@@ -443,15 +447,19 @@ fn fork(key: (IssuerId, String), held: Checkpoint, offered: SignedHead) -> Evalu
     Evaluation::Fork(Box::new(ForkRecord { issuer: key.0, stream: key.1, held, offered }), verdict)
 }
 
-/// `None` if the head is authentic and currently authorised; otherwise the refusal.
+/// `None` if the head is authentic and currently authorised; otherwise the refusal. `linked`: a head under the issuer's present key names its
+/// digest, directly or through others. So it is the issuer's own word whatever became of the key that signed it.
 fn authenticate(
     signed: &SignedHead,
+    linked: bool,
     fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Option<HeadVerdict> {
     match signed.authenticity(fleet, members, external) {
         Authenticity::Current { .. } => None,
+        Authenticity::Retired { .. } | Authenticity::Revoked { .. } if linked => None,
+        Authenticity::Retired { .. } => Some(HeadVerdict::SignedUnderRetiredKey),
         Authenticity::Revoked { .. } => Some(HeadVerdict::SignedUnderRevokedKey),
         Authenticity::Unverifiable(reason) => Some(HeadVerdict::Unverifiable(reason)),
     }
@@ -681,15 +689,38 @@ mod tests {
         let (node, old_pk) = (f.issuer.member_node().unwrap(), f.sk.verifying_key().to_bytes());
         let stolen = HashMap::from([(
             node,
-            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect() },
+            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect(), ..Default::default() },
         )]);
         assert_eq!(r.offer(&old[3], &old, Some(FLEET), &stolen, &f.ext), HeadVerdict::SignedUnderRevokedKey);
 
-        let again: Vec<SignedHead> =
-            old.iter().map(|h| SignedHead::sign(h.head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap()).collect();
-        // The old copies are offered beside them, and do not stand in their way.
-        let pool: Vec<SignedHead> = old.iter().chain(&again).cloned().collect();
-        assert_eq!(r.offer(&again[3], &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::Advanced { from: Some(2), to: 4 });
-        assert_eq!(r.offer(&again[1], &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::StaleHead { held: 4, offered: 2 });
+        // The newest one alone: it names those before it by digest. A head the thief made is none of them, whatever it claims.
+        let again = |h: &SignedHead| SignedHead::sign(h.head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
+        let thiefs = f.head(4, 7, Some(&old[2]));
+        let pool: Vec<SignedHead> = std::iter::once(thiefs).chain(old.iter().cloned()).collect();
+        assert_eq!(r.offer(&again(&old[3]), &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::Advanced { from: Some(2), to: 4 });
+        assert_eq!(r.offer(&again(&old[1]), &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::StaleHead { held: 4, offered: 2 });
+    }
+
+    /// **A head under a key its issuer replaced is refused, and one signed again carries the stream on**: the newest alone, since it names
+    /// the older ones by digest.
+    #[test]
+    fn a_head_needs_the_present_key_and_links_those_before_it() {
+        let f = fixture();
+        let old = f.chain(4, 0);
+        let (mut r, new_sk) = (f.reader(), SigningKey::from_bytes(&[5; 32]));
+        assert_eq!(r.offer(&old[0], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::Advanced { from: None, to: 1 });
+        let (node, old_pk) = (f.issuer.member_node().unwrap(), f.sk.verifying_key().to_bytes());
+        let replaced = HashMap::from([(
+            node,
+            MemberKeys {
+                retained: vec![new_sk.verifying_key().to_bytes(), old_pk],
+                retired: [(old_pk, u64::MAX)].into_iter().collect(),
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(r.offer(&old[3], &old, Some(FLEET), &replaced, &f.ext), HeadVerdict::SignedUnderRetiredKey);
+        assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 1);
+        let again = SignedHead::sign(old[3].head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap();
+        assert_eq!(r.offer(&again, &old, Some(FLEET), &replaced, &f.ext), HeadVerdict::Advanced { from: Some(1), to: 4 });
     }
 }

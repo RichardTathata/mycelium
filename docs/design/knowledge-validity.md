@@ -125,9 +125,9 @@ had no ancestry, so a higher `seq` from a different history passed.
   present decision and K2 refuses a revoked head as a present-tense claim. The mandate history source takes a
   third position, consistent with §3 of the issuer-binding record (*attribution outlives authority*): the head
   it starts from must be under a current key, and every **older** head it reaches through `prev` digests need
-  only be attributable, because the current-key head's signature already fixes them by hash. It does not
-  change K2: the reader still refuses revoked intermediates when advancing, so the relaxation helps only a
-  reader already past the revocation.
+  only be attributable, because the current-key head's signature already fixes them by hash. K2's
+  reader follows the same rule since 2026-12-27: the head offered must be under the issuer's present key, and the links below it
+  need only be attributable.
 - `BodyUnavailable` (a head whose record cannot be fetched) belongs to K3's transport. `is_resolvable` already
   reports it locally.
 

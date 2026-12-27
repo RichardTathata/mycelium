@@ -67,8 +67,14 @@ and audit chains, would make a revoked-key record *unattributable*, erasing *who
 posture rule 5: attribution outlives authority. Whether a `Revoked` record counts toward a present decision is the
 resolver's call (plan item K1b). This module only reports the difference.
 
-Rotation is not revocation. A signature under a retained, unrevoked older key is `Current`, also one made after the key was
-retired: nothing here compares a record's date with the retirement.
+Rotation is not revocation. A record under a key its member has replaced is `Current` if it is dated up to the replacement
+(`MemberKeys::retired`), and `Unverifiable(AfterKeyEnded)` if later (2026-12-27). The date is its signer's word, so a back-dated one
+counts: a replaced key is not a stolen one, and whoever fears a copy calls it stolen. A statement of the **present** needs the present
+key: a stream's head and a cohort declaration under a replaced one are `Retired` and do not count. The heads below one under the present
+key still link, since it names them by digest.
+
+**A node signs its newest heads again from what it holds** (`src/agent/own_heads.rs`), never from the shared store, where somebody with its
+old key could have put one.
 
 **A stolen key's records are `Revoked` whatever their dates** (2026-12-27). A record's `at_ms` is its signer's word, and a record stands
 in no chain that others witnessed, so a date before the theft shows nothing. The cost is the honest node's: it signs again what should

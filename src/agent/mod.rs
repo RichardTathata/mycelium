@@ -260,6 +260,8 @@ mod ca_commit_tests;
 mod start_refusal_tests;
 #[cfg(feature = "compliance")]
 mod knowledge_keys;
+#[cfg(feature = "compliance")]
+mod own_heads;
 /// Closure plan C5: applying member removals at the agent.
 #[cfg(feature = "tls")]
 mod membership_ops;
@@ -1769,6 +1771,9 @@ pub struct GossipAgent {
     /// Infrastructure bundle shared with `ConsensusEngine` and long-lived task helpers.
     /// Access fields via `self.task_ctx.x`.
     pub(super) task_ctx: Arc<TaskCtx>,
+    /// The newest head this node signed on each of its knowledge streams.
+    #[cfg(feature = "compliance")]
+    own_heads: own_heads::OwnHeads,
     /// Application-supplied axum routes merged into the embedded gateway at [`start`](Self::start) time:
     /// the declared routers and the `with_http_routes` ones (SR1). Taken once by the HTTP server task;
     /// subsequent calls to `with_http_routes` / `with_declared_routes` are no-ops after start.
@@ -2363,6 +2368,8 @@ impl GossipAgent {
             gc_alive: Arc::new(AtomicBool::new(false)),
             kv_state,
             task_ctx,
+            #[cfg(feature = "compliance")]
+            own_heads: Default::default(),
             #[cfg(feature = "gateway")]
             extra_routes: std::sync::Mutex::new(None),
             data_at_rest_cipher: std::sync::OnceLock::new(),

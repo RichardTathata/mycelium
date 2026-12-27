@@ -155,8 +155,8 @@ let attribution = store.put_signed(signed, fleet, &members, &external)?;  // ver
 let signed = SignedRecord::sign(record, &SecretKey::ed25519(&key), None)?;
 ```
 
-A member's record is signed for its fleet and counts in no other. `sign_knowledge_head` does the same for the head of the node's own
-stream. What exactly is signed, and how to check it without Mycelium, is in the
+A member's record is signed for its fleet and counts in no other. `sign_knowledge_head(head).await` does the same for the head of the node's own
+stream, and refuses one that does not continue the head it signed last there: a node makes no fork of its own. What exactly is signed, and how to check it without Mycelium, is in the
 [signature reference](../reference/signatures.md#what-a-knowledge-record-signs).
 
 `put_signed` is the verified path; the legacy `put` accepts an unsigned record and `classify_eligible`
@@ -164,6 +164,37 @@ reports which records may be *presented* to a reader under the configured rules.
 member path rests on the fleet CA: a member's keys are the ones its certificate records name, so no other member
 can add one. Design records: [`knowledge-issuer-binding.md`](../design/knowledge-issuer-binding.md),
 [`knowledge-validity.md`](../design/knowledge-validity.md).
+
+### After a rotation, and after a start
+
+A record says what was so when it was made. A head says how a stream stands **now**, and somebody who has left cannot say that. So:
+
+| Under a key its node has replaced | A reader |
+|---|---|
+| a record dated up to the replacement | counts it |
+| a record dated later | refuses it, `after_key_ended`, when it is stored and at every reading |
+| a head | refuses it, `SignedUnderRetiredKey`. The records it points at are not affected |
+| a head below one under the present key | takes it as a link: the newer head names it by digest |
+| a member's cohort declaration | refuses it |
+
+A node holds the newest head of each of its streams, on its disk where it has `[persistence]`, and gives them all under its present key.
+**It does not send them**: Mycelium has no transport for heads, and the application that sent them first sends them again at two moments.
+
+```rust
+agent.rotate_identity(propagation).await?;
+for head in agent.own_knowledge_heads().await? { publish(head); }     // after a rotation
+
+agent.start().await?;
+for head in agent.own_knowledge_heads().await? { publish(head); }     // after a start, which can take a new key too
+```
+
+Until then readers keep the checkpoint they had and do not move on. The node gives only heads it made and held, never one it finds in the
+shared store: somebody with its old key could have put one there. Without `[persistence]` a restarted node holds none; the
+application signs its newest heads anew. An outside issuer's heads count under the keys its readers are configured with.
+
+**A back-dated record under a replaced key counts.** Its date is its signer's word, and nothing in it shows that it was made later. A
+replaced key is not a stolen one: whoever fears that somebody kept a copy calls the key stolen, as below, and then nothing it signed
+counts.
 
 ### After a key is stolen
 
@@ -187,11 +218,11 @@ So an honest node signs again, under its new key, what should still count:
 
    A reader that holds it puts it through `put_signed` again. The new signature takes the place of the one that no longer counts,
    on disk too in a `DurableKnowledgeStore`.
-3. **Sign your streams' heads again** with `sign_knowledge_head`, all that a reader may not have seen yet. A head's digest does not
-   cover its signature, so the stream goes on.
+3. **Send your streams' heads again**: `own_knowledge_heads()` gives the newest of each under the new key, and it names the older ones by
+   digest.
 
 An outside issuer does the same after a change of key; its readers `untrust` the name and `trust` the new key. After a
-planned replacement of a node's key nothing has to be signed again.
+planned replacement of a node's key only its newest heads are sent again.
 
 ## Cohorts and budgets
 

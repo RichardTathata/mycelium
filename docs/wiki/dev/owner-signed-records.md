@@ -311,7 +311,7 @@ does not**: forged proposals under forged, unsigned electorates can aim routes a
 | `log/reason/{run}/{node}/…` (`mycelium-reason` traces) | No | No (`mycelium-reason/src/trace.rs:240`) | — | None | **Untraced.** The replay reads what decodes; what decides on a replayed trace was not traced |
 | `log/wiki/{group}/proposals` (durable wiki proposals, `src/mandate/restart.rs:122`) | No: the record carries a self-declared `proposer` and `term` and no signature (`Proposal`, `src/mandate/restart.rs:131`) | No reader outside tests: `Proposal::decode` is called by `src/lib_tests.rs` only | — | None | **Outside: no decision** until a reader exists. A curator that accepts from this stream must verify the proposer against the mandate, or the row becomes *does not hold*. Not readable or writable through the gateway's log routes (`OWNED_LOG_STREAMS`) |
 | `rights/head/{holder}` | The holder's key, as `rights/head` in the node's fleet, **when a key is held and the node is in a fleet, otherwise an empty signature** (`InstallRights::publish_head`, `mycelium-wasm-host/src/provisioner.rs`) | `PublishedRightsHead::verify(holder, fleet, keys)` compares the holder with the key it was found under and names the refusal (`src/control/ledger.rs`); only tests call it | — | — | **Outside: no decision** yet |
-| `knowledge/head/{issuer}/{stream}` | Its form is `SignedHead`, in the issuer's domain (`src/knowledge/heads.rs`) | — | — | — | **Outside: no decision.** Reserved; never written to the KV |
+| `knowledge/head/{issuer}/{stream}` | Its form is `SignedHead`, in the issuer's domain, under its present key (`src/knowledge/heads.rs`) | — | — | — | **Outside: no decision.** Reserved; never written to the KV |
 
 ### Layer I
 

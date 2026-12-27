@@ -18,9 +18,8 @@
 //!   known to have held — a `prev` digest a later signature committed to already fixes it. So trust rests on
 //!   the current-key head's commitment: a publisher must chain each head from its *own* previous head, never
 //!   from one it received. Revoking a compromised key does not end the history **for a reader whose
-//!   checkpoint is already on a current-key head**; a reader whose checkpoint is under the revoked key, or
-//!   that must advance across a revoked head, vouches for nothing until it holds a current-key checkpoint
-//!   (the reader's `offer` refuses revoked intermediates — knowledge K2). Order, duplicates and unrelated
+//!   checkpoint is already on a current-key head**; a reader whose checkpoint is under the revoked key
+//!   vouches for nothing until it is offered a head under the current one, which carries it over the older ones. Order, duplicates and unrelated
 //!   heads in the presented set cannot matter: only the linked chain is read. A stream the reader has seen
 //!   **fork since it was opened** vouches for nothing ([`AppointmentStream::from_reader`] /
 //!   [`AppointmentStream::from_parts`] read that); the knowledge layer holds forks in memory, so a restart
@@ -564,6 +563,7 @@ mod tests {
         a.members.insert(n, MemberKeys {
             retained: vec![old.verifying_key().to_bytes(), new.verifying_key().to_bytes()],
             revoked: std::collections::HashSet::from([old.verifying_key().to_bytes()]),
+            ..Default::default()
         });
         let h = history_at(&a, &reader, &heads, &records, StreamOrigin::Unknown);
         assert!(h.coverage().from_genesis && h.coverage().through_head, "{:?}", h.coverage());

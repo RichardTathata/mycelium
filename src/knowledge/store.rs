@@ -242,6 +242,7 @@ impl PutRefusal {
             Self::Unverifiable(UnverifiableReason::UntrustedExternal) => "untrusted_external",
             Self::Unverifiable(UnverifiableReason::BadSignature) => "bad_signature",
             Self::Unverifiable(UnverifiableReason::NoFleet) => "no_fleet",
+            Self::Unverifiable(UnverifiableReason::AfterKeyEnded { .. }) => "after_key_ended",
             Self::NotPersisted(_) => "not_persisted",
         }
     }
@@ -397,6 +398,8 @@ impl KnowledgeStore {
         let judged = match verify_issuer(record, &signed.signature, fleet, members, external) {
             Authenticity::Current { path, key } => Ok(Attribution::Verified { path, key, revoked_at_storage: false }),
             Authenticity::Revoked { path, key } => Ok(Attribution::Verified { path, key, revoked_at_storage: true }),
+            // `verify_issuer` has judged a replaced key's record by its date already.
+            Authenticity::Retired { until_ms, .. } => Err(PutRefusal::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms })),
             Authenticity::Unverifiable(reason) => Err(PutRefusal::Unverifiable(reason)),
         };
         let Some((attribution, signature)) = held else { return judged.map(Decided::Store) };
@@ -590,7 +593,7 @@ mod tests {
         }
 
         fn view(n: &NodeId, retained: Vec<[u8; 32]>, revoked: Vec<[u8; 32]>) -> HashMap<NodeId, MemberKeys> {
-            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect() })])
+            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect(), ..Default::default() })])
         }
 
         /// A member's signed record is stored, attributed to the member, with its signature kept.

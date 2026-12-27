@@ -479,6 +479,7 @@ fn authenticity_exclusion<M: MemberKeySource>(
             match verify_issuer(record, signature, fleet, members, external) {
                 Authenticity::Current { .. } => None,
                 Authenticity::Revoked { key, .. } => Some(Exclusion::KeyRevoked { key }),
+                Authenticity::Retired { until_ms, .. } => Some(Exclusion::NotAttributableNow(UnverifiableReason::AfterKeyEnded { until_ms })),
                 Authenticity::Unverifiable(reason) => Some(Exclusion::NotAttributableNow(reason)),
             }
         }
@@ -853,7 +854,7 @@ mod tests {
         }
 
         fn view(n: &NodeId, retained: Vec<[u8; 32]>, revoked: Vec<[u8; 32]>) -> HashMap<NodeId, MemberKeys> {
-            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect() })])
+            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect(), ..Default::default() })])
         }
 
         fn signed_support(sk: &SigningKey, by: IssuerId, r: &ReleaseId) -> SignedRecord {

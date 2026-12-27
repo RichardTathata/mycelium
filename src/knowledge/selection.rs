@@ -738,7 +738,7 @@ impl<'v> Selector<'v> {
         // condensation re-presented under another's signature is not a write by its issuer.
         match verify_issuer(&signed.record, &signed.signature, fleet, members, external) {
             Authenticity::Current { .. } => {}
-            Authenticity::Revoked { .. } => return Err(CondenseRefusal::RevokedKey),
+            Authenticity::Revoked { .. } | Authenticity::Retired { .. } => return Err(CondenseRefusal::RevokedKey),
             Authenticity::Unverifiable(reason) => {
                 return Err(CondenseRefusal::Unattributed(PutRefusal::Unverifiable(reason)))
             }
@@ -1100,7 +1100,7 @@ mod tests {
         let sk = SigningKey::from_bytes(&[99; 32]);
         let pk = sk.verifying_key().to_bytes();
         let n = NodeId::new("127.0.0.1", 7001).unwrap();
-        w.members.insert(n.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect() });
+        w.members.insert(n.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect(), ..Default::default() });
         let rec = KnowledgeRecord::new(IssuerId::for_node(&n), RecordKind::Claim, NOW, "svc/a", b"x".to_vec(),
             vec![Link { kind: LinkKind::DerivedFrom, target: a.clone() }]).unwrap();
         let signed = SignedRecord::sign(rec, &sig::SecretKey::ed25519(&sk), Some(FLEET)).unwrap();
