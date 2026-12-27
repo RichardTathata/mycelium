@@ -399,6 +399,39 @@ async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_ov
     writer.abort();
 }
 
+/// **A later record that found no room is not counted as handed over**: the log takes the commit's first record and never
+/// answers for it, and its queue fills only then, so that wait runs out with the log holding the record, and the records behind it
+/// find no room.
+#[cfg(feature = "consensus")]
+#[tokio::test(start_paused = true)]
+async fn a_commit_whose_later_records_find_no_room_says_so() {
+    let a = node(SyncMode::Async, 1_024);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(1);
+    assert!(a.task_ctx.wal.set(Arc::new(WalHandle::from_parts(tx, SyncMode::Async).with_ack_timeout_ms(BOUND_MS))).is_ok());
+    let wal = Arc::clone(a.task_ctx.wal.get().unwrap());
+    let sentinel = crate::consensus_life::sentinel_key("s1152/later");
+    // Answers for every record up to the sentinel, the commit's first; takes that one, and nothing after it.
+    let writer = tokio::spawn(async move {
+        loop {
+            let Some(WalMsg::Append { entry, ack, .. }) = rx.recv().await else { panic!("the node went first") };
+            if *entry.key == *sentinel {
+                wal.append_try(mycelium_core::framing::SyncEntry { key: Arc::from("s1152/fills"), value: bytes::Bytes::new(), timestamp: 1, is_tombstone: false });
+                return (rx, ack.expect("the sentinel is waited for"));
+            }
+            if let Some(ack) = ack { let _ = ack.send(Ok(())); }
+        }
+    });
+    let solo = crate::ConsensusConfig { quorum_size: 1, ..crate::ConsensusConfig::default() };
+    let r = tokio::time::timeout(GIVE_UP, a.consensus().cluster_propose_receipt("s1152/later", bytes::Bytes::from_static(b"v"), solo)).await
+        .expect("bounded").expect("committed");
+    let (mut rx, _withheld) = writer.await.unwrap();
+    let mut held = Vec::new();
+    while let Ok(WalMsg::Append { entry, .. }) = rx.try_recv() { held.push(entry.key.to_string()); }
+    assert_eq!(held, ["s1152/fills"], "nothing is tested unless the later records found no room");
+    let crate::LocalDurability::Unknown(why) = &r.local_durability else { panic!("{r:?}") };
+    assert!(why.contains("not handed"), "the receipt says the log holds them all: {why}");
+}
+
 /// **A write that requires the sync and finds no room in the log's queue is refused, and nothing can replay**: the reason says
 /// that the log was not given it, nothing is applied, and no dropped append is counted, since the store holds nothing the log
 /// lacks.
