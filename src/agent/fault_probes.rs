@@ -33,9 +33,9 @@ pub(crate) fn trusts(x: &GossipAgent, node: &NodeId, key: &[u8; 32]) -> bool {
     super::helpers::known_verifying_keys(&x.task_ctx, node).contains(key)
 }
 
-/// Whether `x` holds any key for `node` yet — first contact.
+/// Whether `x` trusts any key for `node` yet — first contact.
 pub(crate) fn knows(x: &GossipAgent, node: &NodeId) -> bool {
-    x.task_ctx.peer_keys.pin().get(node).is_some_and(|k| !k.is_empty())
+    !x.task_ctx.trusted_keys(node).is_empty()
 }
 
 /// Drive one in-memory TLS handshake from `client` to `server`'s accept side. `Err` names the side

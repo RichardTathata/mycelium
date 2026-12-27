@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use coop::common::{alloc_ports, spawn_depot, Donation, DepotOpts};
+use coop::common::{alloc_ports, know_each_other, spawn_depot, Donation, DepotOpts};
 use mycelium::{CapFilter, EchoBackend, LlmBackend, PromptTemplate};
 
 const N_DONATIONS: u64 = 3;
@@ -107,8 +107,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Wait for the cluster to form structurally (CLAUDE.md convention — not a fixed sleep): the
     // routing skill must be visible to triage, every node must have ≥1 peer so the skill RPC's
-    // Individual-scoped frame can be delivered (or flood-relayed), AND every node must hold all
-    // three `sys/identity/` keys. With TLS on, the mailbox events / skill RPC / replies are signed,
+    // Individual-scoped frame can be delivered (or flood-relayed), AND every node must trust a key
+    // for each of the others. With TLS on, the mailbox events / skill RPC / replies are signed,
     // and a receiver drops a frame from a sender whose identity has not yet gossiped in
     // ("SignedData from unknown signer") — gating only on capability visibility + peering let the
     // first donation race ahead of identity gossip on a slow CI runner (same flake family as the
@@ -121,9 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let peered = !router.agent.peers().is_empty()
                 && !triage.agent.peers().is_empty()
                 && !intake.agent.peers().is_empty();
-            let identities = [&router.agent, &triage.agent, &intake.agent]
-                .iter()
-                .all(|a| a.kv().scan_prefix("sys/identity/").len() >= 3);
+            let identities = know_each_other(&[&router.agent, &triage.agent, &intake.agent]);
             if skill_visible && peered && identities {
                 return;
             }

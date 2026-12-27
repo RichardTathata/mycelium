@@ -178,7 +178,8 @@ class IncompleteCheckpoint(Exception):
 class WriteReceipt:
     """What ``POST /gateway/kv`` answered for one row or blob-index write: rung 1 (applied on the gateway node)
     always, rung 2 as ``local_durability`` — ``"on_disk"`` · ``"buffered"`` · ``"not_configured"`` · ``"failed"``
-    (with ``local_durability_error``) — and nothing above it: never replication, never a peer's state
+    (with ``local_durability_error``) · ``"unknown"`` (with ``local_durability_detail``: that node's log had not
+    answered when the write stopped waiting for it) — and nothing above it: never replication, never a peer's state
     (``docs/design/contracts-receipts.md``). Every field is ``None`` on a gateway that predates v2.16.0, which
     answered a bare ``{"ok": true}``. The saver keeps the latest on :attr:`MyceliumCheckpointSaver.last_receipt`
     and hands every one to ``on_receipt`` (adopter-surface X7).
@@ -188,6 +189,7 @@ class WriteReceipt:
     operation_id: str | None
     local_durability: str | None = None
     local_durability_error: str | None = None
+    local_durability_detail: str | None = None
 
     @property
     def on_disk(self) -> bool:
@@ -198,13 +200,15 @@ class WriteReceipt:
 class WriteNotOnDisk(Exception):
     """Raised under ``require_on_disk=True`` when a write's receipt did not say ``"on_disk"``: the row **was**
     applied on the gateway node, and that node did not establish it on its own disk (``buffered``: it may yet;
-    ``not_configured``: it never will; ``failed``: its WAL append failed, logged there)."""
+    ``not_configured``: it never will; ``failed``: its WAL append failed, logged there; ``unknown``: its log had not answered in time, and the row
+    may reach the disk yet)."""
 
     def __init__(self, receipt: WriteReceipt) -> None:
         self.receipt = receipt
+        why = receipt.local_durability_error or receipt.local_durability_detail
         super().__init__(
             f"{receipt.key}: the gateway node reports local_durability {receipt.local_durability!r}"
-            + (f" ({receipt.local_durability_error})" if receipt.local_durability_error else "")
+            + (f" ({why})" if why else "")
             + "; the row is applied there and not established on its disk"
         )
 
@@ -442,6 +446,7 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
             operation_id=data.get("operation_id"),
             local_durability=data.get("local_durability"),
             local_durability_error=data.get("local_durability_error"),
+            local_durability_detail=data.get("local_durability_detail"),
         )
         self.last_receipt = receipt
         if self._on_receipt is not None:

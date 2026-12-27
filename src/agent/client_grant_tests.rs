@@ -1093,7 +1093,8 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
     let (asked, grant) = ask_and_issue(http_a, &args).await;
     let resource = asked["resource"].as_str().unwrap().to_string();
 
-    // The plant: B holds no key it trusts for A.
+    // The plant: B holds no key it trusts for A, and no new connection of A's brings A's record again.
+    a.task_ctx.identity_ledger.withhold_record.store(true, Ordering::SeqCst);
     b.task_ctx.key_standing.set(&a_id, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), revoked: Default::default(), counted: Default::default() });
     let untrusted = b.trusted_identity_keys(&a_id).is_empty();
     let first = mcp_call(http_a, &args, Some(presented(&grant, &resource, &args, &key))).await;

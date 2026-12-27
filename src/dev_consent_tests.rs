@@ -215,6 +215,9 @@ mod with_a_key {
         let key = store.create_key(false).unwrap();
         assert_eq!(store.enrolment().expect_err("a key, no certificate").code(), "not_enrolled");
         let issue = |spki: &str, name: &str, grade: ConsentGrade, tag: &str| {
+            // A CA of its own for each, as nothing here asks who issued it: one CA certifies no key it has seen replaced.
+            let ca = root.join(format!("ca-{tag}"));
+            crate::mint_ca(&ca).expect("a CA");
             let cert = crate::issue_consent_cert(&ca, "fleet", name, spki, grade, &out.join(tag)).expect("issued");
             std::fs::read_to_string(cert).unwrap()
         };

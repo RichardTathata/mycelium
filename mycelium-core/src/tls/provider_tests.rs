@@ -47,8 +47,8 @@ fn roots_of(node: &NodeTls) -> RootCertStore {
 /// pre-PQ1 node's configs around the same identity.
 fn identity_of(dir: &std::path::Path, id: &NodeId, node: &NodeTls) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
-    let raw: [u8; 32] = std::fs::read(dir.join(format!("{}.key", id.as_str().replace([':', '.'], "_")))).unwrap().try_into().unwrap();
-    let pkcs8 = ed25519_dalek::SigningKey::from_bytes(&raw).to_pkcs8_der().unwrap();
+    let file = std::fs::read(dir.join(format!("{}.key", id.as_str().replace([':', '.'], "_")))).unwrap();
+    let pkcs8 = crate::tls::key_file::PairKey::parse(&file).unwrap().ed25519().to_pkcs8_der().unwrap();
     (CertificateDer::from(node.node_cert_der()), PrivateKeyDer::Pkcs8(pkcs8.as_bytes().to_vec().into()))
 }
 

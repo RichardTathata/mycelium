@@ -20,11 +20,13 @@ fn der(p: &Path) -> Vec<u8> {
 }
 
 fn ca_key(dir: &Path) -> ed25519_dalek::SigningKey {
-    use base64::Engine;
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
-    let pem = std::fs::read_to_string(dir.join("ca-key.pem")).unwrap();
-    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-    ed25519_dalek::SigningKey::from_pkcs8_der(&base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap()
+    mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(dir.join("ca-key.pem")).unwrap()).unwrap().ed25519().clone()
+}
+
+/// Another CA of the fleet of the CA in `of`, at `generation`, in `dir`.
+fn sibling(of: &Path, dir: &Path, generation: u64) -> Vec<u8> {
+    let fleet = crate::fleet_profile(&der(&of.join("ca-cert.pem"))).unwrap().fleet;
+    der(&crate::tls::mint_ca_at(dir, Some(fleet), generation).unwrap())
 }
 
 /// A fleet CA in `base/ca1` committed to a successor in `base/ca2`: the old CA's directory and its commitment.
@@ -37,7 +39,7 @@ fn committed(base: &Path) -> (PathBuf, CaCommitment) {
 
 /// A second commitment the old CA's key signed, naming another successor: what a holder of a stolen CA key makes.
 fn rival(base: &Path, d1: &Path, tag: &str) -> CaCommitment {
-    let other = der(&crate::tls::mint_ca_at(&base.join(tag), None, 1).unwrap());
+    let other = sibling(d1, &base.join(tag), 1);
     CaCommitment::sign(&der(&d1.join("ca-cert.pem")), &ca_key(d1), &other).unwrap()
 }
 
@@ -180,7 +182,7 @@ async fn a_kv_copy_of_a_commitment_is_compared_with_the_pin_and_never_becomes_on
 
     let stolen = rival(&base, &d1, "rival");
     let attacker_dir = base.join("attacker");
-    let attacker_ca = der(&crate::tls::mint_ca_at(&attacker_dir, None, 1).unwrap());
+    let attacker_ca = sibling(&d1, &attacker_dir, 1);
     let forged = CaCommitment::sign(&der(&d1.join("ca-cert.pem")), &ca_key(&attacker_dir), &attacker_ca);
     assert!(forged.is_err(), "the signer refuses a key that is not the certificate's");
     // Forged by hand: the stolen-key commitment's body under a signature the old CA did not make.
@@ -306,7 +308,7 @@ async fn a_node_pins_one_commitment_per_committing_ca_and_keeps_both_across_rest
     assert_eq!(held(&a).len(), 2, "both pins read back");
     a.shutdown().await;
 
-    let rival = der(&crate::tls::mint_ca_at(&base.join("rival2"), None, 2).unwrap());
+    let rival = sibling(&d2, &base.join("rival2"), 2);
     let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), &ca_key(&d2), &rival).unwrap();
     std::fs::write(&file, stolen.to_pem()).unwrap();
     let a = started(&id, &cfg1).await;
@@ -368,7 +370,7 @@ async fn a_kv_copy_is_compared_with_the_pin_for_its_own_ca_and_never_pins() {
     std::fs::copy(&file2, &file).unwrap();
     let a = started(&id, &cfg1).await;
     assert_eq!(held(&a).len(), 2);
-    let rival = der(&crate::tls::mint_ca_at(&base.join("rival2"), None, 2).unwrap());
+    let rival = sibling(&d2, &base.join("rival2"), 2);
     let stolen = CaCommitment::sign(&der(&d2.join("ca-cert.pem")), &ca_key(&d2), &rival).unwrap();
     put(&a.task_ctx, &at(3), stolen.to_pem().as_bytes());
     for _ in 0..2 {

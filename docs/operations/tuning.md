@@ -31,6 +31,9 @@ operator's working set.
 | `max_peers` | unlimited | `GOSSIP_MAX_PEERS` | peers |
 | `writer_channel_depth` | `1024` | `GOSSIP_WRITER_CHANNEL_DEPTH` | frames |
 | `gossip_channel_capacity` | `1024` | `GOSSIP_GOSSIP_CHANNEL_CAPACITY` | frames |
+| `gossip_room_timeout_ms` | `2000` (an awaited write's wait for room in that queue) | `GOSSIP_GOSSIP_ROOM_TIMEOUT_MS` | ms |
+| `evidence_ack_timeout_ms` | `5000` (an action's wait for its evidence record; keep it under a gateway's 30 s dispatch, and callers above it) | `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS` | ms |
+| `wal_ack_timeout_ms` | `5000` (a write's wait for its own log; [size it](#wal-ack-timeout-sizing) for the store; keep every client's timeout above the two together) | `GOSSIP_WAL_ACK_TIMEOUT_MS` | ms |
 | `max_seen_entries` | `100_000` | `GOSSIP_MAX_SEEN_ENTRIES` | nonces |
 | `max_inbound_frames_per_sec` | `0` (off) | `GOSSIP_MAX_INBOUND_FRAMES_PER_SEC` | fps |
 | `max_concurrent_bulk_handlers` | `64` | `GOSSIP_MAX_CONCURRENT_BULK_HANDLERS` | tasks |
@@ -59,6 +62,22 @@ operator's working set.
 | `intern_keys` | `true` | `GOSSIP_INTERN_KEYS` | Intern received keys in a process-wide pool so all connection handlers share one `Arc<str>` per distinct key. Disable for workloads with unbounded key spaces (e.g. UUID keys). |
 | `intern_max_keys` | `0` (unlimited) | `GOSSIP_INTERN_MAX_KEYS` | Maximum keys in the intern pool. New keys bypass interning once reached. Only meaningful when `intern_keys = true`. |
 | `health_check_max_jitter_ms` | `0` | `GOSSIP_HEALTH_CHECK_MAX_JITTER_MS` | Startup jitter cap (ms) before the first health-check ping. `0` = up to `health_check_interval_secs × 500` ms. Set to a small value (e.g. `50`) in test configs. |
+
+<a id="wal-ack-timeout-sizing"></a>**Sizing `wal_ack_timeout_ms`.** The log's writer also writes the snapshots, one thing at a
+time, so a write that arrives during one waits until the whole store is on disk. Set the bound above
+
+`bytes in the store ÷ the disk's sequential write rate`, twice over for a disk that others use.
+
+| Store | 125 MB/s | 500 MB/s |
+|---|---|---|
+| 100 MB | 0.8 s | 0.2 s |
+| 600 MB | 4.8 s: the default is about enough | 1.2 s |
+| 2 GB | 16 s | 4 s |
+
+The size of `snapshot.bin` is the store's, near enough. A bound that is too short loses no record: the receipts of the writes
+behind the snapshot say `unknown`, required-sync writes (grants, call mints) are refused, and an acceptor does not vote until it
+is over. Raise every client's timeout with it. Snapshots less often (`snapshot_interval_secs`, `snapshot_wal_threshold`) make
+this rarer and no shorter; less in the store makes it shorter.
 
 ---
 
@@ -657,6 +676,8 @@ seconds, raise `propagation_window_secs` rather than relying on this multiplier.
 | Metric / stat | Healthy | Investigate when |
 |---|---|---|
 | `system_stats().dropped_frames` | stable or 0 | growing — writer channels filling; with `dead_shards` > 0 (log "Gossip shard N … dead", `forward_closed`), a shard task stopped instead (#953, `deprecations.md` §210) |
+| `system_stats().local_write_wait_timeouts` | 0 | any value — the disk did not answer a write in `wal_ack_timeout_ms`, or a gossip shard stopped; the receipts say `unknown` or `queued_for_gossip: false` |
+| `/stats` `local_write_wait_timeouts_behind_snapshot` | 0 | any value — `wal_ack_timeout_ms` is shorter than a snapshot of this store ([sizing](#wal-ack-timeout-sizing)), or the disk is slow |
 | `system_stats().peers` | ≈ cluster size (or K for capped mesh) | 0 — node is isolated |
 | `system_stats().store_entries` | matches expected key set | diverging from other nodes |
 | `system_stats().gc_alive` | `true` | `false` — GC task crashed |
@@ -667,7 +688,7 @@ seconds, raise `propagation_window_secs` rather than relying on this multiplier.
 | Warn log `Write to X failed` | occasional on restart | persistent — peer unreachable |
 | Warn log `Gossip shard N full` | none | writer_channel_depth or gossip_channel_capacity too small |
 | Warn log `bulk_serve: handler concurrency limit reached` | none | active_bulk_handlers at ceiling — incoming bulk signals being dropped |
-| `mycelium_kv_receipts_total{local_durability}` | the split you intended | a large `buffered` share you did **not** intend — under `Async` that is *survives a crash, lost to a power cut*. Any `failed` is a disk or writer fault |
+| `mycelium_kv_receipts_total{local_durability}` | the split you intended | a large `buffered` share you did **not** intend — under `Async` that is *survives a crash, lost to a power cut*. Any `failed` is a disk or writer fault; any `unknown` a disk that did not answer in time |
 | `mycelium_control_decisions_total{decision="would-hold"}` | near 0 once you have stepped up | high while on `observe` means an enforcing profile would be holding a lot — read *which* `class` before stepping up |
 | `mycelium_ae_decisions_total{verdict="permit",mapping="unmapped"}` | **always 0** | non-zero is a defect, not a policy question: an unmapped operation cannot be permitted |
 | `mycelium_ae_preflight_refusals_total{reason="evidence_not_recorded"}` | 0 | any rate — an action was refused *although permitted*, because it could not be recorded. A journal or disk fault wearing an authorisation costume |
