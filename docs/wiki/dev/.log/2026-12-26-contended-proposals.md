@@ -26,6 +26,9 @@ answered `Timeout` without looking whether the slot had been decided meanwhile, 
   and was told `AlreadyDecided`, so `Ok`: a decision that stood before the proposal began is no answer to it
   (`Ending::stood`). (3) An old policy called again replaced a newer one. (4) An acquire that gave up could leave its own
   lock held by nobody. The model now has the tries of one lock call and the read after each (`SlotModel::two_tries`).
+- **A member could be told `Superseded` and not who leads.** Another member's acceptor says that the slot is decided before the
+  decision's record has arrived; `elect_leader` and its route read the slot at once. Both wait up to 1 s for it now. Found
+  because one of a dozen measuring runs ended without its figures: its output had been thrown away. Older than this work.
 - **#1125** (a seat claim whose own attempt a rival committed) and **#1127** (a policy decided after a `Timeout`) **stay
   open.** The first form of this work closed them on the evidence of the slot's record, which carries no votes and which any
   member can write. What confers authority now takes only votes this node counted (`ConsensusConfig::counted_here`).
@@ -38,6 +41,9 @@ answered `Timeout` without looking whether the slot had been decided meanwhile, 
 | the slot read, no stand-back | 44 | 61 |
 | standing back by the promise alone | 8 | 11 |
 | and ordered by the prepares heard (built), of **480** | 1 | 9 |
+
+**Overloaded it is less good:** with eight meshes of five at once and six busy loops, a load of 65, 153 of 1600 rounds had no leader.
+No round of these, nor of 1,500 without load, had two leaders or two decisions, each member's answer and record compared.
 
 In the built version a `Timeout` came only in rounds nobody won; before, some member was told one in every round. A call
 took 0.2 to 0.3 s at the median with three members and 0.3 to 0.4 s with five; at p95 0.7 s, and 0.9 to 5 s. **With every acceptor promised to a rival that died**, all calling

@@ -437,9 +437,17 @@ pub(super) async fn gw_overlay_elect(
             if converge {
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
-            // The live leader: a leadership whose lease lapsed or that was released is no leader.
-            if let Some(decided) = crate::consensus::live_decision(
-                    &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc))
+            // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
+            // its way when another member's acceptor has said that the slot is decided, so it is waited for as the library does.
+            let read = || crate::consensus::live_decision(
+                &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc));
+            let mut decided = read();
+            for _ in 0..40 {
+                if decided.is_some() { break; }
+                mycelium_core::sim_seam::sleep_ms("elect/converge", 25).await;
+                decided = read();
+            }
+            if let Some(decided) = decided
                 && let Some(leader) = std::str::from_utf8(&decided.value).ok().and_then(|s| s.parse::<crate::NodeId>().ok()) {
                     let l = crate::Leadership::read(leader, &decided, &ctx.agent_ctx.node_id, received, term);
                     let basis = if converge && l.leader == ctx.agent_ctx.node_id { "decided" } else { "observed" };

@@ -656,6 +656,50 @@ async fn a_leader_whose_renewal_was_not_decided_is_told() {
     b.shutdown().await;
 }
 
+/// **An election that another member won names the winner, though the decision's record is still on its way**: `b` is
+/// elected, and `a` hears of it from `b`'s acceptor alone. By the library and by the gateway's route. Seen failing first:
+/// `Superseded` at once, and so on 2.46; now and then in elections by five members together on a loaded machine.
+#[cfg(all(feature = "test-frame-filter", feature = "gateway"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_election_waits_for_the_winners_record() {
+    let http = port();
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let (a, b) = crate::test_util::linked_pair(|c| {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) { c.http_port = Some(http); }
+    }).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let client = reqwest::Client::new();
+    for group in ["late-lib", "late-http"] {
+        for n in [&a, &b] { n.mesh().join_group(group); }
+        assert!(until(|| [&a, &b].iter().all(|n| n.mesh().group_members(group).len() == 2), 10_000).await, "the roster");
+        let slot = format!("leader/{group}");
+        a.task_ctx.kv_state.frame_filter.pin().insert(5, Arc::new(|v: &crate::store::FrameView<'_>| match v {
+            crate::store::FrameView::Kv { key, .. } => key.starts_with("consensus/"),
+            crate::store::FrameView::Signal { kind, .. } => *kind == consensus_kind::COMMIT,
+        }));
+        let won = b.consensus().elect_leader_receipt(group).await.expect("b is elected");
+        assert_eq!(won.leader, *b.node_id());
+        assert!(!matches!(top(&a, &slot), SlotView::Top(_)), "a holds the record: nothing is tested");
+        let said = async {
+            if group == "late-lib" { return a.consensus().elect_leader(group).await.map(|l| l.to_string()).map_err(|e| format!("{e:?}")); }
+            let said: serde_json::Value = client.post(format!("http://127.0.0.1:{http}/gateway/overlay/elect"))
+                .json(&serde_json::json!({"group": group})).send().await.unwrap().json().await.unwrap();
+            said["leader"].as_str().map(str::to_string).ok_or(said.to_string())
+        };
+        let arrives = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            a.task_ctx.kv_state.frame_filter.pin().remove(&5);
+            let commit = ConsensusMsg::CommitTerm { slot: Arc::from(slot.as_str()), ballot: decided(&b, &slot), envelope: top_env(&b, &slot).encode() };
+            deliver(&a, &commit, &format!("probe/{group}")).await;
+        };
+        let (said, ()) = tokio::join!(said, arrives);
+        assert_eq!(said, Ok(b.node_id().to_string()), "{group}: told that another won, and not who");
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// **An acquire that ends without a guard releases what it was decided**, whether it gave up or its caller went away. Its
 /// first try's envelope is decided after that try; it cannot renew it. Seen failing first: `Superseded`, by its own lock,
 /// which nobody then held for the whole lease.

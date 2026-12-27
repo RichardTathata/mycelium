@@ -25,8 +25,8 @@
 //! `instance` is a random 64-bit id a process draws once, so two processes under one certificate share the key and
 //! no counter: without it their `(t, 5)` and `(t, 5)` would be one key and the second refused as a replay.
 //!
-//! The gateway's own signature does not cover `cs`/`cn`: they authenticate themselves. A relay that strips them
-//! makes the call unsigned, which, for a principal with a client certificate on record, the gateway's door and the
+//! `cs`/`cn` authenticate themselves, and the gateway's own signature covers a digest of them, so a relay that strips
+//! them is refused (`gateway_caller::beside`). A gateway that leaves them out makes the call unsigned, which, for a principal with a client certificate on record, the gateway's door and the
 //! provider each refuse, `client_signature_required` (identity-and-lifecycle §9 O3; counted only from 2.40.0 until then).
 
 #[cfg(feature = "tls")]

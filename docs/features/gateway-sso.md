@@ -89,7 +89,7 @@ refusal:
 
 | Check | Refused as |
 |---|---|
-| The gateway's signature over the token, `so` | `ot_unsigned` (absent), `ot_signature_malformed`, `bad_signature`; `ot_unverifiable` on a mesh without `[tls]` |
+| The gateway's signature, which covers the token with the call | `bad_signature`; `ot_unverifiable` on a mesh without `[tls]` |
 | The header: an asymmetric `alg`, an access token's `typ` (`JWT` or `at+jwt`) if any, a `kid` | `ot_malformed` (`none`, `HS*`, no `kid`), `ot_wrong_type` |
 | The keys | `ot_keys_unavailable` (none held, or the `kid` unknown: a refresh has started), retriable |
 | The token's signature, against this provider's JWKS | `ot_signature_invalid` |
