@@ -228,7 +228,8 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
     domain_facts_under(agent, ttl_ms).0
 }
 
-/// The keys each node with facts was judged by, as [`trusted_keys`] gave them; none for a node this one does not know.
+/// The keys each node **on the board** was judged by, as [`trusted_keys`] gave them. A node whose fields are not shown is not here: a
+/// member can write under any number of names, and nothing shown rests on their keys.
 pub(crate) type JudgedBy = Vec<(String, Vec<PublicKey>)>;
 
 /// [`domain_facts`], and the keys it judged them by: the board is as good as those.
@@ -254,7 +255,6 @@ pub(crate) fn domain_facts_under(agent: &GossipAgent, ttl_ms: u64) -> (Vec<NodeF
     let mut out = Vec::new();
     for (node, fields) in by_node {
         let keys = trusted_keys(agent, &node);
-        judged_by.push((node.clone(), keys.clone()));
         // The published key is the node's *current* identity — first in its published history, if the
         // node trusts that key (the history is a plain KV value; only its order is read from it, never
         // which keys count) — else this node's own current key for itself, else any trusted key. Fields
@@ -278,6 +278,7 @@ pub(crate) fn domain_facts_under(agent: &GossipAgent, ttl_ms: u64) -> (Vec<NodeF
         if verified.is_empty() {
             continue;
         }
+        judged_by.push((node.clone(), keys));
         out.push(NodeFacts {
             node,
             public_key_b64: base64::engine::general_purpose::STANDARD.encode(current),
