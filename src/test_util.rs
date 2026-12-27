@@ -364,6 +364,31 @@ pub(crate) fn pair_with(ed25519: [u8; 32]) -> mycelium_core::sig::PublicKey {
     PublicKey::from_bytes(Suite::Pair, &[&ed25519[..], &any.secret().public().as_bytes()[32..]].concat()).expect("a pair's public half")
 }
 
+/// The whole pair of that node.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn secret_pair(ed25519: &ed25519_dalek::SigningKey) -> mycelium_core::sig::SecretKey {
+    mycelium_core::sig::SecretKey::pair(ed25519, &SECOND_HALF).expect("a pair")
+}
+
+/// A revocation made outside any node, by whoever holds `by`'s pair, of whatever parts a test gives it, well formed or not:
+/// `(path, bytes)`. `by` and `of` are each a key with the certificate record shown for it. Its stamp is its cut-off.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn revocation_by(
+    node: &crate::NodeId, fleet: mycelium_core::sig::FleetId, by: (&mycelium_core::sig::SecretKey, &[u8]), of: ([u8; 32], &[u8]),
+    kind: crate::RevocationKind, cut_off: u64,
+) -> (String, Vec<u8>) {
+    use mycelium_core::{serde_fixint, sig, tls::sha256};
+    let revocation = crate::Revocation {
+        node_id: node.clone(), stamp: cut_off, revoked_key: of.0, kind, cut_off, reason: None,
+        revoker_certificate: sha256(by.1), revoked_certificate: sha256(of.1),
+    };
+    let payload = serde_fixint::to_vec(&revocation).unwrap();
+    let signature = sig::sign(&sig::domain::IDENTITY_REVOCATION, fleet, by.0, &payload).unwrap().to_bytes();
+    let signed = crate::SignedRevocation { revocation, revoker_record: by.1.to_vec(), revoked_record: of.1.to_vec(), signature };
+    let revoker = by.0.public().as_bytes()[..32].try_into().unwrap();
+    (crate::agent::revocation_record::revocation_path(node, &of.0, &revoker, kind), signed.encode().to_vec())
+}
+
 /// `cert`, a node's certificate, with the endorsement of the CA in `ca_dir`: a certificate record.
 #[cfg(all(test, feature = "tls"))]
 pub(crate) fn endorsed(ca_dir: &std::path::Path, cert: &[u8]) -> Vec<u8> {

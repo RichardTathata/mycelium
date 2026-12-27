@@ -160,6 +160,8 @@ jobs:
       # every root integration test, by discovery (verification policy rule 3). A file gated on a
       # feature this line lacks (`decision_trace_replay`, `sim`) compiles empty here and runs below.
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
+      # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
+      - run: cargo test --features compliance --test cli_json
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins

@@ -1542,8 +1542,7 @@ mod tests {
         let key = tls.verifying_key_bytes();
         c.task_ctx.key_standing.set(&id, mycelium_core::removal::NodeStanding {
             anchored: None,
-            revoked: [key].into_iter().collect(),
-            counted: [key].into_iter().collect(),
+            ended: [(key, mycelium_core::removal::KeyEnd::stolen(1))].into_iter().collect(),
         });
         let second = responder.fetch(&url, true).await;
         c.shutdown().await;
