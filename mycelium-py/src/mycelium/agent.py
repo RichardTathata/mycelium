@@ -248,6 +248,7 @@ async def _raise_if_stream_refused(resp: httpx.Response, stream: str) -> None:
         content = resp.headers.get("content-type", "")
         if content.partition(";")[0].strip().lower() != "text/event-stream":
             raise RuntimeError(f"not the gateway's event stream: HTTP {resp.status_code}, content type {content!r} (a proxy's page?)")
+        resp.headers["content-type"] = "text/event-stream"  # the reader compares the case, which a media type does not have
         return
     await resp.aread()
     _raise_if_protected(resp, stream=stream)

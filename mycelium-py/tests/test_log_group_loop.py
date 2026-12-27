@@ -79,6 +79,13 @@ def test_a_refusal_leaves_the_loop():
     assert run.asked == 1
 
 
+def test_a_media_type_in_another_case_is_the_stream():
+    seen = []
+    capitals = (OPEN + chunk(entry(1)) + b"0\r\n\r\n").replace(b"text/event-stream", b"Text/Event-Stream; charset=utf-8")
+    assert asyncio.run(run([capitals], lambda e: seen.append(e.hlc))) == (1, 1)
+    assert seen == [1]
+
+
 def test_a_page_in_place_of_the_stream_leaves_the_loop():
     page = b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 5\r\nconnection: close\r\n\r\nlogin"
     with pytest.raises(RuntimeError, match="text/html"):
