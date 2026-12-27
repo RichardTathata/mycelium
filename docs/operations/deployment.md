@@ -316,27 +316,37 @@ not retry an at-most-once operation on the strength of it. Full contract:
 
 ## Rolling upgrades
 
-Mycelium tolerates a **mixed-version cluster** during an upgrade: `read_frame` accepts both the
-current and previous wire version (`WIRE_VERSION` / `PREV_WIRE_VERSION`, currently **12 / 11** in
-`mycelium-core/src/framing.rs`). There is no cluster-wide upgrade command — it's a library, so rolling a fleet is
-your orchestrator's job (restart the processes); Mycelium's contract is that the mixed window is
-safe. The procedure:
+A node speaks one version of the mesh's frames, `WIRE_VERSION` in `mycelium-core/src/framing.rs`, and refuses every other.
+So whether a fleet can be upgraded a node at a time depends on the two releases:
 
-1. **One wire step per rollout.** Nodes one wire version apart interoperate; **two apart do not**. If
-   a release bumps `WIRE_VERSION`, get the whole fleet onto it before the next bump. Most releases
-   don't touch the wire — when `PREV_WIRE_VERSION == WIRE_VERSION` there is no live window and any
-   order is safe.
-2. **Upgrade node-by-node.** Replace one node's binary and restart it; it re-bootstraps and re-learns
-   state via anti-entropy (the [restart](#restart-behaviour) path). The window is safe because a
-   new-version node re-encodes forwarded frames at `WIRE_VERSION`, so the cluster converges toward
-   the new format as you progress.
-3. **Verify before the next node.** `GET /stats` on the just-upgraded node — `dropped_frames` steady
-   (not climbing) and it is hearing peers. A climbing `dropped_frames` or an `UnsupportedWireVersion`
-   in logs means a **two-step** gap: stop and reconcile before continuing.
+- **The same wire version:** node by node. Replace one node's binary, restart it, and it learns the state again from its
+  peers (the [restart](#restart-behaviour) path). Read its `GET /stats` before the next: `dropped_frames` steady, and it
+  hears its peers. There is no cluster-wide upgrade command: rolling a fleet is your orchestrator's job.
+- **Another wire version:** stop the whole fleet and start it on the new release. The two do not talk to each other, and
+  a fleet that is half upgraded is two fleets.
 
-The back-compat this relies on is regression-gated — the wire corpus + `decode_wire_v11_*` gate
-(see the [testing page](../wiki/dev/testing/testing.md)) — so a release that would break the mixed
-window fails CI, not your rollout.
+**From 2.x to 3.0 is of the second kind**, and a 3.0 fleet is also founded again, with a new CA and empty data directories
+([upgrade note](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+
+**If a node of another version is still running**, both sides refuse it and neither stores or passes on anything of the
+other's. With `[tls]` the handshake fails first, since the CA is another. Without, the connection is closed at its first
+frame, and the failure detector's datagrams are dropped. This node counts each in `GET /stats` `wire_version_refused`, with
+the door in `wire_version_refused_by_door`, and warns at most once a minute:
+
+```
+WARN refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0
+fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md
+§268, §276) (0 more refused since the last warning) from=10.0.0.7:7946 door="frame" received=12 spoken=13
+```
+
+`from` is the address to look at. For a frame its port is the connection's, not the peer's own; for a datagram it is the
+peer's gossip port. The count climbs for as long as that node runs and is configured to reach this one.
+
+**If the versions agree and messages still cannot be read**, `GET /stats` `wire_unreadable` rises, by door in
+`wire_unreadable_by_door`, and the log names a peer at most once a minute. Compare `wire_digest` on the two nodes, on `/stats`
+or in the line `Gossip agent started`: two builds with different digests mean different bytes by one version, and need to be
+the same build. Equal digests leave a damaged or hand-made message. A consensus message that cannot be read raises no
+counter and shows as proposals that time out: compare the digests then too.
 
 **Client-facing changes that are not wire changes** still need a plan. Since 2.14.0 a
 `POST /gateway/kv` without `value_b64` answers **400 and writes nothing** (it used to store an empty

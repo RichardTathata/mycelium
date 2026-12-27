@@ -271,7 +271,7 @@ variable configuration, and persistence/restart behaviour documented in
 
 **22. Evolvability**
 Check `CHANGELOG.md`, the wire version policy at the top of `src/framing.rs`
-(`WIRE_VERSION` / `PREV_WIRE_VERSION`), the `[Unreleased]` section, and
+(`WIRE_VERSION`), the `[Unreleased]` section, and
 `ROADMAP.md` v2 milestones. Is there a coherent backwards-compatibility policy?
 Is technical debt being paid down or accruing?
 

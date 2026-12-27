@@ -34,11 +34,11 @@ use std::time::{Duration, Instant};
 use tokio::{net::UdpSocket, sync::oneshot, sync::watch};
 use tracing::{debug, warn};
 
-/// Version byte prefixed to every SWIM datagram. Lets the wire evolve independently
-/// of the TCP `WIRE_VERSION`; a receiver drops datagrams it does not understand
-/// (loss-tolerable — the failure detector simply retries / falls back to indirect).
-/// v2 (Stage 3) adds the piggybacked membership `gossip` to `Ping`/`Ack`.
-pub const SWIM_DATAGRAM_VERSION: u8 = 2;
+/// The version byte before every SWIM datagram, of its own beside the TCP frames'
+/// [`WIRE_VERSION`](crate::framing::WIRE_VERSION) and under the same rule for changing it. A datagram that names another
+/// is dropped undecoded and counted, so a node of another version is never a member here, nor made one elsewhere by this
+/// node's gossip. 2.x's was 2, of the same layout.
+pub const SWIM_DATAGRAM_VERSION: u8 = 3;
 
 /// Soft cap on the size of a SWIM datagram we emit. Kept well under a typical
 /// 1500-byte path MTU so probes never fragment; the Stage 3 membership piggyback
@@ -63,7 +63,7 @@ pub enum SwimDatagram {
 }
 
 impl SwimDatagram {
-    /// Encode as `[version byte][bincode body]`.
+    /// Encode as `[version byte][body]`.
     pub fn encode(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(48);
         buf.push(SWIM_DATAGRAM_VERSION);
@@ -133,6 +133,9 @@ pub struct SwimState {
     /// SWIM datagrams and membership facts refused because they name a removed member
     /// ([`SwimState::removed_refused`]).
     removed_refused: AtomicU64,
+    /// The node's transport counters, set once by the agent before the tasks start ([`SwimState::set_transport_bounds`]):
+    /// where a datagram of another version is counted.
+    transport_bounds: std::sync::OnceLock<Arc<crate::bounds::TransportBounds>>,
     /// **Test-only:** called between `BecameAlive`'s removal check and its insert into `peers`, so a
     /// test can land a removal in that window.
     #[cfg(test)]
@@ -187,6 +190,7 @@ impl SwimState {
             control_lane: std::sync::OnceLock::new(),
             health,
             removed_refused: AtomicU64::new(0),
+            transport_bounds: std::sync::OnceLock::new(),
             #[cfg(test)]
             test_before_insert: std::sync::OnceLock::new(),
         })
@@ -202,6 +206,20 @@ impl SwimState {
     /// second call is ignored.
     pub fn set_control_lane(&self, lane: Arc<crate::control_lane::ControlLane>) {
         let _ = self.control_lane.set(lane);
+    }
+
+    /// Hand SWIM the node's transport counters. Call once, before the listener and prober start; a second call is ignored.
+    pub fn set_transport_bounds(&self, bounds: Arc<crate::bounds::TransportBounds>) {
+        let _ = self.transport_bounds.set(bounds);
+    }
+
+    /// Does the datagram name another version? Counts it when it does.
+    fn refuse_version(&self, datagram: &[u8], src: SocketAddr) -> bool {
+        let Some(&version) = datagram.first().filter(|v| **v != SWIM_DATAGRAM_VERSION) else { return false };
+        if let Some(bounds) = self.transport_bounds.get() {
+            bounds.refuse_wire_version(crate::bounds::WireDoor::Datagram, src, version, SWIM_DATAGRAM_VERSION);
+        }
+        true
     }
 
     /// This node's local health as a SWIM observer (§9 O15).
@@ -637,8 +655,11 @@ pub async fn run_swim_listener(
                     Ok(v) => v,
                     Err(e) => { warn!("SWIM recv_from error: {e}"); continue; }
                 };
+                if state.refuse_version(&buf[..n], src) { continue; }
                 let Some(dg) = SwimDatagram::decode(&buf[..n]) else {
-                    debug!(%src, "dropping undecodable SWIM datagram ({n} bytes)");
+                    if let Some(bounds) = state.transport_bounds.get() {
+                        bounds.note_unreadable(crate::bounds::WireDoor::Datagram, src, &"undecodable");
+                    }
                     continue;
                 };
                 handle_datagram(&state, dg, src, probe_timeout).await;
@@ -903,6 +924,30 @@ mod tests {
         assert!(published.contains(&live),
             "BecameAlive must activate the live member even with a bootstrap-seeded watch");
         assert!(published.contains(&bootstrap), "activation appends, never replaces");
+    }
+
+    /// **The bytes of every datagram**, whole as they cross, written and read.
+    #[test]
+    fn every_datagram_is_the_pinned_bytes() {
+        let told = |p, incarnation, status| MemberUpdate { node: id(p), incarnation, status };
+        let gossip = vec![told(8003, 0, MemberStatus::Alive), told(8004, 2, MemberStatus::Suspect), told(8005, 3, MemberStatus::Dead)];
+        let sent = [
+            ("ping", SwimDatagram::Ping { seq: 7, from: id(8000), gossip }),
+            ("ack", SwimDatagram::Ack { seq: 7, from: id(8001), gossip: vec![] }),
+            ("ping-req", SwimDatagram::PingReq { seq: 42, from: id(8000), target: id(8002) }),
+            ("ping-req-ack", SwimDatagram::PingReqAck { seq: 42, target: id(8002) }),
+        ];
+        // A variant added to the enum stops compiling here until it is pinned.
+        for (_, dg) in &sent {
+            match dg {
+                SwimDatagram::Ping { .. } | SwimDatagram::Ack { .. } | SwimDatagram::PingReq { .. } | SwimDatagram::PingReqAck { .. } => {}
+            }
+        }
+        let pinned = crate::wire_fixture::read(crate::wire_fixture::THIS_RELEASE, "datagram/");
+        assert_eq!(sent.iter().map(|(n, dg)| (n.to_string(), dg.encode())).collect::<Vec<_>>(), pinned);
+        for ((name, dg), (_, bytes)) in sent.iter().zip(&pinned) {
+            assert_eq!(SwimDatagram::decode(bytes).as_ref(), Some(dg), "{name}");
+        }
     }
 
     #[test]
