@@ -313,9 +313,10 @@ parsers" reads as a list of vulnerabilities; this one overstated the risk, so ea
 
 **The wire's bytes are pinned, and one version is spoken.** `tests/fixtures/wire/13.txt` holds every TCP frame, UDP datagram and
 consensus message, written by `generate.py` beside it, which uses no Mycelium code. It also holds a real decision envelope,
-leased and permanent, and the bulk ticket; the caller envelope and the store's values are pinned elsewhere. `WIRE_DIGEST` must be
-the file's. Four tests read it, one where each is encoded: `every_frame_is_the_pinned_bytes` (`codec.rs`), `every_datagram_is_the_pinned_bytes` (`swim.rs`),
-`every_consensus_message_is_the_pinned_bytes` (`src/consensus.rs`), `every_bulk_ticket_is_the_pinned_bytes` (`src/agent/bulk.rs`). The first three fail on a variant that is not in the file. When the
+leased and permanent, the bulk ticket, and an RPC's caller envelope; the store's values are pinned elsewhere. `WIRE_DIGEST` must be
+the digest `generate.py` prints, of the file and of the signed bytes in `tests/fixtures/sig-v3/` (the file's own signatures are filler). Five tests read it, one where each is encoded: `every_frame_is_the_pinned_bytes` (`codec.rs`), `every_datagram_is_the_pinned_bytes` (`swim.rs`),
+`every_consensus_message_is_the_pinned_bytes` (`src/consensus.rs`), `every_bulk_ticket_is_the_pinned_bytes` (`src/agent/bulk.rs`),
+`every_caller_envelope_is_the_pinned_bytes` (`src/agent/gateway_caller.rs`). The first three fail on a variant that is not in the file. When the
 bytes may change is at `WIRE_VERSION` (`framing.rs`).
 
 **Refusal of 2.x** has two tests. `src/wire_refusal_tests.rs` sends a live node the bytes a released 2.46.0 sent
@@ -693,8 +694,9 @@ seen, not a proof there are no others: its own outbound handshake to the gateway
 `sys/identity-cert/` record, folded into `key_standing` (`src/agent/revocation.rs`, `refresh`) — which, once it
 anchors the gateway, is the only one that counts. None is a precondition of the gateway seeing the provider's records —
 those can reach the gateway through a third member while the provider's own writer to it is still in reconnect
-backoff — so a call sent in that window is refused `-32022 unknown_signer`, before anything runs (at `/mcp` it gives
-back a grant it presented, since #752). The Eve fleet job failed this way once, in run 42752640837 (2026-11-10); a
+backoff — so a call sent in that window is refused `-32022 unknown_signer`, before anything runs. A gateway sends it again for
+at most 3.1 s (`gateway_caller::call_until_known`); after that it is the answer (at `/mcp` it gives back a grant it presented,
+since #752). The Eve fleet job failed this way once, in run 42752640837 (2026-11-10); a
 provider made to learn keys late reproduced it 3/3. The nodes of `examples/eve_fleet_node.rs` and
 `examples/strands_fleet_node.rs` now print `ready` only once `trusted_identity_keys` is non-empty for every other member.
 

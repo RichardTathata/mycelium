@@ -629,13 +629,13 @@ async fn a_late_twin_of_a_control_request_is_a_late_duplicate_not_a_replay() {
     let replayed = || a.task_ctx.caller_replay.replayed.load(Ordering::Relaxed);
     let late = || a.task_ctx.control_lane.stats.late_duplicates.load(Ordering::Relaxed);
 
-    let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"cancel")).unwrap();
+    let framed = frame_with_context(&a.task_ctx, a.node_id(), TEST_CONTROL_KIND, "oidc:idp/alice", &[], Bytes::from_static(b"cancel")).unwrap();
     assert!(verify_received(&a.task_ctx, &request(TEST_CONTROL_KIND, framed.clone())).is_ok(), "the first copy is served");
     let twin = verify_received(&a.task_ctx, &request(TEST_CONTROL_KIND, framed));
     assert!(twin.as_ref().is_err_and(|e| e.unanswered()), "the twin is refused unanswered");
     assert_eq!((late(), replayed()), (1, 0), "REPLAY: a control kind's late twin was counted as a caller replay");
 
-    let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"other")).unwrap();
+    let framed = frame_with_context(&a.task_ctx, a.node_id(), "test.b1.not-control", "oidc:idp/alice", &[], Bytes::from_static(b"other")).unwrap();
     assert!(verify_received(&a.task_ctx, &request("test.b1.not-control", framed.clone())).is_ok());
     assert!(verify_received(&a.task_ctx, &request("test.b1.not-control", framed)).is_err());
     assert_eq!((late(), replayed()), (1, 1), "any other kind's replay is still a caller replay");

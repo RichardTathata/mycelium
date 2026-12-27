@@ -583,8 +583,8 @@ async fn serve_stream_loop(
         }
         let req = super::rpc::RpcRequest::from(sig);
         // Item 7: a gateway-dispatched request carries a caller context. Verified, it is
-        // handed to the served handler as `caller`; refused, the request is dropped here (the
-        // served handler never sees a forged principal, and the caller times out).
+        // handed to the served handler as `caller`; refused, the request ends here (the
+        // served handler never sees a forged principal).
         let caller = match gateway_caller::verify_received(&agent_ctx, &req) {
             Ok(Some(c)) => Some(json!({
                 "principal": c.principal,
@@ -595,6 +595,10 @@ async fn serve_stream_loop(
             Ok(None) => None,
             Err(e) => {
                 warn!(kind = %req.kind(), sender = %req.sender(), "rpc/serve: caller context refused: {e}");
+                // Answered as `rpc_rx` answers it, so the caller learns that nothing ran, and why. A replay is not.
+                if !e.unanswered() {
+                    super::rpc::rpc_respond_ctx(&agent_ctx, &req, bytes::Bytes::from(super::rpc::caller_refusal_body(&e)));
+                }
                 continue;
             }
         };
