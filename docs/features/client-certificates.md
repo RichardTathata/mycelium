@@ -124,8 +124,8 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   (`client_signature_unsafe_integer`).
 - **An unsigned call** from a principal with a certificate on record is refused `client_signature_required`, at the
   `/mcp` and both `/a2a` doors before the preflight (so a grant it presents is not spent), and again at the provider's
-  receive boundary for an `mcp.invoke` or `skill.invoke`, so a gateway that strips `cs`/`cn` — the gateway's signature
-  does not cover them — or one that predates the refusal cannot get it run. Each refusal is counted
+  receive boundary for an `mcp.invoke` or `skill.invoke`, so a gateway that leaves `cs`/`cn` out
+  cannot get it run. A relay cannot take them out: the gateway's signature covers them, and their absence. Each refusal is counted
   (`gateway_actions_unsigned_refused` by kind, `provider_actions_unsigned_refused` on `/stats`; the window's
   `gateway_actions_unsigned` and `provider_actions_unsigned` read 0). Counted and served from 2.40.0 until
   identity-and-lifecycle §9 O3 ([`deprecations.md` §242](../guide/deprecations.md)). A principal with no certificate on

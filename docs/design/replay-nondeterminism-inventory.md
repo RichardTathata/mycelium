@@ -201,6 +201,11 @@ one counted baseline site, shown by `tap_replay_tests::a_tap_records_nothing_so_
 Since #692 the sink has a tap per reader (`TapSlot`: the collector and the gateway's by-hash record index); the one
 site sends to each live slot in turn, and whether either reader kept up decides nothing, for the same reason.
 
+**Outside the seam: the replies to a call that is sent more than once** (`src/agent/mod.rs`, the reply interceptor's
+`ReplyTo::Every`, read by `rpc::Replies`). The caller reads at once and a call has at most six copies, so the queue of 64 is
+full only under a flood of replies from the call's own target; a reply dropped then is one more of a flood. The oneshot of a call
+sent once is not a queue. One counted baseline site.
+
 ### 2.4 Storage
 
 | Site | Depends on it | Owner |

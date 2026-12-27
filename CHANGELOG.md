@@ -126,14 +126,36 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
   refused by name. The log is rewritten while changes go on. Not used by a companion yet.
 
+- **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
+  network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
+  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
+  lost. Checked step by step
+  against a model of the design (`mycelium-model`). Nothing drives it yet.
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
 
+- **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
+  statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
+  alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
+  envelope, over the caller, the gateway, the scopes, the time, the payload, the id, the provider, the kind of call,
+  the claimed resource and a digest of the mandates, the client's signature and
+  the user's exchanged token beside it, in the fleet. A member that relays a
+  call can no longer put it under another kind, or take a mandate or a signature out of it. An
+  envelope without an id or a target is `malformed`, one from another fleet `bad_signature`. The marker, `id_stripped` and
+  `caller_envelopes_without_id` are gone. The second signature, over an
+  exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
+  a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
+  `u64`). The SDKs need no change.
+- **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
+  the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a
+  provider admits it once, so the call never runs twice. A cancelled call is not sent again, and its cancel is. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,
+  instead of leaving the caller to time out, and so does the responder behind `GET /gateway/explain`.
 - **A consensus message counts in its own fleet only** (2026-12-26, `deprecations.md` §276). Votes, promises and proposals are
   signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
   key and the same address. A member can still send a genuine message of its own fleet again.
-- **Every frame, datagram and consensus message has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
+- **Every frame, datagram, consensus message and caller envelope has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
   script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
   `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
   door; `gossip_wire_unreadable_total`) and logged at most once a minute.
@@ -192,7 +214,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   about 100 ms, and at gaps that grow to a second, whatever is left of the reconnect backoff; and a node with no route to a
   caller, a seed or one just restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing
   already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
-  could run it a second time. A peer whose host does not answer at all is left to the relays until a dial gets through.
+  could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
+  call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
+  to the relays until a dial gets through.
   Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
   no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
@@ -203,6 +227,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
   `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
   **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
+- **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
+  signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
+  machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
+  the CA keys it was tried against, for as long as the node holds the record. The chain and the dates are judged each time, as before.
+- **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
+  judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
+  clock was right again.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

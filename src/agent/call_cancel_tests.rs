@@ -26,7 +26,7 @@ use super::gateway_authority::call_checkpoint_key;
 use crate::mandate::authority::SignedRevocationCheckpoint;
 use crate::{CancelClass, NodeId};
 use bytes::Bytes;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -472,7 +472,7 @@ async fn a_plain_rules_call_with_no_call_mandate_is_not_registered() {
         Some(serde_json::json!({ "not": "a mandate" }))
     };
     let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slow", "arguments": {"aisle": 4}}}).to_string();
-    let stripped = super::gateway_caller::frame_envelope_minting_at(g.ctx(), p.a.node_id(), &g.gateway(), &[], Bytes::from(payload), None, None, None, None, g.now(), Some(&bogus)).expect("fits");
+    let stripped = super::gateway_caller::frame_envelope_minting_at(g.ctx(), p.a.node_id(), MCP, &g.gateway(), &[], Bytes::from(payload), None, None, None, None, g.now(), Some(&bogus)).expect("fits");
     let term = format!("c{}", *n_seen.lock().unwrap());
     let (g2, target) = (Arc::new(g), p.a.node_id().clone());
     let g3 = Arc::clone(&g2);
@@ -2101,7 +2101,7 @@ async fn a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_jo
 /// A cancel-forward's frame for `to`, signed once by `from` as its own envelope — what `forward` sends on every attempt.
 fn signed_once(from: &super::TaskCtx, to: &NodeId, checkpoint: &SignedRevocationCheckpoint) -> Bytes {
     let payload = serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": checkpoint })).unwrap();
-    super::rpc::frame_own(from, to, Bytes::from(payload))
+    super::rpc::frame_own(from, to, CANCEL_RPC_KIND, Bytes::from(payload))
 }
 
 /// Send `framed` from `from` to `to` by the shared path, a fresh correlation nonce, and read the answer.
@@ -3211,4 +3211,68 @@ async fn a_dispatch_side_revoke_whose_task_drops_its_signal_is_counted_unknown()
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A cancelled call is not sent again, and its cancel is** (#753). The provider does not know the gateway's key: the call
+/// and its cancel are both refused `unknown_signer`. A second after the cancel it learns the key. No copy of the call may come
+/// then, and the provider must hear of the cancel.
+///
+/// Seen failing first: a copy came after the cancel, and, where the gateway's records had not reached the provider, ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_call_is_not_sent_again_and_its_cancel_is() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    let copies = Arc::new(AtomicU64::new(0));
+    {
+        let (mut rx, n) = (p.a.mesh().signal_rx(MCP), Arc::clone(&copies));
+        tokio::spawn(async move { while rx.recv().await.is_some() { n.fetch_add(1, Ordering::SeqCst); } });
+    }
+    let caller = Arc::clone(&g);
+    let answered = tokio::spawn(async move { caller.client_call("slow").await });
+    let sent_twice = until(|| copies.load(Ordering::SeqCst) >= 2, Duration::from_secs(20)).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("the call's term");
+    let sent = copies.load(Ordering::SeqCst);
+    let learns = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        hook.pin().remove(&key);
+    };
+    let (receipt, ()) = tokio::join!(g.a.cancel_call(&term), learns);
+    // Past every wait after which a copy would be sent.
+    let sent_again = until(|| copies.load(Ordering::SeqCst) > sent, Duration::from_secs(4)).await;
+    let ran = p.started.load(Ordering::SeqCst) > 0;
+    let answer = tokio::time::timeout(Duration::from_secs(20), answered).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(sent_twice, "setup: the call was refused and sent again");
+    assert!(!sent_again && !ran, "SENT after its cancel: {sent_again}, ran: {ran}");
+    let class = receipt.map(|r| r.class);
+    assert!(matches!(class, Ok(CancelClass::NotRunning | CancelClass::NotRegistered)), "the provider heard of the cancel once it knew the key: {class:?}");
+    let answer = answer.expect("the caller is answered").unwrap();
+    assert_eq!(answer["error"]["data"]["reason"], "cancelled_before_sent", "every copy was refused, so nothing ran: the caller is told that the call was cancelled: {answer}");
+}
+
+/// **A cancel the provider first refused unread is read as a first cancel** (#753). The call has ended on its own; the
+/// provider does not know the gateway's key when the cancel comes, and learns it a moment later. Its `not_running` answers
+/// the first attempt it could act on, so it stands, and is not read as a stop that may have been forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_refused_unread_and_sent_again_keeps_its_first_answer() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let answer = g.client_call("quick").await;
+    let ended = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("the call's term");
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    let learns = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        hook.pin().remove(&key);
+    };
+    let (receipt, ()) = tokio::join!(g.a.cancel_call(&term), learns);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ended && answer.get("result").is_some(), "setup: {answer}");
+    assert_eq!(receipt.map(|r| r.class).ok(), Some(CancelClass::NotRunning));
 }
