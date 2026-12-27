@@ -1356,6 +1356,30 @@ async fn a_change_of_roots_checks_no_revocation_again() {
     assert_eq!(found, [3, 4, 5, 6].map(|checks| (checks, endorsements, true)), "(revocations checked, endorsements checked, the key ended): the CA's once for each change of its keys, the node's own two never again");
 }
 
+/// **A revocation under a certificate of the next CA counts once that CA is trusted**: what was found of its certificates under the
+/// roots before does not stand under those after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revocation_certified_by_the_next_ca_counts_once_that_ca_is_trusted() {
+    let base = fresh_dir("revoked-by-next");
+    let (ctx, t, _, [(ca1, der1), (ca2, der2)], _) = quiet_node_with_members(&base, 0).await;
+    let n = NodeId::new("10.0.0.9", 7000).unwrap();
+    let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let ended = key(1).verifying_key().to_bytes();
+    let old = crate::test_util::certified(&ca1, &n, ended);
+    std::thread::sleep(Duration::from_millis(5));
+    let next = crate::test_util::certified(&ca2, &n, key(2).verifying_key().to_bytes());
+    let (path, bytes) = crate::test_util::revocation_by(&n, t.fleet(), (&crate::test_util::secret_pair(&key(2)), &next), (ended, &old), crate::RevocationKind::Stolen, 1);
+    put(&ctx, &path, &bytes);
+    refold(&ctx);
+    let before = ctx.key_standing.end_of(&n, &ended).is_some();
+    t.activate(t.reroot_material(t.node_record(), vec![der1, der2]).unwrap()).unwrap();
+    refold(&ctx);
+    let after = ctx.key_standing.end_of(&n, &ended).is_some();
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!before, "no CA trusted yet certified the key that signed it");
+    assert!(after, "NOT COUNTED: the verdict from before the change of roots still stands");
+}
+
 /// **A fold cut short keeps the endorsements it checked.** The roots change inside the first node's merge, after its record was
 /// checked: the fold that follows checks the two others and not that one again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
