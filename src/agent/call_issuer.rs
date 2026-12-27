@@ -33,8 +33,8 @@
 //!
 //! A record that fails reads as **absent**. `window` has two readers. To the collector its absence moves the floor later,
 //! never earlier: a forged record can only delay collection, never hasten it. To [`begin_revoke`], for a call this process no
-//! longer holds — after a restart —, it is what says the call was this gateway's: a member that writes over it makes
-//! the cancel answer [`RevokeRefusal::UnknownTerm`], and the call runs to the end of its window.
+//! longer holds — after a restart —, it says that the call was this gateway's, as the call's checkpoint does: a member that
+//! writes over **both** makes the cancel answer [`RevokeRefusal::UnknownTerm`], and the call runs to the end of its window.
 //!
 //! # The revoke and the re-assertion
 //!
@@ -72,10 +72,9 @@ use super::gateway_authority::{arguments_digest, call_checkpoint_key, grant_hold
 use super::gateway_caller::node_principal;
 use super::TaskCtx;
 use mycelium_core::sig;
-use crate::knowledge::issuer::{verify_signed_by, Authenticity, MemberKeySource, MemberKeys, TrustedExternalIssuers};
-use crate::knowledge::IssuerId;
+use crate::knowledge::issuer::{Authenticity, IssuerPath, MemberKeySource, MemberKeys, TrustedExternalIssuers};
 use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-use crate::mandate::grant::{possession_message, SignedMandateGrant, CALL_SCOPE_PREFIX, GRANT_TTL_CAP_SECS};
+use crate::mandate::grant::{prove_possession, SignedMandateGrant, CALL_SCOPE_PREFIX, GRANT_TTL_CAP_SECS};
 use crate::mandate::{Mandate, PrincipalId, TermId};
 use crate::node_id::NodeId;
 
@@ -143,7 +142,8 @@ pub(crate) fn call_key_names(key: &str) -> Option<(String, String)> {
 }
 
 /// The member keys a record is verified against: this node's view of every member's keys, and its own current key
-/// for itself — so a build without `compliance`, whose view is empty, still reads back what it wrote.
+/// for itself — so a build without `compliance`, whose view is empty, still reads back what it wrote. **A key this node has replaced
+/// is not among them**, also for its own records: whoever kept a copy of it could date one back.
 pub(crate) fn record_keys(ctx: &TaskCtx) -> std::collections::HashMap<NodeId, MemberKeys> {
     let mut members = super::gateway_member_keys(ctx);
     if let Some(tls) = ctx.tls.get() {
@@ -156,11 +156,9 @@ pub(crate) fn record_keys(ctx: &TaskCtx) -> std::collections::HashMap<NodeId, Me
     members
 }
 
-/// Is `signature` over `message` the current key of the node `gateway` names?
-fn signed_by(gateway: &str, message: &[u8], signature: &[u8], members: &impl MemberKeySource) -> bool {
-    IssuerId::new(gateway).is_some_and(|issuer| {
-        matches!(verify_signed_by(&issuer, message, signature, members, &TrustedExternalIssuers::new()), Authenticity::Current { .. })
-    })
+/// Did a **member's** current key make it? The authority of these records is a node, never a configured issuer.
+fn by_a_member(a: Authenticity) -> bool {
+    matches!(a, Authenticity::Current { path: IssuerPath::Member(_), .. })
 }
 
 /// **A `window` record, verified at read**: its body's `gateway` and `term` are the key's and it is signed, in this fleet, by
@@ -177,14 +175,14 @@ pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<
 
 /// **A `checkpoint` record, verified at read**: its authority and scope are the key's and it is signed by that
 /// gateway's node key. `None` for anything else.
-pub(crate) fn verified_checkpoint(key: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<RevocationCheckpoint> {
+pub(crate) fn verified_checkpoint(fleet: sig::FleetId, key: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<RevocationCheckpoint> {
     let (gateway, term) = call_key_names(key)?;
     let signed: SignedRevocationCheckpoint = serde_json::from_slice(bytes).ok()?;
     let c = &signed.checkpoint;
     if c.authority.as_str() != gateway || c.scope != format!("{CALL_SCOPE_PREFIX}{term}") {
         return None;
     }
-    let verified = signed_by(&gateway, &c.canonical_bytes(), &signed.signature, members);
+    let verified = by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()));
     verified.then_some(signed.checkpoint)
 }
 
@@ -282,13 +280,25 @@ fn sign_checkpoint(ctx: &TaskCtx, term: &str, seq: u64, at_ms: u64, revoked: boo
         issued_at_ms: at_ms,
         revoked: if revoked { std::iter::once(TermId::new(term)?).collect() } else { Default::default() },
     };
-    Some(SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&tls.signing_key(), &c.canonical_bytes()).to_vec(), checkpoint: c })
+    SignedRevocationCheckpoint::sign(c, &sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
+}
+
+/// `window` signed as its record.
+fn sign_window(ctx: &TaskCtx, window: CallWindow) -> Option<Vec<u8>> {
+    let sig = super::gateway_caller::sign_as(ctx, &sig::domain::CALL_WINDOW, &window_payload(&window))?;
+    serde_json::to_vec(&SignedCallWindow { sig, window }).ok()
 }
 
 /// Test hook: hold `term` as issued until `until_ms`, as a mint does, with no record written.
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_hold_issued(ctx: &TaskCtx, term: &str, until_ms: u64) {
     ctx.call_issuer.issued.pin().insert(term.to_string(), Issued { seq: 1, at_ms: 0, revoked: false, until_ms, durable_seq: 1, target: None });
+}
+
+/// Test hook: `term` forgotten, as a restart forgets every call this gateway held; what is in the KV stays.
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) fn test_forget_issued(ctx: &TaskCtx, term: &str) {
+    ctx.call_issuer.issued.pin().remove(term);
 }
 
 /// Test hook: the checkpoint `seq` of `term` this gateway would sign, written nowhere.
@@ -328,17 +338,13 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
         valid_from_ms: now_ms,
         valid_until_ms: until_ms,
     };
-    let sk = tls.signing_key();
     let first = sign_checkpoint(ctx, &term, 1, now_ms, false)?;
-    let proof = mycelium_core::tls::sign_bytes(&sk, &possession_message(&m, &possession_request(&operation, &resource, &arguments_digest(&arguments))));
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&sk, &m.canonical_bytes()).to_vec(), mandate: m };
+    let key = sig::SecretKey::ed25519(&tls.signing_key());
+    let proof = prove_possession(&m, &possession_request(&operation, &resource, &arguments_digest(&arguments)), &key, tls.fleet()).ok()?;
+    let grant = SignedMandateGrant::sign(m, &key, tls.fleet()).ok()?;
     let checkpoint = serde_json::to_vec(&first).ok()?;
     let window = CallWindow { gateway: gateway.as_str().to_string(), term: term.clone(), valid_until_ms: until_ms };
-    let window = serde_json::to_vec(&SignedCallWindow {
-        sig: super::gateway_caller::sign_as(ctx, &sig::domain::CALL_WINDOW, &window_payload(&window))?,
-        window,
-    })
-    .ok()?;
+    let window = sign_window(ctx, window)?;
     let cm = serde_json::to_value(PresentedCallMandate::new(grant, &proof, first)).ok()?;
     Some(Minted { cm, term, target: target.clone(), checkpoint, window, at_ms: now_ms, until_ms })
 }
@@ -439,9 +445,7 @@ pub(crate) struct PendingRevoke {
 /// KV or the disk: that is [`finish_revoke`]. A door may forward [`PendingRevoke::checkpoint`] in between — the
 /// gateway's revocation is its own signed act, true once signed (the maintainer's decision of 2026-11-20, §9 O10).
 pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, RevokeRefusal> {
-    if ctx.tls.get().is_none() {
-        return Err(RevokeRefusal::NoIdentity);
-    }
+    let Some(fleet) = super::fleet_of(ctx) else { return Err(RevokeRefusal::NoIdentity) };
     let gateway = node_principal(&ctx.node_id);
     let cp_key = call_checkpoint_key(&gateway, term);
     let members = record_keys(ctx);
@@ -450,15 +454,20 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
         Some(i) => i,
         None => {
             let window_key = call_window_key(&gateway, term);
-            let Some(w) = mycelium_core::ops::kv_get(ctx, &window_key).and_then(|b| verified_window(ctx, &window_key, &b)) else {
-                return Err(RevokeRefusal::UnknownTerm);
+            let window = mycelium_core::ops::kv_get(ctx, &window_key).and_then(|b| verified_window(ctx, &window_key, &b));
+            let held = mycelium_core::ops::kv_get(ctx, &cp_key).and_then(|b| verified_checkpoint(fleet, &cp_key, &b, &members));
+            // Either record is this gateway's word that the call is its own. Without the window, the end is the latest a call
+            // of that checkpoint can have, as the collector reads it.
+            let until_ms = match (&window, &held) {
+                (Some(w), _) => w.valid_until_ms,
+                (None, Some(c)) => c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000),
+                (None, None) => return Err(RevokeRefusal::UnknownTerm),
             };
-            let held = mycelium_core::ops::kv_get(ctx, &cp_key).and_then(|b| verified_checkpoint(&cp_key, &b, &members));
             let issued = Issued {
                 seq: held.as_ref().map_or(1, |c| c.seq),
                 at_ms: held.as_ref().map_or(0, |c| c.issued_at_ms),
                 revoked: held.as_ref().is_some_and(|c| c.revoked.iter().any(|t| t.as_str() == term)),
-                until_ms: w.valid_until_ms,
+                until_ms,
                 // What the KV holds after a restart may have come back by gossip from a copy this gateway never
                 // fsynced: nothing is taken as on disk until this process writes it.
                 durable_seq: 0,
@@ -471,7 +480,9 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
         }
     };
     let now = ctx.hlc.decision_now_ms();
-    let next = Issued { seq: issued.seq + 1, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone() };
+    // Only a checkpoint signed under this node's present key can stand at the last number, and there is none after it.
+    let Some(seq) = issued.seq.checked_add(1) else { return Err(RevokeRefusal::NotDurable("the call's checkpoint has the last sequence number there is".into())) };
+    let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone() };
     // Held as issued **before** the write: the re-assertion compares the KV with what it holds, so it must never
     // hold the first checkpoint while the revoking one is in the KV — it would write the first back over it.
     let won = !issued.revoked
@@ -485,7 +496,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
     let revoking = if won { next } else { ctx.call_issuer.issued.pin().get(term).cloned().filter(|i| i.revoked).unwrap_or(issued) };
     let Some(signed) = sign_checkpoint(ctx, term, revoking.seq, revoking.at_ms, true) else { return Err(RevokeRefusal::NoIdentity) };
     if won && let Some(authority) = ctx.execution_authority.get() {
-        let _ = authority.offer_checkpoint(&signed, now, &super::gateway_member_keys(ctx));
+        let _ = authority.offer_checkpoint(&signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
         authority.sweep(now);
     }
     // Already on disk — written durably by this process at or past this sequence: nothing to write. Only this
@@ -527,6 +538,7 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     if ctx.hlc.decision_now_ms() > issued.until_ms.saturating_add(2 * skew_ms(ctx)) {
         return false;
     }
+    let Some(fleet) = super::fleet_of(ctx) else { return false };
     let Some(ours) = sign_checkpoint(ctx, term, issued.seq, issued.at_ms, issued.revoked).and_then(|s| serde_json::to_vec(&s).ok()) else { return false };
     let key = call_checkpoint_key(&node_principal(&ctx.node_id), term);
     let held = mycelium_core::ops::kv_get(ctx, &key);
@@ -534,12 +546,12 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
         return false;
     }
     // A checkpoint of this gateway's own at or past the sequence it holds is never written over.
-    if let Some(c) = held.as_deref().and_then(|b| verified_checkpoint(&key, b, &record_keys(ctx)))
+    if let Some(c) = held.as_deref().and_then(|b| verified_checkpoint(fleet, &key, b, &record_keys(ctx)))
         && c.seq >= issued.seq
     {
         return false;
     }
-    tracing::warn!(key = %key, "a call: checkpoint this gateway issued was written over by another value; re-asserting it");
+    tracing::warn!(key = %key, "the call: checkpoint in the KV is not the one this gateway signs now: written over, or signed before its key was replaced; writing it again");
     // Written at a stamp past the value it replaces, whatever clock wrote that one (within the HLC's drift bound):
     // last-writer-wins must keep the re-assertion, here and wherever it gossips.
     if let Some(stamp) = ctx.kv_state.store.pin().get(key.as_str()).map(|e| e.timestamp) {
@@ -554,6 +566,21 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_gateway_call_checkpoints_reasserted_total").increment(1);
     true
+}
+
+/// **Both records of a call this gateway holds, as it signs them now**: the checkpoint ([`reassert`]), and the window where the KV holds
+/// no window of this call under a key that counts today. After a rotation neither does.
+fn assert_again(ctx: &Arc<TaskCtx>, term: &str) {
+    reassert(ctx, term);
+    let Some(until_ms) = ctx.call_issuer.issued.pin().get(term).map(|i| i.until_ms) else { return };
+    let gateway = node_principal(&ctx.node_id);
+    let key = call_window_key(&gateway, term);
+    if mycelium_core::ops::kv_get(ctx, &key).and_then(|b| verified_window(ctx, &key, &b)).is_some() {
+        return;
+    }
+    if let Some(window) = sign_window(ctx, CallWindow { gateway, term: term.to_string(), valid_until_ms: until_ms }) {
+        let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(key), Bytes::from(window));
+    }
 }
 
 /// The skew D-5's floor counts twice: this node's execution authority's, else `[authority]`'s, else its default.
@@ -591,13 +618,20 @@ pub(crate) struct Collected {
 /// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
 ///
+/// **Nor is a grant's `issued` or `checkpoint` signed under a key this node has replaced since**: a record counts here under today's key,
+/// because whoever kept the old one could write an expired grant over a live one, and the genuine revocation beside it would be
+/// deleted. So what this node issued within `grant_retention_secs` before a rotation stays, one set for each rotation, for
+/// ever; only the store's cap (`max_store_entries`) bounds it. The same holds for the records of a call that no process holds any more.
+///
 /// **It yields to the runtime every [`COLLECT_PER_YIELD`] terms (and grants)**, so a pass over a minute's backlog does
 /// not hold its worker, and the tasks waiting on it — a cancel-forward among them — run while it goes on. It decides
 /// from the records as it read them when it began, and **each delete is held to the stamp it read**
 /// ([`kv_delete_held`](mycelium_core::ops::kv_delete_held)): a value written at the key since — another member's,
 /// while the pass yielded or on another worker — is newer, is left alone, and is not counted.
-pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
+pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
     let members = record_keys(ctx);
+    // `None` on a node with no identity: nothing at these keys was signed by it.
+    let fleet = super::fleet_of(ctx);
     let me = node_principal(&ctx.node_id);
     let skew2 = 2 * skew_ms(ctx);
     let drain_ms = ctx.config.max_drain_secs * 1_000;
@@ -628,12 +662,19 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
             tokio::task::yield_now().await;
         }
+        // What this process holds says when the call ends, whatever a record says; and while it lasts, its records are kept as they
+        // should be.
+        let held = ctx.call_issuer.issued.pin().get(&term).map(|i| i.until_ms);
+        if held.is_some_and(|until_ms| now_ms <= until_ms.saturating_add(skew2)) {
+            assert_again(ctx, &term);
+            continue;
+        }
         let leaf = |name: &str| records.iter().find(|(k, _, _)| k.ends_with(&format!("/{name}")));
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
-        let floor = match leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)) {
-            Some(w) => Some(floor_of(w.valid_until_ms)),
+        let floor = match held.or_else(|| leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)).map(|w| w.valid_until_ms)) {
+            Some(until_ms) => Some(floor_of(until_ms)),
             None => leaf("checkpoint")
-                .and_then(|(k, b, _)| verified_checkpoint(k, b, &members))
+                .and_then(|(k, b, _)| verified_checkpoint(fleet?, k, b, &members))
                 .map(|c| floor_of(c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000))),
         };
         let Some(floor) = floor else {
@@ -649,7 +690,7 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         // wrote at one of the keys is left alone — read so by the pass, or written there since.
         for (key, bytes, stamp) in &records {
             let ours = (key.ends_with("/window") && verified_window(ctx, key, bytes).is_some())
-                || (key.ends_with("/checkpoint") && verified_checkpoint(key, bytes, &members).is_some());
+                || (key.ends_with("/checkpoint") && fleet.and_then(|f| verified_checkpoint(f, key, bytes, &members)).is_some());
             if ours {
                 if delete(key, *stamp) {
                     out.call_records += 1;
@@ -688,7 +729,7 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         // As the issuer: `issued` and `checkpoint`, each signed under this node's key.
         let issued_key = format!("{base}/issued");
         if let Some((key, bytes, stamp)) = records.iter().find(|(k, _, _)| k.as_ref() == issued_key)
-            && let Some((issuer, (from, until))) = verified_grant(&base, bytes, &members)
+            && let Some((issuer, (from, until))) = fleet.and_then(|f| verified_grant(f, &base, bytes, &members))
             && issuer == me
         {
             let floor = until.saturating_add(skew2).max(from.saturating_add(retention_ms));
@@ -698,7 +739,7 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
                 }
                 let cp_key = format!("{base}/checkpoint");
                 if let Some((k, b, st)) = records.iter().find(|(k, _, _)| k.as_ref() == cp_key) {
-                    if own_grant_checkpoint(&base, b, &me, &members) {
+                    if fleet.is_some_and(|f| own_grant_checkpoint(f, &base, b, &me, &members)) {
                         if delete(k, *st) {
                             out.grant_records += 1;
                         }
@@ -725,18 +766,16 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
 }
 
 /// A grant's checkpoint at `{base}/checkpoint`, signed by this node (`me`) for the grant's scope.
-fn own_grant_checkpoint(base: &str, bytes: &[u8], me: &str, members: &impl MemberKeySource) -> bool {
+fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &impl MemberKeySource) -> bool {
     let Some(request) = base.rsplit('/').next() else { return false };
     let Ok(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(bytes) else { return false };
     let c = &signed.checkpoint;
-    c.authority.as_str() == me && c.scope == format!("grant:{request}") && signed_by(me, &c.canonical_bytes(), &signed.signature, members)
+    c.authority.as_str() == me && c.scope == format!("grant:{request}") && by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()))
 }
 
 /// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
 /// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-/// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
-/// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-fn verified_grant(base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
+fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
     let g: SignedMandateGrant = serde_json::from_slice(bytes).ok()?;
     let m = &g.mandate;
     let (segment, request) = base.strip_prefix("grant/")?.split_once('/')?;
@@ -744,7 +783,7 @@ fn verified_grant(base: &str, bytes: &[u8], members: &impl MemberKeySource) -> O
         return None;
     }
     let issuer = m.established_by.as_str();
-    (issuer.starts_with("node:") && signed_by(issuer, &m.canonical_bytes(), &g.signature, members))
+    (issuer.starts_with("node:") && by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new())))
         .then(|| (issuer.to_string(), (m.valid_from_ms, m.valid_until_ms)))
 }
 
@@ -767,6 +806,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
     ctx.spawn_task(async move {
         loop {
             tokio::select! {
+                biased;
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }

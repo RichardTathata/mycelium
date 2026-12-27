@@ -28,8 +28,8 @@ use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
 use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::knowledge::IssuerId;
-use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
+use crate::mandate::grant::{EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{GossipAgent, GossipConfig, NodeId, PromptTemplate, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -250,7 +250,7 @@ impl Door {
         let mint = |n: u64| {
             id.set(n);
             let now = self.now();
-            (cm == Cm::Honest).then(|| serde_json::to_value(call_mint::mint(&self.key(), &self.gateway(), &format!("c{n}"), LLM, &self.resource(name), &arguments, now, now + LONG_WINDOW_MS)).unwrap())
+            (cm == Cm::Honest).then(|| serde_json::to_value(call_mint::mint((&self.key(), self.a.fleet_id().unwrap()), &self.gateway(), &format!("c{n}"), LLM, &self.resource(name), &arguments, now, now + LONG_WINDOW_MS)).unwrap())
         };
         let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), LLM, principal, &[], Bytes::from(payload), mandate, claim, None, None, self.now(), Some(&mint)).expect("fits");
         (framed, id.get())
@@ -278,7 +278,7 @@ impl Door {
     #[cfg(feature = "compliance")]
     fn cancel(&self, n: u64) {
         let term = format!("c{n}");
-        let cp = call_mint::checkpoint(&self.key(), &self.gateway(), &format!("call:{term}"), 2, self.now(), &[term.as_str()]);
+        let cp = call_mint::checkpoint((&self.key(), self.a.fleet_id().unwrap()), &self.gateway(), &format!("call:{term}"), 2, self.now(), &[term.as_str()]);
         super::state_machine::write_owned_kv(&self.a.task_ctx, &call_checkpoint_key(&self.gateway(), &term), serde_json::to_vec(&cp).unwrap());
     }
     /// The operator's checkpoint for `depot`, offered to the node.
@@ -290,7 +290,7 @@ impl Door {
             issued_at_ms: self.now(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        let signed = SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.operator, &c.canonical_bytes()).to_vec(), checkpoint: c };
+        let signed = crate::mandate::test_sign::checkpoint(&self.operator, c, self.a.fleet_id().unwrap());
         self.a.offer_revocation_checkpoint(&signed).unwrap();
     }
     /// A `depot` mandate held by [`CALLER`] for a call to `review/{name}`, presented with its possession proof over
@@ -308,9 +308,9 @@ impl Door {
             valid_from_ms: 0,
             valid_until_ms: self.now() + LONG_WINDOW_MS,
         };
-        let proof = mycelium_core::tls::sign_bytes(&self.holder, &possession_message(&m, &possession_request(LLM, &self.resource(name), &arguments_digest(&arguments))));
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.operator, &m.canonical_bytes()).to_vec(), mandate: m };
-        serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
+        let proof = crate::mandate::test_sign::possession(&self.holder, &m, &possession_request(LLM, &self.resource(name), &arguments_digest(&arguments)), self.a.fleet_id().unwrap());
+        let grant = crate::mandate::test_sign::grant(&self.operator, m, self.a.fleet_id().unwrap());
+        serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap()
     }
     /// The provider's records in the journal — read once every record already handed to the journal is on disk (its
     /// barrier, #926), and skipping the barriers' own records (only those: any other record that does not parse fails the test).
@@ -751,7 +751,7 @@ mod with_member_keys {
         let grant = |term: &str| {
             let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
             let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: now(), revoked: Default::default() };
-            a.offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&operator, &c.canonical_bytes()).to_vec(), checkpoint: c }).unwrap();
+            a.offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&operator, c, a.fleet_id().unwrap())).unwrap();
             let m = Mandate {
                 holder: PrincipalId::new(CALLER).unwrap(),
                 established_by: PrincipalId::new("operator:acme").unwrap(),
@@ -763,9 +763,9 @@ mod with_member_keys {
                 valid_from_ms: 0,
                 valid_until_ms: now() + LONG_WINDOW_MS,
             };
-            let proof = mycelium_core::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(LLM, &at(&me), &digest)));
-            let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&operator, &m.canonical_bytes()).to_vec(), mandate: m };
-            serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) } })
+            let proof = crate::mandate::test_sign::possession(&holder, &m, &possession_request(LLM, &at(&me), &digest), a.fleet_id().unwrap());
+            let grant = crate::mandate::test_sign::grant(&operator, m, a.fleet_id().unwrap());
+            serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
         };
         let (call_grant, stream_grant) = (grant("llm-call"), grant("llm-stream"));
         let http = reqwest::Client::new();

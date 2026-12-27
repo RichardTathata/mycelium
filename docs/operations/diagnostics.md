@@ -733,6 +733,8 @@ if l.was_decided_here() {
 }
 ```
 
+`l.deadline` is when this node must stop leading, or have renewed: the end of the lease that was decided.
+
 **Neither rung is an exclusive grant that stays true**, and no coordinator-free protocol can offer
 one. Leadership can be superseded at any later ballot. The instrument for exclusivity is the
 **fencing token**, `Leadership::epoch` — the commit's HLC, monotonic across successive holders, so a

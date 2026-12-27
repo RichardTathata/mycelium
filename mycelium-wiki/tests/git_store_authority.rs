@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mycelium::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
 use mycelium::knowledge::IssuerId;
 use mycelium::mandate::authority::{
@@ -23,6 +23,7 @@ use mycelium::mandate::authority::{
     SignedRevocationCheckpoint,
 };
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{GossipAgent, GossipConfig, NodeId};
 use mycelium_wiki::{
     mint_section_id, ExecutionGateAuthority, FsStore, GitStore, GitStoreConfig, Section, Wiki, WikiConfig, WikiError,
@@ -95,12 +96,10 @@ impl Rig {
             issued_at_ms,
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        let signed = SignedRevocationCheckpoint {
-            signature: self.key.sign(&c.canonical_bytes()).to_bytes().to_vec(),
-            checkpoint: c,
-        };
+        let fleet = FleetId::from_bytes([1; 32]).unwrap();
+        let signed = SignedRevocationCheckpoint::sign(c, &SecretKey::ed25519(&self.key), fleet).unwrap();
         let no_members: std::collections::HashMap<NodeId, MemberKeys> = Default::default();
-        self.authority.offer_checkpoint(&signed, &no_members)
+        self.authority.offer_checkpoint(&signed, fleet, &no_members)
     }
 
     fn store(&self, dir: &Path) -> GitStore {

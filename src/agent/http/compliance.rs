@@ -384,9 +384,7 @@ pub(super) async fn gw_transparency(
     }
 
     // Head mode: every node's revocation-log root + count.
-    let nodes = super::revocation::revocation_nodes(tc);
-    let heads: Vec<_> = nodes.iter().map(|node| {
-        let (root, count) = super::transparency::revocation_head(tc, node);
+    let heads: Vec<_> = super::transparency::revocation_heads(tc).into_iter().map(|(node, root, count)| {
         json!({ "node": node.to_string(), "root": hex32(&root), "count": count })
     }).collect();
     Json(json!({ "nodes": heads })).into_response()

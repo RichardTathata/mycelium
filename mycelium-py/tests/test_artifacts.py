@@ -54,7 +54,7 @@ LINE = "01000102" * 20
 
 def test_publish_posts_the_line_as_is_with_the_bearer_and_returns_the_receipt(port):
     _Stub.status = 200
-    _Stub.reply = {"key": "installable/route/optimize/ab", "artifact": "ab", "signer": "ed25519:cd",
+    _Stub.reply = {"key": "installable/route/optimize/ab", "artifact": "ab", "signer": "pair:cd",
                    "kind": "wasm-component", "provides": {"ns": "route", "name": "optimize"}}
     receipt = MyceliumAgent("127.0.0.1", port, token="artpub").artifacts().publish("  " + LINE + "\n")
     assert receipt["key"] == "installable/route/optimize/ab"
@@ -66,7 +66,7 @@ def test_publish_posts_the_line_as_is_with_the_bearer_and_returns_the_receipt(po
 
 def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
     _Stub.status = 403
-    _Stub.reply = {"error": "untrusted publisher", "detail": "ed25519:cd is not in this node's trusted publishers"}
+    _Stub.reply = {"error": "untrusted publisher", "detail": "pair:cd is not in this node's trusted publishers"}
     with pytest.raises(ArtifactError) as e:
         MyceliumAgent("127.0.0.1", port).artifacts().publish(LINE)
     assert e.value.kind == "untrusted publisher"
@@ -84,7 +84,7 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
     for status, kind, detail in [
         (403, "reserved_namespace", "artifact/x is a substrate namespace or a plumbing mark, which no publisher may "
                                     "provide (deprecations.md §235)"),
-        (403, "namespace_not_bound", "ed25519:cd has no binding on this node ([hosts].publisher_namespaces), so it may "
+        (403, "namespace_not_bound", "pair:cd has no binding on this node ([hosts].publisher_namespaces), so it may "
                                      "provide no namespace here, not route/x (deprecations.md §243)"),
         (409, "superseded", "a newer value already holds this key, and last-writer-wins kept it; read it before publishing again"),
         (503, "not written", "the KV write was refused before anything was applied: write rejected: key + value exceeds "

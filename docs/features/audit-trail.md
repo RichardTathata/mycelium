@@ -40,7 +40,9 @@ identity, which the records are sealed with.
   a sink on a node with no `[tls]` refuses the start by name. With [`persistence`](../reference/configuration.md#persistence)
   as well, each record is written to the node's head journal (`{base_path}/{node}/audit/head.journal`) before the
   sink sees it, which is what keeps one record per `seq` across a restart; a journal that does not read refuses the
-  start, and `mycelium doctor` names that refusal in the same words without starting the node (#1074).
+  start, and `mycelium doctor` names that refusal in the same words without starting the node (#1074). While the journal cannot be
+  written nothing is offered to the sink; once it can, the node resumes by itself and
+  [logs which records to export again](../operations/audit.md#6-failure-modes).
 - [`audit_checkpoint`](../../src/agent/mod.rs) and [`audit_prune_to_checkpoint`](../../src/agent/mod.rs): the
   retention flow; export before you prune, because pruning is irreversible on the node. A node prunes only to a checkpoint it made itself and remembers.
 - [`audit_witness_secs`](../reference/configuration.md#audit_witness_secs): how often this node notes the others' streams; `0` for never.

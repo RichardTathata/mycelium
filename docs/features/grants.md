@@ -79,7 +79,7 @@ This feature is turned on in code.
   client proves possession with its client-certificate key: an execution authority attached to the node is fed each
   client principal's current key, replaced only by a newer issuance
   ([`SharedExternalIssuers`](../../src/knowledge/issuer.rs)). A client key verifies a possession proof and nothing
-  else — no mandate, checkpoint, cohort declaration or removal (`verify_signed_by` reads configured keys only). The
+  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` and `verify_signed_by` read configured keys only). The
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record
@@ -98,8 +98,10 @@ This feature is turned on in code.
   answer — issue, refuse or revoke — and the node it is addressed to records **the signer** as the decision's actor,
   whoever carries it. The decision routes admit `grant:issue` on the bearer **or** `grant:relay`; under `grant:relay`
   the body must carry `signed` ([`SignedDecision`](../../src/agent/grant_decision.rs), over
-  [`grant_decision_message`](../../src/agent/grant_decision.rs)), and the relay decides nothing itself.
-  - What is checked, in order: the signature under the key it carries, and that key the decider's current client key
+  [`grant_decision_payload`](../../src/agent/grant_decision.rs)), and the relay decides nothing itself.
+  - What is checked, in order: that it was signed for this fleet, by the id it carries as `signed.f`, else
+    `403 decision_wrong_fleet`; the signature under the key it carries, for this fleet and as the kind its decider's principal says
+    ([the format](../reference/signatures.md#what-a-client-and-a-supervisor-sign)), and that key the decider's current client key
     on record here, else `403 not_the_decider` (a different body's terms also fail here, since they are signed); the
     signed holder and request the route's path, else `403 decision_retargeted`; the signed node this one, else
     `409 not_addressed_here`; the decider's clock inside the caller envelope's window — at most
@@ -111,8 +113,8 @@ This feature is turned on in code.
     neither scope is `403 insufficient scope`, naming both (`required_scope`, `or_scope`). At a gateway without
     `gateway_identity_issuer` a signed decision is `409 gateway_identity_issuer_unset`, as I1's doors refuse a signed
     call.
-  - **The grade** (identity-and-lifecycle I7): the signed message may end with a grade
-    ([`grant_decision_message_graded`](../../src/agent/grant_decision.rs)), sent as `signed.grade`. A service names
+  - **The grade** (identity-and-lifecycle I7): the signed bytes say whether there is a grade, and which
+    ([`grant_decision_payload`](../../src/agent/grant_decision.rs)), sent as `signed.grade`. A service names
     none, or `service`; any other is `403 decision_grade_mismatch`. A
     [consent principal](consent-certificates.md) (`consent:{issuer}/{name}`, a P-256 key) names its certificate's
     grade, and holds `grant:issue` through `gateway_consent_principals`, never through a named token; the entry names
@@ -130,12 +132,12 @@ This feature is turned on in code.
   - The evaluator then decides with the decider as the actor, as for any decision, and the evidence record's
     `subject` is the decider. The grant's `purpose` names the decider and the relay.
   - **What is kept, and what re-verifies it** (#754's review): the evidence record's `signed_decision` holds the signed
-    body (the decider, node, holder, request, clock, key and signature), the decision's terms and `relayed_by`; a
+    body (the fleet's id, the decider, node, holder, request, clock, key and signature), the decision's terms and `relayed_by`; a
     refusal's or revocation's record holds the body as `signed` and `relayed_by`. `SignedDecision::verify_signature`
-    re-checks the signature from those fields alone; whether its key was the decider's current client key at `t` is read
+    re-checks the signature from those fields and the id of the fleet the record is of; whether its key was the decider's current client key at `t` is read
     from the decider's `sys/client-cert/` records. **`verify_signature` checks the signature only**, so a re-verifier
     must also check that the signature is this record's:
-    - pass `verify_signature` the record's **own** decision and terms — a refusal record's `refuse` and `reason`, a
+    - pass `verify_signature` the id of **the fleet whose record it is**, not the body's `f`, and the record's **own** decision and terms — a refusal record's `refuse` and `reason`, a
       revocation record's `revoke` and `reason`; for an evidence record, the decision its own `operation` names
       (`grant.issue`, `grant.refuse`, `grant.revoke`) — the record's fact, not the body's — with the `ttl_secs` and
       `reason` kept beside the body in `signed_decision`;
@@ -158,7 +160,7 @@ This feature is turned on in code.
   - **A decision names what its decider saw** (identity-and-lifecycle I7-S, PR 1; the maintainer's decisions of
     2026-11-20). An issue or refusal names the request record's `tool`, `resource`, `arguments_digest` and
     `expires_at_ms` inside the signature, after the grade (`signed.shown`,
-    `grant_decision_message_shown`; a block requires a grade, so a service names `service`). The node the decision is addressed to:
+    `grant_decision_payload`; a block requires a grade, so a service names `service`). The node the decision is addressed to:
     - checks **its own record against itself, for every decision**: its `request` and `agent` are the
       path's, and its `resource` is `tool:{tool}@{node}` — else `409 unreadable_request`, naming the field;
     - compares the block with that record field by field — the digest **byte for byte, as the record writes it**, never
@@ -439,7 +441,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
 - **What a door's journal does not survive, stated.** A node restarted **under a new address** is a new door
   with an empty journal (the journal sits under the node's id): it reads uses the old address made from the KV
   only. An entry that does not decode is skipped, logged and counted (`GET /stats`
-  `grant_use_journal_undecoded`), which forgets that use; a deleted
+  `grant_use_journal_undecoded`), which forgets that use; a journal with an entry of Mycelium 2.x or of a later form, or one that cannot be read, refuses the start instead
+  ([§280](../guide/deprecations.md#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)); a deleted
   journal file reads as empty. The journal is read whole at every start and never compacted. A build with
   `gateway` and `tls` and **without `compliance`** runs this path with no member-key view beyond the keys the
   node itself trusts (`trusted_keys`): a marker it cannot verify reads used and is counted `unverifiable`, and its
@@ -458,7 +461,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   each door deletes the markers and releases it signed past their time + the retention; nobody deletes another
   agent's record, and unsigned records (the request, `consumed`, `revoked`, `refused`) stay — so the holder's
   `GET /gateway/grants/request/{r}` still answers `expired`, never `unknown_request`. A door keeps its marker at
-  least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window.
+  least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window. An issuer that has
+  replaced its key leaves the grants it signed before where they are.
 - **Revocation.** `POST …/revoke` at the issuing node reads the tool and the agent from the **signed** grant (its one
   enumerated operation and its holder), not from the request record, and publishes the next checkpoint for the grant's scope naming the
   term, offers it to its own authority — whose sweep judges work under a grant by that standing and its window, not by

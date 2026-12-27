@@ -10,14 +10,48 @@
  "key_id_hex": "bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b",
  "vectors": [
   {
-   "payload_hex": "61207061796c6f6164206f66206d616e646174652f706f7373657373696f6e00ff0d0a",
-   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330001126d616e646174652f706f7373657373696f6e01d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b230000000000000061207061796c6f6164206f66206d616e646174652f706f7373657373696f6e00ff0d0a",
-   "signature": "AbtB8BS+AlQhbRVKvv9TNES93hlyjNGGWWOYJeMEluEm6xXDcdzvrXLEtvZvkDZPSFbRWcoignTHL5Q1M44jabudYCMYNFz9CQ=="
+   "states": {
+    "grant": {
+     "holder": "token:fleet/forecaster",
+     "established_by": "node:10.0.0.1:7946",
+     "purpose": "grant for request r1",
+     "scope": "grant:r1",
+     "operations": [
+      "tools/call:tool:weather.forecast",
+      "bound:policy:rev-9"
+     ],
+     "epoch": 1,
+     "term": "r1",
+     "valid_from_ms": 1735214400123,
+     "valid_until_ms": 1735218000000
+    },
+    "request_hex": "6f6e652063616c6c"
+   },
+   "payload_hex": "f5a3f5211089c892468ee4ede81f39e772dc8d3d3588bff2830795cc85d524ee080000006f6e652063616c6c",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330001126d616e646174652f706f7373657373696f6e01d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b2c00000000000000f5a3f5211089c892468ee4ede81f39e772dc8d3d3588bff2830795cc85d524ee080000006f6e652063616c6c",
+   "signature": "AbtB8BS+AlQhlg/SslXjjhXvp/2Ai5agieEF+ppSzcC71I4bofkETjYA1evChdGuTerS5hp2q1vN7I77N2SPRtFcQiYnRTsyBw=="
   },
   {
-   "payload_hex": "",
-   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330001126d616e646174652f706f7373657373696f6e01d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b0000000000000000",
-   "signature": "AbtB8BS+AlQhglO4cEMK3RqAZwIq6ervo3v7am66rzc36nJYwdS3qQ2WfqGMbB9ZQ6JeAN6vAyIGuX8Um9hHAuArbo1kbQW4CQ=="
+   "states": {
+    "grant": {
+     "holder": "token:fleet/forecaster",
+     "established_by": "node:10.0.0.1:7946",
+     "purpose": "grant for request r1",
+     "scope": "grant:r1",
+     "operations": [
+      "tools/call:tool:weather.forecast",
+      "bound:policy:rev-9"
+     ],
+     "epoch": 1,
+     "term": "r1",
+     "valid_from_ms": 1735214400123,
+     "valid_until_ms": 1735218000000
+    },
+    "request_hex": ""
+   },
+   "payload_hex": "f5a3f5211089c892468ee4ede81f39e772dc8d3d3588bff2830795cc85d524ee00000000",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330001126d616e646174652f706f7373657373696f6e01d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b2400000000000000f5a3f5211089c892468ee4ede81f39e772dc8d3d3588bff2830795cc85d524ee00000000",
+   "signature": "AbtB8BS+AlQhAAeKbsphnThUut10l6PHHHqKl2gl6WKFHc1K7QoQQoOr00j79BYqNeMLwI+VB+WciP9WGGVJuCKC6NPJyMDgBg=="
   }
  ],
  "cases": [
@@ -97,7 +131,7 @@
      "len": 9
     },
     {
-     "hex": "6c"
+     "hex": "97"
     },
     {
      "at": 10,
@@ -114,7 +148,7 @@
      "len": 41
     },
     {
-     "hex": "c5"
+     "hex": "01"
     },
     {
      "at": 42,
@@ -144,7 +178,7 @@
      "len": 9
     },
     {
-     "hex": "6d154abeff533444bdde19728cd18659639825e30496e126eb15c371dcefad72b18aecccaa9961a02c6e516d017c53dc2f9435338e2369bb9d602318345cfd19"
+     "hex": "960fd2b255e38e15efa7fd808b96a089e105fa9a52cdc0bbd48e1ba1f9044e36eda8e11fa034c1a5c06fdebd54a53ae2ec8efb37648f46d15c422627453b3217"
     }
    ],
    "expect": "signature"
@@ -157,7 +191,7 @@
      "len": 9
     },
     {
-     "hex": "0100000000000000000000000000000000000000000000000000000000000000a645b5c973b549658f49b560a084f061c5bc4a613f95aeca9f3233e8797fe403"
+     "hex": "0100000000000000000000000000000000000000000000000000000000000000b2547919260bfa2351272d86cc516515a52a880d74251e3b81d8c1a1ac8d4f03"
     }
    ],
    "expect": "signature"
@@ -170,7 +204,7 @@
      "len": 9
     },
     {
-     "hex": "e74213eefa12bbb2513412b5e53100c9442567b848a9a1c9dc31b2f4e29794109728220b4a35f27840a9addf07fad12bb908d37c122a9087908f07600db0bb0a"
+     "hex": "02d5ce66963f5b7df6720c979cca472ec4e12081ebc5fae4a1fef383982c9955798b7cbadce49ab154de8e612b9060ee1f2896ec5bf3b590932707341af8570c"
     }
    ],
    "expect": "signature"

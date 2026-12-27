@@ -43,6 +43,11 @@ fn public(sk: &SigningKey) -> [u8; 32] {
 
 /// The certificate record this CA makes for `sk` as `node`, first certified and issued at `issued`, good until `until` (year).
 pub(crate) fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32) -> Vec<u8> {
+    record_with(ca, node, sk, issued, until, vec![])
+}
+
+/// [`record_of`], with extensions its owner asked for.
+fn record_with(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32, more: Vec<rcgen::CustomExtension>) -> Vec<u8> {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
@@ -53,7 +58,7 @@ pub(crate) fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, 
     p.serial_number = Some(rcgen::SerialNumber::from(issued));
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(until, 1, 1);
-    p.custom_extensions = vec![crate::test_util::first_issue(issued)];
+    p.custom_extensions = [vec![crate::test_util::first_issue(issued)], more].concat();
     endorsed(ca, p.signed_by(&kp, &crate::test_util::fleet_issuer(ca)).unwrap().der())
 }
 
@@ -262,6 +267,39 @@ async fn the_earliest_cut_off_holds_in_any_order_and_after_a_restart() {
     assert!(ends.iter().all(|e| *e == want), "{ends:?}");
 }
 
+/// **No certificate keeps the revocation of its key out of the journal.** Its owner put the journal's own marker into it. The key is called stolen, the record goes from
+/// the store, and the node knows it after a restart all the same, and starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_with_the_journals_marker_in_it_is_revoked_for_good() {
+    let dir = fresh("marker");
+    let fleet_dir = dir.join("tls");
+    let mut cfg = config(alloc_port(), &fleet_dir, vec![]);
+    cfg.persistence = Some(persisted(dir.join("data")));
+    let (id, a) = started(cfg.clone()).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let marker = super::journal::frame(b"").unwrap()[..8].to_vec();
+    let theirs = rcgen::CustomExtension::from_oid_content(&[1, 3, 6, 1, 4, 1, 99_999, 1], marker.clone());
+    let of = record_with(&fleet_dir, &node, &key(1), T, 2099, vec![theirs]);
+    let by = record_of(&fleet_dir, &node, &key(2), T + 2, 2099);
+    let (path, value) = revocation_by(&node, fleet_of(&fleet_dir), (&secret_pair(&key(2)), &by), (public(&key(1)), &of), RevocationKind::Stolen, 60);
+    let holds = value.windows(8).any(|w| w == marker);
+    put(&a, (path.clone(), value));
+    let before = end_of(&a, &node, &key(1));
+    let _ = a.kv().delete(path);
+    a.shutdown().await;
+    drop(a);
+    let again = GossipAgent::new(id, cfg);
+    let started = again.start().await;
+    revocation::refresh_through_for_test(&again.task_ctx);
+    let gone = again.kv().scan_prefix(&format!("{REVOCATION_PREFIX}{node}/")).is_empty();
+    let after = end_of(&again, &node, &key(1));
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(holds && gone && started.is_ok(), "setup: the record holds the marker ({holds}) and is gone from the store ({gone}); {started:?}");
+    let want = Some(mycelium_core::removal::KeyEnd { cut_off: 60, stolen: Some(60) });
+    assert_eq!((before, after), (want, want));
+}
+
 /// **A node that starts under a new key retires the one it replaced**, with a cut-off no lower than anything that key signed: its
 /// last write was stamped by a clock that ran an hour ahead, and the clock is right again at the start.
 ///
@@ -452,7 +490,7 @@ async fn a_theft_needs_its_time_and_the_list_proves_itself() {
         let bytes = base64::engine::general_purpose::STANDARD.decode(r["record"].as_str().unwrap()).unwrap();
         assert!(SignedRevocation::decode(&bytes).unwrap().verify_signature(fleet), "a listed record does not prove itself");
     }
-    assert_eq!((elsewhere, forbidden, bad), (json!({ "revocations": [] }), 403, 400));
+    assert_eq!((elsewhere["revocations"].clone(), forbidden, bad), (json!([]), 403, 400));
 }
 
 /// **A retired key signs nothing that takes effect now, and still vouches for what stands.** The keys a node checks a mandate, a
@@ -775,6 +813,74 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found, [(false, true, true), (true, true, true)], "WAITS: for an event that does not come (the CA's, found, all checked)");
+}
+
+/// **A judging walks over the store as often for a hundred names as for one**: each kind of record is read once and shared out by
+/// node. One tiny record under each made-up name was enough to make it slow, since every name cost walks of its own. The same holds
+/// for the list of the keys ended.
+///
+/// Seen failing first: three walks and three more for each name.
+#[tokio::test]
+async fn the_number_of_names_does_not_multiply_the_walks_over_the_store() {
+    let dir = fresh("names");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let ctx = &a.task_ctx;
+    let walks = || ctx.identity_ledger.store_walks.load(std::sync::atomic::Ordering::Relaxed);
+    let mut found = Vec::new();
+    for names in [1, 100] {
+        for i in 0..names {
+            for prefix in [revocation::CERT_PREFIX, REVOCATION_PREFIX, crate::CA_REVOCATION_PREFIX] {
+                let _ = mycelium_core::ops::kv_set(ctx, format!("{prefix}10.0.0.{i}:7000/x").into(), vec![1u8; 8].into());
+            }
+        }
+        let before = walks();
+        revocation::refresh_through_for_test(ctx);
+        let folded = walks();
+        assert!(all_counted(ctx).is_empty());
+        found.push((folded - before, walks() - folded));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [(3, 3), (3, 3)], "SQUARE: (walks of a judging, of the list), for 1 name and for 100");
+}
+
+/// **A fold publishes nothing older than what a connection judged meanwhile.** The fleet-wide fold has read the store when a
+/// connection applies the record that ends a key and judges its node; the key stays ended when the fold comes to that node.
+#[tokio::test]
+async fn a_fold_does_not_write_over_what_a_connection_judged_since_it_read() {
+    let dir = fresh("since");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let ctx = Arc::clone(&a.task_ctx);
+    let node: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let (old, next) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099));
+    let written = [certificate(&node, &key(1), &old), certificate(&node, &key(2), &next), ended_by(&dir, &node, (&key(2), &next), &old, 1, 2)];
+    // Something that brings the fold to the node.
+    let _ = mycelium_core::ops::kv_set(&ctx, format!("{REVOCATION_PREFIX}{node}/x/x").into(), vec![1u8].into());
+    let stands = |ctx: &TaskCtx, n: &NodeId| (ctx.trusted_keys(n) == [public(&key(2))], ctx.key_standing.end_of(n, &public(&key(1))).is_some());
+    let judged = Arc::new(std::sync::Mutex::new(None));
+    let (plant, of, by_connection) = (Arc::downgrade(&ctx), node.clone(), Arc::clone(&judged));
+    ctx.identity_ledger.between_reads.store(Some(Arc::new(Box::new(move |n: &NodeId| {
+        let mut judged = by_connection.lock().unwrap();
+        if *n == of && judged.is_none() {
+            let ctx = plant.upgrade().unwrap();
+            for (path, bytes) in &written {
+                let _ = mycelium_core::ops::kv_set(&ctx, path.clone().into(), bytes.clone().into());
+            }
+            revocation::judge_node(&ctx, n);
+            *judged = Some(stands(&ctx, n));
+        }
+    }))));
+    revocation::refresh_through_for_test(&ctx);
+    let after = stands(&ctx, &node);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(*judged.lock().unwrap(), Some((true, true)), "the connection's own judging: the next key counts and the old one ended");
+    assert_eq!(after, (true, true), "OLDER: the fold published what it had read before");
+}
+
+/// Every key ended that counts at this node, as the routes list them.
+fn all_counted(ctx: &TaskCtx) -> Vec<SignedRevocation> {
+    revocation::all_counted_revocations(ctx).into_iter().flat_map(|(_, counted)| counted).collect()
 }
 
 /// **What is known of records is forgotten with them**: junk for a node that is none, and then a delete marker over each piece.

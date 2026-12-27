@@ -117,7 +117,7 @@ fn give_up(ctx: &TaskCtx) {
 }
 
 /// Ask peers how far this node's log goes, wait until the store has that, and let what waits into the log.
-pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::Receiver<bool>) {
     let arrives = async {
         let upto = asked(&ctx).await;
         while let Some(seq) = upto
@@ -127,7 +127,8 @@ pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Rece
         }
     };
     let stopped = tokio::select! {
-        _ = stop.wait_for(|v| *v) => true,
+        biased;
+        _ = stop_rx.wait_for(|v| *v) => true,
         () = arrives => false,
         () = mycelium_core::sim_seam::sleep_ms("audit.start.wait", WAIT_MS) => {
             tracing::warn!(node = %ctx.node_id, "audit: this node's log did not come from its peers in {} s; it goes on from what it has", WAIT_MS / 1_000);

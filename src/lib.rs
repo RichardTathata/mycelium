@@ -115,9 +115,9 @@
 //! | `consensus/electorate-cert/{group}/{epoch}` · `…/{group}/retire` · `…/{group}/carried/{predecessor}` · `…/{group}/drop/{predecessor}` | Electorate certificates (P2) — the decided envelope and the signed votes that decided a genesis `electorate/{group}/{epoch}` (every member it names), a retirement `electorate/{group}/retire` (a strict majority of the retired electorate), a migration's completion `electorate/{group}/carried/{predecessor}` or a drop `electorate/{group}/drop/{predecessor}` (a strict majority of the successor), whose values are the `ElectorateDecl` / `Retirement` / `Completion` / `PredecessorDrop` under `consensus/committed/`; written by the deciding proposer; a node adopts a record only when its certificate verifies (`src/agent/electorate.rs`, `ELECTORATE_CERT_PREFIX`) |
 //! | `consensus/ballot/{slot}`           | Consensus — ballot tracking, a liveness aid; kept across commits (2.30.0) so a proposer usually draws above the last ballot; last-writer-wins, not monotonic across nodes — the decided floor and each acceptor's promise keep a draw above what it has seen |
 //! | `consensus/decided/{slot}`          | Consensus — the ballot the slot's latest commit was decided at (u64 LE); a floor below which acceptors refuse (2.30.0) |
-//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), still written for nodes older than 2.32.0 and read by an upgraded node only for a slot with no decision record; expiry is evaluated read-side |
+//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), written beside the decision record and reported by `GET /consensus/{slot}`; no reader decides by it |
 //! | `consensus/life/{slot}/{ballot}`    | Consensus (2.32.0, row A) — the **decision record**: the decision envelope (value, window or permanent, lineage, original proposer, fencing token) decided at that ballot, the same bytes from every writer; readers take the highest ballot. `{slot}` is escaped (`%`→`%25`, `/`→`%2F`). A record below the slot's top is tombstoned by collection (`docs/design/lock-lifecycle.md`) |
-//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records never falls back to the legacy reading |
+//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records is told from one never decided |
 //! | `consensus/life/{slot}/end/{lineage}-{proposer}` | Consensus (2.32.0) — a **release marker**: ends the decision lineage it names; written by the holder, never by a record write |
 //! | `consensus/life/{slot}/v/{digest}`  | Consensus (2.32.0) — a decision value over 4 KiB, content-addressed |
 //! | `consensus/trust/{group}/{node}`    | Consensus — trust slices                                     |
@@ -293,6 +293,9 @@ pub mod identity_cli;
 pub mod audit_cli;
 #[cfg(any(feature = "gateway", feature = "tls"))]
 pub mod cost_of_the_time;
+/// `mycelium tls renew` — certificates made again before they end.
+#[cfg(feature = "tls")]
+pub mod tls_renew;
 // Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
 // through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
 pub mod schedule;
@@ -337,10 +340,13 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's are signed in this form so far.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`].
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
+/// **A key pair in a file**, Ed25519 and ML-DSA-65: what a pair record of [`sig`] is signed with. `mycelium-artifact keygen`
+/// makes one for a publisher or a reviewer.
+#[cfg(feature = "tls")]
+pub use mycelium_core::tls::key_file::{KeyFileError, PairKey};
 #[cfg(feature = "tls")]
 pub use agent::SignAppError;
 /// Issue a node certificate **off-node** — on the host that holds the fleet CA's key, never on the node
@@ -356,7 +362,7 @@ pub use mycelium_core::tls::{revoke_node_key, RevokedKey, issue_node_cert, mint_
 /// certificate, `first_fleet_id` is how a first CA's keys make the id, and [`GossipAgent::fleet_id`] is this node's
 /// (`docs/reference/oid-arcs.md`).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{first_fleet_id, fleet_profile, FleetProfile, FleetProfileError};
+pub use mycelium_core::tls::{first_fleet_id, fleet_of_ca_pem, fleet_profile, FleetProfile, FleetProfileError};
 /// **The CA's commitment to its successor** (identity-and-lifecycle I2): `commit_successor` is `mycelium tls commit` —
 /// on the issuer's host, the old CA mints its successor and signs `ca-commit.pem`, the file an operator copies into
 /// each node's certificate directory; a node pins the first it is given and refuses another. The successor has new keys
@@ -370,7 +376,7 @@ pub use agent::ca_commit::{ca_commit_key, CA_COMMIT_PREFIX};
 /// mesh by both verifiers; published by `POST /gateway/identity/client-cert`; a newer one supersedes the older
 /// key ([`GossipAgent::client_key_standing`]).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{client_file_name, client_identity, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
+pub use mycelium_core::tls::{client_file, client_file_name, client_identity, issued_by_ca, consent_file_name, read_client_file, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
 /// Identity-and-lifecycle I1: where a client principal's key stands — current, superseded by a newer
 /// certificate, or unknown — and the record path a client certificate is published under.
 #[cfg(feature = "tls")]
@@ -390,22 +396,22 @@ pub use mycelium_core::tls::{
 };
 /// Identity-and-lifecycle I1 (D1′): a client's own signature on a gateway call. A service signs each `tools/call` or
 /// A2A send with its client certificate's key ([`ClientSigner`]) and sends `cs`/`cn` in `params._meta`; the provider
-/// checks it at its receive boundary. [`client_signature_message`] is the published format the SDKs compute too.
+/// checks it at its receive boundary. [`client_signature_payload`] is the published format the SDKs compute too.
 /// [`canonical_json`] is the RFC 8785 (JCS) form the SDKs reproduce byte for byte, the one implementation the companions
 /// sign over too (#933); [`canonical_json_exact`] refuses an integer literal it cannot bind exactly.
 pub use agent::client_sig::{
-    canonical_json, canonical_json_exact, client_arguments_digest, client_signature_message, door_binding_a2a, door_binding_mcp, holds_unsafe_integer, ClientNonce, ClientSignature,
+    canonical_json, canonical_json_exact, client_arguments_digest, client_signature_payload, door_binding_a2a, door_binding_mcp, holds_unsafe_integer, ClientNonce, ClientSignature,
     UnsafeInteger,
-    ClientSigned, CLIENT_SIGNATURE_TAG,
+    ClientSigned,
 };
 #[cfg(feature = "tls")]
 pub use agent::client_sig::ClientSigner;
 /// Identity-and-lifecycle I3 (D3, D5): a supervisor's signed answer to a grant request. A decider holding a client
 /// certificate signs it ([`ClientSigner::sign_grant_decision`]) and sends it as the decision body's `signed` field;
-/// the node it is addressed to records the decider as the actor. [`grant_decision_message`] is the published format
+/// the node it is addressed to records the decider as the actor. [`grant_decision_payload`] is the published format
 /// the SDKs compute too; since identity-and-lifecycle I7-S an issue or refusal names what its decider saw ([`Shown`],
-/// [`grant_decision_message_shown`], [`ClientSigner::sign_grant_decision_naming`]).
-pub use agent::grant_decision::{grant_decision_message, grant_decision_message_graded, grant_decision_message_shown, recording_grade_accepted_when, Shown, SignedDecision, SignedWith, GRADE_SERVICE, GRANT_DECISION_TAG, KNOWN_GRADES};
+/// [`ClientSigner::sign_grant_decision_naming`]).
+pub use agent::grant_decision::{grant_decision_payload, recording_grade_accepted_when, Shown, SignedDecision, SignedWith, GRADE_SERVICE, KNOWN_GRADES};
 #[cfg(feature = "tls")]
 pub use agent::grant_decision::{sign_grant_decision, sign_grant_decision_graded, sign_grant_decision_naming};
 /// The replay seams' install point, re-exported under `sim` so a **companion** on the public API

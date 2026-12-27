@@ -71,7 +71,7 @@ async fn secure_node(root: &Path) -> Arc<GossipAgent> {
 
 /// A wasm host trusting one agent (non-operator) publisher, with `extra` appended to `[hosts]`.
 fn hosts(extra: &str) -> NodeCapabilityConfig {
-    let key = format!("ed25519:{}", "ab".repeat(32));
+    let key = format!("pair:{}", "ab".repeat(32));
     NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{key}\"]\n{extra}")).unwrap()
 }
 

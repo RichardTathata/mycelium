@@ -144,7 +144,7 @@ impl UseRecord {
     }
 
     /// Does this record name the grant and the door `marker_key` names, under a signature by a key this node trusts
-    /// for the node the body names? A node with no identity trusts no signature and signs none: there, its **own**
+    /// for the node the body names (this node's own retired keys included, for its own)? A node with no identity trusts no signature and signs none: there, its **own**
     /// unsigned record passes, and nothing else does.
     fn verifies_at(&self, ctx: &TaskCtx, marker_key: &str) -> bool {
         if split_marker_key(marker_key) != Some((self.grant.as_str(), self.door.as_str())) {
@@ -154,7 +154,7 @@ impl UseRecord {
         if ctx.tls.get().is_none() {
             return node == ctx.node_id && self.sig.is_none();
         }
-        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried))
+        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node_once(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried, self.at_ms))
     }
 }
 
@@ -173,10 +173,6 @@ fn split_marker_key(key: &str) -> Option<(&str, &str)> {
     (!grant.is_empty() && !door.is_empty() && !door.contains('/')).then_some((grant, door))
 }
 
-fn is_zero(v: &u64) -> bool {
-    *v == 0
-}
-
 /// Is `u` still held at `now_ms`? Past the retention after it, **and** past its grant's own window: a grant can be
 /// longer than the retention (`GrantVerifier` caps no `grant:` window), and a use forgotten inside the window could
 /// be made again (#794's round-2 review, C2).
@@ -191,14 +187,14 @@ pub(crate) struct OwnUse {
     pub(crate) released: bool,
     pub(crate) at_ms: u64,
     /// The end of the grant's own window (identity-and-lifecycle I4; #794's round-2 review, C2): the use is kept —
-    /// in memory, and its marker in the KV — at least until then. `0` for a use journaled before this field.
+    /// in memory, and its marker in the KV — at least until then.
     pub(crate) until_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "e", rename_all = "lowercase")]
 enum Entry {
-    Used { key: String, #[serde(rename = "use")] use_id: String, at_ms: u64, #[serde(default, skip_serializing_if = "is_zero")] until_ms: u64 },
+    Used { key: String, #[serde(rename = "use")] use_id: String, at_ms: u64, until_ms: u64 },
     Released { key: String, #[serde(rename = "use")] use_id: String, at_ms: u64 },
 }
 
@@ -274,16 +270,16 @@ impl GrantUseLedger {
         {
             let mut uses = self.uses.lock().unwrap_or_else(|e| e.into_inner());
             for bytes in existing {
-                match serde_json::from_slice::<Entry>(&bytes) {
-                    Ok(Entry::Used { key, use_id, at_ms, until_ms }) => {
+                match super::grant_journals::decode::<Entry>(&bytes) {
+                    Some(Entry::Used { key, use_id, at_ms, until_ms }) => {
                         uses.insert(key, OwnUse { use_id, released: false, at_ms, until_ms });
                     }
-                    Ok(Entry::Released { key, use_id, .. }) => {
+                    Some(Entry::Released { key, use_id, .. }) => {
                         if let Some(u) = uses.get_mut(&key).filter(|u| u.use_id == use_id) {
                             u.released = true;
                         }
                     }
-                    Err(_) => {
+                    None => {
                         self.undecoded.fetch_add(1, Ordering::Relaxed);
                         tracing::warn!(journal = %path.display(), "grant-use journal: an entry did not decode; skipped");
                     }
@@ -308,7 +304,7 @@ impl GrantUseLedger {
 
     async fn append(&self, entry: &Entry) -> Result<(), String> {
         let Some(j) = self.journal.load_full() else { return Ok(()) };
-        let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+        let bytes = super::grant_journals::encode(entry)?;
         j.append(bytes).await.map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -519,27 +515,21 @@ mod format_tests {
         }
     }
 
-    /// **The grant-use journal's entry format is pinned** (#794's round-3 review): a use before `until_ms` existed, a
-    /// use with it, and a release, read back from the checked-in golden file and written out to the same bytes. A
-    /// door restarted under a later build reads every entry an earlier one wrote; an entry without `until_ms` reads as
-    /// `0` (its grant's window unknown).
+    /// **The grant-use journal's entry format is pinned** (#794's round-3 review): a use and a release, read from the
+    /// checked-in golden file and written out to the same bytes. A door restarted under a later build of this major version
+    /// reads every entry an earlier one wrote; one of 2.x is not an entry (the start is refused before, `grant_journals`).
     #[test]
     fn the_grant_use_journal_format_is_pinned_by_a_golden_file() {
+        use super::super::grant_journals::{decode, encode};
         let golden = include_str!("../../tests/fixtures/grant-use-journal/entries.jsonl");
-        let lines: Vec<&str> = golden.lines().collect();
-        assert_eq!(lines.len(), 3);
-        let entries: Vec<Entry> = lines.iter().map(|l| serde_json::from_str(l).expect("a golden entry decodes")).collect();
-        match &entries[0] {
-            Entry::Used { until_ms, at_ms, .. } => assert_eq!((*until_ms, *at_ms), (0, 1_794_700_000_000), "no until_ms reads as 0"),
-            other => panic!("{}", serde_json::to_string(other).unwrap()),
+        let entries: Vec<Entry> = golden.lines().map(|l| decode(l.as_bytes()).expect("a golden entry decodes")).collect();
+        assert!(matches!(&entries[..], [Entry::Used { until_ms: 1_794_872_800_000, .. }, Entry::Released { .. }]));
+        for (entry, line) in entries.iter().zip(golden.lines()) {
+            assert_eq!(String::from_utf8(encode(entry).unwrap()).unwrap(), line, "written back byte for byte");
         }
-        match &entries[1] {
-            Entry::Used { until_ms, .. } => assert_eq!(*until_ms, 1_794_872_800_000),
-            other => panic!("{}", serde_json::to_string(other).unwrap()),
-        }
-        assert!(matches!(entries[2], Entry::Released { .. }));
-        for (entry, line) in entries.iter().zip(&lines) {
-            assert_eq!(serde_json::to_string(entry).unwrap(), *line, "written back byte for byte");
-        }
+        let of_2x = include_str!("../../tests/fixtures/grant-use-journal/2.x.jsonl");
+        assert_eq!(of_2x.lines().filter_map(|l| decode::<Entry>(l.as_bytes())).count(), 0);
+        let of_a_later_form = golden.lines().next().unwrap().replacen(r#""v":3"#, r#""v":4"#, 1);
+        assert!(decode::<Entry>(of_a_later_form.as_bytes()).is_none(), "a form this build does not know");
     }
 }

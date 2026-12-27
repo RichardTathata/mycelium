@@ -169,6 +169,12 @@ fn the_pure_check_agrees_with_the_destination() {
     assert!(check_composition(&foreign, &authority, NOW).is_ok(), "the domain leg is carried, not checked here");
 }
 
+/// `mandate` with a signature nothing made: a composition is checked after the grant was.
+#[cfg(feature = "envelope")]
+fn granted(mandate: mycelium::mandate::Mandate) -> mycelium::mandate::grant::SignedMandateGrant {
+    mycelium::mandate::grant::SignedMandateGrant { mandate, signature: mycelium::sig::Signature::from_bytes(&[1; 73]).unwrap() }
+}
+
 /// The gateway-side constructor: a composition built from the envelope the gateway assembled and
 /// the mandate the caller presented agrees with the destination — the operation is the one a grant
 /// must enumerate (`{operation}:{resource_key}`), the principal is the envelope's verified actor,
@@ -177,12 +183,11 @@ fn the_pure_check_agrees_with_the_destination() {
 #[test]
 fn a_composition_from_the_envelope_agrees_with_the_destination() {
     use mycelium::{ActionEnvelope, MandateBinding, NodeId, PresentedMandate};
-    use mycelium::mandate::grant::SignedMandateGrant;
 
     let via = NodeId::new("127.0.0.1", 7946).unwrap();
     let grant_mandate = mandate("worker-a", "depot-ledger", &["tools/call:tool:ledger"], 3, 10_000);
     let presented = PresentedMandate {
-        grant: SignedMandateGrant { mandate: grant_mandate.clone(), signature: Vec::new() },
+        grant: granted(grant_mandate.clone()),
         possession: String::new(),
     };
     let binding = MandateBinding::established(principal("worker-a"), TermId::new("term-7").unwrap(), "depot-ledger", 3);
@@ -218,14 +223,10 @@ fn a_composition_from_the_envelope_agrees_with_the_destination() {
 #[test]
 fn a_composition_from_the_carried_mandate_agrees_with_the_one_from_the_envelope() {
     use mycelium::{ActionEnvelope, NodeId, PresentedMandate};
-    use mycelium::mandate::grant::SignedMandateGrant;
 
     let via = NodeId::new("127.0.0.1", 7946).unwrap();
     let presented = PresentedMandate {
-        grant: SignedMandateGrant {
-            mandate: mandate("worker-a", "depot-ledger", &["tools/call:tool:ledger"], 3, 10_000),
-            signature: Vec::new(),
-        },
+        grant: granted(mandate("worker-a", "depot-ledger", &["tools/call:tool:ledger"], 3, 10_000)),
         possession: String::new(),
     };
     let carried = serde_json::to_value(&presented).unwrap();

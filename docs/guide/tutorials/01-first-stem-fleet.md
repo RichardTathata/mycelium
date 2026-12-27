@@ -62,7 +62,7 @@ Change the RPC payload and its expected echo together; rerun to demonstrate that
 installed code, rather than a catalogue entry alone, answers the request.
 
 For a trust failure, change the unit declaration's trusted publisher to a different
-Ed25519 public key while leaving the signing key unchanged. The floor assertion
+publisher key id while leaving the signing key unchanged. The floor assertion
 must time out: seeing an artifact is not permission to install it. Diagnose the
 signer/trust mismatch before increasing a timeout. Restore the original key after
 the exercise. The focused regression checks an unsigned-entry refusal and trusted-signature

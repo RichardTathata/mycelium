@@ -134,9 +134,10 @@ async fn a_start_refused_at_the_startup_snapshot_stops_its_wal_writer() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// **The grant journals** (`gateway` + `tls`). The decision journal cannot be opened (its path is a directory) after
+/// **The grant journals** (`gateway` + `tls`). The decision journal can be read and not written (what cannot be read is
+/// refused in the preflight), so it cannot be opened after
 /// the use journal was: before #1069 the use journal kept its file's lock and the state stayed `Running`.
-#[cfg(all(feature = "gateway", feature = "tls"))]
+#[cfg(all(unix, feature = "gateway", feature = "tls"))]
 #[tokio::test]
 async fn a_start_refused_at_a_grant_journal_closes_the_journals_it_opened() {
     let root = fresh("grants");
@@ -144,7 +145,11 @@ async fn a_start_refused_at_a_grant_journal_closes_the_journals_it_opened() {
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let grants = base.join(id.to_string()).join("grants");
-    std::fs::create_dir_all(grants.join("decisions.journal")).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |m: u32| std::fs::set_permissions(grants.join("decisions.journal"), std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::create_dir_all(&grants).unwrap();
+    std::fs::write(grants.join("decisions.journal"), b"").unwrap();
+    mode(0o444);
     let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
     let before = tasks(&a);
     let e = a.start().await.expect_err("a grant-decision journal that cannot be opened refuses the start");
@@ -152,7 +157,7 @@ async fn a_start_refused_at_a_grant_journal_closes_the_journals_it_opened() {
     assert_as_before(&a, before, "grant journals");
     assert!(ownable(&grants.join("uses.journal")), "the grant-use journal opened before the refusal is closed");
     assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "the persistence directory is not owned after the refusal");
-    std::fs::remove_dir(grants.join("decisions.journal")).unwrap();
+    mode(0o644);
     a.start().await.expect("a start retried once the journal can be opened comes up");
     assert_wal_live(&a).await;
     a.shutdown().await;

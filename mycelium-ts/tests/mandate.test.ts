@@ -35,7 +35,7 @@ test("the causal fields travel in _meta beside the mandate, and are absent other
 });
 
 test("a presented mandate travels in _meta, and is absent otherwise", () => {
-  const mandate = { grant: { mandate: {}, signature: [] }, possession: "c2ln" };
+  const mandate = { grant: { mandate: {}, signature: "c2ln" }, possession: "c2ln" };
   expect(taskParams("t", "depot/dispatch", "go", { mandate })._meta).toEqual({ mandate });
   expect(taskParams("t", "depot/dispatch", "go")._meta).toBeUndefined();
 });

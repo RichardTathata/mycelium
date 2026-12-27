@@ -65,7 +65,7 @@ await handle.drop();
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
+| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 38 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | — | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 
@@ -498,8 +498,25 @@ One-shot election for `group`. Returns the elected node's `"ip:port"` string. A 
 is refused (`electorate_unavailable`, thrown): absence is not authority.
 Since substrate 2.32.0 the leadership is **leased** (30 s): the leader keeps it by calling again (every
 ~10 s); a leader that stops — or dies — is no longer reported once the lease lapses. The gateway route
-also takes `ttl_secs` or `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
+also takes `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
 this SDK does not wrap either yet.
+
+#### `electLeaderReceipt(group, options?) → Promise<Leadership>`
+
+The same election, and **until when** it holds; `options.ttlSecs` is the lease asked for (30). The lease that was decided can
+have begun with an earlier call, so a leader that counts from its own call can outlast it. `Leadership.deadline` is on
+`performance.now()` and not past the lease's end, unless the gateway node's clock was set back while it answered, or your machine
+slept since; `msLeft()` and `isOver()` read it. `epoch` (`bigint`) is the fencing
+token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0 gateway. With an older one it rejects, after the
+election: the gateway's node may have become the leader all the same.
+
+```ts
+let l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });
+while (l.leader === (await agent.nodeId) && !l.isOver()) {
+  await serveOne({ fence: l.epoch });
+  if (l.msLeft() < 20_000) l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });   // renew
+}
+```
 
 #### `append(stream, value?) → Promise<bigint>`
 
@@ -536,6 +553,37 @@ gateway ignores, so every resume replayed the stream from the beginning.
 #### `subscribeLogGroup(stream, group) → AsyncGenerator<LogEntry>`
 
 Consumer-group subscription: at most one consumer per group per entry.
+
+**The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
+claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
+and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
+not sent again. An error of your
+handler, or a refusal such as a 401, leaves the loop below; the entry in hand is not sent again either.
+
+A client that vanishes without closing its connection holds the claim until the gateway's system gives the connection up, on Linux
+about 15 minutes by default, and the position moves past what is sent to it meanwhile.
+
+```ts
+for (;;) {
+  const entries = agent.subscribeLogGroup("events", "workers");
+  try {
+    for (;;) {
+      let next;
+      try {
+        next = await entries.next();
+      } catch (e) {
+        if ((e as Error).name === "TypeError") break; // fetch's, for a connection that failed; a refusal goes out
+        throw e;
+      }
+      if (next.done) break;
+      await handle(next.value); // outside the try: its errors go out
+    }
+  } finally {
+    await entries.return(undefined);
+  }
+  await new Promise((r) => setTimeout(r, 1000));
+}
+```
 
 #### `emitReliable(target, kind, payload?, options?) → Promise<"acknowledged" | "timeout">`
 
@@ -578,7 +626,7 @@ reason })` revokes at the issuing node, and `grantsStream()` is the requests as 
 gateway refuses a decision without one** (403 `decision_unsigned`, whichever scope the bearer holds). The
 decision is then signed: the node records the signer as its actor, so the client's own
 bearer needs only `grant:relay`; the addressed node is read from `GET /health` unless `node` is given, and `agent` is
-the holder's principal as the pending list names it. A signed decision is refused 403 `not_the_decider`,
+the holder's principal as the pending list names it. A signed decision is refused 403 `decision_wrong_fleet`, `not_the_decider`,
 `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409 `not_addressed_here`.
 `A2aClient.getTask(id)` and `cancel(id)` are `tasks/get` and `tasks/cancel`: the task as the node holds it, readable
 and cancellable by the identity that created it; a cancel records the task `canceled`, which its send, its
@@ -589,16 +637,21 @@ stream whose cancel was not recorded, or whose outcome the gateway does not know
 (`A2aError`) or a final event with no `status`, which ends the stream (engineering review ER26). **Type change:**
 `TaskStatusUpdate.status` is optional for that event, so under `strictNullChecks` read `event.status?.state`.
 
-### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
+### A service's own key: signed calls and its own grants
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
-`POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`.
+`POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
+fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
+`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
+the id: it could name another fleet. Against a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused
+`request_malformed` ([upgrade note](../docs/guide/deprecations.md)).
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
 `new A2aClient(url, { signer })` signs every `send` and `stream`. A tool that needs a grant is called under one the
 service holds:
 
 ```typescript
-const mcp = new McpClient("https://gw:8300", { token, signer: new ClientSigner(keyPem, "token:fleet/forecaster") });
+const signer = ClientSigner.fromClientFile(keyPem, readFileSync("client-fleet-forecaster.json", "utf8"));
+const mcp = new McpClient("https://gw:8300", { token, signer });
 const asked = await mcp.requestGrant("weather.forecast", { city: "Lyon" });   // POST /gateway/grants/request
 const answer = await mcp.waitForGrant(asked.request);                         // GET /gateway/grants/request/{request}
 await mcp.callTool("weather.forecast", { city: "Lyon" }, { grant: answer.grant });   // possession proved for this call
@@ -616,7 +669,7 @@ door answers `400 unsafe_integer`, and a call presenting a grant over it is refu
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
 `McpError` otherwise, with the provider's reason in `.data.reason`: `client_key_unknown` (the gateway has not read
-the certificate yet — retry), `client_key_superseded`, `client_signature_invalid`, `client_signature_unsafe_integer`
+the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, thrown as an `Error` whose message names the status and `error`: `not_a_client_holder` (publish the
 certificate first), `too_many_pending` (retry after an answer or an expiry), `not_durable` (retry), `no_provider`.
@@ -851,7 +904,7 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 | `consistentGet` | `GET /gateway/overlay/consistent/get` | |
 | `distributedLock` | `POST /gateway/overlay/lock/acquire` | |
 | *(lock release)* | `DELETE /gateway/overlay/lock/{id}` | |
-| `electLeader` | `POST /gateway/overlay/elect` | |
+| `electLeader`, `electLeaderReceipt` | `POST /gateway/overlay/elect` | |
 | `append` | `POST /gateway/overlay/log/append` | |
 | `scanLog` | `GET /gateway/overlay/log/scan` | |
 | `compactLog` | `POST /gateway/overlay/log/compact` | |
@@ -877,7 +930,8 @@ The SDK is a client of one gateway; it carries what the doors it calls carry, an
   the client's side only, and a dropped stream is not resumed.
 - **Presenting a grant.** A grant's holder is the agent's node, so this SDK's client — a bearer, not the node — cannot
   present one: the supervisor's verbs are carried, the presenting side is the node's own (adopter-surface X3).
-- **Identity is the bearer's.** The principal the gateway resolves is the token's; this SDK signs nothing.
+- **Identity is the bearer's.** The principal the gateway resolves is the token's; a `ClientSigner` adds the client's
+  own signature, which the provider checks against the principal's current key.
 - **A receipt names the gateway node's rung and nothing above it** — never replication, never a peer's state.
 - **64-bit values are exact and the shapes match the gateway's** (0.2.0); what the gateway does not return — a
   provider's own record, a peer's durability — this SDK cannot show.

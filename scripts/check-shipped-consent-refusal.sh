@@ -71,8 +71,8 @@ if [[ $code -ne 0 ]] || ! grep -qx "start(): would start" "$work/doctor"; then
 fi
 echo "check-shipped-consent-refusal: doctor exit 0, start(): would start, with a gateway_consent_principals table"
 
-# 3. The decision door. The decider is a consent principal; the body names its grade and a `shown` block, and the key
-#    and signature are filler of the right lengths (a zero point is on no curve), so the door gets past the gate and the
+# 3. The decision door. The decider is a consent principal; the body names this node's fleet, its grade and a `shown` block, the
+#    key is step 1's and the signature filler of a possible length, so the door gets past the gate and the
 #    body's checks, reads the P-256 key, and refuses the signature: `403 not_the_decider`. The node has a [tls] identity,
 #    without which the door would answer `unverifiable` first.
 printf 'bind_port = %s\nhttp_port = %s\ngateway_identity_issuer = "fleet"\n[[gateway_named_tokens]]\nname = "relay"\ntoken = "relay-secret"\nscopes = ["grant:relay"]\n[tls]\nauto_cert_dir = "%s"\n' "$port" "$http" "$work/certs" > "$work/node.toml"
@@ -89,10 +89,12 @@ if [[ $up -ne 1 ]]; then
   echo "::error::the node did not serve /health on 127.0.0.1:$http: $(tail -5 "$work/node.log")"
   exit 1
 fi
-k=$(head -c 65 /dev/zero | base64 | tr -d '\n')
-sig=$(head -c 70 /dev/zero | base64 | tr -d '\n')
+# The key's point, the last 65 bytes of its SPKI; the signature's suite byte (2, P-256), a key hint and 70 bytes of filler.
+k=$(openssl ec -in "$work/k.pem" -pubout -outform DER 2>/dev/null | tail -c 65 | base64 | tr -d '\n')
+sig=$({ printf '\002'; head -c 78 /dev/zero; } | base64 | tr -d '\n')
+fleet=$("$bin" tls show "$work/certs/ca-cert.pem" | sed -n 's/^ *fleet[: ]*\([0-9a-f]\{64\}\).*/\1/p' | head -1)
 shown='{"tool":"weather.forecast","resource":"tool:weather.forecast@127.0.0.1","arguments_digest":"00","request_expires_at_ms":1}'
-body=$(printf '{"decision":"issue","ttl_secs":60,"signed":{"decider":"consent:fleet/dev","node":"127.0.0.1:%s","agent":"token:fleet/forecaster","request":"r1","t":1,"k":"%s","sig":"%s","grade":"tty","shown":%s}}' "$port" "$k" "$sig" "$shown")
+body=$(printf '{"decision":"issue","ttl_secs":60,"signed":{"f":"%s","decider":"consent:fleet/dev","node":"127.0.0.1:%s","agent":"token:fleet/forecaster","request":"r1","t":1,"k":"%s","sig":"%s","grade":"tty","shown":%s}}' "$fleet" "$port" "$k" "$sig" "$shown")
 status=$(curl -s -o "$work/answer" -w '%{http_code}' -X POST -H 'Authorization: Bearer relay-secret' -H 'content-type: application/json' \
   --data "$body" "http://127.0.0.1:$http/gateway/grants/token%3Afleet%2Fforecaster/r1")
 kill "$node_pid" 2>/dev/null || true

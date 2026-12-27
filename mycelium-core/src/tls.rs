@@ -311,6 +311,23 @@ impl NodeTls {
         imp::rotation_over(cfg, node_id, std::sync::Arc::clone(&self.removed), std::sync::Arc::clone(&self.standing), issued_floor_ms, Some((generation, roots)))
     }
 
+    /// **Material to present a renewed certificate**: this node's current key and current roots, and `node_record`, another
+    /// certificate of the same key. [`activate`](NodeTls::activate) installs it while the node runs, and refuses it if the
+    /// roots changed meanwhile. What the node signs with and whom it trusts stay as they are. Refused: a record of another key,
+    /// and one these roots do not verify now.
+    pub fn renewal_material(&self, node_record: Vec<u8>) -> Result<RotationMaterial, crate::error::GossipError> {
+        let (generation, roots) = {
+            let _one_writer = self.activate_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (self.roots_generation(), self.roots_der())
+        };
+        imp::renewal_material(self, node_record, generation, roots)
+    }
+
+    #[cfg(all(test, not(feature = "sim")))]
+    pub(crate) fn standing_for_test(&self) -> &crate::removal::KeyStanding {
+        &self.standing
+    }
+
     /// This node's current certificate, DER: what it presents in a handshake.
     pub fn node_cert_der(&self) -> Vec<u8> {
         let record = self.node_record.load();
@@ -424,6 +441,22 @@ impl NodeTls {
     }
 }
 
+/// What [`renew_certificate`] made.
+#[cfg(feature = "tls")]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Renewed {
+    /// Whom it names: `node:{ip}:{port}`, `token:{issuer}/{name}` or `consent:{issuer}/{name}`.
+    pub name: String,
+    /// The new file's text.
+    pub pem: String,
+    /// When the key was first certified: as before.
+    pub first_issued_ms: u64,
+    /// When the certificate it was made from ends, or ended.
+    pub ended_ms: u64,
+    pub ends_ms: u64,
+}
+
 /// Which key [`revoke_node_key`] ends.
 #[cfg(feature = "tls")]
 #[derive(Clone, Copy, Debug)]
@@ -432,6 +465,24 @@ pub enum RevokedKey<'a> {
     Named(&'a str),
     /// The text of its certificate file.
     Certificate(&'a str),
+}
+
+/// How long before its certificate ends a node says so, and one that signs for itself makes the next: 60 days.
+#[cfg(feature = "tls")]
+pub const CERT_RENEW_BEFORE_MS: u64 = 60 * 86_400_000;
+
+/// Which of two certificate records of one key stands: the one with the earlier first issue, since a certificate made again
+/// never raises a key's rank, and of two that agree on it the one that ends last. `true` for `new`.
+#[cfg(feature = "tls")]
+pub fn stands_over(new: &NodeRecord<'_>, held: &NodeRecord<'_>) -> bool {
+    let rank = |r: &NodeRecord<'_>| (std::cmp::Reverse(r.first_issued_ms), cert_not_after_ms(r.cert).unwrap_or(u64::MAX), r.identity.issued_ms);
+    rank(new) > rank(held)
+}
+
+/// When the certificate in `record` ends, ms since the epoch.
+#[cfg(feature = "tls")]
+pub fn record_ends_ms(record: &[u8]) -> Option<u64> {
+    NodeRecord::parse(record).ok().and_then(|r| cert_not_after_ms(r.cert))
 }
 
 /// Whether one record's endorsement is genuine, and under which keys that was found: a function of the record's bytes, the
@@ -746,7 +797,8 @@ impl ClientIdentity {
 /// (`#{i}`) cannot collide: `#` is not a segment character.
 pub const RESERVED_CLIENT_NAMES: &[&str] = &["legacy"];
 
-/// The schema of the public file `mycelium tls issue --client` writes beside a client's key ([`client_file_name`]).
+/// The schema of the public file `mycelium tls issue --client` writes beside a client's certificate ([`client_file_name`],
+/// [`consent_file_name`]).
 #[cfg(feature = "tls")]
 pub const CLIENT_FILE_SCHEMA: &str = "mycelium.client/1";
 
@@ -755,6 +807,42 @@ pub const CLIENT_FILE_SCHEMA: &str = "mycelium.client/1";
 #[cfg(feature = "tls")]
 pub fn client_file_name(issuer: &str, name: &str) -> String {
     format!("client-{issuer}-{name}.json")
+}
+
+/// The name of the same file for a consent certificate.
+#[cfg(feature = "tls")]
+pub fn consent_file_name(issuer: &str, name: &str) -> String {
+    format!("consent-{issuer}-{name}.json")
+}
+
+/// What that file holds: the principal, and the id of the fleet its certificate is of.
+#[cfg(feature = "tls")]
+pub fn client_file(principal: &str, fleet: crate::sig::FleetId) -> String {
+    format!("{:#}\n", serde_json::json!({ "schema": CLIENT_FILE_SCHEMA, "principal": principal, "fleet_id": fleet.to_string() }))
+}
+
+/// Read the text of such a file: the principal and the fleet it names, or why it is none.
+#[cfg(feature = "tls")]
+pub fn read_client_file(text: &str) -> Result<(String, crate::sig::FleetId), String> {
+    let file: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("it is not JSON: {e}"))?;
+    if file["schema"] != CLIENT_FILE_SCHEMA {
+        return Err(format!("its schema is not {CLIENT_FILE_SCHEMA}"));
+    }
+    let principal = file["principal"].as_str().ok_or("it names no principal")?.to_string();
+    let fleet = file["fleet_id"].as_str().and_then(|id| id.parse::<crate::sig::FleetId>().ok()).ok_or("its fleet_id is not a fleet's id (64 lowercase hex digits)")?;
+    Ok((principal, fleet))
+}
+
+/// Whether the CA whose certificate is `ca` issued the certificate `der`, and it is valid at `at_ms`: the check a node makes of a
+/// member's certificate ([`NodeTls::verify_member_cert`]), for a program that holds the CA's certificate and is no node.
+#[cfg(feature = "tls")]
+pub fn issued_by_ca(ca: &[u8], der: &[u8], at_ms: u64) -> bool {
+    let mut roots = rustls::RootCertStore::empty();
+    if roots.add(rustls::pki_types::CertificateDer::from(ca.to_vec())).is_err() {
+        return false;
+    }
+    let chain = rustls::server::WebPkiClientVerifier::builder_with_provider(std::sync::Arc::new(roots), crypto_provider()).build();
+    chain.is_ok_and(|chain| MemberCheck::new(chain, &[]).chains(der, at_ms))
 }
 
 /// Read a client certificate's [`ClientIdentity`]: exactly one `mycelium-client://{issuer}/{name}` URI
@@ -1022,36 +1110,6 @@ pub fn with_provisional_consent_grade_closed<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(feature = "tls")]
 pub fn p256_point_on_curve(point: &[u8; 65]) -> bool {
     point[0] == 0x04 && p256::PublicKey::from_sec1_bytes(point).is_ok()
-}
-
-/// **The one P-256 verifier** (identity-and-lifecycle I7, P2): whether `sig` — an ASN.1 DER ECDSA signature, as
-/// CryptoKit's `derRepresentation` and `ring`'s `ECDSA_P256_SHA256_ASN1_SIGNING` write it — is `point`'s over the
-/// SHA-256 of `msg`. It sits beside [`verify_bytes`], which stays Ed25519-only, and is called where a consent record
-/// is checked (a signed grant decision) and nowhere else.
-///
-/// **`false` in every build where [`consent_grade_oid_open`] is false**: a build that neither issues nor reads a
-/// consent certificate (the grade OID provisional) verifies no consent signature either — there is no ungated P-256
-/// verification in this tree. Since the registered arc every build is open. `false` too for a point off the curve. The encoding is not canonical in
-/// the ECDSA sense (`(r, n − s)` verifies where `(r, s)` does); nothing keys on a decision's signature bytes.
-#[cfg(feature = "tls")]
-pub fn verify_consent_p256(point: &[u8; 65], msg: &[u8], sig_der: &[u8]) -> bool {
-    consent_grade_oid_open()
-        && p256_point_on_curve(point)
-        && ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point).verify(msg, sig_der).is_ok()
-}
-
-/// Sign `msg` with the P-256 key in `pkcs8` (DER), as a consent key signs: ASN.1 DER ECDSA over SHA-256. **A test
-/// build's fixture only** (`cfg(test)` or `provisional-consent-grade`): `dev`'s signer is I7's PR 3, and no shipped
-/// build holds this. `None` for a key that does not parse, and for a message that begins as the signing envelope does.
-#[cfg(all(feature = "tls", any(test, feature = "provisional-consent-grade")))]
-#[doc(hidden)]
-pub fn sign_consent_p256_in_test_build(pkcs8: &[u8], msg: &[u8]) -> Option<Vec<u8>> {
-    if crate::sig::is_enveloped(msg) {
-        return None;
-    }
-    let rng = ring::rand::SystemRandom::new();
-    let key = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng).ok()?;
-    key.sign(&rng, msg).ok().map(|s| s.as_ref().to_vec())
 }
 
 /// The DER content octets of [`CONSENT_GRADE_OID`] (base-128 arcs, the first two folded): what the walk compares an
@@ -2071,6 +2129,8 @@ thread_local! {
     /// A plant for the check's race with a CA being created: run once on this thread between the check's look at the lock
     /// and its look at the two files.
     static CA_AT_REST_PLANT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// How many steps this thread waits for a CA lock, for a test whose lock nobody will release.
+    static CA_WAIT_STEPS_HERE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "tls")]
@@ -2088,8 +2148,18 @@ mod imp {
     };
     use std::{fs, path::Path, sync::Arc};
 
-    /// How long a node waits for another process that is generating the shared CA: 300 × 100 ms.
-    const CA_WAIT_STEPS: u32 = if cfg!(test) { 5 } else { 300 };
+    /// One step of the wait for another process that is generating the shared CA.
+    const CA_WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// How many steps a node waits: 30 s, in a test build too. A test that leaves a lock nobody holds shortens its own thread's
+    /// wait ([`super::CA_WAIT_STEPS_HERE`]); one that waits for another thread must not, since a loaded machine holds that up.
+    fn ca_wait_steps() -> u32 {
+        #[cfg(test)]
+        if let Some(steps) = super::CA_WAIT_STEPS_HERE.get() {
+            return steps;
+        }
+        300
+    }
 
     /// A CA's private key: the pair, and its Ed25519 half as the certificate library takes it.
     pub(crate) struct CaKey {
@@ -2177,13 +2247,15 @@ mod imp {
 
     /// One step of the bounded wait for another process that is creating the CA, or the refusal at its end.
     fn wait_for_ca_lock(lock_path: &Path, waited: &mut u32) -> Result<(), GossipError> {
-        if *waited >= CA_WAIT_STEPS {
+        let steps = ca_wait_steps();
+        if *waited >= steps {
             return Err(GossipError::InvalidField { field: "tls", reason: format!(
-                "TLS: another process holds {lock_path:?} and no CA appeared within 30s; \
-                 if that process crashed while generating the CA, remove the lock and restart"
+                "TLS: another process holds {lock_path:?} and no CA appeared within {:?}; \
+                 if that process crashed while generating the CA, remove the lock and restart",
+                CA_WAIT_STEP * steps,
             ) });
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(CA_WAIT_STEP);
         *waited += 1;
         Ok(())
     }
@@ -2376,7 +2448,7 @@ mod imp {
                 };
                 // ── 3. The node cert, and the CA's endorsement of the key ──
                 let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, 0, Asks::Start)?;
-                list_own_key(held, node_id, &node_record);
+                list_own_key(held, cfg, node_id, &node_record);
                 (ca_cert_der, node_record, key)
             }
         };
@@ -2471,7 +2543,7 @@ mod imp {
         let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, issued_floor_ms, Asks::Rotation)?;
         // Persist the new key where load_or_generate reads it.
         save_node_key(&key, &auto_key_path)?;
-        list_own_key(held, node_id, &node_record);
+        list_own_key(held, cfg, node_id, &node_record);
         let node_cert_der = certificate_of(&node_record)?;
         let (built_over, roots) = match over {
             Some((generation, roots)) => (Some(generation), roots.into_iter().map(CertificateDer::from).collect::<Vec<_>>()),
@@ -2491,6 +2563,71 @@ mod imp {
             roots: None,
             built_over,
         })
+    }
+
+    /// [`NodeTls::renewal_material`], over the roots read at `generation`.
+    pub(super) fn renewal_material(tls: &NodeTls, node_record: Vec<u8>, generation: u64, roots: Vec<Vec<u8>>) -> Result<super::RotationMaterial, GossipError> {
+        let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
+        let record = NodeRecord::parse(&node_record).map_err(|why| err(format!("TLS: the renewed certificate is refused: {why}")))?;
+        let signing_key = tls.signing_key();
+        if record.pair().as_ref() != Some(tls.identity_pair().public()) {
+            return Err(err("TLS: the renewed certificate is of another key than the one this node signs with".into()));
+        }
+        tls.verify_node_record(&record).1.map_err(|why| err(format!("TLS: the renewed certificate is refused: {why}")))?;
+        let roots: Vec<CertificateDer<'static>> = roots.into_iter().map(CertificateDer::from).collect();
+        let (server_config, client_config, gateway_key, _, _) =
+            build_rustls_configs(certificate_of(&node_record)?, &signing_key, &roots, Arc::clone(&tls.removed), Arc::clone(&tls.standing))?;
+        Ok(super::RotationMaterial {
+            pair: tls.identity_pair(),
+            verifying_key: signing_key.verifying_key().to_bytes(),
+            server_config: Arc::new(server_config),
+            client_config: Arc::new(client_config),
+            signing_key,
+            gateway_key,
+            node_record,
+            roots: None,
+            built_over: Some(generation),
+        })
+    }
+
+    /// **The later certificate this node's configuration now gives it**, for the key it runs with, or `None`: the file
+    /// `cert_pem` names was replaced, or the node signs for itself and its certificate ends within
+    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS). A file is read as a start reads it, and whatever refuses a start
+    /// is an error here. So is another key: that is a replacement, which a node takes at a start.
+    pub fn renewed_record(cfg: &TlsConfig, node_id: &NodeId, tls: &NodeTls) -> Result<Option<Vec<u8>>, GossipError> {
+        let running = tls.node_record();
+        let ends = |record: &[u8]| super::record_ends_ms(record).unwrap_or(0);
+        let later = |record: Vec<u8>| (ends(&record) > ends(&running)).then_some(record);
+        let (Some(cert), Some(key)) = (&cfg.cert_pem, &cfg.key_pem) else {
+            if cfg.cert_pem.is_some() || ends(&running) > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
+                return Ok(None);
+            }
+            let (ca_cert_der, ca_key) = load_existing_ca(cfg)?;
+            let (record, held) = certify_own_key(cfg, node_id, tls.identity_pair().public(), &ca_cert_der, &ca_key, 0, Asks::Rotation)?;
+            if ends(&record) > ends(&running) {
+                list_own_key(held, cfg, node_id, &record);
+            }
+            return Ok(later(record));
+        };
+        let read = fs::read_to_string(cert).map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: read node cert {cert:?}: {e}") })?;
+        if node_record::from_pem(&read).is_ok_and(|r| r == running) {
+            return Ok(None);
+        }
+        let (_, record, pair) = pre_issued(cfg, node_id, cert, key)?;
+        if pair.secret().public() != tls.identity_pair().public() {
+            return Err(GossipError::InvalidField { field: "tls", reason: format!(
+                "TLS: {cert:?} and {key:?} now hold another key than this node runs with. A new key is taken at a start, which also \
+                 retires the old one: restart the node"
+            ) });
+        }
+        Ok(later(record))
+    }
+
+    /// When the certificate a start would run with ends, where there is one already: `cert_pem`, or the one a node that signs
+    /// for itself keeps. For `mycelium doctor`.
+    pub fn configured_certificate_end(cfg: &TlsConfig, node_id: &NodeId) -> Option<u64> {
+        let path = cfg.cert_pem.clone().unwrap_or_else(|| own_cert_path(cfg, node_id));
+        super::record_ends_ms(&node_record::from_pem(&fs::read_to_string(path).ok()?).ok()?)
     }
 
     /// [`NodeTls::reroot_material`]: the node's current key and `node_record` over a root store of
@@ -2984,7 +3121,9 @@ mod imp {
     /// **A date ahead of the clock** came from a clock that ran ahead, or this one is behind. At a command (`by_hand`) the
     /// operator says which: refused, for this name's entries alone. A node that signs for itself goes by its clock, since
     /// nobody can have believed the date: its key is dated again, and the caller lists it.
-    fn date_issue(held: &issue_list::Held, name: &str, key: &PublicKey, floor_ms: u64, by_hand: bool) -> Result<(IssuedAt, bool), GossipError> {
+    ///
+    /// `certified`: when the certificate to be renewed says its key first was, which holds for a key the list lacks.
+    fn date_issue(held: &issue_list::Held, name: &str, key: &PublicKey, floor_ms: u64, certified: Option<u64>, by_hand: bool) -> Result<(IssuedAt, bool), GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let key_id = key.id().to_string();
         if let Some(r) = held.list.iter().filter(|i| i.key_id == key_id).find_map(|i| i.revoked.as_ref()) {
@@ -3021,7 +3160,7 @@ mod imp {
             );
         }
         let floor_ms = if floor_ms > latest { 0 } else { floor_ms };
-        if let Some(first) = dated.iter().find(|i| i.name == name && i.key_id == key_id).map(|i| i.first_issued_ms) {
+        if let Some(first) = dated.iter().find(|i| i.name == name && i.key_id == key_id).map(|i| i.first_issued_ms).into_iter().chain(certified).min() {
             if by_hand && dated.iter().any(|i| i.name == name && i.first_issued_ms > first) {
                 return Err(err(format!(
                     "TLS: this key of {name} was replaced by a newer one, so a certificate for it would be believed by nobody. \
@@ -3051,21 +3190,51 @@ mod imp {
 
     /// The certificate record a node signs for its own key, with the CA's key beside it: at a start, and at a rotation. The
     /// list stays held for [`list_own_key`].
+    ///
+    /// The certificate it made before is **kept** for as long as it has more than
+    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS) to run, and the list agrees with its date.
     fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64, asks: Asks) -> Result<(Vec<u8>, issue_list::Held), GossipError> {
         let held = hold_issue_list(&cfg.auto_cert_dir, asks)?;
-        let (at, _) = date_issue(&held, &node_name(node_id), key, floor_ms, false)?;
+        let kept = own_record(cfg, node_id, key, ca_cert_der);
+        let first = kept.as_ref().and_then(|r| NodeRecord::parse(r).ok()).map(|r| r.first_issued_ms);
+        // It says when the key was first certified, also where the list was lost: unless a clock that ran ahead wrote it.
+        let certified = first.filter(|first| *first <= crate::sim_seam::wall_now_ms().saturating_add(ISSUE_CLOCK_SLACK_MS));
+        let (at, _) = date_issue(&held, &node_name(node_id), key, floor_ms, certified, false)?;
+        if let Some(kept) = kept {
+            let ends = super::record_ends_ms(&kept).unwrap_or(0);
+            if first == Some(at.first) && ends > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
+                return Ok((kept, held));
+            }
+        }
         Ok((node_record_under(node_id, key, ca_cert_der, ca_key, at)?, held))
     }
 
+    /// The certificate record a node made for itself and kept, when it is this CA's, of `key`, and for this node.
+    fn own_record(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>) -> Option<Vec<u8>> {
+        let record = node_record::from_pem(&fs::read_to_string(own_cert_path(cfg, node_id)).ok()?).ok()?;
+        let r = NodeRecord::parse(&record).ok()?;
+        let ca = root_profile(ca_cert_der, "(the issuing CA)").ok()?;
+        let issued_here = super::tbs_name(r.cert, super::TbsName::Issuer) == super::tbs_name(ca_cert_der, super::TbsName::Subject);
+        let ours = issued_here && r.pair().as_ref() == Some(key) && r.identity.node_uris.contains(&super::node_uri(node_id));
+        (ours && r.check_endorsement(&ca).is_ok()).then_some(record)
+    }
+
     /// Put a node's own key on the issue list beside the CA it holds, once the key is on disk; again when its date was put
-    /// right. The node runs all the same when it cannot (a directory it may not write to): its next start then dates the key
+    /// right, or its certificate was made again. The certificate is kept beside the key. The node runs all the same when it cannot (a directory it may not write to): its next start then dates the key
     /// again.
-    fn list_own_key(mut held: issue_list::Held, node_id: &NodeId, record: &[u8]) {
+    fn list_own_key(mut held: issue_list::Held, cfg: &TlsConfig, node_id: &NodeId, record: &[u8]) {
         let name = node_name(node_id);
         let Ok(r) = NodeRecord::parse(record) else { return };
         let Some(key) = r.pair() else { return };
         let id = key.id().to_string();
-        let listed = held.list.iter().any(|i| i.name == name && i.key_id == id && i.first_issued_ms == r.first_issued_ms);
+        let ends = super::cert_not_after_ms(r.cert).unwrap_or(u64::MAX);
+        let listed = held.list.iter().any(|i| i.name == name && i.key_id == id && i.first_issued_ms == r.first_issued_ms && i.not_after_ms == ends);
+        let path = own_cert_path(cfg, node_id);
+        if fs::read_to_string(&path).ok().and_then(|t| node_record::from_pem(&t).ok()).as_deref() != Some(record)
+            && let Err(e) = node_record::to_pem(record).map_err(std::io::Error::other).and_then(|pem| write_whole(&path, pem.as_bytes(), write_public))
+        {
+            tracing::warn!("TLS: this node's certificate is not kept in {path:?}: {e}. Its next start makes another");
+        }
         if !listed && let Err(e) = list_issue(&mut held, &name, &key, r.first_issued_ms, r.cert) {
             tracing::warn!("{e}");
         }
@@ -3091,6 +3260,9 @@ mod imp {
         node_record::endorse(ca_key.pair.secret(), fleet, cert.as_ref(), key).map_err(|e| err(format!("TLS: endorse {node_id}'s key: {e}")))
     }
 
+    fn a_client_file(bytes: &[u8]) -> Result<(), String> {
+        super::read_client_file(&String::from_utf8_lossy(bytes)).map(drop)
+    }
     fn a_certificate(bytes: &[u8]) -> Result<(), String> {
         pem_cert_to_der(&String::from_utf8_lossy(bytes)).map(drop).map_err(|e| e.to_string())
     }
@@ -3110,7 +3282,7 @@ mod imp {
         let key = generate_node_key()?;
         let (name, public) = (node_name(node_id), key.secret().public());
         let mut held = hold_issue_list(ca_dir, Asks::Command)?;
-        let (at, _) = date_issue(&held, &name, public, 0, true)?;
+        let (at, _) = date_issue(&held, &name, public, 0, None, true)?;
         let record = node_record_under(node_id, public, &ca_cert_der, &ca_key, at)?;
         let text = node_record::to_pem(&record).map_err(|e| err(format!("TLS: write the certificate: {e}")))?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
@@ -3123,6 +3295,86 @@ mod imp {
         write_whole(&cert_path, text.as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         save_node_key(&key, &key_path)?;
         Ok((cert_path, key_path))
+    }
+
+    /// **Certify a key again** (`mycelium tls renew`), from the certificate in `pem` alone: a node's, a client's or a consent key's,
+    /// which this CA issued, whether or not it has ended. The key, its name, its first issue and a consent key's grade stay;
+    /// the issue and the end are new. No private key is read, and nothing is retired. The key goes on the issue list again.
+    ///
+    /// Refused: a certificate another CA issued; a key a newer one replaced, or that this CA revoked; and one `ended` gives a
+    /// reason for, which is asked with the node and its key's Ed25519 half. The CA's host cannot see the fleet, so what the
+    /// fleet revoked is the caller's to bring.
+    pub fn renew_certificate(ca_dir: &Path, pem: &str, ended: &dyn Fn(&NodeId, &[u8; 32]) -> Option<String>) -> Result<super::Renewed, GossipError> {
+        let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
+        let ca_cfg = TlsConfig { auto_cert_dir: ca_dir.to_path_buf(), ..TlsConfig::default() };
+        let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
+        let bytes = node_record::from_pem(pem).map_err(|why| err(format!("TLS: {why}")))?;
+        let node = NodeRecord::parse(&bytes);
+        let cert: &[u8] = match &node { Ok(r) => r.cert, Err(_) => bytes.as_slice() };
+        let refused = |why: String| err(format!("TLS: this certificate is not renewed: {why}"));
+        // A consent key is P-256, which the reader of a node's or a client's identity passes over.
+        let issued = super::cert_identity(cert).and_then(|id| id.issued_ms).or_else(|| super::consent_identity(cert)?.issued_ms);
+        let ca = ca_cert_der.as_ref().to_vec();
+        if !issued.is_some_and(|at| issued_by(&ca, cert, at)) {
+            return Err(refused(format!(
+                "the CA in {ca_dir:?} did not issue it. It was issued by {}",
+                super::cert_issuer_cn(cert).unwrap_or_else(|| "a CA this cannot name".into())
+            )));
+        }
+        let issued = issued.unwrap_or(0);
+        let now = crate::sim_seam::wall_now_ms();
+        if issued > now.saturating_add(ISSUE_CLOCK_SLACK_MS) {
+            return Err(refused(format!("it is dated {}, and this host's clock says {}: one of the two clocks is wrong", super::utc(issued), super::utc(now))));
+        }
+        let mut held = hold_issue_list(ca_dir, Asks::Command)?;
+        // One that would end no later is not issued, and so not listed.
+        let ended_ms = super::cert_not_after_ms(cert).unwrap_or(0);
+        let list = |held: &mut issue_list::Held, name: &str, key: &PublicKey, first: u64, made: &[u8]| {
+            if super::cert_not_after_ms(made).unwrap_or(u64::MAX) <= ended_ms { Ok(()) } else { list_issue(held, name, key, first, made) }
+        };
+        let undated = || refused(super::NodeRecordError::NoFirstIssue.to_string());
+        let (name, pem, first, made) = if let Some(client) = super::client_identity(cert) {
+            let public = PublicKey::from_bytes(crate::sig::Suite::Ed25519, &client.key).map_err(|e| refused(e.to_string()))?;
+            let (at, _) = date_issue(&held, &client.principal(), &public, issued, Some(client.first_issued_ms.ok_or_else(undated)?), true)?;
+            let made = client_cert_under(&client.issuer, &client.name, &client.key, &ca_cert_der, &ca_key.issuer, at)?.to_vec();
+            list(&mut held, &client.principal(), &public, at.first, &made)?;
+            (client.principal(), cert_der_to_pem(&made), at.first, made)
+        } else if let Some(consent) = super::consent_identity(cert) {
+            let public = PublicKey::from_bytes(crate::sig::Suite::P256, &consent.point).map_err(|e| refused(e.to_string()))?;
+            let (at, _) = date_issue(&held, &consent.principal(), &public, issued, Some(consent.first_issued_ms.ok_or_else(undated)?), true)?;
+            let made = consent_cert_under(&consent.issuer, &consent.name, &consent.point, consent.grade, &ca_cert_der, &ca_key.issuer, at)?.to_vec();
+            list(&mut held, &consent.principal(), &public, at.first, &made)?;
+            (consent.principal(), cert_der_to_pem(&made), at.first, made)
+        } else {
+            let r = node.map_err(|why| refused(why.to_string()))?;
+            r.check_endorsement(&root_profile(&ca, "(the issuing CA)")?).map_err(|why| refused(why.to_string()))?;
+            let [uri] = r.identity.node_uris.as_slice() else { return Err(refused("it does not name one node".into())) };
+            let node_id: NodeId = uri.trim_start_matches("mycelium://").parse().map_err(|_| refused(format!("{uri} is no node")))?;
+            if let Some(why) = ended(&node_id, &r.identity.key) {
+                return Err(refused(why));
+            }
+            let pair = r.pair().ok_or_else(|| refused(super::NodeRecordError::Malformed.to_string()))?;
+            let (at, _) = date_issue(&held, &node_name(&node_id), &pair, issued, Some(r.first_issued_ms), true)?;
+            let record = node_record_under(&node_id, &pair, &ca_cert_der, &ca_key, at)?;
+            let made = certificate_of(&record)?.to_vec();
+            list(&mut held, &node_name(&node_id), &pair, at.first, &made)?;
+            (node_name(&node_id), node_record::to_pem(&record).map_err(|e| err(e.to_string()))?, at.first, made)
+        };
+        Ok(super::Renewed {
+            name, pem, first_issued_ms: first,
+            ended_ms, ends_ms: super::cert_not_after_ms(&made).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Whether the CA `ca` signed `cert`, judged at `at_ms`, when it must have been valid.
+    fn issued_by(ca: &[u8], cert: &[u8], at_ms: u64) -> bool {
+        ensure_crypto_provider();
+        let mut roots = RootCertStore::empty();
+        if roots.add(CertificateDer::from(ca.to_vec())).is_err() {
+            return false;
+        }
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), super::crypto_provider()).build()
+            .is_ok_and(|chain| super::MemberCheck::new(chain, &[ca.to_vec()]).chains(cert, at_ms))
     }
 
     /// **End one of a node's keys, as its CA** (`mycelium tls revoke`): the record, and a line for it on the issue list, which
@@ -3376,6 +3628,11 @@ mod imp {
             field: "tls",
             reason: "TLS: `cert_pem` names a pre-issued certificate, so `key_pem` must name its key (the node cannot re-sign a certificate it was issued)".into(),
         }
+    }
+
+    /// Where a node that signs for itself keeps its certificate. Never the name `mycelium tls issue` gives one.
+    fn own_cert_path(cfg: &TlsConfig, node_id: &NodeId) -> std::path::PathBuf {
+        cfg.auto_cert_dir.join(format!("{}.own-cert.pem", node_id.as_str().replace([':', '.'], "_")))
     }
 
     /// Where a node keeps the key it made itself.
@@ -3827,13 +4084,12 @@ mod imp {
         let signing_key = generate_key()?;
         let (listed_as, public) = (format!("token:{issuer}/{name}"), crate::sig::SecretKey::ed25519(&signing_key).public().clone());
         let mut held = hold_issue_list(ca_dir, Asks::Command)?;
-        let (at, _) = date_issue(&held, &listed_as, &public, 0, true)?;
+        let (at, _) = date_issue(&held, &listed_as, &public, 0, None, true)?;
         let cert_der = client_cert_under(issuer, name, &public_key_of(&signing_key), &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("client-{issuer}-{name}.cert.pem"));
         let key_path = out_dir.join(format!("client-{issuer}-{name}.key.pem"));
         let about_path = out_dir.join(super::client_file_name(issuer, name));
-        let about = serde_json::json!({ "schema": super::CLIENT_FILE_SCHEMA, "principal": format!("token:{issuer}/{name}"), "fleet_id": fleet.to_string() });
         let pkcs8 = signing_key.to_pkcs8_der().map_err(|e| err(format!("TLS: encode client key: {e}")))?;
         let b64 = STANDARD.encode(pkcs8.as_bytes());
         let mut key_pem = String::from("-----BEGIN PRIVATE KEY-----\n");
@@ -3845,12 +4101,11 @@ mod imp {
         replaceable(&cert_path, a_certificate)?;
         // A client's key is one Ed25519 block in every version (`key_file`), so any private key here is an issue's.
         replaceable(&key_path, |b| if b.starts_with(b"-----BEGIN PRIVATE KEY-----") { Ok(()) } else { Err("it is not a private key".into()) })?;
-        replaceable(&about_path, |b| serde_json::from_slice::<serde_json::Value>(b).ok().filter(|v| v["schema"] == super::CLIENT_FILE_SCHEMA)
-            .map(drop).ok_or_else(|| "it is not a client's file".into()))?;
+        replaceable(&about_path, a_client_file)?;
         list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         write_whole(&key_path, key_pem.as_bytes(), write_private).map_err(|e| err(format!("TLS: write {key_path:?}: {e}")))?;
-        write_whole(&about_path, format!("{about:#}\n").as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
+        write_whole(&about_path, super::client_file(&listed_as, fleet).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
         Ok((cert_path, key_path))
     }
 
@@ -3934,7 +4189,8 @@ mod imp {
     /// **Issue a consent certificate off-node, over a public key alone** (identity-and-lifecycle I7's issue flow, L7,
     /// M-new-1): loads the CA from `ca_dir` (never mints one), reads the developer's P-256 key from `spki_pem`
     /// ([`p256_point_from_spki_pem`](super::p256_point_from_spki_pem): raw X9.63 and any other algorithm refused),
-    /// and writes `consent-{issuer}-{name}.cert.pem` under `out_dir` — **and no key file**: the private half never
+    /// and writes `consent-{issuer}-{name}.cert.pem` under `out_dir`, with the public file beside it that names the principal
+    /// and the fleet ([`consent_file_name`](super::consent_file_name)) — **and no key file**: the private half never
     /// reaches this host, and the CA key never reaches the developer's. `grade` is the operator's statement of what
     /// the enrolment told it (H2); the CLI refuses `service`, which is no consent grade. Issuing again for the same
     /// principal supersedes the earlier consent key once published (P6), within `consent:{issuer}/{name}` only (H1).
@@ -3951,18 +4207,22 @@ mod imp {
         let point = super::p256_point_from_spki_pem(spki_pem).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
         let ca_cfg = TlsConfig { auto_cert_dir: ca_dir.to_path_buf(), ..TlsConfig::default() };
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
+        let fleet = root_profile(ca_cert_der.as_ref(), &format!("{:?}", ca_dir.join("ca-cert.pem")))?.fleet;
         let listed_as = format!("consent:{issuer}/{name}");
         let public = PublicKey::from_bytes(crate::sig::Suite::P256, &point).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
         let mut held = hold_issue_list(ca_dir, Asks::Command)?;
-        let (at, listed) = date_issue(&held, &listed_as, &public, 0, true)?;
+        let (at, listed) = date_issue(&held, &listed_as, &public, 0, None, true)?;
         let cert_der = consent_cert_under(issuer, name, &point, grade, &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("consent-{issuer}-{name}.cert.pem"));
+        let about_path = out_dir.join(super::consent_file_name(issuer, name));
         replaceable(&cert_path, a_certificate)?;
+        replaceable(&about_path, a_client_file)?;
         if !listed {
             list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         }
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
+        write_whole(&about_path, super::client_file(&listed_as, fleet).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
         Ok(cert_path)
     }
 
@@ -4181,6 +4441,21 @@ mod imp {
         }
     }
 
+    /// Name a refusal whose cause is the certificate's end. The library looks at the dates before it looks at who signed, so the
+    /// same chain is asked again as of the certificate's own issue (`valid_at`): one that no trusted CA issued is not counted. The
+    /// refusal itself stays the library's, whose alert tells the peer the same.
+    fn name_if_ended(standing: &crate::removal::KeyStanding, end_entity: &CertificateDer<'_>, refused: &rustls::Error, valid_at: impl FnOnce(rustls::pki_types::UnixTime) -> bool) {
+        use rustls::CertificateError::{Expired, ExpiredContext};
+        if !matches!(refused, rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) {
+            return;
+        }
+        let (Some(id), Some(ended_ms)) = (super::cert_identity(end_entity.as_ref()), super::cert_not_after_ms(end_entity.as_ref())) else { return };
+        let issued = std::time::Duration::from_millis(id.issued_ms.unwrap_or(0));
+        if valid_at(rustls::pki_types::UnixTime::since_unix_epoch(issued)) {
+            standing.name_ended(&id.node_uris, ended_ms);
+        }
+    }
+
     /// The name the verifiers give a certificate the CA check refused as **another fleet's**: its issuer is a fleet CA by
     /// name, and of none of `fleets`, this node's. Counted, and said with both names. The check has already refused the
     /// certificate; the issuer's name is what the peer wrote, so it is for a person to read and decides nothing.
@@ -4329,6 +4604,7 @@ mod imp {
             let verified = self
                 .inner
                 .verify_client_cert(end_entity, intermediates, now)
+                .inspect_err(|e| name_if_ended(&self.standing, end_entity, e, |at| self.inner.verify_client_cert(end_entity, intermediates, at).is_ok()))
                 .map_err(|e| name_other_fleet(&self.fleets, &self.standing, end_entity, e))?;
             mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
@@ -4376,6 +4652,7 @@ mod imp {
             let verified = self
                 .inner
                 .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                .inspect_err(|e| name_if_ended(&self.standing, end_entity, e, |at| self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, at).is_ok()))
                 .map_err(|e| name_other_fleet(&self.fleets, &self.standing, end_entity, e))?;
             mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
@@ -4511,6 +4788,7 @@ mod imp {
 mod fleet_profile;
 #[cfg(feature = "tls")]
 pub use fleet_profile::{
+    fleet_of_ca_pem,
     first_fleet_id, fleet_profile, fleet_profile_extension_der, fleet_profile_oid_der, is_ca_certificate, FleetProfile, FleetProfileError,
     FLEET_PROFILE_OID, FLEET_PROFILE_VERSION,
 };
@@ -4534,7 +4812,7 @@ pub use provider::{crypto_provider, install_process_default, is_hybrid, CLASSICA
 #[cfg(all(feature = "tls", any(test, feature = "test-support")))]
 pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]
-pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, revoke_node_key, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, check_identity_files, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
+pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, revoke_node_key, renew_certificate, renewed_record, configured_certificate_end, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, check_identity_files, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
 
 /// The exact DER of every certificate shape this crate issues, and that certificates rcgen 0.13 issued stay accepted.
 #[cfg(all(test, feature = "tls"))]
@@ -4796,6 +5074,19 @@ mod ca_race_tests {
     /// refused, and the key on disk is the certificate's — never one mint's key beside another's certificate. Seen
     /// failing first with the check-then-rename publish: several mints returned `Ok` and the last rename won.
     #[test]
+    fn a_ca_certificate_file_names_its_fleet_and_another_file_none() {
+        let dir = fresh_dir("fleet-of-pem").join("ca");
+        super::imp::mint_ca(&dir).unwrap();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        let (cert, key) = (read("ca-cert.pem"), read("ca-key.pem"));
+        let der = super::imp::pem_cert_to_der(&cert).unwrap();
+        assert_eq!(super::fleet_of_ca_pem(&cert).unwrap(), super::fleet_profile(&der).unwrap().fleet);
+        for (what, pem) in [("no certificate", String::new()), ("a key", key.clone()), ("two", format!("{cert}{cert}")), ("a key beside it", format!("{cert}{key}"))] {
+            assert!(super::fleet_of_ca_pem(&pem).is_err(), "{what}");
+        }
+    }
+
+    #[test]
     fn concurrent_mints_publish_one_ca_and_refuse_the_rest() {
         let dir = fresh_dir("mint-race").join("ca");
         let barrier = Arc::new(std::sync::Barrier::new(8));
@@ -4862,7 +5153,7 @@ mod ca_race_tests {
         let left = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(stopped.is_err() && after == was, "{stopped:?}");
-        assert!(rotated.is_ok() && replaced != was && left == 5, "plant: {rotated:?}, {left} files: the CA's two, its issue list and that one's lock, the key");
+        assert!(rotated.is_ok() && replaced != was && left == 6, "plant: {rotated:?}, {left} files: the CA's two, its issue list and that one's lock, the key and its certificate");
     }
 
     /// A lock no process holds any more, and no CA: refused after the wait, naming the lock, by the check `doctor` runs as
@@ -4870,6 +5161,7 @@ mod ca_race_tests {
     /// node's key before it looked for the CA.
     #[test]
     fn an_abandoned_ca_lock_is_refused_and_nothing_is_written() {
+        super::CA_WAIT_STEPS_HERE.set(Some(3));
         let dir = fresh_dir("abandoned-lock");
         std::fs::write(dir.join("ca.lock"), b"").unwrap();
         let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
@@ -4879,7 +5171,7 @@ mod ca_race_tests {
         let left = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(checked, started);
-        assert!(started.as_ref().is_err_and(|e| e.contains("ca.lock")), "{started:?}");
+        assert!(started.as_ref().is_err_and(|e| e.contains("ca.lock") && e.contains("within 300ms")), "the lock, and the wait there was: {started:?}");
         assert_eq!(left, 1, "the lock alone");
     }
 
@@ -4910,6 +5202,35 @@ mod ca_race_tests {
             let _ = std::fs::remove_dir_all(d);
         }
         assert_eq!(checked, Ok(()));
+    }
+
+    /// A creation that holds the lock for longer than half a second is waited for, by the check and by the start. Seen failing
+    /// first: a test build waited five steps, so a creating thread that a loaded machine held up made this module's race
+    /// test fail.
+    #[test]
+    fn a_creation_that_takes_its_time_is_waited_for() {
+        let made = fresh_dir("slow-made");
+        super::mint_ca(&made).unwrap();
+        for start in [false, true] {
+            let dir = fresh_dir("slow");
+            std::fs::write(dir.join("ca.lock"), b"").unwrap();
+            let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+            let waited = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    for f in ["ca-key.pem", "ca-cert.pem"] {
+                        std::fs::copy(made.join(f), dir.join(".tmp")).unwrap();
+                        std::fs::rename(dir.join(".tmp"), dir.join(f)).unwrap();
+                    }
+                    std::fs::remove_file(dir.join("ca.lock")).unwrap();
+                });
+                let done = if start { load_or_create_ca(&cfg).map(|_| ()) } else { super::check_identity_files(&cfg, &crate::NodeId::new("127.0.0.1", 9410).unwrap()) };
+                done.map_err(|e| e.to_string())
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(waited, Ok(()), "start: {start}");
+        }
+        let _ = std::fs::remove_dir_all(&made);
     }
 
     /// The check, run over and over while another thread creates the CA, never reads the half that is published first as a
@@ -5021,6 +5342,7 @@ mod ca_race_tests {
     /// second, different CA.
     #[test]
     fn a_stale_lock_is_an_error_not_a_second_ca() {
+        super::CA_WAIT_STEPS_HERE.set(Some(3));
         let dir = fresh_dir("stale");
         std::fs::write(dir.join("ca.lock"), b"").unwrap();
         let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
@@ -5610,8 +5932,11 @@ mod ca_race_tests {
             let out = dir.join(format!("out-{i}"));
             let cert = super::issue_consent_cert(&ca_dir, "fleet", "richard", &pem, grade, &out).expect("issued over the public key alone");
             assert_eq!(cert, out.join("consent-fleet-richard.cert.pem"));
-            let written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
-            assert_eq!(written, vec!["consent-fleet-richard.cert.pem".to_string()], "a certificate and no key file");
+            let mut written: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            written.sort();
+            assert_eq!(written, ["consent-fleet-richard.cert.pem", "consent-fleet-richard.json"], "a certificate, the public file, and no key file");
+            let about = super::read_client_file(&std::fs::read_to_string(out.join(super::consent_file_name("fleet", "richard"))).unwrap());
+            assert_eq!(about, Ok(("consent:fleet/richard".to_string(), node.fleet())), "whom it names, and the CA's fleet");
             let der = super::imp::pem_cert_to_der(&std::fs::read_to_string(&cert).unwrap()).unwrap();
             assert!(node.verify_member_cert(der.as_ref()), "the chain verifies: an Ed25519 CA over a P-256 leaf");
             let id = super::consent_identity(der.as_ref()).expect("a consent certificate reads as one");
@@ -5730,26 +6055,6 @@ mod ca_race_tests {
         assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_beside), "a malformed grade is not named retired");
         assert_eq!(super::consent_identity(&malformed_retired), None);
         assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_retired), "a malformed retired grade is not named retired");
-    }
-
-    /// **The one P-256 verifier, and its gate** (I7, P2; #800's review finding 1, at the verifier). An ASN.1 DER ECDSA
-    /// signature by a consent key verifies under its point over the message, and not over another message, under
-    /// another point, for a truncated signature or a point off the curve. With the gate closed — as a shipped build had
-    /// it while the OID was provisional — the same signature verifies under nothing. Seen failing first with the gate check removed
-    /// (verified with the gate closed).
-    #[test]
-    fn the_p256_verifier_verifies_a_consent_signature_and_nothing_with_the_gate_closed() {
-        let (kp, point, _) = p256_key();
-        let (_, other, _) = p256_key();
-        let sig = super::sign_consent_p256_in_test_build(&kp.serialize_der(), b"a decision").expect("signed");
-        assert!(super::verify_consent_p256(&point, b"a decision", &sig));
-        assert!(!super::verify_consent_p256(&point, b"another decision", &sig), "another message");
-        assert!(!super::verify_consent_p256(&other, b"a decision", &sig), "another key");
-        assert!(!super::verify_consent_p256(&point, b"a decision", &sig[..sig.len() - 1]), "a truncated signature");
-        assert!(!super::verify_consent_p256(&[0u8; 65], b"a decision", &sig), "no point");
-        let closed = super::with_provisional_consent_grade_closed(|| super::verify_consent_p256(&point, b"a decision", &sig));
-        assert!(!closed, "VERIFIED: a consent signature with the provisional gate closed");
-        assert!(super::verify_consent_p256(&point, b"a decision", &sig), "the gate reopens after the closure");
     }
 
     /// **A point not on P-256 is refused at issue and at read** (#800's review, finding 4). `04 ‖ 0^64` and a point
@@ -6015,7 +6320,7 @@ mod ca_race_tests {
         let other = super::imp::load_or_generate(&TlsConfig { auto_cert_dir: dir.join("other"), ..TlsConfig::default() }, &nc, Default::default(), Default::default()).unwrap();
         assert!(handshake(b.client_config(), other.server_config()).is_err_and(|e| e.starts_with("client refused")), "B does not dial another fleet's node");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(counts(), vec![("removed", 2), ("no_identity_key", 1), ("unreadable_names", 1), ("client", 1), ("consent", 1), ("revoked", 1), ("other_fleet", 1)],
+        assert_eq!(counts(), vec![("removed", 2), ("no_identity_key", 1), ("unreadable_names", 1), ("client", 1), ("consent", 1), ("revoked", 1), ("other_fleet", 1), ("ended", 0)],
             "each refusal counted once under its own reason");
         assert_eq!(b_standing.handshakes_refused(), 8);
     }

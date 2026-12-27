@@ -598,7 +598,7 @@ impl AgentStateMachine {
     #[cfg(all(feature = "gateway", feature = "tls"))]
     async fn await_grant(&self, tool: &str, arguments: &serde_json::Value) -> Result<(serde_json::Value, String), PolicyViolation> {
         use super::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-        use crate::mandate::grant::{possession_message, SignedMandateGrant};
+        use crate::mandate::grant::{prove_possession, SignedMandateGrant};
         let window_ms = self.policy.read().grant_window.unwrap_or(Duration::from_secs(30)).as_millis() as u64;
         let agent = super::gateway_caller::node_principal(&self.ctx.node_id);
         // #1089: a decision on the request names the tool twice, so a request for an over-long name could only be
@@ -705,8 +705,8 @@ impl AgentStateMachine {
                     };
                     let resource = format!("tool:{tool}@{}", self.ctx.node_id);
                     let request_bytes = possession_request("tools/call", &resource, &digest);
-                    let proof = mycelium_core::tls::sign_bytes(&tls.signing_key(), &possession_message(&grant.mandate, &request_bytes));
-                    let presented = PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) };
+                    let proof = prove_possession(&grant.mandate, &request_bytes, &mycelium_core::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).expect("an Ed25519 key signs");
+                    let presented = PresentedMandate::new(grant, &proof);
                     // Verified here, by this node's own authority, before the transition commits.
                     let Some(authority) = self.ctx.execution_authority.get() else {
                         return Err(PolicyViolation::GrantRefused(format!("{tool}: no execution authority is attached to verify the grant")));
@@ -717,7 +717,7 @@ impl AgentStateMachine {
                     super::gateway_authority::feed_grant_checkpoint(&self.ctx, authority, &presented.grant.mandate, now);
                     // From the arguments, at the agent's own point: a provider without `with_provider_enforcement` never
                     // assesses the call.
-                    let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, &super::gateway_member_keys(&self.ctx));
+                    let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, super::fleet_of(&self.ctx), &super::gateway_member_keys(&self.ctx));
                     match assessment.binding.map(|b| b.state) {
                         Some(super::action_evaluator::MandateState::Established) => {
                             #[cfg(feature = "metrics")]

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, DepotOpts, Loads};
 use coop::install::trusted_line;
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
     ArtifactKind,
@@ -86,15 +86,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // hold signing keys. Demo-only fixed seed; production keys come from a KMS.
     let lib_dir = std::env::temp_dir().join(format!("coop-catalog-lib-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&lib_dir);
-    let publisher_key = SigningKey::from_bytes(&[42u8; 32]);
-    let publisher_pub = publisher_key.verifying_key().to_bytes();
+    let publisher_key = PairKey::for_demo(42);
+    let publisher_pub = publisher_key.id();
 
     let optimizer_wasm = std::fs::read(OPTIMIZER_WASM_PATH)?; // runtime read — no include_bytes!
     let library = Arc::new(FsLibrarySource::open(&lib_dir)?);
     let artifact_id = library.store(&optimizer_wasm)?;
     let entry = InstallableEntry::new(Capability::new("route", "optimize"), artifact_id)
         .with_cost(optimizer_wasm.len() as u64, 1)
-        .signed_by(&publisher_key);
+        .valid_for_days(365).signed_by(&publisher_key).unwrap();
     Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE))?;
     println!("[ci] stored the optimizer in the library + wrote the signed manifest (no node yet)");
 
@@ -141,7 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Phase 2 — provenance was verified by the choice; pull via a *discovered* holder ──
     assert!(entry.verify_provenance(&[publisher_pub]),
         "the entry is signed by the trusted publisher key (provenance)");
-    assert!(!entry.verify_provenance(&[[0u8; 32]]), "an untrusted key would be rejected");
+    assert!(!entry.verify_provenance(&[mycelium::sig::KeyId::from_bytes([0; 32])]), "an untrusted key would be rejected");
     println!("[installer] provenance verified (signed into the library by CI)");
 
     // No node-id anywhere: the holder is resolved through the capability ring.

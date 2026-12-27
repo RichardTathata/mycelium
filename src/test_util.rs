@@ -258,8 +258,8 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
 
 /// **A loaded runner at the top of shutdown, for a test** (#913's review, round 2): the recording's thread held for
 /// `hold_ms` of wall time (a loaded runner; the replay's paused clock does not see it), then one unrecorded tokio wait of
-/// `wait_ms` in both runs (a driver's poll), before the tally heartbeat's stop. That is the production plant under
-/// which a build before #913 diverged 10/10 in the faults replay class. Set per thread, so a test arms only its own
+/// `wait_ms` in both runs (a driver's poll), before the shutdown's first fence. That is the production plant under
+/// which a build without a fence diverged 10/10 in the faults replay class. Set per thread, so a test arms only its own
 /// node's runtime (a current-thread runtime on the test's thread); `None` disarms it. Only with `sim` and `test-util`.
 #[cfg(all(feature = "sim", feature = "test-util"))]
 pub fn hold_before_shutdown(plant: Option<(u64, u64)>) {
@@ -281,18 +281,22 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
-/// The warnings this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+/// The warnings and errors this thread logs while the guard lives, each as its fields' text (`message` first where it is).
 #[cfg(all(test, feature = "tls"))]
 pub(crate) struct Warnings {
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     _default: tracing::subscriber::DefaultGuard,
+    /// Never the default anywhere. With a single subscriber registered, `tracing` asks only the one of the thread that reaches a
+    /// call site first; where that is another test's thread, which has none, the call site is switched off for every thread.
+    _second: tracing::Dispatch,
 }
 
 #[cfg(all(test, feature = "tls"))]
 impl Warnings {
     pub(crate) fn capture() -> Self {
         let seen = std::sync::Arc::default();
-        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)) }
+        let _second = tracing::Dispatch::new(WarningLog(std::sync::Arc::default()));
+        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)), _second }
     }
 
     /// Those logged since the last call.
@@ -311,7 +315,7 @@ impl tracing::Subscriber for WarningLog {
         tracing::subscriber::Interest::sometimes()
     }
     fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-        m.is_event() && *m.level() == tracing::Level::WARN
+        m.is_event() && *m.level() <= tracing::Level::WARN
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -429,6 +433,19 @@ pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
 #[cfg(test)]
 mod tests {
     use super::alloc_port;
+
+    /// A warning is seen though another test's thread was the first to log it.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_warning_first_logged_by_another_thread_is_captured() {
+        let log = super::Warnings::capture();
+        let shared = || tracing::warn!("a call site two threads share");
+        std::thread::scope(|s| {
+            s.spawn(shared);
+        });
+        shared();
+        assert_eq!(log.take().len(), 1);
+    }
 
     /// A lease directory of the test's own, with a stand-in for another process holding the blocks `held`: a lock on
     /// its own open of each lease file (an OS file lock is per open file, so it conflicts within this process as

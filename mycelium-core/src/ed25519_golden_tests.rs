@@ -178,8 +178,6 @@ fn every_fixture_entry_has_an_owning_test() {
         "core.vk.", "core.pkcs8.", "core.sign.", // signatures_keys_and_pkcs8_are_byte_identical_to_the_pinned_vectors
         "core.accept.",                          // the_strict_and_lax_acceptance_table_is_unchanged
         "root.",                                 // mycelium: ed25519_golden_tests::every_signing_site_signs_the_pinned_bytes
-        "commitment.",                           // mycelium-commitment: ed25519_golden
-        "agentfacts.",                           // mycelium-agentfacts: ed25519_golden
         "wasm_host.",                            // mycelium-wasm-host: catalog::ed25519_golden
     ];
     let pinned: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();

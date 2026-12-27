@@ -49,7 +49,7 @@ one:
 | `mycelium explain --correlation <id> … --format json` | `mycelium.closure/1`, `view: "chain"` | [`explain-correlation.json`](../../tests/fixtures/cli/explain-correlation.json) |
 | `mycelium explain --closure <hash> … --format json` | `mycelium.closure/1`, `view: "closure"` | [`explain-closure.json`](../../tests/fixtures/cli/explain-closure.json), [`explain-closure-missing.json`](../../tests/fixtures/cli/explain-closure-missing.json) |
 | `mycelium declare [--watch] --format json` | `mycelium.declare/1`, one line per event | [`declare.json`](../../tests/fixtures/cli/declare.json), [`declare-refused.json`](../../tests/fixtures/cli/declare-refused.json), [`declare-watch-*.json`](../../tests/fixtures/cli) |
-| `mycelium tls ca\|issue\|commit\|revoke\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-revoke.json`](../../tests/fixtures/cli/tls-revoke.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
+| `mycelium tls ca\|issue\|commit\|renew\|revoke\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-renew.json`](../../tests/fixtures/cli/tls-renew.json), [`tls-revoke.json`](../../tests/fixtures/cli/tls-revoke.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
 | `mycelium identity revocations\|revoke\|carry --format json` | `mycelium.identity/1` | [`identity-revocations.json`](../../tests/fixtures/cli/identity-revocations.json), [`identity-revoke.json`](../../tests/fixtures/cli/identity-revoke.json), [`identity-carry.json`](../../tests/fixtures/cli/identity-carry.json) |
 | `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
 | `mycelium dev consent approve …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
@@ -155,7 +155,8 @@ write (on stderr in the text form).
   `client-{issuer}-{name}.json`: its `schema`, `principal` and `fleet_id`). Its `warnings` check the same two directories as `--node`'s.
 - `issue`, `kind: "consent"` (identity-and-lifecycle I7, additive) — `principal` (`consent:{issuer}/{name}`), `issuer`,
   `name`, `grade` with `grade_source: "operator"` (the grade is what the operator was told at enrolment and vouches
-  for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), and no `key`: none is written.
+  for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), `client_file` (the public
+  `consent-{issuer}-{name}.json` that names the principal and the fleet, to send with the certificate), and no `key`: none is written.
   Golden `tests/fixtures/cli/tls-issue-consent.json`. Not issued by a shipped binary while the grade extension's OID is
   provisional ([consent certificates](../features/consent-certificates.md)).
 - `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,

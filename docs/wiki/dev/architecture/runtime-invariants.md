@@ -95,14 +95,12 @@ The committer writes the record (fsynced) before it emits `CommitTerm`, which ca
 learner writes the record from it; it is the only COMMIT there is. A release names its lineage and
 proposer, no ballot, and tombstones nothing, so it ends that decision and every renewal of its lineage and nothing
 else. Renewal is explicit: only the original proposer renews, keeping the lineage. Slots are escaped and record
-remainders must match exactly, so a slot named `lock/a/<16 hex>` cannot inject a record into `lock/a`. Only a slot
-with no record and no **sentinel** (`…/s`, written with the first record, never collected) falls back to the legacy
-reading. A reader fetches a slot's keys through Layer I's scope index (`KvStore::scope_index`, a read index for
+remainders must match exactly, so a slot named `lock/a/<16 hex>` cannot inject a record into `lock/a`. A slot with
+no record here is undecided, whatever its legacy keys say; its **sentinel** (`…/s`, written with the first record, never collected)
+tells one that had records from one never decided. A reader fetches a slot's keys through Layer I's scope index (`KvStore::scope_index`, a read index for
 `consensus/life/{esc}/`), O(the slot's keys). A renewal keeps its own envelope only when the highest reported
-acceptance is its lineage; `decided` sets aside only acceptances reported raw (a bare value, not an envelope), and only when
-the legacy reading says that decision is over — never an envelope; an adopted legacy value is wrapped in a lease,
-never as permanent (the implementation reviews' D1, D2 and finding 1). A `CommitTerm` above a live decision of another identity is written and counted (D5). The legacy keys are still written; an upgraded
-proposer times out until a quorum is upgraded.
+acceptance is its lineage; `decided` sets no acceptance aside, only the end of the top record does (the implementation reviews' D1 and D2). A `CommitTerm` above a live decision of another identity is written and counted (D5). The legacy keys are still written: electorates read `consensus/committed/electorate/…` with its
+certificate, and nothing else decides by them.
 
 **Acceptor memory is not erased on commit; it shrinks to a node-owned floor once its decision is over** (2.30.0,
 #575; C2 in row A). The record under `sys/consensus-accepted/{node}/{slot}` holds the acceptor's **promise** as well
@@ -305,7 +303,7 @@ check and at its re-check after the `peers` insert. `GET /stats` `removed_member
 `a_removed_members_refused_frames_are_counted_by_frame` (`src/lib_tests.rs`). **On a TLS mesh the first door is the
 handshake:** both certificate verifiers refuse a removed member's key (`tls.rs`, `refuse_if_removed`, inside
 `mesh_checks`), and every refusal of `mesh_checks` — `removed`, `no_identity_key`, `unreadable_names`, `client`,
-`consent`, `revoked`; and `other_fleet`, a chain refused whose issuer is named as another fleet's CA — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
+`consent`, `revoked`; and `other_fleet`, a chain refused whose issuer is named as another fleet's CA, and `ended`, one that verifies as of its own issue and has ended since — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
 verifiers already hold the node's `KeyStanding`): `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`),
 `SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. Any other chain the fleet CA
 did not issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
@@ -942,7 +940,7 @@ Two different patterns keep getting conflated because the word "consumer group" 
   intersect; they need not when the roster changes under a slot (guide 04 § *Changing an electorate*), so
   the return is still **not** trustworthy for mutual exclusion on its own. Commit-keys are
   LWW-by-HLC, so the *converged* holder is deterministic: after committing, read the converged
-  committed holder (`live_committed_value`) and only that node consumes; losers stand by **without
+  committed holder (`live_committed_value`) and only that consumer (`{node}:{nonce}`, so two at one node are two) consumes; losers stand by **without
   releasing** (a tombstone would clear the winner's claim). The winner drains a **private** offset
   (exact-once by construction) and renews the lease → a standby takes over on death. The position is the
   last entry's **`(hlc, key)`** — an HLC-only offset skipped a same-HLC sibling for ever — and it is
@@ -993,7 +991,7 @@ committed value (`{holder}:{nonce}`) so a stale guard never clears a live holder
 **monotonic** across successive holders (Kleppmann). The consensus *ballot* is not: it is
 per-node-local and gossip-lagged, so a later holder can commit at a *lower* ballot — the
 `distributed_lock` example showed it regressing (a legitimate write wrongly fenced). `LockGuard::token`
-is therefore the winning commit's **HLC** (`live_committed_with_hlc`) — strictly increasing across
+is therefore the winning commit's **HLC** (`live_decision`) — strictly increasing across
 holders, because each holder causally observes the prior release. The gateway returns it as a
 **decimal string** (the HLC exceeds JS `MAX_SAFE_INTEGER`; the TS SDK already expected a string,
 Python parses it to `int`). **Reusable lesson:** when you need a monotonic token out of consensus,
@@ -1023,9 +1021,10 @@ interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/c
 
 **A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
 one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
-from its own call outlives the lease every reader judges by. `Acquiring::deadline` (`src/agent/consensus_handle.rs`) is the
-one place a lock's is computed. `elect_leader` and the log-group claim name no deadline to their caller and re-propose one
-value, so the same holds for whoever assumes one: fence on the epoch.
+from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`) is the one rule, for a
+lock's guard (`Acquiring::deadline`), a `Leadership` and the log-group consumer's claim (#1201). It reads the monotonic clock
+before the wall clock. The elect route answers a duration counted from the request's arrival, so a client that adds it to the moment it
+sent the request is early by the network's delay, and never late.
 
 **A decision that stood before a proposal began is no answer to it (#882).** A renewal that was not decided finds its own
 earlier term live. `ConsensusEngine::settle` leaves that decision out (`Ending::stood`) and answers `Timeout`. Gates:

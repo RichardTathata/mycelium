@@ -14,3 +14,7 @@
 - **Two histories are not always a thief.** An empty node that seals before it has its log back makes one by itself. So it waits, bounded, and a conflict that can be explained ends
   in the open, with the explanation in the log for good.
 - A journal without a checksum turns a changed length into a torn tail, and the repair then cuts away good records. The length has a checksum of its own.
+- **A checksum has no key**, so a search for the next good frame can be fooled by a record that holds one. A marker that no record can put into the file answers that: a record that
+  would is laid out in hex. Refusing it instead would let the owner of a certificate keep the revocation of its key out of the journal (`src/agent/journal.rs`, `frame`).
+- Journals with binary records, where others choose some of the bytes: the identity's (`revocations`, `client-certs`) and the audit history. The rights ledger and the audit
+  head are binary with none of others' choice; grants, evidence, epochs, effects and knowledge are JSON, which holds no `0xFF`.

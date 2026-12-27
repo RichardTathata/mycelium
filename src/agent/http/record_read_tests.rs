@@ -327,7 +327,7 @@ async fn an_evidence_record_is_served_from_the_journal_and_verified_against_the_
     })
     .await;
     let tc = Arc::clone(&n.agent.task_ctx);
-    super::authz::ae_record(&tc, &evidence("op-1")).await.unwrap();
+    super::authz::ae_record(&tc, &evidence("op-1"), super::authz::Recording::Awaited).await.unwrap();
     // A record citing op-2's hash, planted at the head of this node's stream and signed by a key that is not the
     // node's: it does not verify, and the genuine reference is sealed past it, at a higher seq.
     {
@@ -342,7 +342,7 @@ async fn an_evidence_record_is_served_from_the_journal_and_verified_against_the_
         let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
         assert!(n.agent.kv().set(audit_key(&tc.node_id, seq), SignedAuditRecord::sign(forged, n.agent.fleet_id().unwrap(), &key).unwrap().encode()));
     }
-    super::authz::ae_record(&tc, &evidence("op-2")).await.unwrap();
+    super::authz::ae_record(&tc, &evidence("op-2"), super::authz::Recording::Awaited).await.unwrap();
     let frames = crate::read_evidence_journal(&n.dir.join("evidence.log")).unwrap();
     let entry = crate::agent::journal::JournalEntry {
         seq: 1,

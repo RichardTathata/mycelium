@@ -2045,6 +2045,8 @@ impl Rule {
         // never reaches here — see `evaluate`.)
         let mandate_scope_matches = match (&self.requires_mandate, &env.mandate) {
             (None, _) => true,
+            // A mandate was presented and could not be read, so its scope is not known: `unestablished` reports it, with why.
+            (Some(_), Some(b)) if b.scope.is_empty() && matches!(b.state, MandateState::Unknown(_)) => true,
             // A trailing `*` names a scope family: `grant:*` is every grant, each in its own scope (adopter-surface X3).
             (Some(want), Some(b)) => match want.strip_suffix('*') {
                 Some(prefix) => b.scope.starts_with(prefix),
