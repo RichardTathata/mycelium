@@ -291,6 +291,9 @@ pub mod tls_show;
 pub mod identity_cli;
 #[cfg(any(feature = "gateway", feature = "tls"))]
 pub mod cost_of_the_time;
+/// `mycelium tls renew` — certificates made again before they end.
+#[cfg(feature = "tls")]
+pub mod tls_renew;
 // Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
 // through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
 pub mod schedule;

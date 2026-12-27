@@ -350,6 +350,11 @@ nobody has met. Audit verification still reads the history set.
   `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
   stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
   back from a peer.
+- **Which of a key's certificates stands is one rule** (`tls::stands_over`, `KeptCert::stands`): the earliest first issue, then the latest
+  end. The owner publishes by it and a peer keeps by it; if the two differed, a peer could drop the certificate the owner stopped
+  publishing. The first issue comes first, so that a key certified as new by a CA that lost its list gains no rank.
+- **A renewed certificate is taken live, a new key at a start** (`src/agent/renewal.rs`): the same key and the same roots, so only what the
+  node presents changes (`NodeTls::renewal_material`). It holds `identity_owner`, as a rotation does.
 - **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`): it ends a key whatever
   the dates, and drops the ended key's own revocations unless stamped by the cut-off for a key certified by then (`Ends::upholds`,
   applied to the store's records and to the remembered ones, `EndedKeys::uphold`). A reader that skipped the second would let the

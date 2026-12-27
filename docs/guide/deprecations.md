@@ -220,6 +220,7 @@ the notice.
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
+| 283 | whoever reads `GET /gateway/identity/revoked`, or counts the files in a node's `auto_cert_dir` | 3.0.0 | nothing now; from here on a certificate is renewed for the same key ([§283](#283-a-certificate-is-renewed-for-the-same-key-300)) | nothing to change |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12766,3 +12767,25 @@ replaced key.
 - **Code:** `src/agent/revocation_record.rs` (`SignedRevocation`), `src/agent/revocation.rs` (`EndedKeys`, `retire_replaced`,
   `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`; for the CA's
   `mycelium-core/src/tls/ca_revocation.rs`, `revoke_node_key` (`mycelium-core/src/tls.rs`) and `src/agent/ca_ended.rs`.
+
+## 283. A certificate is renewed for the same key (3.0.0)
+
+**What changes.**
+
+- **`mycelium tls renew`** makes certificates again for the keys they have, at the CA's directory
+  ([the steps](../operations/cert-rotation.md#renewing-a-certificate)). A node takes a renewed file while it runs.
+- **Of two certificates of one key the one that ends last stands**, at the node that publishes it and at every peer. A node went on publishing the one
+  it found in its store, so its peers lost it when that one ended.
+- **A node that signs for itself keeps its certificate**, in `<node>.own-cert.pem` in `auto_cert_dir`. It made another at every start.
+- **`GET /health`, `GET /stats`, the log and `mycelium doctor` say when the certificate ends.** New: `certificate` on `/health`,
+  `identity_cert_ends_ms` and `identity_cert_days_left` on `/stats`, the gauge `gossip_identity_cert_days_left`.
+- **`GET /gateway/identity/revoked`** also has `fleet_id` and `removed_members`.
+
+**What to do.** Nothing now: the certificates this release makes end in 2099.
+
+**Who is affected.** A script that expects two or three files in `auto_cert_dir` finds one more.
+
+**Will the compiler tell me?** Nothing to change.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- renewal_tests`; `cargo test -p mycelium-core --features tls --lib a_certificate_is_made_again`.
+- **Code:** `renew_certificate`, `renewed_record` and `stands_over` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`, `src/tls_renew.rs`.

@@ -1889,6 +1889,7 @@ impl GossipAgent {
                     _ = tick.tick() => {}
                     _ = shutdown_rx.wait_for(|v| *v) => break,
                 }
+                super::renewal::round(&ctx);
                 super::ca_ended::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);

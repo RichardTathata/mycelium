@@ -986,4 +986,79 @@ mod identity {
         assert!(not_one.status.code() == Some(1) && err(&not_one).contains("422"), "{}", err(&not_one));
         assert!(!dir_shown.contains("REVOKED") && marked.contains("REVOKED"), "{marked}");
     }
+    /// `tls renew` over a directory: the certificates that end are made again under their names in another directory, one of a key
+    /// the fleet revoked is refused, one that ends as late as a new one would is left, and keys are passed over. It asks what the
+    /// fleet revoked, takes that from the fleet's own gateway, and writes over nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_directory_of_certificates_is_renewed_but_for_ended_keys() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-renew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ca, from, out) = (dir.join("ca"), dir.join("issued"), dir.join("renewed"));
+        let (port, http) = (alloc_port(), alloc_port());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http);
+        cfg.gateway_auth_token = Some("s3cret".into());
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = ca.clone();
+        cfg.tls = Some(tls);
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.expect("starts");
+        let ends = 1_000 * (mycelium_core::sim_seam::wall_now_ms() / 1_000 + 3_600);
+        let node = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
+        mycelium_core::tls::with_not_after_for_test(ends, || {
+            for p in [9100, 9101] { mycelium::issue_node_cert(&ca, &node(p), &from).unwrap(); }
+            mycelium::issue_client_cert(&ca, "fleet", "svc", &from).unwrap();
+        });
+        mycelium::issue_node_cert(&ca, &node(9102), &from).unwrap();
+        let stolen = std::fs::read_to_string(from.join("127_0_0_1_9101.cert.pem")).unwrap();
+        // Ended at the gateway alone: the CA's own list would refuse it by itself.
+        let list = std::fs::read(ca.join("issued.jsonl")).unwrap();
+        let word = mycelium::revoke_node_key(&ca, &node(9101), mycelium::RevokedKey::Certificate(&stolen), mycelium::RevocationKind::Stolen, 1, None).unwrap();
+        std::fs::write(ca.join("issued.jsonl"), list).unwrap();
+        agent.carry_ca_revocation(&word.to_pem()).unwrap();
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+        };
+        let text = |p: &std::path::Path| p.display().to_string();
+        let (ca_dir, from_dir, out_dir, ended) = (text(&ca), text(&from), text(&out), text(&dir.join("ended.json")));
+        let base = format!("http://127.0.0.1:{http}");
+        let gateway = ["identity", "revocations", "--format", "json", "--gateway", &base, "--token", "s3cret"];
+        let bare = stdout(&run(&gateway).await);
+        let full = stdout(&run(&[&gateway[..], &["--records"]].concat()).await);
+        let renew = ["tls", "renew", "--ca-dir", &ca_dir, &from_dir, "--out", &out_dir];
+        let unasked = run(&renew).await;
+        std::fs::write(&ended, &bare).unwrap();
+        let no_records = run(&[&renew[..], &["--revocations", &ended]].concat()).await;
+        std::fs::write(&ended, full.replace("\"fleet_id\": \"", "\"fleet_id\": \"0")).unwrap();
+        let other_fleet = run(&[&renew[..], &["--revocations", &ended]].concat()).await;
+        let nothing_yet = !out.exists();
+        std::fs::write(&ended, &full).unwrap();
+        let with = [&renew[..], &["--revocations", &ended, "--format", "json"]].concat();
+        let made = run(&with).await;
+        let over = run(&with).await;
+        agent.shutdown().await;
+        let names: Vec<String> = { let mut n: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); n.sort(); n };
+        let same = std::fs::read_to_string(from.join("127_0_0_1_9101.cert.pem")).unwrap() == stolen;
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(unasked.status.code() == Some(2) && err(&unasked).contains("--without-revocations"), "{}", err(&unasked));
+        assert!(no_records.status.code() == Some(2) && err(&no_records).contains("--records"), "{}", err(&no_records));
+        assert!(other_fleet.status.code() == Some(2) && err(&other_fleet).contains("of fleet"), "{}", err(&other_fleet));
+        assert!(nothing_yet, "a refused run wrote something");
+        assert_eq!(made.status.code(), Some(1), "one was refused: {}", err(&made));
+        let mut doc: Value = serde_json::from_str(&stdout(&made)).unwrap();
+        for c in doc["certificates"].as_array_mut().unwrap() {
+            for field in ["first_issued_ms"] {
+                if c[field].is_u64() { c[field] = Value::String("before".into()); }
+            }
+            if c["ended_ms"] == ends { c["ended_ms"] = Value::String("in an hour".into()); }
+        }
+        let vars: Vars<'_> = &[("FROM", &from_dir), ("OUT", &out_dir)];
+        assert_golden("tls-renew.json", &doc, vars);
+        assert_eq!(names, ["127_0_0_1_9100.cert.pem", "client-fleet-svc.cert.pem"]);
+        assert!(same, "the old file was changed");
+        assert!(over.status.code() == Some(1) && err(&over).contains("exists"), "WRITTEN OVER: {}", err(&over));
+    }
 }

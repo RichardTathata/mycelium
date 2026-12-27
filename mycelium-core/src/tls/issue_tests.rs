@@ -267,3 +267,78 @@ fn a_key_the_ca_revokes_is_certified_no_more_and_holds_nothing_up() {
     assert!(list()[0].revoked.is_some());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// **A certificate made again is the same key's, with the same first issue and a later end**: a node's with its endorsement, a
+/// client's, and a consent key's with its grade; from one that has ended too, and from one the list no longer has.
+///
+/// Refused: one whose key was replaced, or that the CA revoked, or that the fleet ended; another CA's; one dated ahead of the
+/// clock; a file that holds none. A refusal adds nothing to the list.
+#[test]
+fn a_certificate_is_made_again_for_the_same_key_and_for_no_ended_one() {
+    let dir = fresh("again");
+    let (ca, other) = (dir.join("ca"), dir.join("other"));
+    mint_ca(&ca).unwrap();
+    mint_ca(&other).unwrap();
+    let now = wall_now_ms();
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let short = |ends: u64, f: &dyn Fn() -> PathBuf| read(&with_not_after_for_test(ends, f));
+    let renew = |ca: &Path, pem: &str| with_not_after_for_test(now + 90 * DAY, || renew_certificate(ca, pem, &|_, _| None)).map_err(|e| e.to_string());
+    let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().public_key_pem();
+    let node = short(now + DAY / 24, &|| issue_node_cert(&ca, &id(), &dir.join("n")).unwrap().0);
+    let client = short(now + DAY, &|| issue_client_cert(&ca, "fleet", "svc", &dir.join("c")).unwrap().0);
+    let consent = short(now + DAY, &|| issue_consent_cert(&ca, "fleet", "dev", &p256, ConsentGrade::ALL[1], &dir.join("p")).unwrap());
+    let list = || issue_list::read(&ca).unwrap();
+    let before = list();
+    // The node's has ended, and the list is lost.
+    step(DAY as i64 / 2);
+    std::fs::remove_file(ca.join(ISSUE_LIST_FILE)).unwrap();
+    for (pem, name) in [(&node, "node:127.0.0.1:9000"), (&client, "token:fleet/svc"), (&consent, "consent:fleet/dev")] {
+        let r = renew(&ca, pem).unwrap();
+        let was = before.iter().find(|i| i.name == name).unwrap();
+        assert_eq!((r.name.as_str(), r.first_issued_ms, r.ends_ms / 1_000), (name, was.first_issued_ms, (now + 90 * DAY) / 1_000));
+        assert!(r.ended_ms < r.ends_ms);
+        let listed = list().into_iter().find(|i| i.name == name).unwrap();
+        assert_eq!((&listed.key_id, listed.first_issued_ms, listed.not_after_ms), (&was.key_id, was.first_issued_ms, r.ends_ms), "{name}: the same key, on the list");
+        let (old, new) = (node_record::from_pem(pem).unwrap(), node_record::from_pem(&r.pem).unwrap());
+        if let Ok(new) = NodeRecord::parse(&new) {
+            assert_eq!(new.pair(), NodeRecord::parse(&old).unwrap().pair(), "both halves");
+            new.check_endorsement(&fleet_profile(&der_in(&read(&ca.join("ca-cert.pem")))).unwrap()).unwrap();
+        } else if let Some(new) = consent_identity(&new) {
+            let old = consent_identity(&old).unwrap();
+            assert_eq!((new.point, new.grade), (old.point, old.grade));
+        } else {
+            assert_eq!(client_identity(&new).unwrap().key, client_identity(&old).unwrap().key);
+        }
+    }
+    let kept = list();
+    // The node starts with what was made, beside the key file it has.
+    let made = renew(&ca, &node).unwrap();
+    let own = dir.join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("cert.pem"), &made.pem).unwrap();
+    std::fs::copy(ca.join("ca-cert.pem"), own.join("ca-cert.pem")).unwrap();
+    let cfg = TlsConfig { cert_pem: Some(own.join("cert.pem")), key_pem: Some(dir.join("n/127_0_0_1_9000.key.pem")), ..over(&own) };
+    start(&cfg).expect("the renewed certificate and the old key file");
+    // Refused.
+    assert!(renew(&other, &node).unwrap_err().contains("did not issue it"));
+    assert!(renew(&ca, &read(&ca.join("ca-cert.pem"))).is_err(), "the CA's own");
+    assert!(renew(&ca, "nothing").is_err());
+    let ended = renew_certificate(&ca, &node, &|n, _| (*n == id()).then(|| "its key was revoked".into())).unwrap_err().to_string();
+    assert!(ended.contains("its key was revoked"), "{ended}");
+    step(0);
+    step(-(DAY as i64));
+    assert!(renew(&ca, &client).unwrap_err().contains("clock"), "dated ahead of the clock");
+    step(DAY as i64 / 2);
+    assert_eq!(list().len(), kept.len(), "a refusal lists nothing");
+    let replaced = issue_node_cert(&ca, &id(), &dir.join("n2")).unwrap().0;
+    assert!(renew(&ca, &node).unwrap_err().contains("replaced"), "CERTIFIED AGAIN: a key that was replaced");
+    revoke_node_key(&ca, &id(), RevokedKey::Certificate(&read(&replaced)), crate::removal::RevocationKind::Stolen, now, None).unwrap();
+    assert!(renew(&ca, &read(&replaced)).unwrap_err().contains("revoked"), "CERTIFIED AGAIN: a key the CA revoked");
+    step(0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn der_in(pem: &str) -> rustls::pki_types::CertificateDer<'static> {
+    use rustls::pki_types::pem::PemObject;
+    rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap()
+}

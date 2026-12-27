@@ -212,9 +212,13 @@ pub(crate) mod revocation_record;
 #[cfg(feature = "tls")]
 pub(crate) mod ca_ended;
 #[cfg(feature = "tls")]
+pub(crate) mod renewal;
+#[cfg(feature = "tls")]
 pub(crate) mod signed_stamps;
 #[cfg(all(test, feature = "tls"))]
 mod revocation_tests;
+#[cfg(all(test, feature = "tls", not(feature = "sim")))]
+mod renewal_tests;
 /// One run at a time, with tickets: the identity and client-certificate folds' discipline (#822).
 #[cfg(feature = "tls")]
 pub(crate) mod single_flight;

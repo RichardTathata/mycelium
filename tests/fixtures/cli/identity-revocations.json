@@ -22,5 +22,7 @@
       "revoked_by": "${NEW}",
       "reason": null
     }
-  ]
+  ],
+  "fleet_id": "<sha256>",
+  "removed_members": []
 }

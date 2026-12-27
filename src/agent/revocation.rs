@@ -166,6 +166,15 @@ pub(crate) struct KeptCert {
     expires: u64,
 }
 
+impl KeptCert {
+    /// Which of a key's certificates is kept, the highest: the earliest first issue, so none raises the key's rank, and then
+    /// **the latest end**, so a renewed certificate takes the place of the one it renews before that one ends
+    /// ([`stands_over`](mycelium_core::tls::stands_over), which the owner publishes by).
+    fn stands(&self) -> (std::cmp::Reverse<u64>, u64, u64) {
+        (std::cmp::Reverse(self.issued.0), self.expires, self.issued.1)
+    }
+}
+
 /// What an anchor keeps: its certificates, at most [`KEPT_CERTS_PER_ANCHOR`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct KeptAnchor {
@@ -178,12 +187,12 @@ impl KeptAnchor {
         self.certs.iter().map(|c| c.issued.0).min()
     }
 
-    /// Keep `cert`: it replaces the kept certificate of the same issuer when it was issued earlier (the lower rank
-    /// stands), joins when there is room, and otherwise replaces the latest-issued kept certificate if it is earlier.
+    /// Keep `cert`: it replaces the kept certificate of the same issuer when it stands over it, joins when there is room, and
+    /// otherwise replaces the kept one it stands over most.
     /// Returns whether it is now kept and was not before.
     fn keep(&mut self, cert: KeptCert) -> bool {
         if let Some(same) = self.certs.iter_mut().find(|c| c.issuer == cert.issuer) {
-            if cert.issued < same.issued || (cert.der == same.der && same.judged != cert.judged) {
+            if cert.stands() > same.stands() || (cert.der == same.der && same.judged != cert.judged) {
                 let new = cert.der != same.der;
                 *same = cert;
                 return new;
@@ -194,10 +203,10 @@ impl KeptAnchor {
             self.certs.push(cert);
             return true;
         }
-        if let Some(latest) = self.certs.iter_mut().max_by_key(|c| c.issued)
-            && cert.issued < latest.issued
+        if let Some(least) = self.certs.iter_mut().min_by_key(|c| c.stands())
+            && cert.stands() > least.stands()
         {
-            *latest = cert;
+            *least = cert;
             return true;
         }
         false
@@ -527,6 +536,8 @@ pub(crate) struct IdentityLedger {
     /// What the checks of a revocation record said, by the hash of its path and bytes, and the roots generation they were
     /// made under. Emptied when full, as `cert_cache` is.
     judged_records: papaya::HashMap<[u8; 32], (u64, Option<Checked>)>,
+    /// What was last said about this node's own certificate ([`super::renewal`]).
+    pub(crate) certificate_said: super::renewal::Said,
     /// The keys the fleet's CA ended ([`super::ca_ended`]).
     pub(crate) ca_ended: super::ca_ended::CaEnded,
     /// The highest stamp this node has signed under each of its keys, on disk ([`super::signed_stamps`]).
@@ -1984,9 +1995,9 @@ pub(crate) fn own_key_ended(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) ->
         .reduce(KeyEnd::and)
 }
 
-/// Publish this node's certificate record for its current key — keeping a record already in the
-/// store for that key, so the key's first issuance stands — and take up for republishing every
-/// certificate record of a key it has held (the final review's finding 1).
+/// Publish this node's certificate record for its current key, or keep the one already in the store where that stands over it
+/// ([`stands_over`](mycelium_core::tls::stands_over)): so a renewed certificate is published at once, and a key's first issue is
+/// never taken back. And take up for republishing every certificate record of a key it has held (the final review's finding 1).
 pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) {
     let ledger = &ctx.identity_ledger;
     let current = tls.verifying_key_bytes();
@@ -1995,11 +2006,14 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
     let valid = |der: &[u8], key: [u8; 32]| {
         NodeRecord::parse(der).is_ok_and(|r| r.identity.key == key && r.identity.node_uris.contains(&uri) && tls.verify_node_record(&r).1.is_ok())
     };
+    let presented = tls.node_record();
+    let renewed = |stored: &[u8]| valid(&presented, current)
+        && matches!((NodeRecord::parse(&presented), NodeRecord::parse(stored)), (Ok(p), Ok(s)) if mycelium_core::tls::stands_over(&p, &s));
     let der = match mycelium_core::ops::kv_get(ctx, &path) {
         // Not one dated by a clock that ran ahead: no peer believes it before its date.
-        Some(stored) if valid(&stored, current) && !dated_ahead(ctx, &stored) => stored.to_vec(),
+        Some(stored) if valid(&stored, current) && !dated_ahead(ctx, &stored) && !renewed(&stored) => stored.to_vec(),
         _ => {
-            let der = tls.node_record();
+            let der = presented.clone();
             if !valid(&der, current) {
                 tracing::warn!(
                     node = %ctx.node_id,

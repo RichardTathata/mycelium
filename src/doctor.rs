@@ -74,6 +74,17 @@ pub struct Persistence {
     pub mode_readonly: Option<bool>,
 }
 
+/// When a node's certificate ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CertificateEnd {
+    /// `ok`, `ending` (60 days or fewer to go) or `ended`.
+    pub state: &'static str,
+    /// ms since the epoch.
+    pub ends_ms: u64,
+    /// Whole days; negative once it has ended.
+    pub days_left: i64,
+}
+
 /// The report. `report` and `confinement` are present whenever a node could be built from the
 /// configuration, even when `preflight` refused — a reader sees what the node would have said.
 /// `#[non_exhaustive]` since `unknown_keys` (`deprecations.md` §221): built only by [`run`] and [`run_attached`], so a
@@ -101,6 +112,9 @@ pub struct Doctor {
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
     pub persistence: Option<Persistence>,
+    /// When the certificate a start would run with ends (`tls`): absent where a start would make the node its first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<CertificateEnd>,
     /// Each reported guarantee's row of the shared-responsibility matrix ([`matrix_row`]), by id.
     pub matrix: BTreeMap<&'static str, &'static str>,
 }
@@ -203,6 +217,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         report: None,
         confinement: None,
         persistence: None,
+        certificate: None,
         matrix: BTreeMap::new(),
     };
     let defaults = GossipConfig::default();
@@ -245,6 +260,12 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
             return d;
         }
     };
+    #[cfg(feature = "tls")]
+    if let Some(ends_ms) = cfg.tls.as_ref().and_then(|tls| mycelium_core::tls::configured_certificate_end(tls, &node)) {
+        use crate::agent::renewal::{days_left, End};
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        d.certificate = Some(CertificateEnd { state: End::at(ends_ms, now).as_str(), ends_ms, days_left: days_left(ends_ms, now) });
+    }
     // Built, never started: no port and no directory — and no attachment, unless `run_attached` was given one, which
     // then runs as the embedder wrote it (a journal it opens is opened). The same `preflight()` and `profile_check()`
     // that `start()` runs, in its order; the report taken between them as `start()` takes it — except that `started`
@@ -486,6 +507,15 @@ impl Doctor {
             None => {
                 let _ = writeln!(s, "start(): would start");
             }
+        }
+        #[cfg(feature = "tls")]
+        if let Some(c) = self.certificate.as_ref().filter(|c| c.state != "ok") {
+            let when = mycelium_core::tls::utc(c.ends_ms);
+            let _ = if c.state == "ended" {
+                writeln!(s, "certificate: ENDED {when}: no peer believes what this node signs. Renew it (`mycelium tls renew`)")
+            } else {
+                writeln!(s, "certificate: ends {when}, in {} days. Renew it (`mycelium tls renew`)", c.days_left)
+            };
         }
         if let Some(r) = &self.report {
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
