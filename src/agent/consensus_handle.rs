@@ -1150,7 +1150,7 @@ mod tests {
         // Load: a COMMIT subscriber that never drains, filled to `fill_to` with junk for a slot nobody holds.
         let kind: Arc<str> = Arc::from(consensus_kind::COMMIT);
         let _stalled = (fill_to > 0.0).then(|| a.task_ctx.signal_handlers.register_with_capacity(Arc::clone(&kind), 1000));
-        let junk = ConsensusMsg::Commit { slot: Arc::from("stall/junk"), ballot: 1, value: Bytes::from_static(b"j") };
+        let junk = ConsensusMsg::CommitTerm { slot: Arc::from("stall/junk"), ballot: 1, envelope: Bytes::from_static(b"j") };
         // The stalled subscriber's own depth, not the kind's fill: since row B (2.32) a subscriber that never
         // reads no longer holds its kind's fill up while the listener's subscriber drains, so `fill_ratio` would
         // never reach `fill_to` here and the loop would spin.

@@ -2,7 +2,7 @@ use crate::context::{CoreCtx, InboundObserver};
 use crate::error::GossipError;
 use crate::framing::{
     is_connection_closed,
-    read_frame, shard_for_key, sync_entry_from, ForwardHint, FrameVersion,
+    read_frame, shard_for_key, sync_entry_from, ForwardHint,
     GossipUpdate, SyncEntry, WireMessage, ANTI_ENTROPY_NONCE, DATA_TAG,
     NONCE_OFFSET, TTL_OFFSET,
 };
@@ -541,7 +541,6 @@ pub async fn handle_connection(
     // Its own gate (#624's review, finding 4): a 2.32 peer's stream of bare signatures must not use up the
     // minute's warning a signer mismatch or a revoked key would have had.
     #[cfg(feature = "tls")]
-    let mut untagged_warn = crate::bounds::WarnGate::default();
     #[cfg(feature = "tls")]
     let mut unjudged_warn = crate::bounds::WarnGate::default();
     let node_id_str = node_id.to_string();
@@ -629,22 +628,23 @@ pub async fn handle_connection(
             break;
         }
         socket.get_mut().arm(Some(frame_progress));
-        // read_frame returns FrameVersion so we can select the right decoder.
-        // The never-type of break expressions coerces to FrameVersion, allowing
-        // break directly inside the select! arms.
-        let frame_version: FrameVersion = tokio::select! { biased;
+        tokio::select! { biased;
             result = read_frame(&mut socket, &mut recv_buf) => match result {
-                Ok(v)                              => v,
+                Ok(())                             => {}
                 Err(GossipError::Io(e)) if crate::stall::is_stall(&e) => {
                     task_ctx.transport_bounds.count_frame_stalled();
                     tracing::debug!(from = %peer_addr, "closing an inbound connection stalled mid-frame: {e}");
+                    break;
+                }
+                Err(GossipError::UnsupportedWireVersion { received, current, .. }) => {
+                    task_ctx.transport_bounds.refuse_wire_version(crate::bounds::WireDoor::Frame, peer_addr, received, current);
                     break;
                 }
                 Err(e) if is_connection_closed(&e) => break,
                 Err(e) => { warn!("Read error from {}: {}", peer_addr, e); break; }
             },
             _ = shutdown_rx.wait_for(|v| *v) => break,
-        };
+        }
         socket.get_mut().arm(None);
 
         #[cfg(feature = "tls")]
@@ -710,8 +710,7 @@ pub async fn handle_connection(
             }
         }
 
-        // Fast-path dedup: only valid for FrameVersion::Current where fixed field
-        // offsets are known. NONCE_OFFSET=4 points at the u64 nonce in fixed-int
+        // Fast-path dedup. NONCE_OFFSET=4 points at the u64 nonce in fixed-int
         // encoding for Data frames (tag DATA_TAG = [0,0,0,0] LE).
         // Under TTL=5, ~80% of inbound Data frames are duplicates; this saves
         // a full decode + two heap allocations (Arc<str> key, Bytes value) on
@@ -723,8 +722,7 @@ pub async fn handle_connection(
         // Signal, Ping, StateRequest, and StateResponse have variable-length
         // payloads ahead of any nonce, so we let the full decoder below handle
         // their dedup and dispatch. Logging here would be noisy on every Ping.
-        if frame_version == FrameVersion::Current
-            && recv_buf.len() >= NONCE_OFFSET + 8
+        if recv_buf.len() >= NONCE_OFFSET + 8
             && recv_buf[..4] == DATA_TAG
         {
             let nonce = u64::from_le_bytes(
@@ -741,25 +739,11 @@ pub async fn handle_connection(
             }
         }
 
-        // Decode with the layout matching the sender's wire version.
-        // Previous-version (v10) frames use WireMessageV10 to handle the missing
-        // `hlc_seq` field in Signal. The struct layout is otherwise identical;
-        // the From conversion fills hlc_seq = None (unordered delivery).
-        let msg: WireMessage = if frame_version == FrameVersion::Current {
-            match crate::codec::decode_wire(&recv_buf) {
-                Ok(m) => m,
-                Err(e) => {
-                    warn!("Malformed v11 message from {}: {}", peer_addr, e);
-                    continue;
-                }
-            }
-        } else {
-            match crate::codec::decode_wire_v11(&recv_buf) {
-                Ok(m) => m,
-                Err(e) => {
-                    warn!("Malformed v11 message from {}: {}", peer_addr, e);
-                    continue;
-                }
+        let msg: WireMessage = match crate::codec::decode_wire(&recv_buf) {
+            Ok(m) => m,
+            Err(e) => {
+                task_ctx.transport_bounds.note_unreadable(crate::bounds::WireDoor::Frame, peer_addr, &e);
+                continue;
             }
         };
 
@@ -980,11 +964,11 @@ pub async fn handle_connection(
                     last_state_sent = Some(crate::sim_seam::mono_now_ns());
                     continue;
                 }
-                // Merkle delta sync (v12): the sender's `bucket_hashes` is its per-bucket
+                // Merkle delta sync: the sender's `bucket_hashes` is its per-bucket
                 // digest of its live store. We send every entry (incl. tombstones, so
                 // deletes propagate) that falls in a bucket whose hash differs from ours,
                 // plus a full dump when the digest is absent (no-digest sentinel: empty
-                // store, first contact, or a v11 peer downgraded via the shim) or malformed.
+                // store, first contact) or malformed.
                 // The sender applies LWW, so sending a whole divergent bucket is safe —
                 // entries it already has at an equal/newer timestamp are no-ops.
                 let full_dump = their_buckets.len() != crate::store::ANTI_ENTROPY_BUCKETS;
@@ -1314,14 +1298,7 @@ pub async fn handle_connection(
                     tracing::debug!(from = %peer_addr, sender = update.sender, "refusing an unsigned KV Data frame (a TLS node takes signed KV writes only)");
                     continue;
                 }
-                // Nonce was already checked and inserted by the early-dedup path above
-                // for FrameVersion::Current. For FrameVersion::Previous, check now.
-                if frame_version == FrameVersion::Previous {
-                    let ts = crate::hlc::physical_ms(hlc.current());
-                    if seen.mark_and_check(update.nonce, ts) {
-                        continue;
-                    }
-                }
+                // The nonce was checked and inserted by the early-dedup path above.
                 // Absorb the remote HLC stamp so any locally-originated update we
                 // emit afterwards strictly dominates this one — preserves causal
                 // happens-before across the cluster even under wall-clock skew.
@@ -1388,21 +1365,10 @@ pub async fn handle_connection(
                 let fwd_ttl = update.ttl.min(max_ttl);
                 if fwd_ttl > 1 {
                     let shard = shard_for_key(&update.key, n_shards);
-                    if frame_version == FrameVersion::Current {
-                        // Zero-copy forward: TTL decremented in-place at TTL_OFFSET
-                        // (fixed layout, v6 wire format). split().freeze() is O(1).
-                        recv_buf[TTL_OFFSET] = fwd_ttl - 1;
-                        let data = recv_buf.split().freeze();
-                        forward_kv_frame(&gossip_txs, &kv_state.dropped_frames, shard, (data, update.sender, ForwardHint::All), "Data", &peer_addr);
-                    } else {
-                        // Previous-version frame: field layout differs from v6, so
-                        // zero-copy is unsafe. Re-encode at WIRE_VERSION for forwarding.
-                        let fwd_update = GossipUpdate { ttl: fwd_ttl - 1, ..update.clone() };
-                        let mut fwd_buf = BytesMut::with_capacity(256);
-                        // signed-dispatch: allow (forwarding a received v11 frame, re-encoded as it arrived)
-                        crate::codec::encode_wire(&mut fwd_buf, &WireMessage::Data(fwd_update));
-                        forward_kv_frame(&gossip_txs, &kv_state.dropped_frames, shard, (fwd_buf.freeze(), update.sender, ForwardHint::All), "previous-version Data", &peer_addr);
-                    }
+                    // Zero-copy forward: TTL decremented in-place at TTL_OFFSET. split().freeze() is O(1).
+                    recv_buf[TTL_OFFSET] = fwd_ttl - 1;
+                    let data = recv_buf.split().freeze();
+                    forward_kv_frame(&gossip_txs, &kv_state.dropped_frames, shard, (data, update.sender, ForwardHint::All), "Data", &peer_addr);
                 }
             }
 
@@ -1480,59 +1446,41 @@ pub async fn handle_connection(
                         let mut sig_bytes = [0u8; 64];
                         sig_bytes[..32].copy_from_slice(lo);
                         sig_bytes[32..].copy_from_slice(hi);
-                        // The tagged message only (`kv_signing_message`, 2.33.0). The bare canonical
-                        // bytes — the pre-2.33.0 form row F accepted for one release (§35) — are
-                        // refused since row F2 (`docs/guide/deprecations.md` §40). A bare signature
-                        // that would have verified is told apart on this failure path, counted and
-                        // named, so an operator can find a peer still on 2.32.
+                        // The tagged message only (`kv_signing_message`): no other form of a KV signature is read.
                         let tagged = crate::framing::kv_signing_message(&canonical);
                         if !pub_key_set.iter().any(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes)) {
-                            if pub_key_set.iter().any(|k| crate::tls::verify_bytes(k, &canonical, &sig_bytes)) {
-                                task_ctx.transport_bounds.kv_untagged_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                #[cfg(feature = "metrics")]
-                                metrics::counter!("mycelium_kv_untagged_refused_total").increment(1);
-                                if let Some(suppressed) = untagged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
+                            // Row Q: say so when the signature is good under a key the node has
+                            // revoked — a compromised key still in use, counted for the operator.
+                            // Only on this failure path; a valid frame pays nothing for it. A key held and
+                            // neither trusted nor revoked is one whose certificate is not judged yet; and with no
+                            // trusted key for the signer, nothing says the signature is bad: a key held from a bare
+                            // identity record, which any member can write, is no answer.
+                            let signed_by = held.iter()
+                                .filter(|k| !pub_key_set.contains(k))
+                                .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes));
+                            if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
+                                seen.mark_and_check(update.nonce, ts);
+                                task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                     warn!(
-                                        "SignedData from {} (signer={:#x}, key {}) carries a bare (pre-2.33.0) signature — refused; \
-                                         the peer signing it is on 2.32 and must be upgraded (docs/guide/deprecations.md §40; {} more suppressed since the last warning)",
+                                        "SignedData from {} (signer={:#x}, key {}) is signed by a key its node has revoked, dropping ({} more suppressed since the last warning)",
                                         peer_addr, signer, update.key, suppressed
                                     );
                                 }
-                                continue;
-                            } else {
-                                // Row Q: say so when the signature is good under a key the node has
-                                // revoked — a compromised key still in use, counted for the operator.
-                                // Only on this failure path; a valid frame pays nothing for it. A key held and
-                                // neither trusted nor revoked is one whose certificate is not judged yet; and with no
-                                // trusted key for the signer, nothing says the signature is bad: a key held from a bare
-                                // identity record, which any member can write, is no answer.
-                                let signed_by = held.iter()
-                                    .filter(|k| !pub_key_set.contains(k))
-                                    .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes) || crate::tls::verify_bytes(k, &canonical, &sig_bytes));
-                                if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
-                                    seen.mark_and_check(update.nonce, ts);
-                                    task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    if let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
-                                        warn!(
-                                            "SignedData from {} (signer={:#x}, key {}) is signed by a key its node has revoked, dropping ({} more suppressed since the last warning)",
-                                            peer_addr, signer, update.key, suppressed
-                                        );
-                                    }
-                                } else if signed_by.is_some() || pub_key_set.is_empty() {
-                                    if let Some(suppressed) = unjudged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
-                                        warn!(
-                                            "SignedData from {} (signer={:#x}, key {}) is signed by a key this node does not trust, dropping (identity not yet received; {} more suppressed since the last warning)",
-                                            peer_addr, signer, update.key, suppressed
-                                        );
-                                    }
-                                } else {
+                            } else if signed_by.is_some() || pub_key_set.is_empty() {
+                                if let Some(suppressed) = unjudged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                     warn!(
-                                        "SignedData from {} (signer={:#x}) failed Ed25519 verification, dropping",
-                                        peer_addr, signer
+                                        "SignedData from {} (signer={:#x}, key {}) is signed by a key this node does not trust, dropping (identity not yet received; {} more suppressed since the last warning)",
+                                        peer_addr, signer, update.key, suppressed
                                     );
                                 }
-                                continue;
+                            } else {
+                                warn!(
+                                    "SignedData from {} (signer={:#x}) failed Ed25519 verification, dropping",
+                                    peer_addr, signer
+                                );
                             }
+                            continue;
                         }
                     }
                     // Unknown signer → fail-closed. Accepting unverifiable frames during the bootstrap

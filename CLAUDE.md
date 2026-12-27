@@ -22,7 +22,8 @@ a cluster is emergent from network reachability (peer-exchange + CA admission 鈥
 `CHANGELOG.md` and the delivery ledger [dev/history](docs/wiki/dev/history.md); each release's upgrade notes and
 *Check:* lines are in `CHANGELOG.md`, and the deprecations and behaviour changes in `docs/guide/deprecations.md`. At a release, **replace** the paragraph above; do not append to it (`RELEASING.md` 搂 6).
 
-Wire **v12** (`PREV = 11`). Scopes are **`Cluster 路 Group 路 Individual`** (all / subset / one),
+Wire **v13**, the only one spoken: a 2.x node is refused at its first frame, by name (`WIRE_VERSION`,
+`mycelium-core/src/framing.rs`, which also says when a frame may change before 3.0.0). Scopes are **`Cluster 路 Group 路 Individual`** (all / subset / one),
 shared by `SignalScope` and consensus (`cluster_propose` / `group_propose`). `system_stats()` is node-local runtime state, not a scope.
 
 ## The wiki workflow (non-negotiable)
@@ -210,7 +211,7 @@ is the state of play).
 - **The security architecture review of 2026-12-17** (`docs/plans/external-security-review-2026-12-17.md`): all ten
   rows, SR1鈥揝R10, closed on evidence and released in v2.44.0; SR5's refusal (#1060, 搂243) released in v2.45.0.
 - **Post-quantum** (`docs/plans/post-quantum.md`, agreed 2026-12-08): PQ1 released in v2.42.0; open: PQ1b (Mycelium's reqwest
-  clients), the negotiated-group counter (D8) and a required-hybrid mode; PQ2 (crypto agility, wire v13) is design, PQ3
+  clients), the negotiated-group counter (D8) and a required-hybrid mode; PQ2 (crypto agility) is design, PQ3
   (hybrid signatures) blocked upstream.
 - **Runtime gaps** (`docs/plans/runtime-gaps-2026-12-09.md`, agreed 2026-12-09): RG1 lost-majority recovery (design
   first), RG2 a footprint and load measurement, RG3 one application under a fault matrix, RG4 LLM usage an operator can

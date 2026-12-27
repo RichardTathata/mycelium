@@ -33,8 +33,8 @@
 //! ([`CALLER_CONTEXT_MAX_AGE_MS`] plus the drift bound behind, the drift bound ahead — post-360 row E).
 //! **Any rejection denies; nothing ever falls back to the node.**
 //!
-//! **Where it rides.** Inside the RPC payload, after the 8-byte nonce — the wire (v12) is
-//! unchanged: `[0x00 'G' 'W' 'C' 0x01] ‖ u16be len ‖ envelope JSON ‖ application payload`.
+//! **Where it rides.** Inside the RPC payload, after the 8-byte nonce, so no frame
+//! has a field for it: `[0x00 'G' 'W' 'C' 0x01] ‖ u16be len ‖ envelope JSON ‖ application payload`.
 //! [`RpcRequest::payload`](super::rpc::RpcRequest::payload) strips it, so every existing
 //! provider loop on a node running this code sees exactly the application bytes; the context is
 //! read through [`GossipAgent::gateway_caller`] / [`GossipAgent::request_principal`], and

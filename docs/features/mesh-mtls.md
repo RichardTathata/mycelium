@@ -59,7 +59,7 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
   bare-signed KV write frame is refused.
 - **Not built:** post-quantum signatures — the identity, the fleet CA and signed writes are Ed25519, and algorithm-tagged
   signatures are a design ([PQ2](../plans/post-quantum.md#pq2), [crypto agility](../design/crypto-agility.md)); a mode
-  that refuses a classical-only peer, and a count of hybrid and classical sessions; anti-entropy entries are not authenticated (a wire change, v13); another member's key history stays
+  that refuses a classical-only peer, and a count of hybrid and classical sessions; anti-entropy entries are not authenticated; another member's key history stays
   writable under the writer's own signature unless identity proofs are required, though no key is trusted for being in it; a holder of the fleet CA key can
   mint any identity ([what-is-proven § the compromised CA key](../operations/what-is-proven.md#recovery-from-compromised-fleet-ca-key)).
 - **Evidence:** the ledger rows
@@ -70,7 +70,7 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
 ## Go deeper
 
 - **Guide:** [09 § Enabling transport security](../guide/09-security.md#enabling-transport-security) and
-  [§ Wire-level KV signing](../guide/09-security.md#wire-level-kv-signing-v10).
+  [§ Wire-level KV signing](../guide/09-security.md#wire-level-kv-signing).
 - **Runbook:** [cert rotation](../operations/cert-rotation.md) (rotate, revoke, remove a member, issue off-node).
 - **Design:** [`identity-authentication.md`](../design/identity-authentication.md).
 - **Code:** [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs) (certificates, the handshake's verifiers),

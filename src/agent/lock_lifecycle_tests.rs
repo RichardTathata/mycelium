@@ -75,7 +75,7 @@ fn of_slot(slot: &str, kinds: &'static [&'static str]) -> impl Fn(&FrameView<'_>
             || (kinds.contains(&"decided") && *key == legacy[2]),
         FrameView::Signal { kind, payload, .. } if *kind == crate::consensus::consensus_kind::COMMIT && kinds.contains(&"commit") =>
             matches!(crate::consensus::decode_consensus_msg(&Bytes::copy_from_slice(payload)),
-                Some(crate::consensus::ConsensusMsg::Commit { slot: s, .. } | crate::consensus::ConsensusMsg::CommitTerm { slot: s, .. }) if *s == *slot),
+                Some(crate::consensus::ConsensusMsg::CommitTerm { slot: s, .. }) if *s == *slot),
         _ => false,
     }
 }
@@ -83,6 +83,15 @@ fn of_slot(slot: &str, kinds: &'static [&'static str]) -> impl Fn(&FrameView<'_>
 fn decided(a: &GossipAgent, slot: &str) -> u64 {
     a.task_ctx.kv_state.store.pin().get(format!("consensus/decided/{slot}").as_str())
         .and_then(|e| e.data.clone()).map(|b| crate::consensus::decode_ballot(&b)).unwrap_or(0)
+}
+
+/// The COMMIT of `slot`'s newest decision as `a` holds it, to be sent late.
+fn commit_of(a: &GossipAgent, slot: &str) -> crate::consensus::ConsensusMsg {
+    match crate::consensus_life::read_slot(&a.task_ctx.kv_state, slot, 0) {
+        crate::consensus_life::SlotView::Top(t) =>
+            crate::consensus::ConsensusMsg::CommitTerm { slot: Arc::from(slot), ballot: t.ballot, envelope: t.env.encode() },
+        other => panic!("{slot} has no decision record: {other:?}"),
+    }
 }
 
 fn leased(secs: u64) -> ConsensusConfig {
@@ -127,17 +136,15 @@ async fn row02_a_reopened_lease_does_not_adopt_the_expired_value() {
 /// committed entry, does not revive it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn row03_a_late_commit_does_not_revive_a_released_lock() {
-    use crate::consensus::{consensus_kind, encode_consensus_msg, ConsensusMsg};
+    use crate::consensus::{consensus_kind, encode_consensus_msg};
     let (n, _l) = mesh(2).await;
     let (a, l) = (&n[0], &n[1]);
     withhold(l, 1, of_slot("lock/r03", &["committed", "decided", "commit"]));
     let g = a.consensus().distributed_lock("r03", Duration::from_secs(60)).await.expect("acquire");
-    let value = a.consensus().consensus_get("lock/r03").expect("held");
-    let ballot = decided(a, "lock/r03");
+    let late = commit_of(a, "lock/r03");
     g.release();
     assert!(until(|| l.consensus().consensus_get("lock/r03").is_none() && a.consensus().consensus_get("lock/r03").is_none(), 5_000).await);
     heal(l, 1);
-    let late = ConsensusMsg::Commit { slot: Arc::from("lock/r03"), ballot, value };
     for _ in 0..20 {
         let _ = a.mesh().emit(consensus_kind::COMMIT, crate::signal::SignalScope::Cluster, encode_consensus_msg(&late));
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -304,15 +311,14 @@ async fn row22_an_adoption_keeps_the_holders_lease() {
 /// any record, does not displace the permanent decision fleet-wide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn row23_a_late_commit_does_not_displace_a_permanent_decision() {
-    use crate::consensus::{consensus_kind, encode_consensus_msg, ConsensusMsg};
+    use crate::consensus::{consensus_kind, encode_consensus_msg};
     let (n, _l) = mesh(2).await;
     let (a, l) = (&n[0], &n[1]);
     withhold(l, 1, of_slot("r23", &["life", "committed", "lease", "decided", "commit"]));
     assert!(matches!(a.consensus().cluster_propose("r23", Bytes::from_static(b"vA"), leased(1)).await, ConsensusResult::Committed { .. }));
-    let b1 = decided(a, "r23");
+    let late = commit_of(a, "r23");
     assert!(until(|| a.consensus().consensus_get("r23").is_none(), 5_000).await);
     assert!(matches!(a.consensus().cluster_propose("r23", Bytes::from_static(b"vP"), ConsensusConfig::default()).await, ConsensusResult::Committed { .. }));
-    let late = ConsensusMsg::Commit { slot: Arc::from("r23"), ballot: b1, value: Bytes::from_static(b"vA") };
     for _ in 0..20 {
         let _ = l.mesh().emit(consensus_kind::COMMIT, crate::signal::SignalScope::Individual(l.node_id().clone()), encode_consensus_msg(&late));
         tokio::time::sleep(Duration::from_millis(25)).await;

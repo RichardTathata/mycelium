@@ -37,8 +37,8 @@ plan [`plans/soc2-audit-gap-closure.md`](../plans/soc2-audit-gap-closure.md). Pr
 (2026-07-16) — a hardening MINOR (five-pass adversarial self-audit, input-fuzz gate,
 identity-authentication Phase 1a, `/ready` fix). **v2.1.0** (2026-07-15) — `LockService`, CI-gated Docker suites, the #164
 distributed-lock fixes; **v2.0.0** (all 16 milestones, 2026-06-21, + the v1.x production-readiness
-workstreams). Wire **v12** (PREV 11) — unchanged since v2.0.0, a backwards-compatible rolling
-upgrade. See [dev/history](dev/history.md) for the ledger.
+workstreams). 2.x speaks wire **v12**; `main`, on its way to 3.0, speaks **v13** and nothing else
+(`WIRE_VERSION`, `mycelium-core/src/framing.rs`). See [dev/history](dev/history.md) for the ledger.
 
 ## Sections
 

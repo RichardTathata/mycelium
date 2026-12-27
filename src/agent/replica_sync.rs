@@ -11,8 +11,7 @@
 //! the reason a simpler design was rejected:
 //!
 //! - **No wire change.** The exchange rides the existing RPC layer (Layer II individual-scope
-//!   signals), so `WIRE_VERSION` is untouched and a mixed-version cluster keeps working — a peer
-//!   that does not serve this kind simply never answers, which reads as *unknown*, not *did not
+//!   signals). A peer that does not serve this kind simply never answers, which reads as *unknown*, not *did not
 //!   persist*.
 //! - **No retained operation status.** The peer answers from live state: does my store hold this
 //!   exact stamp and content, and is my WAL synced past it? Nothing is remembered per operation,
