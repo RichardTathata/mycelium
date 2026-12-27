@@ -12,3 +12,13 @@
 
 Added the same day, from the review of #1182: a mirror that has not taken in the primary it followed fills before it serves,
 because an item completed while it was away would be offered again. The machine served at once before; the test failed first.
+
+Added 2026-12-27, from the second review:
+
+- **A property that excuses a state hides it.** Each "at rest" property excused every state with a damaged store. So the model
+  could not say that nobody would ever serve beside one, though a whole store stood next to it. Now it excuses only those
+  without a whole store that holds something. The old rule breaks three properties after 21 steps.
+- **A harness that is kinder than the driver hides the class of fault it was built for.** The world applied a write at once and
+  told the machine later; a driver does both together, later. The whole rule for writes that land late could be taken out.
+- **A clocked simulator that does not know the model found what the model lets pass:** how long nobody serves, how long an item is
+  hidden, how often a lease is granted twice.

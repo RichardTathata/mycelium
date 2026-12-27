@@ -32,22 +32,33 @@ fn all(name: &str, make: impl Fn(u64) -> Setup) -> BTreeMap<String, u64> {
     seen
 }
 
+/// What a crash leaves of each node's log: nothing, all, a part, or a damaged file, each as often as the others, and each beside
+/// each.
+fn logs(seed: u64, nodes: u32) -> String {
+    (0..nodes).map(|i| ['n', 'w', 'p', 'd'][(seed / 4u64.pow(i)) as usize % 4]).collect()
+}
+
+fn random(parts: &[Part], seed: u64) -> Setup {
+    let nodes = parts.len() as u32;
+    setup(parts, &logs(seed, nodes), 1 + (seed / 64) as u8 % 5, 1 + (seed / 320) as usize % 3)
+}
+
 #[test]
 fn two_auto_nodes() {
-    all("two auto", |s| setup(&[Auto, Auto], ["nn", "ww", "pp", "wn", "dd"][s as usize % 5], 2, 1 + s as usize % 3));
+    all("two auto", |s| random(&[Auto, Auto], s));
 }
 
 #[test]
 fn a_configured_primary_and_its_mirror() {
-    all("configured", |s| setup(&[Primary, Mirror], ["nn", "ww", "wn", "pw", "dw"][s as usize % 5], 2, 1 + s as usize % 3));
+    all("configured", |s| random(&[Primary, Mirror], s));
 }
 
 #[test]
 fn two_configured_primaries() {
-    all("two configured", |s| setup(&[Primary, Primary], ["nn", "ww", "wn", "nw"][s as usize % 4], 1, 2));
+    all("two configured", |s| random(&[Primary, Primary], s));
 }
 
 #[test]
 fn three_nodes() {
-    all("three", |s| setup(&[[Auto, Auto, Auto], [Primary, Mirror, Mirror], [Auto, Primary, Auto]][s as usize % 3], ["nnn", "www", "ppn", "nww", "dww"][s as usize % 5], 2, 2));
+    all("three", |s| random([&[Auto, Auto, Auto], &[Primary, Mirror, Mirror], &[Auto, Primary, Auto], &[Mirror, Auto, Primary], &[Primary, Primary, Auto]][s as usize % 5], s / 5));
 }

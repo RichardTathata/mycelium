@@ -65,10 +65,9 @@ impl Claim {
         self.knows.iter().any(|k| k.node == *node && k.term == Some(term))
     }
 
-    /// It can say what the store of `node`, which lives as `term` now, held in an earlier life: it knew that one whole, and
-    /// has lost nothing itself. An empty mirror that says "ended" says only that it has nothing more.
-    pub(super) fn can_vouch_for(&self, node: &NodeId, term: Term) -> bool {
-        self.whole && self.knows.iter().any(|k| k.node == *node && (k.before || k.term.is_some_and(|t| t != term)))
+    /// It lost nothing, and holds something: a store that can serve as it is.
+    pub(super) fn is_sound(&self) -> bool {
+        self.whole && !self.empty
     }
 
     /// It is a mirror of `node` whose pass has ended with the life `term`.
@@ -77,12 +76,17 @@ impl Claim {
     }
 }
 
-/// **Who stands**, of two nodes of `ring`: one whose log accepts before one whose log refuses; of two mirrors, one that lost
-/// nothing and has taken in a primary's whole store before one that has not; one that holds something before an empty one; a
-/// configured one before another; one with a log before one without; then the ring's own order. Every node ranks alike.
+/// **Who stands**, of two nodes of `ring`: one whose log accepts before one whose log refuses; one that lost nothing and holds
+/// something, before one with a damaged log, before an empty one; of two mirrors, one that lost nothing and has taken in a
+/// primary's whole store before one that has not; a configured one before another; one with a log before one without; then the
+/// ring's own order. Every node ranks alike.
+///
+/// An empty store stands after a damaged one because it would serve without what that one still has, and nobody would hear of
+/// the loss.
 pub fn stands_before(ring: &str, a: (&NodeId, &Claim), b: (&NodeId, &Claim)) -> bool {
     let mirrors = a.1.stand == Stand::Mirror && b.1.stand == Stand::Mirror;
-    let key = |c: &Claim| (!c.accepts, mirrors && !c.whole, mirrors && c.knows.is_empty(), c.empty, !c.configured, !c.logged);
+    let class = |c: &Claim| if c.is_sound() { 0 } else if c.whole { 2 } else { 1 };
+    let key = |c: &Claim| (!c.accepts, if mirrors { 0 } else { class(c) }, mirrors && !c.whole, mirrors && c.knows.is_empty(), c.empty, !c.configured, !c.logged);
     match key(a.1).cmp(&key(b.1)) {
         std::cmp::Ordering::Equal => a.0 != b.0 && election::winner(ring, &[a.0.clone(), b.0.clone()], Rule::Rendezvous) == Some(a.0),
         order => order.is_lt(),
@@ -151,6 +155,7 @@ pub enum Refusal {
 /// - advertise that it serves, is configured and holds something: callers go to it, and honest primaries copy all their items
 ///   to it and give way. It can then answer nothing, or falsely;
 /// - advertise as a mirror or as opening and never compare: a node that fills waits for it up to the limit, at each start;
+///   ask for one page after another and never end, and it waits for as long;
 /// - say that its pass has ended when it has not: that node then serves without what the member holds;
 /// - read every item with its content ([`Act::Compare`]);
 /// - send false completions, which delete items at every node, items that nobody put, another content for an item, which may

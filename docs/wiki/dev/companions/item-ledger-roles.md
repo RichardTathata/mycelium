@@ -32,12 +32,34 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   were allowed.
 - **A log that refuses ranks last**, before "holds something". Such a store copies before it gives way, like any other: to
   send needs no log. When nobody better serves, it lets go once a mirror has taken in all it holds.
-- **Only a mirror that knew a store can say what it lost.** An empty mirror ends a pass at once, having nothing. A damaged
-  store waits for one that had taken it in whole before, or for the operator to name the damaged file.
+- **Beside a damaged store the one that lost nothing takes the role**, whatever the operator configured. A damaged store that
+  fills never serves by itself. So a node that lost nothing and holds something does not follow it: it would wait for ever, as
+  both did in the first version. The damaged one follows it, brings what it has left, and is whole again once it holds all that
+  the one holds which serves. Order: whole with items, damaged, empty.
+- **What is lost then.** If the one that takes over knew the other to the last (`Claim::knows`), nothing. If it was behind, or has
+  restarted and cannot know, it takes in the salvage first, up to the fill limit. It still lacks what the other accepted after
+  the last change that got here, and lost with the file: items that callers were told are accepted, and completions, so some
+  items may be offered again. `Status::lost_at` and `Warning::Lost` name that node.
+  "To the last" is as far as this node saw: what the other took in while it was out of sight, on the far side of a cut, nobody
+  here can know, and then no loss is named.
+- **Nobody copies from a damaged store that fills.** An empty node would hold the salvage, look whole, serve, and hide the loss.
+  Where only empty or damaged nodes are left, the operator names the file. The others then follow that one.
 - **A mirror that has not taken in its primary fills before it serves.** New work reaches it before its first pass is over, so
   it can look up to date and still hold an item that was completed while it was away. It waits for that primary to come back
   and names it. After the fill limit it serves, still naming it, and then such an item can be offered again. The cost is a
-  later takeover. A mirror that restarts while no primary is there does not know what it lacks, and does not wait for this.
+  later takeover: with a primary that died just after the mirror came back, up to 16 looks (3 until its advertisement lapses, 2
+  that it is missed, the fill limit of 10, and one to act). A mirror that restarts while no primary is there does not know what
+  it lacks, and does not wait for this. The same wait follows for a mirror whose list was given up, or that knew only an
+  earlier life of its primary: neither holds all of it.
+- **What lands at a mirror and is not from its primary takes "ended" back.** A caller's write, or one from the primary before,
+  may reach the disk after the role has changed. The driver reports it then too. The mirror makes another pass at once.
+- **The fill limit counts from the last progress.** Otherwise a large store on a slow disk serves with a part of its items.
+- **A node that is not seen can still be heard.** A link may carry one way only. The better of two that serve says so to the
+  other after three looks, and what a node says in a message counts as seen, if it came after its advertisement was gone. One
+  that stopped says nothing more, so a clean stop is taken over as fast as before. A mirror asks its primary before it takes
+  the role from one that is out of sight.
+- **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases: the lease of
+  an item that is not there yet is dropped, and another than the heir may take the role.
 - **After the doors shut, the leases go once more**, before the node calls itself a mirror. They count as told only with the
   item they are on.
 - **A mirror that is behind rests as long as its last pass took**, so passes take at most half of the time.
@@ -49,6 +71,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 after each event asks the model to reach the same state in at most 8 of its own steps. **It does not see rules about time:** in
 the model any limit may run out at any moment. Those are tested one by one in `role/tests.rs`. Leases, and what a pass
 promises, are checked in the harness itself.
+
+A write is applied and told to the machine in one step, at any later time: that is what a driver does, and what let the tie see
+the two ways to a false "ended". Told apart from the write, as it was first, the whole rule could be taken out unnoticed.
 
 A difference is a finding about one of three: the machine, the model, or the harness. Twice the honest answer was that the
 model allowed too little, and twice that a property was not checked where it mattered.

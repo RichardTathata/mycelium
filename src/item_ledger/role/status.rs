@@ -11,7 +11,7 @@ pub struct Status {
     pub stand: Stand,
     /// On the machine's clock, as [`Here::now_ms`](super::Here::now_ms).
     pub since_ms: u64,
-    /// Filling: when it serves whoever is missing.
+    /// Filling: when it serves whoever is missing. It moves on while one of the missing makes its pass.
     pub limit_at_ms: Option<u64>,
     /// Filling: the mirrors it waits for. **Serving: the mirrors that have not compared with it yet**, so it may lack what
     /// they hold.
@@ -29,9 +29,12 @@ pub struct Status {
     pub configured_as_mirror: bool,
     /// Part of the history was lost with this file, and nothing has made up for it.
     pub incomplete: Option<String>,
-    /// It fills, and no mirror it sees can say what was lost: one that had taken in this store whole before the damage, and has
-    /// lost nothing itself. Start such a mirror, or accept the loss (`RoleConfig::accept_incomplete`).
-    pub needs_a_mirror_that_knew_it: bool,
+    /// Its log was damaged, and it sees no node that lost nothing and holds something: such a one would serve, and this one
+    /// follow it. Start one, or accept the loss (`RoleConfig::accept_incomplete`).
+    pub needs_a_whole_store: bool,
+    /// Serving: these nodes came back with a damaged log, and this store had not taken in all that they held. What they lost and
+    /// this store lacks is gone: work that was accepted, and completions, so that some items may be offered again.
+    pub lost_at: Vec<NodeId>,
     pub log_accepts: bool,
     /// This node does not find its own advertisement: it cannot tell "nobody is there" from "I see nobody", and takes no role
     /// until it can. One that serves goes on.
@@ -83,6 +86,8 @@ pub enum Warning {
     TwoConfigured { other: NodeId },
     ConfiguredAsMirror { of: NodeId },
     Behind { node: NodeId },
+    /// It serves, and this node lost something that nobody can make up for. See [`Status::lost_at`].
+    Lost { at: NodeId },
     /// Its log refuses changes, and this mirror has all it holds.
     SteppedDown { for_node: NodeId },
     /// It does not find its own advertisement in what it reads. Not the same as being alone.

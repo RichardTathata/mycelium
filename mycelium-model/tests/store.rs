@@ -17,17 +17,20 @@ fn explore(configuration: &str) -> (Vec<&'static str>, usize) {
 
 const PINNED: &[(&str, usize)] = &[
     ("one hops=3", 61_432),
-    ("pair crash=2", 503_394),
+    ("pair crash=2", 503_891),
     ("cpair crash=2 log=ww", 73_496),
-    ("cpair crash=2 log=dw", 1_986_024),
-    ("csecond crash=1", 219_692),
-    ("cold crash=2 hang=1 takes=0 two=0", 206_149),
+    ("cpair crash=2 log=dw", 1_400_475),
+    ("csecond crash=1", 219_944),
+    ("cold crash=2 hang=1 takes=0 two=0", 206_658),
     ("pair crash=1 sick=1 log=ww", 2_846_368),
-    ("pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", 709_918),
-    ("cpair crash=1 late=0 calm=1", 81_416),
-    ("cpair crash=1 stale=1 takes=0 two=0", 473_281),
+    ("pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", 819_086),
+    ("cpair crash=1 late=0 calm=1", 80_958),
+    ("cpair crash=1 stale=1 takes=0 two=0", 481_612),
     ("unheard puts=1 hops=1 takes=0 two=0 log=www blind=0 late=0 walk=0", 124_140),
-    ("cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1", 6_296_148),
+    ("cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1", 6_192_323),
+    ("pair crash=1 log=dd takes=0 two=0", 91_224),
+    ("cpair crash=2 log=dw takes=0 two=0", 224_579),
+    ("strangers log=ww lands=1 takes=0 two=0", 2_836_440),
 ];
 
 #[test]
@@ -82,6 +85,8 @@ fn planted_every_rule_is_needed() {
         ("oldlife", "pair crash=1 takes=0 two=0"),
         ("sickstays", "pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0"),
         ("anymirror", "pair crash=1 log=dd takes=0 two=0"),
+        ("wholewaits", "cpair crash=2 log=dw takes=0 two=0"),
+        ("landkeeps", "pair crash=1 log=ww lands=1 takes=0 two=0"),
         ("nolimit", "cpair crash=1 late=0 hang=1"),
     ];
     // An ack for an item never seen is refused so that a mistyped id is not answered ok. An empty node ranks last, and a

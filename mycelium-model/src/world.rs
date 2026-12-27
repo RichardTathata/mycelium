@@ -83,13 +83,13 @@ struct Station {
     log: Vec<Change<Content>>,
     leases: Table,
     open_doors: bool,
-    /// The driver's own queue: done and not yet told to the machine.
-    told_later: VecDeque<Input<Content>>,
+    /// What the driver has under way.
+    under_way: VecDeque<Later>,
     /// Every advertisement so far, and of each other node the one last received.
     adverts: Vec<Option<Claim>>,
     received: Vec<Option<usize>>,
     /// What the machine was last shown, in the model's terms.
-    saw: [Option<(Role, bool, bool)>; N],
+    saw: [Option<(Role, bool, bool, bool)>; N],
     /// What it held when its copy began, and to whom.
     copy: Option<(u8, [u8; K])>,
     /// The last other store that this one asked to begin a pass: it and its life, and what both held then.
@@ -97,6 +97,16 @@ struct Station {
     /// The life its pass was last seen to have ended with.
     ended: Option<Term>,
     lives: u64,
+}
+
+/// A write that is on its way to the disk, or a term that is being drawn. **A write is applied and told to the machine in one
+/// step, and that may be long after it was asked for:** the role, and the store that is followed, may have changed.
+#[derive(Clone, Debug)]
+enum Later {
+    Write { write: u64, changes: Vec<Change<Content>> },
+    /// A caller's, begun while the doors were open.
+    Work { change: Change<Content>, k: usize },
+    Drawn,
 }
 
 struct Flight {
@@ -158,7 +168,7 @@ impl World {
                 log: Vec::new(),
                 leases: Table::default(),
                 open_doors: false,
-                told_later: VecDeque::new(),
+                under_way: VecDeque::new(),
                 adverts: Vec::new(),
                 received: vec![None; count],
                 saw: [None; N],
@@ -168,7 +178,7 @@ impl World {
                 lives: 0,
             })
             .collect();
-        let blank = Node { role: Role::Down, conf: false, second: false, sick: false, hung: false, x: [0; K], lease: [0; K], view: [None; N], ended: NOBODY, hurt: false, vouched: false, full: 0, knew: 0, walk: Walk::default(), was: 0 };
+        let blank = Node { role: Role::Down, conf: false, second: false, sick: false, hung: false, x: [0; K], lease: [0; K], view: [None; N], ended: NOBODY, hurt: false, full: 0, knew: 0, walk: Walk::default(), was: 0 };
         let n = setup.parts.iter().map(|p| Node { conf: *p == Part::Primary, second: *p == Part::Mirror, ..blank }).collect();
         let state = State { n, ever: [0; K], crash: setup.crashes, bad: 0 };
         let model = StoreModel {
@@ -190,6 +200,7 @@ impl World {
             calm: false,
             puts: false,
             walk: true,
+            lands: true,
         };
         World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false }
     }
@@ -269,7 +280,7 @@ impl World {
     fn give_views(&self, s: &mut State) {
         for (i, node) in self.nodes.iter().enumerate() {
             let me = s.n[i].role;
-            s.n[i].view = node.saw.map(|v| v.and_then(|(role, empty, sick)| StoreModel::shown(me, role, empty, sick)));
+            s.n[i].view = node.saw.map(|v| v.and_then(|(role, empty, sick, hurt)| StoreModel::shown(me, role, (empty, sick, hurt))));
             let claim = self.claim(i);
             let known = |before: bool| {
                 let bits = claim.knows.iter().filter_map(|k| {
@@ -308,6 +319,8 @@ impl World {
             self.give_views(&mut start);
         }
         let mut found = Self::same(&start, &goal).then(|| start.clone());
+        // Two of the model's steps may lead to one state, one of them where a rule forbids it: the way that breaks nothing counts.
+        let mut broken = None;
         let (mut front, mut met) = (vec![start.clone()], std::collections::HashSet::from([start.clone()]));
         for _ in 0..STEPS {
             if found.is_some() || front.is_empty() {
@@ -333,8 +346,12 @@ impl World {
                         continue;
                     }
                     if Self::same(&n, &goal) {
-                        found = Some(n);
-                        break;
+                        if n.bad == start.bad {
+                            found = Some(n);
+                            break;
+                        }
+                        broken = broken.or(Some(n));
+                        continue;
                     }
                     after.push(n);
                 }
@@ -344,7 +361,7 @@ impl World {
             }
             front = after;
         }
-        let Some(mut state) = found else {
+        let Some(mut state) = found.or(broken) else {
             return Err(self.failure(what, &start, &goal, &format!("not reached in {STEPS} of the model's steps, {} states tried", met.len())));
         };
         self.give_views(&mut state);
@@ -399,15 +416,11 @@ impl World {
                 self.net.push(Flight { from: i, to, call, life, message: Message::Answer(reply), held });
             }
             Effect::Write { write, changes } => {
-                let ok = !self.nodes[i].sick;
-                if ok {
-                    changes.into_iter().for_each(|c| self.apply(i, c));
-                }
-                self.nodes[i].told_later.push_back(Input::Written { write, ok });
+                self.nodes[i].under_way.push_back(Later::Write { write, changes });
             }
             Effect::NewTerm => {
                 self.draw(i);
-                self.nodes[i].told_later.push_back(Input::Drawn);
+                self.nodes[i].under_way.push_back(Later::Drawn);
             }
             Effect::MadeWhole => self.nodes[i].hurt &= self.nodes[i].sick,
             Effect::Advertise => {
@@ -460,9 +473,9 @@ impl World {
             0..22 => self.look(i),
             22..32 => self.receive_advert(i),
             32..62 => self.deliver(),
-            62..74 => self.tell(i),
+            62..74 => self.finish(i, &mut exact),
             74..79 => self.give_up(),
-            79..94 => self.work(i, &mut exact),
+            79..94 => self.work(i),
             _ => self.fault(i, &mut exact),
         };
         let Some(what) = what else { return Ok(()) };
@@ -498,24 +511,28 @@ impl World {
             return None;
         }
         let mut others = Vec::new();
-        let mut saw = [None; N];
         for j in (0..self.nodes.len()).filter(|j| *j != i) {
             if let Some(claim) = self.nodes[i].received[j].and_then(|v| self.nodes[j].adverts[v].clone()) {
-                let role = match claim.stand {
-                    Stand::Opening => Role::Opening,
-                    Stand::Candidate => Role::Candidate,
-                    Stand::Filling => Role::Fill,
-                    Stand::Serving => Role::Serve,
-                    Stand::Mirror => Role::Follow,
-                };
-                saw[j] = Some((role, claim.empty, !claim.accepts));
                 others.push((self.nodes[j].id.clone(), claim, self.nodes[i].received[j].unwrap_or(0) as u64));
             }
         }
         let heard = !others.is_empty();
-        self.nodes[i].saw = saw;
         let sees_itself = self.quiet || self.below(16) > 0;
         self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself }));
+        let mut saw = [None; N];
+        for (node, claim) in self.nodes[i].machine.as_ref().map(Machine::sees).unwrap_or_default() {
+            let role = match claim.stand {
+                Stand::Opening => Role::Opening,
+                Stand::Candidate => Role::Candidate,
+                Stand::Filling => Role::Fill,
+                Stand::Serving => Role::Serve,
+                Stand::Mirror => Role::Follow,
+            };
+            if let Some(j) = self.nodes.iter().position(|n| n.id == node) {
+                saw[j] = Some((role, claim.empty, !claim.accepts, !claim.whole));
+            }
+        }
+        self.nodes[i].saw = saw;
         Some(format!("look {i}: saw {saw:?}"))
     }
 
@@ -573,14 +590,38 @@ impl World {
         Some(what)
     }
 
-    /// The driver tells the machine of a write, or of a term, that it made before.
-    fn tell(&mut self, i: usize) -> Option<String> {
-        if self.nodes[i].hung {
+    /// Something that the driver has under way is done, in any order, and the machine is told.
+    fn finish(&mut self, i: usize, exact: &mut Option<Action>) -> Option<String> {
+        if self.nodes[i].hung || self.nodes[i].under_way.is_empty() {
             return None;
         }
-        let input = self.nodes[i].told_later.pop_front()?;
-        let what = format!("tell {i}: {input:?}");
-        self.step(i, input);
+        let which = if self.quiet { 0 } else { self.below(self.nodes[i].under_way.len()) };
+        let later = self.nodes[i].under_way.remove(which)?;
+        let what = format!("done {i}: {later:?}");
+        let ok = !self.nodes[i].sick;
+        match later {
+            Later::Write { write, changes } => {
+                if ok {
+                    changes.into_iter().for_each(|c| self.apply(i, c));
+                }
+                self.step(i, Input::Written { write, ok });
+            }
+            Later::Work { change, k } if ok => {
+                let (at, value) = match &change {
+                    Change::Live { at, body } => (*at, live(at.hop as u8, body.0)),
+                    Change::Done(run) => (ItemRef { id: run.first(), hop: run.hop() }, done(run.hop() as u8)),
+                };
+                self.apply(i, change);
+                self.nodes[i].leases.0.remove(&match value {
+                    v if crate::store::is_live(v) && at.hop > 0 => ItemRef { hop: at.hop - 1, ..at },
+                    _ => at,
+                });
+                *exact = Some(Action::Land(i as u8, k as u8, value));
+                self.step(i, Input::Changed(vec![at.id]));
+            }
+            Later::Work { .. } => return None, // refused, and the caller is told so
+            Later::Drawn => self.step(i, Input::Drawn),
+        }
         self.watch_copy(i);
         Some(what)
     }
@@ -615,7 +656,7 @@ impl World {
         }
     }
 
-    fn work(&mut self, i: usize, exact: &mut Option<Action>) -> Option<String> {
+    fn work(&mut self, i: usize) -> Option<String> {
         let node = &self.nodes[i];
         if !node.up || node.hung || node.sick || !node.open_doors {
             return None;
@@ -625,7 +666,7 @@ impl World {
             None => {
                 let id = self.nodes[i].ids.issue().expect("an id");
                 self.items[k] = Some(id);
-                (Change::Live { at: ItemRef { id, hop: 0 }, body: Content(0) }, Action::Put(i as u8, k as u8))
+                (Change::Live { at: ItemRef { id, hop: 0 }, body: Content(0) }, format!("puts {k}"))
             }
             Some(id) => {
                 let v = self.nodes[i].ledger.value(id)?;
@@ -644,16 +685,14 @@ impl World {
                     }
                     2 if v.hop + 1 < u32::from(self.setup.hops) => {
                         let v = self.below(2) as u8;
-                        (Change::Live { at: at.next()?, body: Content(v) }, Action::Advance(i as u8, k as u8, v))
+                        (Change::Live { at: at.next()?, body: Content(v) }, format!("advances {k}"))
                     }
-                    _ => (Change::Done(Run::one(at)), Action::Finish(i as u8, k as u8)),
+                    _ => (Change::Done(Run::one(at)), format!("finishes {k}")),
                 }
             }
         };
-        self.apply(i, change);
-        *exact = Some(action);
-        self.nodes[i].told_later.push_back(Input::Changed(self.items[k].into_iter().collect()));
-        Some(format!("work {i}: {action:?}"))
+        self.nodes[i].under_way.push_back(Later::Work { change, k });
+        Some(format!("work {i}: {action}"))
     }
 
     fn fault(&mut self, i: usize, exact: &mut Option<Action>) -> Option<String> {
@@ -716,7 +755,7 @@ impl World {
         (node.began, node.ended) = (None, None);
         node.lives += 1;
         node.leases = Table::default();
-        node.told_later.clear();
+        node.under_way.clear();
         node.received.iter_mut().for_each(|r| *r = None);
         self.waiting.retain(|w| w.0 != i);
         self.holds(i)
@@ -787,8 +826,9 @@ impl World {
                 }
             }
             self.drain()?;
-            // a damaged store, and nobody who knew it: it waits for the operator
-            let waits = (0..self.nodes.len()).any(|i| self.role(i) == Role::Fill && self.status(i).needs_a_mirror_that_knew_it);
+            // a damaged store, and none that lost nothing and holds something: it waits for the operator
+            let sound = |i: usize| !self.claim(i).empty && self.claim(i).whole;
+            let waits = (0..self.nodes.len()).any(|i| self.role(i) == Role::Fill && self.status(i).needs_a_whole_store) && !(0..self.nodes.len()).any(sound);
             if round > 40 && self.net.is_empty() && waits {
                 *self.seen.entry("rest: waits for the operator".into()).or_default() += 1;
                 return Ok(());
@@ -804,9 +844,10 @@ impl World {
         for _ in 0..20_000 {
             let mut any = false;
             for i in 0..self.nodes.len() {
-                while let Some(what) = self.tell(i) {
+                let mut exact = None;
+                while let Some(what) = self.finish(i, &mut exact) {
                     any = true;
-                    self.done(what, None)?;
+                    self.done(what, exact.take())?;
                 }
             }
             if !self.net.is_empty() {

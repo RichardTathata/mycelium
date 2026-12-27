@@ -6,7 +6,7 @@ use super::claim::{Lease, Refusal, Reply, Request};
 use super::machine::{Effect, Here};
 use crate::NodeId;
 use crate::item_ledger::{Ack, Ask, Body, Change, ItemId, ItemRef, Limits, PageError, Pass, Standing, Unconfirmed};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 /// The longest wait for one answer: where a page is one item already, only more time can help.
 pub const LONGEST_WAIT_MS: u64 = 60_000;
@@ -52,30 +52,49 @@ impl Pace {
     }
 }
 
-/// The leases that one life of a store has been told of. Told once: that store may since have given the item back.
+/// Refusals of a log in a row, a look apart, before a pass goes on without what that log should take.
+const REFUSALS: u32 = 3;
+/// Two leases of an item that end so close together are one: clocks are not shared, and a lease that comes back from the store
+/// it was told to must not be told again, a little longer each time.
+const SAME_LEASE_MS: u64 = 1_000;
+
+/// The leases that one life of a store has been told of, each with its end on this node's clock. Told once: that store may
+/// since have given the item back. **A lease that ends later is another one**, granted since, and is told.
 #[derive(Debug, Default)]
-pub(super) struct Told(HashSet<ItemRef>);
+pub(super) struct Told(HashMap<ItemRef, u64>);
 
 impl Told {
     /// Every lease that runs here and that life has not been told of.
     pub fn running<B>(&self, here: &Here<'_, B>) -> Vec<Lease> {
-        here.leases.running().into_iter().filter(|(at, _)| !self.0.contains(at)).collect()
+        here.leases.running().into_iter().filter(|l| self.is_new(here, l)).collect()
+    }
+
+    fn is_new<B>(&self, here: &Here<'_, B>, (at, left): &Lease) -> bool {
+        self.0.get(at).is_none_or(|end| here.now_ms + left > end + SAME_LEASE_MS)
     }
 
     fn untold<B>(&self, here: &Here<'_, B>, items: impl Iterator<Item = ItemRef>) -> Vec<Lease> {
-        items.filter(|at| !self.0.contains(at)).filter_map(|at| here.leases.left_ms(at).map(|ms| (at, ms))).collect()
+        items.filter_map(|at| here.leases.left_ms(at).map(|ms| (at, ms))).filter(|l| self.is_new(here, l)).collect()
     }
 
-    pub fn told<'l>(&mut self, leases: impl Iterator<Item = &'l Lease>) {
-        self.0.extend(leases.map(|l| l.0));
+    /// That store has these, or gave them.
+    pub fn told(&mut self, leases: impl Iterator<Item = Ends>) {
+        self.0.extend(leases);
     }
+}
+
+/// A lease by its end, on this node's clock.
+pub(super) type Ends = (ItemRef, u64);
+
+pub(super) fn ends<B>(here: &Here<'_, B>, leases: &[Lease]) -> Vec<Ends> {
+    leases.iter().map(|(at, left)| (*at, here.now_ms.saturating_add(*left))).collect()
 }
 
 #[derive(Debug)]
 enum Stage<B> {
-    Asked { call: u64, ask: Ask, leases: Vec<Lease> },
+    Asked { call: u64, ask: Ask, leases: Vec<Ends> },
     Writing { write: u64, then: Unconfirmed, send: VecDeque<Vec<Change<B>>> },
-    Sending { call: u64, then: Unconfirmed, leases: Vec<Lease>, left: VecDeque<Vec<Change<B>>>, acks: Vec<Ack> },
+    Sending { call: u64, then: Unconfirmed, leases: Vec<Ends>, left: VecDeque<Vec<Change<B>>>, acks: Vec<Ack> },
     /// Between two steps, or stopped at one: [`Copy::go_on`] asks again from the same place.
     Still,
 }
@@ -103,12 +122,14 @@ pub(super) struct Copy<B> {
     /// This store has taken in all that the other had to give so far, and the other all that this one had.
     pub took: bool,
     pub gave: bool,
+    /// So often has a log refused something of the present range.
+    refusals: u32,
     stage: Stage<B>,
 }
 
 impl<B: Body> Copy<B> {
     pub fn new(of: NodeId, pass: Pass, pace: Pace) -> Copy<B> {
-        Copy { of, pass, pace, at: ItemId::FIRST, stuck: false, took: true, gave: true, stage: Stage::Still }
+        Copy { of, pass, pace, at: ItemId::FIRST, stuck: false, took: true, gave: true, refusals: 0, stage: Stage::Still }
     }
 
     pub fn is_still(&self) -> bool {
@@ -127,8 +148,9 @@ impl<B: Body> Copy<B> {
         self.at = ask.from;
         let leases = told.untold(here, ask.live.iter().map(|t| t.at));
         *next += 1;
-        out.push(Effect::Send { call: *next, to: self.of.clone(), request: Request::Compare { ask: ask.clone(), leases: leases.clone() }, wait_ms: self.pace.wait_ms });
-        self.stage = Stage::Asked { call: *next, ask, leases };
+        let ends = ends(here, &leases);
+        out.push(Effect::Send { call: *next, to: self.of.clone(), request: Request::Compare { ask: ask.clone(), leases }, wait_ms: self.pace.wait_ms });
+        self.stage = Stage::Asked { call: *next, ask, leases: ends };
         Went::On
     }
 
@@ -153,6 +175,8 @@ impl<B: Body> Copy<B> {
                 self.go_on(here, told, next, out)
             }
             (_, Some(Reply::No(Refusal::OtherLife | Refusal::NotMine(_) | Refusal::NotAllowed))) => Went::Lost,
+            // a log that refuses may accept again at the next look: the same once more
+            (_, Some(Reply::No(Refusal::Log))) if self.is_worth_another() => Went::Stopped,
             (Stage::Asked { ask, .. }, Some(Reply::No(Refusal::Log))) if !ask.done.is_empty() => {
                 self.gave = false;
                 self.go_on(here, told, next, out)
@@ -166,7 +190,7 @@ impl<B: Body> Copy<B> {
             (Stage::Asked { ask, leases, .. }, Some(Reply::Compare(answer))) => {
                 // On an item that the other store did not have, a lease goes with the item. What is behind the answer's end is
                 // asked about again.
-                told.told(leases.iter().filter(|(at, _)| answer.to.is_none_or(|to| at.id < to) && !answer.want.contains(at)));
+                told.told(leases.into_iter().filter(|(at, _)| answer.to.is_none_or(|to| at.id < to) && !answer.want.contains(at)));
                 match self.pass.take(here.ledger, &ask, answer, &here.judge(), &self.pace.limits) {
                     Err(PageError::OtherLife) => Went::Lost,
                     Err(_) => Went::Stopped,
@@ -185,7 +209,7 @@ impl<B: Body> Copy<B> {
                 }
             }
             (Stage::Sending { then, leases, left, mut acks, .. }, Some(Reply::Values(ack))) => {
-                told.told(leases.iter());
+                told.told(leases.into_iter());
                 self.pace.answered();
                 self.stuck = false;
                 acks.push(ack);
@@ -198,6 +222,7 @@ impl<B: Body> Copy<B> {
     /// The write under way was made, or refused by the log.
     pub fn written(&mut self, here: &Here<'_, B>, ok: bool, told: &mut Told, next: &mut u64, out: &mut Vec<Effect<B>>) -> Went {
         match std::mem::replace(&mut self.stage, Stage::Still) {
+            Stage::Writing { .. } if !ok && self.is_worth_another() => Went::Stopped,
             Stage::Writing { then, send, .. } => {
                 self.took &= ok;
                 self.send(here, then, send, Vec::new(), told, next, out)
@@ -206,9 +231,17 @@ impl<B: Body> Copy<B> {
         }
     }
 
+    fn is_worth_another(&mut self) -> bool {
+        self.refusals += 1;
+        self.refusals < REFUSALS && self.took && self.gave
+    }
+
     fn confirm(&mut self, here: &Here<'_, B>, then: Unconfirmed, acks: &[Ack], told: &Told, next: &mut u64, out: &mut Vec<Effect<B>>) -> Went {
         match self.pass.confirm(then, acks) {
-            Ok(()) => self.go_on(here, told, next, out),
+            Ok(()) => {
+                self.refusals = 0; // only now has it got on
+                self.go_on(here, told, next, out)
+            }
             Err(PageError::OtherLife) => Went::Lost,
             Err(_) => Went::Stopped,
         }
@@ -223,9 +256,10 @@ impl<B: Body> Copy<B> {
             return self.confirm(here, then, &acks, told, next, out);
         };
         let leases = told.untold(here, changes.iter().filter_map(|c| if let Change::Live { at, .. } = c { Some(*at) } else { None }));
+        let ends = ends(here, &leases);
         *next += 1;
-        out.push(Effect::Send { call: *next, to: self.of.clone(), request: Request::Values { to: self.pass.of(), of: here.ids.term(), changes, leases: leases.clone() }, wait_ms: self.pace.wait_ms });
-        self.stage = Stage::Sending { call: *next, then, leases, left, acks };
+        out.push(Effect::Send { call: *next, to: self.of.clone(), request: Request::Values { to: self.pass.of(), of: here.ids.term(), changes, leases }, wait_ms: self.pace.wait_ms });
+        self.stage = Stage::Sending { call: *next, then, leases: ends, left, acks };
         Went::On
     }
 }
