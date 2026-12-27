@@ -233,7 +233,8 @@ the reason `WithdrawnUnderStolenKey`: the withdrawal may be yours or the thief's
 challenge, or a provider's word against its own release, counts again, whoever withdrew it. A withdrawal that arrives after the theft is
 known does nothing. Two readers can therefore differ, by what each held before. To lift one the thief made, withdraw it: a record of
 yours with a `Retracts` link to the thief's. Signing the withdrawn record again does not lift it. A lift lasts over your next planned
-rotation. To take it back, sign the first withdrawal again.
+rotation, unless the withdrawal is dated later than the lift: a thief can date one far ahead. Then
+publish a new lift under the new key. To take a lift back, sign the first withdrawal again.
 
 **A stream the thief moved goes on.** A reader that took the thief's head holds it as its checkpoint. Once the key is called stolen, your
 head under the new key takes its place, whatever the two numbers; the reader answers `ReplacedAfterTheft` and counts it. The records the thief's
@@ -241,7 +242,7 @@ head pointed at were signed with the stolen key, so they count for nothing there
 
 **Your readers remember that it happened.** An issuer could do the same to its own stream: call its key stolen and offer a new first head, so that
 what it published before seems not to exist. So a reader keeps what it held before, over restarts (`replaced`), and marks a fork it had noted there as
-from before the theft. [Tenure rules](21-mandates.md) take such a stream as of unknown origin until its heads pass the earlier checkpoint
+from before the theft. [Tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass the earlier checkpoint
 again, or the reader is given a baseline.
 
 An outside issuer does the same after a change of key; its readers `untrust` the name and `trust` the new key. After a

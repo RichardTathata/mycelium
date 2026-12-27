@@ -13449,7 +13449,7 @@ and one key in two fleets, what was signed in the one counted in the other.
   then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
   withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
 - **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted. The reader keeps what it
-  held, and [tenure rules](21-mandates.md) read such a stream's origin as unknown.
+  held, and [tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass that one again.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
   [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.

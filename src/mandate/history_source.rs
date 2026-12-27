@@ -25,8 +25,8 @@
 //!   [`AppointmentStream::from_parts`] read that); the knowledge layer holds forks in memory, so a restart
 //!   forgets one.
 //! - **A stream that began again.** An authority can call its own key stolen and offer a new first head, which a reader takes in the place of its
-//!   checkpoint. The reader keeps what it held before, over restarts, and here such a stream has an **unknown origin**, unless the walk passes
-//!   the earlier checkpoints or reaches the caller's baseline. So terms served before do not vanish from a limit: the rule reads unknown.
+//!   checkpoint. The reader keeps what it held before, over restarts, and here such a stream vouches for **nothing**, as a forked one, until the walk
+//!   passes the earlier checkpoints or reaches the caller's baseline. So terms served before do not vanish from a rule: each reads unknown.
 //! - **Availability.** A linked head whose appointment record cannot be fetched is a **gap**; only the
 //!   terms after the last gap are vouched for. The stream must carry one appointment per head: `records`
 //!   must answer `None` for a record that is not an appointment (a gap), and a head repeating an earlier
@@ -69,7 +69,7 @@ pub struct AppointmentStream<'a> {
     /// ([`ForkRecord::before_theft`](crate::knowledge::heads::ForkRecord::before_theft)) is not meant: what it leaves in doubt is `replaced`.
     pub forked: bool,
     /// The digests of the checkpoints this reader held on the stream that gave way after a theft. Until the walk back passes every one of
-    /// them, or a baseline is reached first, the origin is unknown: the issuer may have called its own key stolen to begin again.
+    /// them, or a baseline is reached first, nothing is vouched for: the issuer may have called its own key stolen to begin again.
     pub replaced: Vec<[u8; 32]>,
 }
 
@@ -197,10 +197,12 @@ pub fn history_from_appointment_stream(
     if linked.is_empty() {
         return TermHistory::from_chain(Vec::new(), Origin::Unknown, &unknown_head);
     }
-    // A checkpoint that gave way after a theft was a longer history, or another. Unless it lies on this walk, nobody can say that the walk
-    // begins where the stream did.
+    // A checkpoint that gave way after a theft was a longer history, or another. Unless it lies on this walk, or the walk ends at the
+    // caller's baseline, the terms seen may stand in the place of others, so not even the newest of them decides a rule.
     let passed = |digest: &[u8; 32]| linked.iter().any(|sh| sh.head.digest() == *digest);
-    let continues = stream.replaced.iter().all(passed);
+    if reached != Some(true) && !stream.replaced.iter().all(passed) {
+        return TermHistory::from_chain(Vec::new(), Origin::Unknown, &unknown_head);
+    }
     linked.reverse(); // oldest first
 
     // Terms after the last gap: a head whose record is unavailable breaks the chain there — and so does a
@@ -228,7 +230,7 @@ pub fn history_from_appointment_stream(
     }
     // The origin holds only when nothing is missing between it and the head.
     let origin = match (whole, reached, origin) {
-        (true, Some(false), _) if continues => Origin::Genesis,
+        (true, Some(false), _) => Origin::Genesis,
         (true, Some(true), StreamOrigin::Baseline { after, cumulative_ms, .. }) => {
             if let Some(first) = terms.first_mut() {
                 first.previous = Some(after.clone());
@@ -389,10 +391,10 @@ mod tests {
 
     /// **An authority cannot make earlier terms vanish by beginning its stream again.** ada has served ten terms. The authority calls its own key
     /// stolen and offers a new first head under the next one, on which ada has served one; the reader takes it, as it must after a real
-    /// theft. What it held before is kept, over a restart too, so the origin is unknown and the limit on tenure reads unknown, never
-    /// eligible. It is known again once the walk passes the old checkpoint, or reaches a baseline the caller trusts.
+    /// theft. What it held before is kept, over a restart too, so the stream vouches for nothing and every rule reads unknown, never
+    /// eligible. It decides again once the walk passes the old checkpoint, or reaches a baseline the caller trusts.
     #[tokio::test]
-    async fn a_stream_begun_again_after_a_theft_has_no_known_origin() {
+    async fn a_stream_begun_again_after_a_theft_vouches_for_nothing() {
         use crate::knowledge::durable::DurableHeadCheckpoints;
         let mut a = authority();
         let (heads, mut records) = stream(&a, 1, 10, |_| "ada", None);
@@ -425,7 +427,7 @@ mod tests {
         assert_eq!(reader.offer(&second, &[], Some(FLEET), &a.members, &a.ext).await, HeadVerdict::Advanced { from: Some(1), to: 2 });
         assert!(matches!(reader.forks(), [f] if f.before_theft), "the fork is kept, as from before: {:?}", reader.forks());
 
-        let rules = IncumbencyRules { max_cumulative_ms: Some(8 * DAY), ..IncumbencyRules::default() };
+        let rules = IncumbencyRules { max_consecutive_terms: Some(3), max_cumulative_ms: Some(8 * DAY), cooling_off_ms: Some(5 * DAY), ..IncumbencyRules::default() };
         let mut presented = vec![first.clone(), second.clone()];
         presented.extend(heads.iter().cloned());
         let read = |reader: &DurableHeadCheckpoints, presented: &[SignedHead], origin| {
@@ -451,8 +453,11 @@ mod tests {
             assert_eq!(gone.iter().map(|r| (r.checkpoint.seq, r.checkpoint.digest, r.checkpoint.key)).collect::<Vec<_>>(), [(10, heads[9].head.digest(), old_pk)]);
             assert!(gone[0].at_ms > 0);
             let h = read(&reader, &presented, StreamOrigin::Unknown);
-            assert!(!h.coverage().from_genesis && h.coverage().through_head, "restarted {restarted}: {:?}", h.coverage());
-            assert!(matches!(tenure(&h), Some(RuleVerdict::Unknown(_))), "restarted {restarted}: {:?}", tenure(&h));
+            assert!(h.coverage().continuous_suffix == 0 && !h.coverage().through_head, "restarted {restarted}: {:?}", h.coverage());
+            let e = eligible_strict(&rules, &h, &pid("ada"), 30 * DAY);
+            for (rule, verdict) in [("in a row", &e.consecutive), ("in all", &e.cumulative), ("cooling off", &e.cooling_off)] {
+                assert!(matches!(verdict, Some(RuleVerdict::Unknown(_))), "restarted {restarted}, {rule}: {verdict:?}");
+            }
             assert_eq!(tenure(&read(&reader, &presented, baseline())), Some(RuleVerdict::Eligible), "restarted {restarted}: from a baseline the caller trusts");
         }
 

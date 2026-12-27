@@ -109,7 +109,7 @@ had no ancestry, so a higher `seq` from a different history passed.
   - **A checkpoint names the key that signed it** (2026-12-27). When the issuer calls that key stolen, a head under its present key that
     does not extend the checkpoint replaces it (`ReplacedAfterTheft`, counted). **What it replaced is kept for good** (`replaced`: which head, under
     which key, when), and a fork noted there is marked `before_theft`: the issuer can do this to its own stream, and a checkpoint protects
-    the reader from the issuer too. The mandate history source takes such a stream as of unknown origin until the walk passes the
+    the reader from the issuer too. The mandate history source takes nothing from such a stream until the walk passes the
     earlier checkpoint or reaches a baseline. Without the replacement a thief that moved a
     stream to `u64::MAX` before the theft was known would have blocked it at that reader for good.
 - **Durability as a contract.** A `CheckpointStore` trait:

@@ -79,7 +79,8 @@ old key could have put one.
 **Support withdrawn under a key since called stolen stays out** (2026-12-27, `classify_eligible`, `WithdrawnUnderStolenKey`), where the reader held
 the withdrawal before it learned of the theft. It may be the member's word or the thief's, and the reader takes the more careful
 reading, so a challenge or a disowning withdrawn so counts again. One that arrives later counts for nothing, or a thief could go on
-withdrawing. The member confirms it by signing the withdrawal again and lifts it by withdrawing it. Signing the withdrawn record again does
+withdrawing. The member confirms it by signing the withdrawal again and lifts it by withdrawing it, under a key replaced since
+only if the lift is dated no earlier than the withdrawal (such a key can still sign with an earlier date). Signing the withdrawn record again does
 neither, since a member that signs its records again and has forgotten its withdrawals does just that. Two readers can differ, by what each
 held. `classify`, `standing` and the context selector have no key view and do not ask. An outside issuer has no such rule: its reader takes a
 key out without saying why.

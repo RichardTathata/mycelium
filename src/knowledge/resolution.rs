@@ -497,6 +497,31 @@ fn authenticity_exclusion<M: MemberKeySource>(
     }
 }
 
+/// The rule behind [`Exclusion::WithdrawnUnderStolenKey`], all of it.
+struct WithdrawnUnderStolenKeys {
+    /// The withdrawing record, by the record withdrawn.
+    by: BTreeMap<RecordId, (RecordId, LinkKind)>,
+    /// What rests on a withdrawn record goes with it; what rests on a replaced one does not.
+    index: DependencyIndex,
+}
+
+impl WithdrawnUnderStolenKeys {
+    fn read<M: MemberKeySource>(store: &KnowledgeStore, keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>) -> Self {
+        let by = withdrawn_under_a_key_since_stolen(store, keys);
+        let retracted = by.iter().filter(|(_, (_, kind))| *kind == LinkKind::Retracts);
+        let index = DependencyIndex::of_withdrawals(retracted.map(|(id, _)| (id.clone(), id.issuer.clone())));
+        Self { by, index }
+    }
+
+    fn keeps_out(&self, store: &KnowledgeStore, support: &RecordId, now_ms: u64) -> Option<Exclusion> {
+        let withdrawn = match standing(store, &self.index, support, now_ms, u64::MAX)? {
+            Standing::BasisWithdrawn { basis, .. } => basis,
+            _ => support.clone(),
+        };
+        Some(Exclusion::WithdrawnUnderStolenKey { by: self.by.get(&withdrawn)?.0.clone() })
+    }
+}
+
 /// What members withdrew or replaced under a key they have called stolen since, by the record withdrawn, with the withdrawing one.
 ///
 /// Only a withdrawal this reader had stored **before it learned of the theft**: one that comes later may be the thief's, and counts for
@@ -513,7 +538,8 @@ fn withdrawn_under_a_key_since_stolen<M: MemberKeySource>(
         let signature = store.signature(r.id())?;
         Some(Issued::Record.verify(r.issuer(), &r.canonical_bytes(), signature, fleet, members, external))
     };
-    let mut taken_back: BTreeSet<&RecordId> = BTreeSet::new();
+    // The latest date of a withdrawal that a lift reaches, by the withdrawal.
+    let mut taken_back: BTreeMap<&RecordId, u64> = BTreeMap::new();
     let mut under_a_stolen_key: Vec<(&KnowledgeRecord, Vec<&Link>)> = Vec::new();
     for r in store.records() {
         let own = |kinds: &[LinkKind]| r.links().iter().filter(|l| kinds.contains(&l.kind) && l.target.issuer == *r.issuer()).collect::<Vec<_>>();
@@ -522,10 +548,16 @@ fn withdrawn_under_a_key_since_stolen<M: MemberKeySource>(
             continue;
         }
         let counts = |r: &KnowledgeRecord| store.signature(r.id()).is_some_and(|s| verify_issuer(r, s, fleet, members, external).is_current());
-        match read(r) {
-            // A lift counts as any record does, so also under a key replaced since: its holder could say as much in a record of its own.
+        let key = read(r);
+        match key {
+            // A lift counts as any record does, so also under a key replaced since. But such a key can still sign with an earlier date, and
+            // nobody lifts what is not there yet: under a replaced key a lift reaches only what is dated no later than itself.
             Some(Authenticity::Current { .. } | Authenticity::Retired { .. }) if counts(r) => {
-                taken_back.extend(own(&[LinkKind::Retracts]).into_iter().map(|l| &l.target));
+                let reaches = if matches!(key, Some(Authenticity::Current { .. })) { u64::MAX } else { r.at_ms() };
+                for l in own(&[LinkKind::Retracts]) {
+                    let to = taken_back.entry(&l.target).or_default();
+                    *to = reaches.max(*to);
+                }
             }
             Some(Authenticity::Revoked { .. })
                 if matches!(store.attribution(r.id()), Some(Attribution::Verified { revoked_at_storage: false, .. })) =>
@@ -535,7 +567,7 @@ fn withdrawn_under_a_key_since_stolen<M: MemberKeySource>(
             _ => {}
         }
     }
-    for (r, withdraws) in under_a_stolen_key.into_iter().filter(|(r, _)| !taken_back.contains(r.id())) {
+    for (r, withdraws) in under_a_stolen_key.into_iter().filter(|(r, _)| taken_back.get(r.id()).is_none_or(|to| *to < r.at_ms())) {
         for link in withdraws {
             // Of a withdrawal and a replacement of one record, the withdrawal, which reaches further; of two alike, the first by id.
             let new = (r.id().clone(), link.kind);
@@ -618,10 +650,7 @@ fn evaluate<M: MemberKeySource>(
     let authentic = |r: &KnowledgeRecord| authenticity_exclusion(store, r, policy, keys).is_none();
     let index = DependencyIndex::build_filtered(store, authentic);
     // One exception, and only where it makes this reader more careful: see `Exclusion::WithdrawnUnderStolenKey`.
-    let doubtful = withdrawn_under_a_key_since_stolen(store, keys);
-    // What rests on a withdrawn record goes with it; what rests on a replaced one does not.
-    let retracted = doubtful.iter().filter(|(_, (_, kind))| *kind == LinkKind::Retracts);
-    let doubtful_index = DependencyIndex::of_withdrawals(retracted.map(|(id, _)| (id.clone(), id.issuer.clone())));
+    let doubtful = WithdrawnUnderStolenKeys::read(store, keys);
     let mut superseded: BTreeMap<RecordId, RecordId> = BTreeMap::new();
     for r in store.records().filter(|r| authentic(r)) {
         for link in r.links() {
@@ -694,17 +723,8 @@ fn evaluate<M: MemberKeySource>(
                     Standing::Expired { at_ms } => Some(Exclusion::Expired { at_ms }),
                 }
             })
-            .or_else(|| {
-                // Of support only. A challenge stays, and so does what it rests on: a thief takes no warning away.
-                if challenges_it {
-                    return None;
-                }
-                let withdrawn = match standing(store, &doubtful_index, record.id(), now_ms, u64::MAX)? {
-                    Standing::BasisWithdrawn { basis, .. } => basis,
-                    _ => record.id().clone(),
-                };
-                Some(Exclusion::WithdrawnUnderStolenKey { by: doubtful.get(&withdrawn)?.0.clone() })
-            })
+            // Of support only. A challenge stays, and so does what it rests on: a thief takes no warning away.
+            .or_else(|| if challenges_it { None } else { doubtful.keeps_out(store, record.id(), now_ms) })
             .or_else(|| placement_exclusion(policy, record.issuer(), record.at_ms(), now_ms));
         if let Some(why) = why {
             excluded.push(Excluded { record: record.id().clone(), issuer: record.issuer().clone(), why });
@@ -1113,6 +1133,42 @@ mod tests {
             store.put_signed(again, Some(FLEET), &rotated, &TrustedExternalIssuers::new()).unwrap();
             let c = w.read(&store, &rotated, &provider);
             assert_eq!(c.excluded.iter().map(|e| e.why.clone()).collect::<Vec<_>>(), [Exclusion::Retracted { by: IssuerId::for_node(&w.a) }]);
+        }
+
+        /// Whoever holds a replaced key can still sign with an earlier date, and lifts nothing so: under such a key a lift must be dated no earlier
+        /// than the withdrawal. The member's present key lifts whatever the dates, so also a withdrawal the thief dated ahead; once that
+        /// key is replaced as planned too, a new record lifts it again.
+        #[test]
+        fn a_back_dated_lift_under_a_replaced_key_lifts_nothing() {
+            let (w, provider) = (Withdrawn::new(), issuer("provider"));
+            let support = w.says(RecordKind::Assessment, 1_000, LinkKind::Supports, &target_id(&provider));
+            let (fourth, k4) = keypair(4);
+            let mut rotated = w.after();
+            let keys = rotated.get_mut(&w.a).unwrap();
+            keys.retained.insert(0, k4);
+            keys.retired.insert(w.keys[2].1, 1_900);
+            // (withdrawn at, lifted at, by which key, how the reader sees the keys, whether it is lifted)
+            for (withdrawn, lifted, key, view, stands) in [
+                (1_150, 1_149, 0, w.after(), false),
+                (1_150, 1_150, 0, w.after(), true),
+                (1_150, 1_100, 2, w.after(), true),
+                (1_950, 1_800, 2, w.after(), true),
+                (1_950, 1_800, 2, rotated.clone(), false),
+            ] {
+                let withdrawal = w.says(RecordKind::Claim, withdrawn, LinkKind::Retracts, support.id());
+                let mut store = KnowledgeStore::new();
+                w.put(&mut store, 0, &support, &w.before());
+                w.put(&mut store, 1, &withdrawal, &w.before());
+                w.put(&mut store, key, &w.says(RecordKind::Claim, lifted, LinkKind::Retracts, withdrawal.id()), &w.after());
+                let c = w.read(&store, &view, &provider);
+                assert_eq!(c.verdict.is_accepted(), stands, "withdrawn at {withdrawn}, lifted at {lifted} by key {key}: {c:?}");
+                if !stands && key == 2 {
+                    let again = w.says(RecordKind::Claim, 1_990, LinkKind::Retracts, withdrawal.id());
+                    let again = SignedRecord::sign(again, &sig::SecretKey::ed25519(&fourth), Some(FLEET)).unwrap();
+                    store.put_signed(again, Some(FLEET), &view, &TrustedExternalIssuers::new()).unwrap();
+                    assert!(w.read(&store, &view, &provider).verdict.is_accepted(), "a new lift under the present key");
+                }
+            }
         }
 
         /// **A warning is not hidden by signing it again.** A challenge under a key since replaced is signed again under the next one, and that one
