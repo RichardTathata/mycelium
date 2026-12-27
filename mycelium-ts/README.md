@@ -65,7 +65,7 @@ await handle.drop();
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
+| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 38 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | — | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 
@@ -505,8 +505,10 @@ this SDK does not wrap either yet.
 
 The same election, and **until when** it holds; `options.ttlSecs` is the lease asked for (30). The lease that was decided can
 have begun with an earlier call, so a leader that counts from its own call can outlast it. `Leadership.deadline` is on
-`performance.now()` and never past the lease's end; `msLeft()` and `isOver()` read it. `epoch` (`bigint`) is the fencing
-token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0 gateway, and rejects with an older one.
+`performance.now()` and not past the lease's end, unless the gateway node's clock was set back while it answered, or your machine
+slept since; `msLeft()` and `isOver()` read it. `epoch` (`bigint`) is the fencing
+token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0 gateway. With an older one it rejects, after the
+election: the gateway's node may have become the leader all the same.
 
 ```ts
 let l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });
@@ -551,6 +553,20 @@ gateway ignores, so every resume replayed the stream from the beginning.
 #### `subscribeLogGroup(stream, group) → AsyncGenerator<LogEntry>`
 
 Consumer-group subscription: at most one consumer per group per entry.
+
+**The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
+claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
+and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
+not sent again.
+
+```ts
+for (;;) {
+  try {
+    for await (const entry of agent.subscribeLogGroup("events", "workers")) await handle(entry);
+  } catch (e) { if (e instanceof ProtectedStreamError) throw e; }
+  await new Promise((r) => setTimeout(r, 1000));
+}
+```
 
 #### `emitReliable(target, kind, payload?, options?) → Promise<"acknowledged" | "timeout">`
 

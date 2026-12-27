@@ -265,8 +265,7 @@ pub(super) async fn gw_overlay_consistent_get(
     // `consensus/committed/consistent/…` key, which disagreed with the library once decisions became
     // records (and never applied a lease).
     let value = crate::consensus::live_committed_value(
-            &ctx.agent_ctx.kv_state, &format!("consistent/{}", q.key),
-            crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc))
+            &ctx.agent_ctx.kv_state, &format!("consistent/{}", q.key))
         .or_else(|| {
             ctx.agent_ctx.kv_state.store.pin()
                 .get(q.key.as_str())
@@ -401,8 +400,9 @@ pub(super) struct ElectBody {
 /// - `epoch`, a **decimal string**: the fencing token. `basis`: `decided` when this node counted the votes for itself,
 ///   `observed` when it reads who leads.
 /// - `lease_ends_in_ms`: `Leadership::deadline`, **counted from when this node received the request**. A client adds it to the
-///   moment it sent the request, and has an instant that is never past the lease's end, however long the election or the
-///   answer took. `expires_at_ms` is the same end on the wall clock. Both are `null` for a permanent leadership.
+///   moment it sent the request, and has an instant that is not past the lease's end, however long the election or the
+///   answer took, unless this node's clock was set back meanwhile or the client's machine slept.
+///   `expires_at_ms` is the same end on the wall clock. Both are `null` for a permanent leadership.
 #[cfg(feature = "consensus")]
 pub(super) async fn gw_overlay_elect(
     State(ctx): State<Arc<HttpCtx>>,
@@ -420,8 +420,9 @@ pub(super) async fn gw_overlay_elect(
             |s| std::time::Duration::from_secs(s.clamp(1, 3600)),
         ))
     };
+    let watch = crate::consensus::OwnClaimWatch::new(&ctx.agent_ctx.own_claim_watch, &slot, &value);
     let result = crate::consensus::outcome(overlay_group_propose(
-        &ctx.agent_ctx, &body.group, &slot, value,
+        &ctx.agent_ctx, &body.group, &slot, value.clone(),
         // Counted here, as the library's: what another proposer carried through is `observed`.
         crate::consensus::ConsensusConfig { committed_lease_secs: term.lease_secs(), counted_here: true, ..crate::consensus::ConsensusConfig::default() },
     ).await);
@@ -438,15 +439,8 @@ pub(super) async fn gw_overlay_elect(
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }
             // The live leader: a leadership whose lease lapsed or that was released is no leader. Its record can still be on
-            // its way when another member's acceptor has said that the slot is decided, so it is waited for as the library does.
-            let read = || crate::consensus::live_decision(
-                &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc));
-            let mut decided = read();
-            for _ in 0..40 {
-                if decided.is_some() { break; }
-                mycelium_core::sim_seam::sleep_ms("elect/converge", 25).await;
-                decided = read();
-            }
+            // its way when another member's acceptor has said what is decided, so that one is waited for, as the library does.
+            let decided = crate::consensus::live_decision_told(&ctx.agent_ctx, &slot, watch.told()).await;
             if let Some(decided) = decided
                 && let Some(leader) = std::str::from_utf8(&decided.value).ok().and_then(|s| s.parse::<crate::NodeId>().ok()) {
                     let l = crate::Leadership::read(leader, &decided, &ctx.agent_ctx.node_id, received, term);
@@ -788,18 +782,19 @@ pub(super) fn log_group_events(
     let active      = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let still_active = Arc::clone(&active);
     let (record_ctx, record_stream, record_group) = (Arc::clone(&task_ctx), stream_name.clone(), group_name.clone());
+    let consumer = log_consumer(&task_ctx);
     // Checked again as each entry is handed on: a client too slow to drain the channel stalls the task's
     // send, and with it the lease renewal — a lease that lapsed meanwhile may be another consumer's now.
     let claim_check = (Arc::clone(&task_ctx), format!("clog/{stream_name}/{group_name}/claim"),
-                       Bytes::from(task_ctx.node_id.to_string().into_bytes()));
+                       consumer.clone());
 
-    let (rx, _task) = log_group_task(task_ctx, stream_name, group_name, active, 64, LOG_CLAIM_LEASE);
+    let (rx, _task) = log_group_task(task_ctx, stream_name, group_name, consumer, active, 64, LOG_CLAIM_LEASE);
 
     ReceiverStream::new(rx)
         .take_while(move |_| {
             let (ctx, slot, holder) = &claim_check;
             still_active.load(std::sync::atomic::Ordering::Acquire)
-                && crate::consensus::live_committed_value(&ctx.kv_state, slot, crate::consensus::causal_now_ms(&ctx.hlc))
+                && crate::consensus::live_committed_value(&ctx.kv_state, slot)
                     .as_deref() == Some(holder.as_ref())
         })
         .map(move |(data, row)| {
@@ -809,6 +804,29 @@ pub(super) fn log_group_events(
             log_cursor::record(&record_ctx.core, &record_stream, &record_group, &row);
             data
         })
+}
+
+/// One consumer's claim value, `{node}:{nonce}`, as a lock acquire's: two consumers of one group at one node are two, and the
+/// second waits as one at another node does.
+#[cfg(feature = "consensus")]
+pub(super) fn log_consumer(ctx: &TaskCtx) -> Bytes {
+    Bytes::from(format!("{}:{:016x}", ctx.node_id, crate::agent::consensus_handle::lock_nonce()))
+}
+
+/// Releases a consumer's claim when its task ends, if this node reads it as decided for that consumer: the next one, and the
+/// same client when it comes back, need not wait for the lease to run out.
+#[cfg(feature = "consensus")]
+struct LogClaim { ctx: Arc<TaskCtx>, slot: String, consumer: Bytes }
+
+#[cfg(feature = "consensus")]
+impl Drop for LogClaim {
+    fn drop(&mut self) {
+        if let crate::consensus_life::SlotView::Top(top) =
+            crate::consensus_life::read_slot(&self.ctx.kv_state, &self.slot, mycelium_core::sim_seam::wall_now_ms())
+            && !top.ended && top.value.as_ref() == Some(&self.consumer) {
+                crate::consensus::release_envelope_try(&self.ctx, &self.slot, &top.env);
+        }
+    }
 }
 
 /// The lease of a log group's claim, renewed every third of it.
@@ -824,6 +842,7 @@ pub(super) fn log_group_task(
     task_ctx:    Arc<TaskCtx>,
     stream_name: String,
     group_name:  String,
+    holder:      Bytes,
     active:      Arc<std::sync::atomic::AtomicBool>,
     capacity:    usize,
     lease:       Duration,
@@ -834,14 +853,14 @@ pub(super) fn log_group_task(
     let (tx, rx) = tokio::sync::mpsc::channel::<(serde_json::Value, LogRow)>(capacity);
     let task = tokio::spawn(async move {
         let claim_slot = format!("clog/{stream_name}/{group_name}/claim");
-        // Stable claim value = holder id only (no expiry inside the value), so a re-propose is the
+        // One claim value for the consumer's life (`log_consumer`, no expiry inside it), so a re-propose is the
         // "same value" the lease path re-endorses; the lease governs expiry + failover.
-        let holder: Bytes = Bytes::from(task_ctx.node_id.to_string().into_bytes());
+        let _claim = LogClaim { ctx: Arc::clone(&task_ctx), slot: claim_slot.clone(), consumer: holder.clone() };
         let lease_secs = lease.as_secs().max(1);
         // When this consumer must stop: the end of the lease that was decided, whatever a renewal in flight will come to
         // (#1201). A claim won again after that is a new one, and another consumer may have moved the group's position.
         let claimed_until = |began: std::time::Instant| {
-            let held = crate::consensus::live_decision(&kv_state, &claim_slot, crate::consensus::causal_now_ms(&task_ctx.hlc))
+            let held = crate::consensus::live_decision(&kv_state, &claim_slot)
                 .filter(|d| d.value == holder)?;
             // A record with no end is no claim this task makes.
             Some((held.token, crate::consensus::lease_deadline(Some((began, Duration::from_secs(lease_secs))), Some(held.expires_at_ms?))?))

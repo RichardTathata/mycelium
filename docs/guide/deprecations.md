@@ -12852,7 +12852,7 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
-| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader |
+| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader; `Superseded` still, when it has not come by then |
 | a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
 | the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
 
@@ -12867,7 +12867,7 @@ config.rival_wait = deadline.saturating_duration_since(Instant::now());   // Dur
 `rival_wait` bounds the waits for other proposers, not the ballots. `elect_leader`, `consistent_set` and their gateway routes take no
 such setting. **Raise a proxy's deadline, or that of an HTTP client you wrote, to 10 s or more in front of them** where it is lower: that
 covers members that contend and all answer, whose slowest call took 7.5 s when measured on a loaded machine. To cover members that do not answer, the bound
-with the defaults is 36 s, where it was 30 s, and one more for an election: three ballots of two phases, 5 s each, then 1 s of standing
+with the defaults is 36 s, where it was 30 s, and for an election up to two more (37 s in the library, 38 s at the route): three ballots of two phases, 5 s each, then 1 s of standing
 back and the 5 s wait. A node whose own disk has stalled takes longer ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)).
 
 **Three more things to check in your code.** A leader that renews, and then does its work only after the answer, must not wait for it past
@@ -12878,7 +12878,7 @@ its lease: renew in a task of its own, or set `rival_wait` on `group_propose`. A
 An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` answers fires less often; re-baseline it.
 
 **Both SDKs wait 45 s** for `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose`, and keep
-the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 37 s, or leave it out.
+the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 38 s, or leave it out.
 
 Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
 needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
@@ -12898,13 +12898,20 @@ A leader that counts from its own call leads past the end every other node reads
 `leader`, and the SDKs have `elect_leader_receipt` and `electLeaderReceipt`.
 
 The gateway's log-group consumer ends its stream at the end of its lease. Before, a renewal that took longer than the lease could win
-the claim again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile.
+the claim again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
+of a group at one node are two now: the second waits, where both had every entry.
+
+**A slot whose decision record is not here is undecided**, for every reader: `consensus_get`, `consistent_get`, `GET /consensus/{slot}`,
+the locks, the elections and a release. The reading of `consensus/committed/{slot}` and `consensus/lease/{slot}` that served decisions
+of nodes before 2.32.0 is gone, as 3.0 reads no 2.x data. It took a committed key that came before its record for a permanent decision.
+Both keys are still written.
 
 **What you do.**
 
 - A leader does its work until `deadline`, and renews well before it. Fence on `epoch` all the same.
 - Over HTTP without an SDK: add `lease_ends_in_ms` to the moment you **sent** the request. `null` is a permanent leadership.
 - A client of the log-group stream reconnects when it ends, as after a lost claim.
+- Code that wrote `consensus/committed/{slot}` itself to have a slot read as decided proposes instead.
 - `Leadership` is `#[non_exhaustive]`: a pattern ends in `..`, and no code outside the crate builds one.
 
 **Will the compiler tell me?** For a literal or a full pattern, yes. For a leader that counts from its own call, no.

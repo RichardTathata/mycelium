@@ -204,8 +204,9 @@ export type LocalDurability = "on_disk" | "buffered" | "not_configured" | "faile
  * Who leads a group, and **until when** (`electLeaderReceipt`; the Rust `Leadership`).
  *
  * `deadline` is on this process's `performance.now()` clock: when a leader must have stopped, or renewed. It is counted from
- * the moment the request was sent, so it is never past the lease's end, however long the answer took. The wall clock of
- * the node that answered is `expiresAtMs`. Both are `null` for a permanent leadership.
+ * the moment the request was sent, so it is not past the lease's end, however long the answer took. The two exceptions: the
+ * gateway node's clock was set back while it answered, and this machine slept since, which stops the monotonic clock on most
+ * systems. The end on the wall clock of the node that answered is `expiresAtMs`. Both are `null` for a permanent leadership.
  */
 export class Leadership {
   constructor(

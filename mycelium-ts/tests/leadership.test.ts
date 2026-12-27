@@ -45,5 +45,5 @@ test("a permanent leadership has no end", async () => {
 });
 
 test("a gateway that does not say is not read as permanent", async () => {
-  await expect(elect({ ok: true, leader: "127.0.0.1:1" })).rejects.toThrow("older than 3.0.0");
+  await expect(elect({ ok: true, leader: "127.0.0.1:1" })).rejects.toThrow(/older than 3\.0\.0.*may have become the leader/);
 });

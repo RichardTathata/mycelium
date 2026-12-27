@@ -409,7 +409,7 @@ export interface GrantAnswer {
 const DEFAULT_TIMEOUT_MS = 30_000;
 /**
  * The timeout of a call that waits on consensus, when the caller sets none, in ms. The gateway answers within 36 s with the
- * node's defaults, and an election within 37: three ballots of two 5 s phases, and what it waits for other proposers.
+ * node's defaults, and an election within 38: three ballots of two 5 s phases, and what it waits for other proposers.
  */
 const CONSENSUS_TIMEOUT_MS = 45_000;
 
@@ -1533,7 +1533,8 @@ export class MyceliumAgent {
    * Elects a leader for `group`, as {@link electLeader}, and says **until when**: a {@link Leadership}. `ttlSecs` is the
    * lease asked for (30 when omitted; 1–3600), and calling again renews it. The lease that was decided can have begun with
    * an earlier call, so act as the leader until `deadline`, and not for `ttlSecs`.
-   * Rejects when the gateway does not say when the lease ends (older than 3.0.0).
+   * Rejects when the gateway does not say when the lease ends (older than 3.0.0). The election was held all the same, and the
+   * gateway's node may lead until its lease ends.
    */
   async electLeaderReceipt(group: string, options: { ttlSecs?: number } = {}): Promise<Leadership> {
     const sent = performance.now();
@@ -1546,7 +1547,8 @@ export class MyceliumAgent {
     const ends = data.lease_ends_in_ms;
     // Absent is not permanent: a gateway that does not say is not read as "for ever".
     if (ends === undefined) {
-      throw new Error("the gateway did not say when the leadership ends (older than 3.0.0): use electLeader");
+      throw new Error("the gateway did not say when the leadership ends (older than 3.0.0); its node may have become the leader "
+        + "all the same, for 30 s or the ttlSecs asked for: use electLeader");
     }
     return new Leadership(data.leader, toBigInt(data.epoch), data.basis, data.expires_at_ms, ends === null ? null : sent + ends);
   }
@@ -1659,6 +1661,21 @@ export class MyceliumAgent {
   /**
    * Consumer-group subscription: at most one consumer per group processes an
    * entry at a time. The offset is persisted in the gossip KV.
+   *
+   * **The generator ends, without an error, when the consumer's lease does**: a renewal that did not come through in time, a
+   * lost claim, a node that shuts down. A worker that is to go on subscribes again:
+   *
+   * ```ts
+   * for (;;) {
+   *   try {
+   *     for await (const entry of agent.subscribeLogGroup("events", "workers")) await handle(entry);
+   *   } catch (e) { if (e instanceof ProtectedStreamError) throw e; }
+   *   await new Promise((r) => setTimeout(r, 1000));
+   * }
+   * ```
+   *
+   * For up to 30 s after a renewal was cut off, nobody may hold the claim, and no entry is delivered. The position moves when
+   * the gateway hands an entry to the connection: one lost on the way here is not sent again.
    * Throws `ProtectedStreamError` for a stream under `cn/`, `wiki/` or `reason/`, before the claim is contended for.
    */
   async *subscribeLogGroup(stream: string, group: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {

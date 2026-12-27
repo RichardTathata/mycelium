@@ -832,7 +832,8 @@ ballot, so a window always travels with its decision and an adoption keeps the h
 
 Over HTTP: `POST /gateway/overlay/elect` takes `ttl_secs` (default 30, clamped to 1–3600) or `"permanent": true`. It
 answers `leader`, `epoch` (a decimal string), `basis`, `expires_at_ms` and `lease_ends_in_ms`. The last counts **from when the
-node received the request**: add it to the moment you sent it, and the sum is never past the lease's end. Both are `null` for
+node received the request**: add it to the moment you sent it, and the sum is not past the lease's end, with two exceptions: the
+node's clock was set back while it answered, or the client's machine slept since, which stops a monotonic clock on most systems. Both are `null` for
 a permanent leadership. In the SDKs: `elect_leader_receipt`, `electLeaderReceipt`.
 `DELETE /gateway/overlay/elect/{group}` steps the gateway's node down (`200 {"ok": true}` once durable, `404
 not_leader` when nothing was released, `500 release_unrecorded` when the release was applied and gossiped but the
@@ -888,6 +889,13 @@ while let Some(entry) = rx.recv().await {
     // the position was recorded when this entry entered the channel, not when process() returned
 }
 ```
+
+**A group has one active consumer, on one node or on several.** At the gateway a stream **ends when its consumer's lease does**,
+without an error, and the worker subscribes again ([the loop](10-language-bridges.md)). Two things to know: for up to 30 s after a
+renewal was cut off nobody may hold the claim, and no entry is delivered; and the position says what was handed to the connection,
+so an entry lost on the way to a client is not delivered again. After a hand-over the next consumer starts from the position **its**
+node has: one that has not reached it yet repeats entries. Make the work idempotent by the entry's key, and read what must not be
+missed with `scan_log`.
 
 #### Reliable Delivery (`emit_reliable`)
 

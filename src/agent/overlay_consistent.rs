@@ -433,8 +433,7 @@ mod tests {
         // Drop the STALE first guard — must no-op (its value/nonce is no longer the converged one).
         drop(g1);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let held = crate::consensus::live_committed_value(
-            &a.task_ctx.kv_state, "lock/z", mycelium_core::sim_seam::wall_now_ms()).is_some();
+        let held = crate::consensus::live_committed_value(&a.task_ctx.kv_state, "lock/z").is_some();
         assert!(held, "stale guard's drop cleared the live holder's claim");
         std::mem::forget(g2);
         a.shutdown().await;

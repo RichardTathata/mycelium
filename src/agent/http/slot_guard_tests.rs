@@ -54,10 +54,13 @@ async fn node(cfg_edit: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAgent>, St
     (agent, base, client)
 }
 
-/// What the slot route reads for a slot with no decision record: the committed key, as a node older than 2.32.0
-/// wrote it and as anti-entropy delivers it. Written directly so every family is seeded the same way, an
-/// electorate's included (whose proposals the electorate door checks).
+/// A decision of `value` in `slot`, as its record: written directly, so every family is seeded the same way, an electorate's
+/// included (whose proposals the electorate door checks).
 fn seed_slot(agent: &GossipAgent, slot: &str, value: &'static [u8]) {
+    use crate::consensus_life::{record_key, sentinel_key, Envelope, Term, SENTINEL};
+    let env = Envelope::new(slot, Bytes::from_static(value), Term::Permanent, 1, agent.node_id().clone(), 1);
+    let _ = agent.kv().set(sentinel_key(slot), Bytes::from_static(&SENTINEL));
+    let _ = agent.kv().set(record_key(slot, 1), env.stored().0);
     let _ = agent.kv().set(format!("consensus/committed/{slot}"), Bytes::from_static(value));
 }
 

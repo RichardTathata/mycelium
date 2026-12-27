@@ -68,7 +68,7 @@ asyncio.run(main())
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30.0` | Default request timeout (seconds). Unless you set it, `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
+| `timeout` | `30.0` | Default request timeout (seconds). Unless you set it, `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose` wait 45 s: the gateway answers them within 38 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | `None` | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 | `ca_file` | `None` | PEM bundle of a private fleet CA to trust; verification stays on |
@@ -625,9 +625,9 @@ if leader == agent.node_id:   # this node's id, read once from /health and cache
 #### `elect_leader_receipt(group, *, ttl_secs=None) → Leadership`
 
 The same election, and **until when** it holds. The lease that was decided can have begun with an earlier call, so a leader
-that counts from its own call can outlast it. `Leadership.deadline` is on `time.monotonic()` and never past the lease's end;
-`seconds_left` and `is_over` read it. `epoch` is the fencing token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0
-gateway, and raises `RuntimeError` with an older one.
+that counts from its own call can outlast it. `Leadership.deadline` is on `time.monotonic()` and not past the lease's end,
+unless the gateway node's clock was set back while it answered, or your machine slept since; `seconds_left` and `is_over` read it. `epoch` is the fencing token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0
+gateway. With an older one it raises `RuntimeError`, after the election: the gateway's node may have become the leader all the same.
 
 ```python
 l = agent.elect_leader_receipt("shard-0", ttl_secs=30)
@@ -687,9 +687,19 @@ async for entry in agent.subscribe_log("events"):
 Consumer-group subscription: at most one consumer per group processes an entry at a time.
 The offset is persisted in the gossip KV so any node can take over if the holder fails.
 
+**The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
+claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
+and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
+not sent again.
+
 ```python
-async for entry in agent.subscribe_log_group("events", "workers"):
-    process(entry.value)
+while True:
+    try:
+        async for entry in agent.subscribe_log_group("events", "workers"):
+            process(entry.value)
+    except httpx.TransportError:
+        pass
+    await asyncio.sleep(1)
 ```
 
 #### `emit_reliable(target, kind, payload=b"", *, timeout_secs=5) → str`

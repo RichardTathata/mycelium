@@ -889,19 +889,11 @@ pub mod consensus_ns {
     /// Key: `consensus/trust/{group}/{node_id}`. Value: bincode-encoded
     /// `Vec<NodeId>` of trusted peers.
     pub const TRUST:     &str = "consensus/trust/";
-    /// The slot's **legacy** lease record, for readers older than 2.32.0 (row A). Key:
-    /// `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time from the decided
-    /// envelope's term — a leased term writes its window (an adopted envelope keeps its original one,
-    /// whatever this proposer's
-    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
-    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0 (which such a
-    /// reader reads as expired) only while this node still reads the released decision as the slot's live
-    /// one; a slot with no decision record is released the legacy way, its committed entry and lease
-    /// tombstoned. Since row A the decision's lifecycle record — its ballot, value digest and whether its
-    /// holder released it — lives under `consensus/life/`, and an upgraded reader consults this key for
-    /// liveness only for a slot with no decision record (`GET /consensus/{slot}` still reports it as
-    /// `lease_ms` for every slot). Expiry is evaluated read-side — see
-    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs).
+    /// The slot's **legacy** lease record. Key: `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time
+    /// from the decided envelope's term: a leased term writes its window (an adopted envelope keeps its original one,
+    /// whatever this proposer's [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
+    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0. `GET /consensus/{slot}` reports it
+    /// as `lease_ms`; **no reader decides by it**: whether a decision is live is read from its record under `consensus/life/`.
     pub const LEASE:     &str = "consensus/lease/";
     /// The ballot a slot's most recent commit was decided at. Key: `consensus/decided/{slot}`,
     /// value `u64` LE. A ballot at or below it belongs to a finished decision: acceptors refuse
@@ -911,50 +903,19 @@ pub mod consensus_ns {
 
 // ── Lease helpers ─────────────────────────────────────────────────────────────
 
-/// The legacy lease record, `u64` LE ms — still written for readers older than row A until a later,
-/// governed MINOR (design §7, Q3); an upgraded reader consults it only for a slot with no decision
-/// record (§2.3).
+/// The legacy lease record, `u64` LE ms: written, and reported by `GET /consensus/{slot}`; no reader decides by it.
 pub(crate) fn encode_lease_ms(ms: u64) -> Bytes {
     Bytes::copy_from_slice(&ms.to_le_bytes())
 }
 
-/// `None` on malformed bytes — readers treat a malformed lease as *permanent*
-/// (never silently expire a commitment because a lease entry was corrupted).
+/// `None` on malformed bytes.
 pub(crate) fn decode_lease_ms(bytes: &Bytes) -> Option<u64> {
     (bytes.len() >= 8).then(|| u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0u8; 8])))
 }
 
-/// The reader's **causal now** on the HLC physical domain: `max(wall clock, HLC physical)` — what the
-/// **legacy** lease is read against. A decision record's lease is read against the wall clock instead
-/// (row A, review finding 4).
-pub(crate) fn causal_now_ms(hlc: &crate::hlc::Hlc) -> u64 {
-    // The same formula as `Hlc::decision_now_ms`, which now exists for exactly this (C11).
-    hlc.decision_now_ms()
-}
-
-/// Returns the **live** committed value for `slot`, or `None` — see [`live_committed_with_hlc`].
-pub(crate) fn live_committed_value(
-    kv:     &crate::store::KvState,
-    slot:   &str,
-    now_ms: u64,
-) -> Option<Bytes> {
-    live_committed_with_hlc(kv, slot, now_ms).map(|(v, _)| v)
-}
-
-/// The live committed value for `slot` and its **fencing token**.
-///
-/// Row A (`docs/design/lock-lifecycle.md` §2.3): the decision record with the highest ballot this
-/// node holds decides it — live unless a release marker names it or its lease is past on **this
-/// node's wall clock** — and the token is the one the original proposer fixed in the envelope. A slot
-/// that has had records (its sentinel is here) but holds none reads as not live. Only a slot with no
-/// record and no sentinel falls back to the legacy reading below, with `now_ms` (the causal now) against the committed
-/// entry's timestamp and an 8-byte lease — the reading a node older than row A uses.
-pub(crate) fn live_committed_with_hlc(
-    kv:     &crate::store::KvState,
-    slot:   &str,
-    now_ms: u64,
-) -> Option<(Bytes, u64)> {
-    live_decision(kv, slot, now_ms).map(|d| (d.value, d.token))
+/// Returns the **live** committed value for `slot`, or `None` — see [`live_decision`].
+pub(crate) fn live_committed_value(kv: &crate::store::KvState, slot: &str) -> Option<Bytes> {
+    live_decision(kv, slot).map(|d| d.value)
 }
 
 /// A slot's live decision, as [`live_decision`] reads it.
@@ -966,21 +927,33 @@ pub(crate) struct LiveDecision {
     pub(crate) expires_at_ms: Option<u64>,
 }
 
-/// [`live_committed_with_hlc`], with the end of the lease that was decided.
-pub(crate) fn live_decision(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<LiveDecision> {
+/// **A slot's live decision, as this node reads it** (`docs/design/lock-lifecycle.md` §2.3): the decision record with the highest
+/// ballot this node holds decides it — live unless a release marker names it or its lease is past on **this node's wall
+/// clock**. A slot whose record is not here is **unknown**, whatever else is: the committed key arrives as a write of its
+/// own and says neither which decision it is nor when that ends (#1201's review; the reading of it that served nodes before
+/// 2.32.0 took one with no lease key for permanent).
+pub(crate) fn live_decision(kv: &crate::store::KvState, slot: &str) -> Option<LiveDecision> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
         crate::consensus_life::SlotView::Top(top) if !top.ended => {
             let (token, expires_at_ms) = (top.env.token, top.env.expires_at_ms());
             top.value.map(|value| LiveDecision { value, token, expires_at_ms })
         }
-        crate::consensus_life::SlotView::Top(_) | crate::consensus_life::SlotView::Unknown => None,
-        crate::consensus_life::SlotView::NoRecord => {
-            let (value, token) = legacy_live(kv, slot, now_ms)?;
-            // As `legacy_live` reads it: the lease runs from the committed entry's own time.
-            let lease = kv.store.pin().get(format!("{}{}", consensus_ns::LEASE, slot).as_str())
-                .and_then(|e| e.data.as_ref().and_then(decode_lease_ms));
-            Some(LiveDecision { value, token, expires_at_ms: lease.map(|ms| crate::hlc::physical_ms(token).saturating_add(ms)) })
-        }
+        _ => None,
+    }
+}
+
+/// [`live_decision`], waited for up to 1 s: a proposal can hear that the slot is decided before the decision's record is
+/// here. `told`: the digest of the value another member's acceptor named as decided ([`OwnClaimWatch::told`]). Then only that
+/// decision is waited for, and a record of another value, an earlier holder's that came first, is not taken for it.
+pub(crate) async fn live_decision_told(ctx: &TaskCtx, slot: &str, told: Option<[u8; 32]>) -> Option<LiveDecision> {
+    const BUDGET_MS: u64 = 1000;
+    const STEP_MS:   u64 = 25;
+    let mut waited = 0;
+    loop {
+        if let Some(d) = live_decision(&ctx.kv_state, slot).filter(|d| told.is_none_or(|t| value_digest(&d.value) == t)) { return Some(d); }
+        if waited >= BUDGET_MS { return None; }
+        mycelium_core::sim_seam::sleep_ms("elect/converge", STEP_MS).await;
+        waited += STEP_MS;
     }
 }
 
@@ -1000,39 +973,17 @@ pub(crate) fn lease_deadline(began: Option<(std::time::Instant, Duration)>, expi
     Some(began.map_or(by_record, |(began, term)| by_record.min(began + term.min(LEASE_TERM_MAX))))
 }
 
-/// The legacy reading, unchanged from before row A: `consensus/committed/{slot}`, expired by an 8-byte
-/// `consensus/lease/{slot}` measured from the committed entry's HLC timestamp (BOUNDED-CLOCK-SKEW, audit
-/// 2026-07-15 BUG 8); the token is the committed entry's HLC.
-fn legacy_live(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<(Bytes, u64)> {
-    let commit_key = format!("{}{}", consensus_ns::COMMITTED, slot);
-    let guard = kv.store.pin();
-    let entry = guard.get(commit_key.as_str())?;
-    let data  = entry.data.clone()?;
-    let hlc   = entry.timestamp;
-    let lease_key = format!("{}{}", consensus_ns::LEASE, slot);
-    let Some(lease_bytes) = guard.get(lease_key.as_str()).and_then(|e| e.data.clone()) else {
-        return Some((data, hlc)); // no lease (or tombstoned lease) → permanent
-    };
-    let Some(lease_ms) = decode_lease_ms(&lease_bytes) else {
-        return Some((data, hlc)); // malformed lease → treat as permanent
-    };
-    let written_ms = crate::hlc::physical_ms(entry.timestamp);
-    (now_ms.saturating_sub(written_ms) <= lease_ms).then_some((data, hlc))
-}
-
 /// The digest of `slot`'s live decision's value — see [`ConsensusEngine::live_digest`].
-pub(crate) fn live_digest(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<[u8; 32]> {
+pub(crate) fn live_digest(kv: &crate::store::KvState, slot: &str) -> Option<[u8; 32]> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
         crate::consensus_life::SlotView::Top(top) => (!top.ended).then_some(top.env.value_digest),
-        crate::consensus_life::SlotView::Unknown => None,
-        crate::consensus_life::SlotView::NoRecord => legacy_live(kv, slot, now_ms).map(|(v, _)| value_digest(&v)),
+        crate::consensus_life::SlotView::Unknown | crate::consensus_life::SlotView::NoRecord => None,
     }
 }
 
 /// **The ballot at or below which `slot`'s latest decision is known to be over**: the top decision
 /// record's ballot when it is released or its lease is past on this node's wall clock (design §2.3).
-/// `None` when it is live, unknown here, or the slot has no decision record (the legacy reading's
-/// `decision_over` covers that case in the engine).
+/// `None` when it is live or unknown here.
 pub(crate) fn ended_at(kv: &crate::store::KvState, slot: &str) -> Option<u64> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
         crate::consensus_life::SlotView::Top(top) if top.ended => Some(top.ballot),
@@ -1094,9 +1045,7 @@ pub(crate) fn release_envelope_try(ctx: &TaskCtx, slot: &str, env: &crate::conse
 
 /// **Step `value` down from `slot`** — `release_leadership`'s path (design §5). Releases iff this
 /// node reads a live decision of `value` **originally proposed by this node**, and puts the release on
-/// stable storage (`append_sync`) before answering `Released`. A slot with no decision record (decided
-/// by a node older than row A) is released the legacy way — its committed entry and lease tombstoned —
-/// which keeps K1's residual for that decision only (design §7).
+/// stable storage (`append_sync`) before answering `Released`.
 pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &Bytes) -> ReleaseOutcome {
     use crate::consensus_life::SlotView;
     let updates = match crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()) {
@@ -1106,28 +1055,7 @@ pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &
             }
             release_envelope(ctx, slot, &top.env)
         }
-        SlotView::Unknown => return ReleaseOutcome::Refused,
-        SlotView::NoRecord => {
-            if legacy_live(&ctx.kv_state, slot, causal_now_ms(&ctx.hlc)).map(|(v, _)| v).as_ref() != Some(value) {
-                return ReleaseOutcome::Refused;
-            }
-            // The legacy release: the committed entry and its lease tombstoned, as an older node
-            // releases — K1's residual stays for this decision only (design §7).
-            let tls = ctx.tls.get().map(std::sync::Arc::as_ref);
-            [consensus_ns::COMMITTED, consensus_ns::LEASE].iter().map(|ns| {
-                let upd = make_gossip_update(
-                    &ctx.node_id, ctx.default_ttl,
-                    Arc::from(format!("{ns}{slot}").as_str()), Bytes::new(), true, &ctx.hlc,
-                );
-                apply_and_notify(&ctx.kv_state, &upd);
-                mycelium_core::ops::count_local_write(true);
-                dispatch_gossip_try_send(
-                    &ctx.gossip_txs, make_kv_wire_msg(upd.clone(), ctx.node_id.id_hash(), tls),
-                    ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-                );
-                upd
-            }).collect()
-        }
+        SlotView::Unknown | SlotView::NoRecord => return ReleaseOutcome::Refused,
     };
     let Some(wal) = ctx.wal.get() else { return ReleaseOutcome::Released };
     for (i, upd) in updates.iter().enumerate() {
@@ -1301,7 +1229,7 @@ impl ConsensusEngine {
     /// large value has not arrived yet is still a live decision (review D7), so the engine compares
     /// digests, never "is a value here".
     fn live_digest(&self, slot: &str) -> Option<[u8; 32]> {
-        live_digest(&self.task_ctx.kv_state, slot, causal_now_ms(&self.task_ctx.hlc))
+        live_digest(&self.task_ctx.kv_state, slot)
     }
 
     /// Applies a KV update from within a consensus task (`try_send` gossip; dropped frames recovered
@@ -1398,19 +1326,6 @@ impl ConsensusEngine {
             Some((_, &seen)) if seen >= ballot => papaya::Operation::Abort(()),
             _ => papaya::Operation::Insert(ballot),
         });
-    }
-
-    /// **The legacy reading says the slot's decision is over**: the slot has no decision record (no
-    /// record, no sentinel — design §2.3), and its committed entry is present, data or tombstone, and
-    /// not live. An absent entry is *not* over: the commit may not have arrived yet.
-    fn legacy_over(&self, slot: &str) -> bool {
-        if !matches!(crate::consensus_life::read_slot(&self.task_ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()),
-                     crate::consensus_life::SlotView::NoRecord) {
-            return false;
-        }
-        let present = self.task_ctx.kv_state.store.pin()
-            .get(format!("{}{}", consensus_ns::COMMITTED, slot).as_str()).is_some();
-        present && legacy_live(&self.task_ctx.kv_state, slot, causal_now_ms(&self.task_ctx.hlc)).is_none()
     }
 
     /// The ballot of `slot`'s top decision record when it has ended (design §2.3); `0` when none. A
@@ -2109,7 +2024,8 @@ impl ConsensusEngine {
                     value = v;
                     None
                 }
-                Phase1::DecidedOtherwise => {
+                Phase1::DecidedOtherwise(told) => {
+                    note_told(&self.task_ctx, &carry.own, told);
                     return Err(ConsensusResult::Superseded {
                         slot,
                         ballot: self.read_ballot(&ballot_key),
@@ -2439,10 +2355,7 @@ impl ConsensusEngine {
                 if end.stood.as_ref().is_some_and(|stood| top.env.is_the_same_decision(stood)) { return None; }
                 (top.ballot, top.env.value_digest, end.claimed && !end.counted_here && top.env.is_the_same_decision(own))
             }
-            SlotView::Top(_) | SlotView::Unknown => return None,
-            // A decision of a node older than row A: its records do not tell a renewed term from the one before it.
-            SlotView::NoRecord if end.renews => return None,
-            SlotView::NoRecord => (self.read_ballot(&format!("{}{}", consensus_ns::BALLOT, &*slot)), self.live_digest(&slot)?, false),
+            SlotView::Top(_) | SlotView::Unknown | SlotView::NoRecord => return None,
         };
         if !mine {
             return Some(Err(live_decision_refusal(slot, &digest, &own.value_digest, ballot)));
@@ -3908,7 +3821,8 @@ impl ConsensusEngine {
                     value = v;
                     None
                 }
-                Phase1::DecidedOtherwise => {
+                Phase1::DecidedOtherwise(told) => {
+                    note_told(&self.task_ctx, &carry.own, told);
                     return Err(ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) });
                 }
                 Phase1::Ready(Phase1Choice::Blocked) => {
@@ -4110,7 +4024,6 @@ impl ConsensusEngine {
         let mut reports: Vec<AcceptReport> = Vec::new();
         // The ballots whose acceptance was reported **raw** (a legacy value, before it is wrapped) —
         // the only acceptances the legacy reading may set aside (below).
-        let mut raw_ballots: Vec<u64> = Vec::new();
         let floor = self.floor(slot);
         // This node's own promise passes the electorate's gate like any other claim (P2 round 2, finding 1).
         let gate = tag.map(|t| &t.gate);
@@ -4124,7 +4037,6 @@ impl ConsensusEngine {
             Some((PrepareOutcome::Promised(acc), own_made_in)) => {
                 if let Some((b, a)) = acc {
                     let is_env = matches!(a, Accepted::Envelope(_));
-                    if !is_env && a.value().is_some() { raw_ballots.push(b); }
                     reports.push(carry.report(slot, b, Some(a.digest()), a.value(), is_env));
                     made_in.push(own_made_in);
                 }
@@ -4190,8 +4102,8 @@ impl ConsensusEngine {
                                 // record as decisive: the promiser's live record may be the predecessor's.
                                 let current_raw = raw_of(current);
                                 if tag.is_none_or(|t| t.carry.is_none())
-                                    && committed_digest.is_some_and(|d| Some(d) != current_raw.as_ref().map(value_digest)) {
-                                    return Phase1::DecidedOtherwise;
+                                    && let Some(d) = committed_digest.filter(|d| Some(*d) != current_raw.as_ref().map(value_digest)) {
+                                    return Phase1::DecidedOtherwise(d);
                                 }
                                 if accepted_ballot > 0 {
                                     // A digest is always sent with an acceptance; a value without one is
@@ -4201,7 +4113,6 @@ impl ConsensusEngine {
                                         // us how: do not count this promiser.
                                         continue;
                                     }
-                                    if !accepted_is_envelope && accepted.is_some() { raw_ballots.push(accepted_ballot); }
                                     reports.push(carry.report(slot, accepted_ballot, accepted_digest, accepted, accepted_is_envelope));
                                     made_in.push(reported_in);
                                 }
@@ -4250,16 +4161,6 @@ impl ConsensusEngine {
         // was made, and every report otherwise (`carry_hears`, CR30).
         if let Some(group) = &tagged { reports = carry_hears(reports, &made_in, group, &self.lineage(group)); }
         set_aside_finished(&mut reports, 0, false, self.ended(slot));
-        // `decided` sets aside **only acceptances reported raw** — a legacy proposer's — and only when
-        // the legacy reading says that legacy decision is over (no decision record, the committed entry
-        // present and not live). An envelope is never set aside by `decided` (review D2: `decided`
-        // arrives with a commit's legacy keys ahead of its record and says nothing about whether *that*
-        // decision ended). Without this, a legacy decision released the legacy way came back on the next
-        // proposal, adopted and re-committed (the review of `ee3d9e4b`, finding 1).
-        if self.legacy_over(slot) {
-            let floor = self.decided_floor(slot);
-            reports.retain(|r| !(r.0 <= floor && raw_ballots.contains(&r.0)));
-        }
         Phase1::Ready(phase1_choice(current, &reports, carry))
     }
 
@@ -4910,8 +4811,8 @@ async fn ballot_retry_pause(jitter_ms: u64) {
 enum Phase1 {
     /// A quorum promised; the choice says what this ballot may carry.
     Ready(Phase1Choice),
-    /// A promiser holds a live commit of a different value for the slot.
-    DecidedOtherwise,
+    /// A promiser holds a live commit of a different value for the slot: that value's digest.
+    DecidedOtherwise([u8; 32]),
     /// An acceptor has promised this ballot (to another proposer) or a higher one.
     Refused(u64),
     /// No quorum promised within the timeout; carries how many acceptors **other than this node** did.
@@ -5278,6 +5179,8 @@ pub(crate) struct OwnClaim {
     token:     Option<u64>,
     /// Whether the proposal ran out of ballots because other proposers were ahead (#882).
     contended: bool,
+    /// The digest of the value another member's acceptor said was decided instead.
+    told:      Option<[u8; 32]>,
 }
 
 /// **A door's watch on its own proposal's claim** (#1116, review round 1 M1). Registered before the door proposes
@@ -5302,6 +5205,11 @@ impl<'a> OwnClaimWatch<'a> {
     /// The token of the envelope this node's own acceptor accepted for this proposal, if it got that far.
     pub(crate) fn claimed_token(&self) -> Option<u64> {
         self.claims.pin().get(&self.key).and_then(|c| c.token)
+    }
+
+    /// The digest of the value that another member's acceptor said was decided, if that ended this proposal.
+    pub(crate) fn told(&self) -> Option<[u8; 32]> {
+        self.claims.pin().get(&self.key).and_then(|c| c.told)
     }
 
     /// Whether this proposal's `Timeout` was contention: other proposers were ahead, so trying again is worth it. A
@@ -5331,6 +5239,12 @@ fn note_own_claim(ctx: &TaskCtx, slot: &Arc<str>, envelope: &Bytes) {
 #[cfg(feature = "consensus")]
 fn note_contended(ctx: &TaskCtx, own: &crate::consensus_life::Envelope) {
     ctx.own_claim_watch.pin().update((Arc::from(own.slot.as_str()), own.value_digest), |c| OwnClaim { contended: true, ..*c });
+}
+
+/// Tell a door's [`OwnClaimWatch`] that its proposal, of `own`, ended because the value of digest `told` is decided.
+#[cfg(feature = "consensus")]
+fn note_told(ctx: &TaskCtx, own: &crate::consensus_life::Envelope, told: [u8; 32]) {
+    ctx.own_claim_watch.pin().update((Arc::from(own.slot.as_str()), own.value_digest), |c| OwnClaim { told: Some(told), ..*c });
 }
 
 /// What this node's acceptor holds for one slot: the ballot it has **promised** not to go below,
@@ -6540,92 +6454,16 @@ mod lease_tests {
         );
     }
 
+    /// **A slot whose decision record is not here is unknown**, whatever its committed and lease keys say (#1201's review).
+    /// Seen failing first: live, and permanent when the lease key had not arrived.
     #[test]
-    fn no_lease_entry_means_permanent() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        // Arbitrarily far in the future — still live without a lease entry.
-        assert_eq!(
-            live_committed_value(&kv, "cfg", u64::MAX / 2).as_deref(),
-            Some(b"v1".as_slice()),
-        );
-    }
-
-    #[test]
-    fn lease_fresh_then_expired() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000_000);
-        put(&kv, "consensus/lease/cfg", &5_000u64.to_le_bytes(), 1_000_000);
-        // Inside the 5 s window.
-        assert!(live_committed_value(&kv, "cfg", 1_004_999).is_some());
-        // Exactly at the boundary — still fresh (<=).
-        assert!(live_committed_value(&kv, "cfg", 1_005_000).is_some());
-        // One ms past the window — the slot has reopened.
-        assert!(live_committed_value(&kv, "cfg", 1_005_001).is_none());
-    }
-
-    #[test]
-    fn regression_causal_now_reads_on_hlc_domain_not_raw_wall() {
-        // BUG 8 (audit 2026-07-15). A lease's written timestamp is the WRITER's HLC physical, so a
-        // reader must measure elapsed lease time on that same causal-HLC domain — not its raw wall
-        // clock, or two skewed nodes disagree on whether the SAME lease is still live and both can
-        // briefly hold a `distributed_lock`. `causal_now_ms` folds in any peer HLC this node has
-        // observed. Simulate hearing a peer ~1 h ahead and assert the reader's lease clock jumps to
-        // the peer's frame rather than staying on this node's (relatively lagging) wall clock.
-        use crate::hlc::{Hlc, pack, physical_ms};
-        let wall = mycelium_core::sim_seam::wall_now_ms();
-        let peer_ahead_ms = 3_600_000; // 1 h ahead of this node's wall clock
-        let hlc = Hlc::with_max_drift(86_400_000); // 24 h drift budget: accept the observe unclamped
-        hlc.observe(pack(wall + peer_ahead_ms, 0)); // hear a peer from the (near) future
-        assert_eq!(
-            physical_ms(hlc.current()),
-            wall + peer_ahead_ms,
-            "sanity: observing the peer pulled the HLC physical to the peer's time",
-        );
-        let now = causal_now_ms(&hlc);
-        assert!(
-            now >= wall + peer_ahead_ms,
-            "causal_now_ms ({now}) must fold in the observed peer HLC ({}), not read raw wall ({wall})",
-            wall + peer_ahead_ms,
-        );
-
-        // And it never reads BEHIND wall time — single-node lease timing is unchanged: a fresh HLC
-        // that has heard from nobody still reports at least this node's own wall clock.
-        assert!(
-            causal_now_ms(&Hlc::new()) >= wall,
-            "causal_now_ms must never read behind wall time",
-        );
-    }
-
-    #[test]
-    fn malformed_lease_is_treated_as_permanent() {
-        // Never silently expire a commitment because a lease entry was corrupted.
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        put(&kv, "consensus/lease/cfg", b"xyz", 1_000); // < 8 bytes
-        assert!(live_committed_value(&kv, "cfg", u64::MAX / 2).is_some());
-    }
-
-    #[test]
-    fn tombstoned_lease_is_treated_as_permanent() {
-        let kv = KvState::new(1024);
-        put(&kv, "consensus/committed/cfg", b"v1", 1_000);
-        kv.store.pin().insert(
-            Arc::from("consensus/lease/cfg"),
-            StoreEntry { data: None, timestamp: crate::hlc::pack(2_000, 0) },
-        );
-        assert!(live_committed_value(&kv, "cfg", u64::MAX / 2).is_some());
-    }
-
-    #[test]
-    fn tombstoned_commit_reads_as_absent() {
-        // LockGuard release tombstones the committed slot — must read as reopened.
-        let kv = KvState::new(1024);
-        kv.store.pin().insert(
-            Arc::from("consensus/committed/lock/x"),
-            StoreEntry { data: None, timestamp: crate::hlc::pack(1_000, 0) },
-        );
-        assert!(live_committed_value(&kv, "lock/x", 2_000).is_none());
+    fn a_committed_key_without_its_record_is_no_decision() {
+        for lease in [None, Some(5_000u64.to_le_bytes())] {
+            let kv = KvState::new(1024);
+            put(&kv, "consensus/committed/cfg", b"v1", mycelium_core::sim_seam::wall_now_ms());
+            if let Some(ms) = lease { put(&kv, "consensus/lease/cfg", &ms, mycelium_core::sim_seam::wall_now_ms()); }
+            assert!(live_committed_value(&kv, "cfg").is_none() && live_digest(&kv, "cfg").is_none(), "read as decided, lease {lease:?}");
+        }
     }
 
     #[test]

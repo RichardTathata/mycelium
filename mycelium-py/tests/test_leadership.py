@@ -47,7 +47,7 @@ def test_a_permanent_leadership_has_no_end(monkeypatch):
 
 
 def test_a_gateway_that_does_not_say_is_not_read_as_permanent(monkeypatch):
-    with pytest.raises(RuntimeError, match="older than 3.0.0"):
+    with pytest.raises(RuntimeError, match="older than 3.0.0.*may have become the leader"):
         elect(monkeypatch, {"ok": True, "leader": "127.0.0.1:1"})
 
 

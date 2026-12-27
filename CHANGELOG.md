@@ -248,7 +248,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
 - **The gateway's log-group consumer stops at the end of its lease** (#1201). A renewal that outlasted the lease could win the claim
-  again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile.
+  again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
+  of one group at one node both had every entry; the second waits now. A consumer that goes releases its claim.
+- **A slot whose decision record is not here is undecided** (#1201, `deprecations.md` §286). A committed key that came before its record
+  was read as a permanent decision, by the rule for decisions of nodes before 2.32.0, which is removed.
 - **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
   another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
   that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at
@@ -258,10 +261,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
   try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
   `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
-  releases a lock decided for it meanwhile. An election that another member won names the winner when the decision's record is late,
-  and no longer answers `Superseded`. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  releases a lock decided for it meanwhile. An election that another member won waits up to 1 s for the decision's record and names the
+  winner; it is `Superseded` when the record has not come. `commit_award_linearizable` waits the same, then answers `AwardUnknown`. A seat claim (#1125) and an authorization policy (#1127) still count only for
   votes this node counted. What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the
-  calls that wait on consensus 45 s, above the gateway's own bound of 37 s, unless the caller set a timeout.
+  calls that wait on consensus 45 s, above the gateway's own bound of 38 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does

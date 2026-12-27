@@ -896,7 +896,7 @@ Two different patterns keep getting conflated because the word "consumer group" 
   intersect; they need not when the roster changes under a slot (guide 04 § *Changing an electorate*), so
   the return is still **not** trustworthy for mutual exclusion on its own. Commit-keys are
   LWW-by-HLC, so the *converged* holder is deterministic: after committing, read the converged
-  committed holder (`live_committed_value`) and only that node consumes; losers stand by **without
+  committed holder (`live_committed_value`) and only that consumer (`{node}:{nonce}`, so two at one node are two) consumes; losers stand by **without
   releasing** (a tombstone would clear the winner's claim). The winner drains a **private** offset
   (exact-once by construction) and renews the lease → a standby takes over on death. The position is the
   last entry's **`(hlc, key)`** — an HLC-only offset skipped a same-HLC sibling for ever — and it is
@@ -947,7 +947,7 @@ committed value (`{holder}:{nonce}`) so a stale guard never clears a live holder
 **monotonic** across successive holders (Kleppmann). The consensus *ballot* is not: it is
 per-node-local and gossip-lagged, so a later holder can commit at a *lower* ballot — the
 `distributed_lock` example showed it regressing (a legitimate write wrongly fenced). `LockGuard::token`
-is therefore the winning commit's **HLC** (`live_committed_with_hlc`) — strictly increasing across
+is therefore the winning commit's **HLC** (`live_decision`) — strictly increasing across
 holders, because each holder causally observes the prior release. The gateway returns it as a
 **decimal string** (the HLC exceeds JS `MAX_SAFE_INTEGER`; the TS SDK already expected a string,
 Python parses it to `int`). **Reusable lesson:** when you need a monotonic token out of consensus,

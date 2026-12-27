@@ -88,12 +88,12 @@ async fn a_log_group_consumer_stops_at_the_end_of_its_lease() {
     let slot = "clog/le.s/g/claim";
     put_log(&a, "le.s", 0x100, "10.0.0.1:1", "first");
     let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (mut rx, task) = super::log_group_task(Arc::clone(&a.task_ctx), "le.s".into(), "g".into(), Arc::clone(&active), 8, Duration::from_secs(6));
+    let (mut rx, task) = super::log_group_task(Arc::clone(&a.task_ctx), "le.s".into(), "g".into(), super::log_consumer(&a.task_ctx), Arc::clone(&active), 8, Duration::from_secs(6));
     let row = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("the claim is won").expect("a row");
     assert_eq!(row.1.hlc, 0x100);
     let hold = crate::consensus::hold_proposals(b.node_id(), slot);
     let give_up = Instant::now() + Duration::from_secs(20);
-    while crate::consensus::live_decision(&a.task_ctx.kv_state, slot, wall()).is_some() {
+    while crate::consensus::live_decision(&a.task_ctx.kv_state, slot).is_some() {
         assert!(Instant::now() < give_up, "the lease never lapsed: nothing is tested");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -104,6 +104,41 @@ async fn a_log_group_consumer_stops_at_the_end_of_its_lease() {
     let after = rx.try_recv().ok().map(|(_, row)| row.hlc);
     assert!(ended && after.is_none(), "OUTLIVED ITS LEASE: ended {ended}, and it queued {after:x?}");
     assert!(!active.load(std::sync::atomic::Ordering::Acquire), "what is queued would still be handed on");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A group has one active consumer, on one node or on two**, and the second takes over when the first goes, from the position
+/// the first left. Each of six entries is handed on once. Seen failing first on one node: the claim's value was the node's,
+/// so both held it, and each had all five.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_consumer_of_a_group_waits_and_takes_over() {
+    use tokio_stream::StreamExt as _;
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    for (stream, second_node) in [("two.one-node", &a), ("two.two-nodes", &b)] {
+        let mk = |n: &GossipAgent| Box::pin(super::log_group_events(Arc::clone(&n.task_ctx), stream.into(), "g".into()));
+        let within = Duration::from_secs(15);
+        let mut first = mk(&a);
+        for i in 0..3 { put_log(&a, stream, 0x100 + i, "10.0.0.1:1", "x"); }
+        let mut got = Vec::new();
+        for _ in 0..3 { got.push(tokio::time::timeout(within, first.next()).await.expect("the first is served").expect("open")["hlc"].as_u64().unwrap()); }
+        let mut second = mk(second_node);
+        // Both are open when the fourth entry comes: a second consumer that held the claim too would be served it as well.
+        assert!(tokio::time::timeout(Duration::from_secs(3), second.next()).await.is_err(), "{stream}: TWO ACTIVE before the fourth entry");
+        put_log(&a, stream, 0x103, "10.0.0.1:1", "x");
+        got.push(tokio::time::timeout(within, first.next()).await.expect("the first is served").expect("open")["hlc"].as_u64().unwrap());
+        assert!(tokio::time::timeout(Duration::from_secs(3), second.next()).await.is_err(), "{stream}: TWO ACTIVE: both consumers were served the fourth entry");
+        // The position the first recorded has to be at the second's node before it takes over.
+        let at = format!("clog/{stream}/g/cursor");
+        let end = Instant::now() + within;
+        while second_node.kv().get(at.as_str()) != a.kv().get(at.as_str()) { assert!(Instant::now() < end, "the cursor's gossip"); tokio::time::sleep(Duration::from_millis(25)).await; }
+        drop(first);
+        for i in 4..6 { put_log(&a, stream, 0x100 + i, "10.0.0.1:1", "x"); }
+        for _ in 0..2 { got.push(tokio::time::timeout(within, second.next()).await.expect("the second took over before the lease ran out").expect("open")["hlc"].as_u64().unwrap()); }
+        assert_eq!(got, [0x100, 0x101, 0x102, 0x103, 0x104, 0x105], "{stream}: each entry once, in order");
+    }
     a.shutdown().await;
     b.shutdown().await;
 }

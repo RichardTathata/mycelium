@@ -386,36 +386,6 @@ fn measure_read_slot_cost() {
 #[allow(dead_code)]
 fn _uses(_: ConsensusResult) {}
 
-/// **The review of `ee3d9e4b`, finding 1 (the reviewer's probe, ported):** a 2.31 permanent
-/// leadership, released the legacy way, must not be resurrected as an unreleasable permanent decision
-/// by an upgraded proposer adopting the legacy acceptance.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn f1_a_legacy_released_permanent_is_not_resurrected() {
-    let (n, _l) = mesh(1).await;
-    let a = &n[0];
-    a.mesh().join_group("pz");
-    assert!(until(|| !a.mesh().group_members("pz").is_empty(), 5_000).await);
-    let slot = "leader/pz";
-    let x = NodeId::new("127.0.0.1", 1).unwrap();
-    let xv = Bytes::from(x.to_string().into_bytes());
-    let b = 7u64;
-    // The 2.31 decision: legacy committed (no lease: permanent), decided b, acceptor memory at b.
-    let _ = a.kv().set(format!("consensus/committed/{slot}"), xv.clone());
-    let _ = a.kv().set(format!("consensus/decided/{slot}"), crate::consensus::encode_ballot(b));
-    let _ = a.kv().set(format!("consensus/ballot/{slot}"), crate::consensus::encode_ballot(b));
-    let cs: Arc<str> = Arc::from(slot);
-    assert!(crate::consensus::claim_vote(&a.task_ctx.consensus_accepted, &cs, b, &xv, x.id_hash(), 0));
-    // The legacy release (what a 2.31 X's release_leadership did): committed + lease tombstoned.
-    let _ = a.kv().delete(format!("consensus/committed/{slot}"));
-    let _ = a.kv().delete(format!("consensus/lease/{slot}"));
-    assert!(a.consensus().consensus_get(slot).is_none(), "released before the upgrade");
-    // An upgraded node elects itself, permanently.
-    let r = a.consensus().elect_leader_with("pz", crate::LeaderTerm::Permanent).await;
-    assert!(matches!(&r, Ok(l) if l.leader == *a.node_id()),
-        "the released 2.31 leader was resurrected: {r:?}");
-    a.shutdown().await;
-}
-
 /// **The review of `ee3d9e4b`, finding 2, black-box:** a renewal whose own lineage is reported
 /// **below** a foreign acceptance adopts the foreign one, as any proposer must (it may be chosen). P
 /// leads at b1; C has accepted W at b′ > b1; P renews on {P, C}: P must not renew its own lineage.

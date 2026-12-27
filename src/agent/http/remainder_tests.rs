@@ -322,7 +322,7 @@ async fn a_full_log_group_stream_ends_at_shutdown() {
         put_log(&agent, "hk.sd", 0x100 + i as u64, "10.0.0.1:1", v);
     }
     let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (mut rx, task) = super::log_group_task(Arc::clone(&agent.task_ctx), "hk.sd".into(), "g".into(), active, 1, Duration::from_secs(30));
+    let (mut rx, task) = super::log_group_task(Arc::clone(&agent.task_ctx), "hk.sd".into(), "g".into(), super::log_consumer(&agent.task_ctx), active, 1, Duration::from_secs(30));
     // Structurally: the claim is won and one entry queued, so the task is parked in its second send.
     tokio::time::timeout(Duration::from_secs(10), async { while rx.is_empty() { tokio::task::yield_now().await; } })
         .await.expect("the claim is won and one entry queued");
