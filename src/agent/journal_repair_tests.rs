@@ -257,6 +257,25 @@ async fn a_compaction_leaves_another_file_of_that_name_alone() {
     assert_eq!((other == old, own), (true, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]));
 }
 
+/// **A compaction that fails after its rename leaves a file the next start anew knows** (#1088): the writer is poisoned, and the file
+/// of that name is the journal's own.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_journal_starts_anew_after_a_compaction_that_failed_past_its_rename() {
+    let d = dir("compact-then-anew");
+    let path = d.join("head.journal");
+    let old = Journal::open_with_crash(&path, "test/journal", Arc::new(2.into()), None).unwrap();
+    for r in ["one", "two"] {
+        old.append(r.into()).await.unwrap();
+    }
+    old.rewrite(Box::new(|r: &[u8]| r != b"one")).await.unwrap_err();
+    let which = Arc::clone(old.which());
+    drop(old);
+    let anew = Journal::open_anew(&path, "test/journal", &[b"two".to_vec()], Hooks::default(), &true.into(), &which).map(drop);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(anew.is_ok(), "{anew:?}");
+}
+
 /// **The consumer that carries v2.15.0's property.** An epoch floor recorded after a torn tail
 /// survives a restart: `DurableEpochs::open` folds the journal and must find the record. On the
 /// unrepaired code the fold meets a garbled frame and refuses to open at all.
