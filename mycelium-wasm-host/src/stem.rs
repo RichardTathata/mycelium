@@ -282,20 +282,9 @@ pub fn check_confined_secrets(agent: &GossipAgent, units: &NodeCapabilityConfig)
     Ok(())
 }
 
-/// `"ed25519:<64 hex>"` → the verifying key bytes; `field` names the table entry in the refusal.
-fn parse_publisher(field: &str, s: &str) -> Result<[u8; 32], StemError> {
-    let hex = s
-        .strip_prefix("ed25519:")
-        .ok_or_else(|| StemError(format!("hosts.{field}: {s:?} must be ed25519:<64 hex>")))?;
-    if hex.len() != 64 {
-        return Err(StemError(format!("hosts.{field}: {s:?} must carry 64 hex characters")));
-    }
-    let mut out = [0u8; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
-            .map_err(|_| StemError(format!("hosts.{field}: {s:?} is not hex")))?;
-    }
-    Ok(out)
+/// `"pair:<64 hex>"` → the key's id; `field` names the table entry in the refusal.
+fn parse_publisher(field: &str, s: &str) -> Result<mycelium::sig::KeyId, StemError> {
+    crate::tools::publisher_from_str(s).map_err(|e| StemError(format!("hosts.{field}: {e}")))
 }
 
 /// Zero-gaps Z2 (D2): the bearer a `[[serve]]` sends — `api_key` as written, or the value of the
@@ -532,7 +521,7 @@ impl Stem {
                     // SR5, #1060: a key no binding names provides nothing here — each line it signs is refused
                     // `namespace_not_bound` (counted, `mycelium_artifact_publisher_unbound_total`); said once here, by key.
                     let bindings = crate::catalog::PublisherBindings::from_hosts(h).map_err(StemError)?;
-                    let unbound: Vec<String> = bindings.unbound(&keys).map(|k| format!("ed25519:{}", k.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
+                    let unbound: Vec<String> = bindings.unbound(&keys).map(crate::catalog::key_name).collect();
                     if !unbound.is_empty() {
                         tracing::warn!(keys = %unbound.join(", "),
                             "[hosts] trusted publisher keys with no publisher_namespaces binding provide nothing here: every line \
@@ -851,13 +840,14 @@ impl StageBackoff {
 /// Whether a stem's mesh staging pulls `entry`'s bytes: a kind this stem declares, and a line the provisioner does not
 /// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
 /// SR9), or a line its verified signer's binding does not cover, or whose signer no binding names
-/// (`namespace_not_bound`, SR5, #1060) — which can never be
+/// (`namespace_not_bound`, SR5, #1060), or a line that has expired by this node's clock — which can not be
 /// installed here, so its bytes are neither pulled nor re-served. It reads no other provenance: an unsigned or untrusted
 /// line is still staged until critique plan CR7 item 1, whose provenance filter goes here beside this.
 fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bool {
     prov.kind_declared(entry.kind)
         && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
         && !prov.refused_by_binding(entry)
+        && !prov.refused_by_expiry(entry)
 }
 
 /// The wasm host a `[hosts]` table asks for. D19: the engine counts fuel whenever any budget is
@@ -1025,7 +1015,7 @@ mod tests {
     use super::*;
     use crate::catalog::{InstallableEntry, Manifest, MANIFEST_FILE};
     use crate::librarian::{spawn_librarian, LibrarianConfig};
-    use ed25519_dalek::SigningKey;
+    use mycelium::PairKey;
     use mycelium::{CapFilter, Capability, NodeId};
 
     const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
@@ -1330,10 +1320,10 @@ mod tests {
 
     #[test]
     fn presence_without_hosts_is_refused_and_a_bad_publisher_key_is_named() {
-        assert!(parse_publisher("trusted_publishers", "ed25519:zz").unwrap_err().0.contains("64 hex"));
-        assert!(parse_publisher("trusted_publishers", "rsa:aa").unwrap_err().0.contains("ed25519:<64 hex>"));
-        let ok = parse_publisher("trusted_publishers", &format!("ed25519:{}", "ab".repeat(32))).unwrap();
-        assert_eq!(ok, [0xab; 32]);
+        assert!(parse_publisher("trusted_publishers", "pair:zz").unwrap_err().0.contains("64 hex"));
+        assert!(parse_publisher("trusted_publishers", "rsa:aa").unwrap_err().0.contains("pair:<64 hex>"));
+        let ok = parse_publisher("trusted_publishers", &format!("pair:{}", "ab".repeat(32))).unwrap();
+        assert_eq!(ok, mycelium::sig::KeyId::from_bytes([0xab; 32]));
     }
 
     /// R2: the stem fleet. Three identical stem nodes from one unit file, a librarian holding
@@ -1346,7 +1336,7 @@ mod tests {
     async fn blob_library(tag: &str, blobs: &[(&str, &[u8])]) -> (Arc<GossipAgent>, std::path::PathBuf, String, Vec<crate::artifact::ArtifactId>) {
         let lib_dir = scratch(tag);
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let key = PairKey::for_demo(9);
         let mut entries = Vec::new();
         let mut ids = Vec::new();
         for (name, bytes) in blobs {
@@ -1356,7 +1346,7 @@ mod tests {
                 InstallableEntry::new(Capability::new("data", *name), id)
                     .with_kind(crate::artifact::ArtifactKind::Blob)
                     .with_cost(bytes.len() as u64, 1)
-                    .signed_by(&key),
+                    .signed_for_test(&key),
             );
         }
         Manifest::from_entries(entries).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
@@ -1366,16 +1356,16 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
         std::mem::forget(_librarian);
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
         let place = lib_dir.join("placed");
         let head = format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n",
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n",
             place.display()
         );
         (seed, lib_dir, head, ids)
@@ -1402,17 +1392,17 @@ mod tests {
     async fn a_mesh_stem_stages_only_the_kinds_it_declares() {
         let lib_dir = scratch("kinds-stage-lib");
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[12u8; 32]);
+        let key = PairKey::for_demo(12);
         let blob = lib.store(b"a data pack to stage").unwrap();
         let component = lib.store(ECHO_COMPONENT).unwrap();
         Manifest::from_entries(vec![
             InstallableEntry::new(Capability::new("data", "pack"), blob)
                 .with_kind(crate::artifact::ArtifactKind::Blob)
                 .with_cost(20, 1)
-                .signed_by(&key),
+                .signed_for_test(&key),
             InstallableEntry::new(Capability::new("route", "optimize"), component)
                 .with_cost(ECHO_COMPONENT.len() as u64, 1)
-                .signed_by(&key),
+                .signed_for_test(&key),
         ])
         .save(&lib_dir.join(MANIFEST_FILE))
         .unwrap();
@@ -1422,15 +1412,15 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
         let stage_dir = scratch("kinds-stage");
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
             scratch("kinds-stage-placed").display()
         ))
@@ -1463,17 +1453,17 @@ mod tests {
     async fn a_blob_only_stem_never_installs_a_wasm_component() {
         let lib_dir = scratch("kinds-lib");
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[11u8; 32]);
+        let key = PairKey::for_demo(11);
         let blob = lib.store(b"a data pack").unwrap();
         let component = lib.store(ECHO_COMPONENT).unwrap();
         Manifest::from_entries(vec![
             InstallableEntry::new(Capability::new("data", "pack"), blob)
                 .with_kind(crate::artifact::ArtifactKind::Blob)
                 .with_cost(11, 1)
-                .signed_by(&key),
+                .signed_for_test(&key),
             InstallableEntry::new(Capability::new("route", "optimize"), component)
                 .with_cost(ECHO_COMPONENT.len() as u64, 1)
-                .signed_by(&key),
+                .signed_for_test(&key),
         ])
         .save(&lib_dir.join(MANIFEST_FILE))
         .unwrap();
@@ -1483,15 +1473,15 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
         // `fuel_per_call` too: the fuel policy used to re-register the WASM runtime it meters.
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              fuel_per_call=100000000\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=1\n",
@@ -1527,26 +1517,26 @@ mod tests {
     async fn a_stem_binds_its_publishers_from_the_unit_file() {
         let lib_dir = scratch("sr5-bound-lib");
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[15u8; 32]);
+        let key = PairKey::for_demo(15);
         let (pack, other) = (lib.store(b"a data pack").unwrap(), lib.store(b"another pack").unwrap());
-        let line = |ns: &str, id| InstallableEntry::new(Capability::new(ns, "pack"), id)
-            .with_kind(crate::artifact::ArtifactKind::Blob).with_cost(12, 1).signed_by(&key);
-        Manifest::from_entries(vec![line("data", pack), line("other", other)]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+        let line = |ns: &str, id, size| InstallableEntry::new(Capability::new(ns, "pack"), id)
+            .with_kind(crate::artifact::ArtifactKind::Blob).with_cost(size, 1).signed_for_test(&key);
+        Manifest::from_entries(vec![line("data", pack, 11), line("other", other, 12)]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
         let seed = agent(alloc_port(), None).await;
         let _librarian = spawn_librarian(
             Arc::clone(&seed),
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
-             [hosts.publisher_namespaces]\n\"ed25519:{publisher_hex}\" = [\"data\"]\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+             [hosts.publisher_namespaces]\n\"pair:{publisher_hex}\" = [\"data\"]\n\
              [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n\
              [[presence]]\nns=\"other\"\nname=\"pack\"\nmin_providers=1\n",
             lib_dir.join("placed").display()
@@ -1572,17 +1562,17 @@ mod tests {
 
     /// ER5's fixtures: a library holding `blobs`, a key that signs its catalogue lines, and a unit file whose
     /// `[hosts]` declares `kind` and keeps one provider of `units/convert` present.
-    fn er5_library(tag: &str, kind: &str, blobs: &[&[u8]]) -> (std::path::PathBuf, std::path::PathBuf, SigningKey, NodeCapabilityConfig) {
+    fn er5_library(tag: &str, kind: &str, blobs: &[&[u8]]) -> (std::path::PathBuf, std::path::PathBuf, PairKey, NodeCapabilityConfig) {
         let lib_dir = scratch(tag);
         let lib = FsLibrarySource::open(&lib_dir).unwrap();
         for b in blobs {
             lib.store(b).unwrap();
         }
-        let key = SigningKey::from_bytes(&[14u8; 32]);
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let key = PairKey::for_demo(14);
+        let publisher_hex: String = key.id().to_string();
         let place = lib_dir.join("placed");
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"{kind}\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"{kind}\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"units\"\nname=\"convert\"\nmin_providers=1\n",
             place.display()
         ))
@@ -1591,11 +1581,11 @@ mod tests {
     }
 
     /// Publish `bytes` as this node's catalogue line for `units/convert`, of `kind`.
-    fn er5_publish(node: &GossipAgent, key: &SigningKey, bytes: &[u8], kind: crate::artifact::ArtifactKind) -> InstallableEntry {
+    fn er5_publish(node: &GossipAgent, key: &PairKey, bytes: &[u8], kind: crate::artifact::ArtifactKind) -> InstallableEntry {
         let entry = InstallableEntry::new(Capability::new("units", "convert"), crate::artifact::ArtifactId::of(bytes))
             .with_kind(kind)
             .with_cost(bytes.len() as u64, 1)
-            .signed_by(key);
+            .signed_for_test(key);
         assert!(crate::catalog::publish_installable(&node.kv(), &entry));
         entry
     }
@@ -1706,15 +1696,15 @@ mod tests {
     async fn a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks() {
         let lib_dir = scratch("dropped-tasks");
         let place = lib_dir.join("placed");
-        let key = SigningKey::from_bytes(&[15u8; 32]);
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let key = PairKey::for_demo(15);
+        let publisher_hex: String = key.id().to_string();
         let serve = if cfg!(feature = "llm") {
             "[[serve]]\nname=\"pack-model\"\nendpoint=\"http://127.0.0.1:9/v1\"\nmodel=\"pack\"\n[serve.while_live]\nns=\"data\"\nname=\"pack\"\n"
         } else {
             ""
         };
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[activation]]\nns=\"data\"\nname=\"pack\"\ncommand=[\"true\"]\nprobe=[\"true\"]\n{serve}",
             place.display()
         ))
@@ -2089,11 +2079,11 @@ mod tests {
     async fn a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner() {
         let lib_dir = scratch("cache-lib");
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[8u8; 32]);
+        let key = PairKey::for_demo(8);
         let artifact = lib.store(ECHO_COMPONENT).unwrap();
         let entry = InstallableEntry::new(Capability::new("route", "optimize"), artifact)
             .with_cost(ECHO_COMPONENT.len() as u64, 1)
-            .signed_by(&key);
+            .signed_for_test(&key);
         Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
         let seed = agent(alloc_port(), None).await;
         let librarian = spawn_librarian(
@@ -2101,14 +2091,14 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
         let unit = |floor: u32| NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers={floor}\n"
         )).unwrap();
         let opts = StemOptions {
@@ -2156,11 +2146,11 @@ mod tests {
         // ── the library and its librarian ───────────────────────────────────────
         let lib_dir = scratch("fleet-lib");
         let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let key = PairKey::for_demo(7);
         let artifact = lib.store(ECHO_COMPONENT).unwrap();
         let entry = InstallableEntry::new(Capability::new("route", "optimize"), artifact)
             .with_cost(ECHO_COMPONENT.len() as u64, 1)
-            .signed_by(&key);
+            .signed_for_test(&key);
         Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
         let seed = agent(alloc_port(), None).await;
         let _librarian = spawn_librarian(
@@ -2168,16 +2158,16 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: lib_dir.join(MANIFEST_FILE),
-                publisher:     key.verifying_key().to_bytes(),
+                publisher:     key.id(),
                 sync_interval: Duration::from_millis(200),
                 manifest_source: None,
             },
         );
-        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let publisher_hex: String = key.id().to_string();
 
         // ── one unit file, three stems ──────────────────────────────────────────
         let units_toml = format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=2\nmax_providers=2\n"
         );
         let units = NodeCapabilityConfig::from_toml_str(&units_toml).unwrap();
@@ -2267,7 +2257,7 @@ mod tests {
 
     /// A `[hosts]` table for the SR3 tests: a wasm host that trusts one agent publisher, with `extra` appended.
     fn sr3_units(extra: &str) -> NodeCapabilityConfig {
-        let key = format!("ed25519:{}", "ab".repeat(32));
+        let key = format!("pair:{}", "ab".repeat(32));
         NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{key}\"]\n{extra}")).unwrap()
     }
 
@@ -2339,7 +2329,7 @@ mod tests {
             }
         }
         // Kinds: a blob-only host runs no component — in the report and in the provisioner.
-        let key = format!("ed25519:{}", "ab".repeat(32));
+        let key = format!("pair:{}", "ab".repeat(32));
         let units = NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{key}\"]\n")).unwrap();
         let agent = unstarted();
         attach_before_start(&agent, &units).unwrap();
@@ -2367,18 +2357,20 @@ mod tests {
         // SR5: nor a line whose verified signer is bound to other namespaces, nor (#1060, §243) one whose trusted signer
         // no binding names; an unsigned line still stages (provenance before staging is critique plan CR7 item 1). The
         // unbound key's assertion seen failing first with `PublisherStanding::refuses` planted to read only `NotBound`.
-        let (bound, unbound) = (ed25519_dalek::SigningKey::from_bytes(&[76u8; 32]), ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]));
+        let (bound, unbound) = (PairKey::for_demo(76), PairKey::for_demo(77));
         let mut prov = prov;
-        prov.require_provenance(vec![bound.verifying_key().to_bytes(), unbound.verifying_key().to_bytes()]).unwrap();
+        prov.require_provenance(vec![bound.id(), unbound.id()]).unwrap();
         let mut bindings = crate::catalog::PublisherBindings::new();
-        bindings.bind(bound.verifying_key().to_bytes(), vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
+        bindings.bind(bound.id(), vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
         prov.bind_publishers(bindings).unwrap();
-        let line = |ns: &str, key: &ed25519_dalek::SigningKey| InstallableEntry::new(Capability::new(ns, "echo"), id).signed_by(key);
+        let line = |ns: &str, key: &PairKey| InstallableEntry::new(Capability::new(ns, "echo"), id).signed_for_test(key);
         assert!(stageable(&prov, &line("text", &bound)), "a bound key's own namespace stages");
         assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
         assert!(!stageable(&prov, &line("route", &unbound)), "an unbound key's line is not staged");
         assert!(!stageable(&prov, &line("text", &unbound)), "in no namespace: an unbound key provides nothing here");
         assert!(stageable(&prov, &InstallableEntry::new(Capability::new("route", "echo"), id)), "an unsigned line stages until CR7 item 1");
+        let expired = InstallableEntry::new(Capability::new("text", "echo"), id).with_validity(1, 1).signed_by(&bound).unwrap();
+        assert!(!stageable(&prov, &expired), "an expired line is not staged: nothing installs from it");
     }
 
     /// SR3, planned test: **`stem.activation_confined` and `stem.activation_egress` are core guarantees**, and the stem

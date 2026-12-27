@@ -1198,6 +1198,13 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   (`NodeCapabilityConfig::validate`) unless `accept_unsigned = true` says otherwise on purpose — the 2.18.1
   rule: a setting a node cannot be seen to mean is refused, not run silently. The provisioner's own
   predicate (`provenance_ok`) still reads an empty list as *admit all*; the refusal lives at the unit file.
+- **A catalogue line is a pair-signed record with an expiry, and an acceptance names its fleets (2026-12-27).** A key is named by its
+  id (`pair:<hex>`, `sig::KeyId`) and the line carries the key, so a reader hashes the key, asks whether the id is trusted, and only
+  then reads it (`sig::KeyCache::pair`). ML-DSA signing is randomised, so **a signature's bytes identify nothing**: an acceptance is
+  over the line's content, a republish compares content (`same_content`), and nothing compares two encodings to learn whether they
+  are one line. A round reads each line several times, so verified signatures are remembered by the digest of everything they were
+  checked over (`catalog::verified`), successes only. Expiry is read after provenance, once a round (`now_ms`), by both passes and by
+  the contest: an expired line of the first publisher must not hold a name. It stops new installs only (D9).
 - **What an install decides, and what it does not (SR4's audit, 2026-12-19).** Integrity and authenticity are
   decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
   (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
@@ -1223,7 +1230,7 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
   an availability gap while it re-installs, or on restart), which re-decides; a hand-wired install chose before it
-  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` keeps only
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers, fleet)` keeps only
   lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
   cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
   and the coop demos choose through it, the unchecked host method went at 3.0.0, and `resolve_best` is

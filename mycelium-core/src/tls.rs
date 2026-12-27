@@ -4240,6 +4240,7 @@ mod imp {
 mod fleet_profile;
 #[cfg(feature = "tls")]
 pub use fleet_profile::{
+    fleet_of_ca_pem,
     first_fleet_id, fleet_profile, fleet_profile_extension_der, fleet_profile_oid_der, is_ca_certificate, FleetProfile, FleetProfileError,
     FLEET_PROFILE_OID, FLEET_PROFILE_VERSION,
 };

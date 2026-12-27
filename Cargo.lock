@@ -2636,6 +2636,7 @@ dependencies = [
  "mycelium",
  "mycelium-sim",
  "object_store",
+ "papaya",
  "rcgen",
  "reqwest 0.12.28",
  "rustix",

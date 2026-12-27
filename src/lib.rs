@@ -329,10 +329,13 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's are signed in this form so far.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`].
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
+/// **A key pair in a file**, Ed25519 and ML-DSA-65: what a pair record of [`sig`] is signed with. `mycelium-artifact keygen`
+/// makes one for a publisher or a reviewer.
+#[cfg(feature = "tls")]
+pub use mycelium_core::tls::key_file::{KeyFileError, PairKey};
 #[cfg(feature = "tls")]
 pub use agent::SignAppError;
 /// Issue a node certificate **off-node** — on the host that holds the fleet CA's key, never on the node
@@ -346,7 +349,7 @@ pub use mycelium_core::tls::{issue_node_cert, mint_ca, writable_by_others as tls
 /// certificate, `first_fleet_id` is how a first CA's keys make the id, and [`GossipAgent::fleet_id`] is this node's
 /// (`docs/reference/oid-arcs.md`).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{first_fleet_id, fleet_profile, FleetProfile, FleetProfileError};
+pub use mycelium_core::tls::{first_fleet_id, fleet_of_ca_pem, fleet_profile, FleetProfile, FleetProfileError};
 /// **The CA's commitment to its successor** (identity-and-lifecycle I2): `commit_successor` is `mycelium tls commit` —
 /// on the issuer's host, the old CA mints its successor and signs `ca-commit.pem`, the file an operator copies into
 /// each node's certificate directory; a node pins the first it is given and refuses another. The successor has new keys

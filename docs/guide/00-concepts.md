@@ -456,7 +456,7 @@ skill: it registers `{ns}/{name}` over an OpenAI-compatible endpoint while the i
 **Shadow → accept.** An artifact description with `proposed = true` publishes a **proposed** entry. A
 host loads it only into the **shadow lane**: advertised as `{ns}/{name}.shadow`, callable by that name
 for comparison, and never resolved by a requirer's filter, so it takes no demand. It loads for real only
-after a **reviewer** co-signs it with `mycelium-artifact accept`. A reviewer is a key listed in that
+after a **reviewer** co-signs it with `mycelium-artifact accept`, for the fleet the host is of. A reviewer is a key listed in that
 host's `[hosts].trusted_reviewers`, a separate list from `[hosts].trusted_publishers` (nothing refuses
 one key in both), and an empty list means a proposed entry never loads for real on that host. A reviewer's signature says someone accepted
 the entry, not that the function is correct. → [16 · Guardrails](16-guardrails.md).

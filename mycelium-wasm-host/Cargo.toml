@@ -19,7 +19,9 @@ features = ["stem", "gateway", "llm", "object_store", "compliance"]
 # Companion-crate contract: only Mycelium's PUBLIC API is used (the composability
 # proof, same as mycelium-tuple-space). wasmtime is confined to THIS crate — it must
 # never leak into mycelium / mycelium-core (preserves core's small dep tree; WS-A).
-mycelium = { path = "..", default-features = false }
+# `tls`: a catalogue line and a reviewer's acceptance are signed records (`mycelium::sig`), so a host cannot be built
+# without the signing envelope. It starts no TLS by itself: a node with no `[tls]` runs as before.
+mycelium = { path = "..", default-features = false, features = ["tls"] }
 mycelium-sim = { path = "../mycelium-sim", optional = true }
 
 # WASM Component Model runtime. component-model is the WIT/canonical-ABI half.
@@ -66,8 +68,10 @@ async-trait = "0.1"
 bytes    = "1"
 tracing  = "0.1"
 sha2     = "0.10"
+# The signatures already verified, by digest (`catalog::Verified`): lock-free, as in the core.
+papaya   = "0.1"
 fastrand = "2"
-# Optional signed-provenance over the content address (a publisher vouches for the bytes).
+# The holder's signature on a published rights head (`InstallRights`).
 ed25519-dalek = "3"
 # `rt` only — the provisioner spawns a serve task per hosted capability (tokio::spawn +
 # JoinHandle). The embedder supplies the runtime (same one the GossipAgent runs on).

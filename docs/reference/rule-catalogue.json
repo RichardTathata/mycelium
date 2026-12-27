@@ -859,7 +859,7 @@
     },
     {
       "id": "prov.demand_response",
-      "revision": 7,
+      "revision": 8,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "response"
@@ -908,6 +908,7 @@
             "already_hosted",
             "artifact_hosted_as",
             "provenance_rejected",
+            "line_expired",
             "namespace_not_bound",
             "contested",
             "ineligible",
@@ -1188,7 +1189,7 @@
     },
     {
       "id": "prov.loadable",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "mycelium-wasm-host::catalog",
       "responsibilities": [
         "authority"
@@ -1204,6 +1205,11 @@
           "source": "`[hosts].trusted_reviewers`",
           "scope": "this node",
           "freshness": "read at start"
+        },
+        {
+          "source": "the fleet this node is of (`GossipAgent::fleet_id`)",
+          "scope": "this node",
+          "freshness": "read at start"
         }
       ],
       "outcomes": [
@@ -1217,7 +1223,8 @@
         {
           "kind": "refusal",
           "reasons": [
-            "proposed_unaccepted"
+            "proposed_unaccepted",
+            "acceptance_not_for_this_fleet"
           ]
         }
       ],
@@ -1233,14 +1240,15 @@
       "symbol": "catalog::InstallableEntry::is_loadable",
       "docs": "docs/guide/16-guardrails.md",
       "tests": [
-        "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it"
+        "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it",
+        "an_acceptance_for_another_fleet_does_not_promote"
       ],
       "trace": "catalogue_only",
-      "summary": "A proposed entry loads live only once a listed reviewer has accepted it; until then it may load into the shadow lane only (D20)."
+      "summary": "A proposed entry loads live only once a listed reviewer has accepted it for this node's fleet, or for any fleet (rev 2); until then it may load into the shadow lane only (D20)."
     },
     {
       "id": "prov.presence_floor",
-      "revision": 8,
+      "revision": 9,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "response"
@@ -1288,6 +1296,7 @@
             "already_hosted",
             "artifact_hosted_as",
             "provenance_rejected",
+            "line_expired",
             "namespace_not_bound",
             "contested",
             "ineligible",
@@ -1423,7 +1432,7 @@
     },
     {
       "id": "prov.promotion",
-      "revision": 2,
+      "revision": 3,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "response"
@@ -1458,6 +1467,12 @@
           "reasons": [
             "still_proposed"
           ]
+        },
+        {
+          "kind": "refusal",
+          "reasons": [
+            "acceptance_not_for_this_fleet"
+          ]
         }
       ],
       "effects": [
@@ -1479,11 +1494,11 @@
         "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it"
       ],
       "trace": "instrumented",
-      "summary": "A shadow install whose entry a listed reviewer has since accepted, or whose entry has left the catalogue, is withdrawn from the shadow lane (D20); it does not replace a live provider."
+      "summary": "A shadow install whose entry a listed reviewer has since accepted, or whose entry has left the catalogue, is withdrawn from the shadow lane (D20); it does not replace a live provider. Rev 3: a proposal a listed reviewer accepted for other fleets stays, `acceptance_not_for_this_fleet`."
     },
     {
       "id": "prov.provenance",
-      "revision": 4,
+      "revision": 5,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "authority"
@@ -1535,13 +1550,15 @@
       "symbol": "provisioner::Provisioner::provenance_ok",
       "docs": "docs/operations/artifacts.md",
       "tests": [
-        "a_proposal_round_trips_as_v2_and_its_signature_is_its_own",
+        "a_proposal_round_trips_and_its_signature_is_its_own",
+        "a_line_with_one_half_of_the_pair_is_refused",
+        "an_expired_line_installs_at_neither_pass_and_what_it_installed_stays",
         "the_stem_fleet_fills_a_presence_floor_and_reheals",
         "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route",
         "an_unbound_trusted_publisher_is_refused_at_every_door"
       ],
       "trace": "catalogue_only",
-      "summary": "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to — a described answer of this rule, not one `provenance_ok` returns: the refusal is read after it and traced `namespace_not_bound` under `prov.demand_response` and `prov.presence_floor`. Rev 4 (#1060, `deprecations.md` §243): a trusted key no binding names provides no name — its line is refused `namespace_not_bound` (counted `mycelium_artifact_publisher_unbound_total{at}`); rev 3 let it provide any name, its installs counted."
+      "summary": "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to — a described answer of this rule, not one `provenance_ok` returns: the refusal is read after it and traced `namespace_not_bound` under `prov.demand_response` and `prov.presence_floor`. Rev 4 (#1060, `deprecations.md` §243): a trusted key no binding names provides no name — its line is refused `namespace_not_bound` (counted `mycelium_artifact_publisher_unbound_total{at}`); rev 3 let it provide any name, its installs counted. Rev 5: the signature is a key pair's, Ed25519 and ML-DSA-65, and covers an expiry; a line past it, by this node's clock, is refused `line_expired` at both passes, and what it installed stays."
     },
     {
       "id": "prov.rights_admission",

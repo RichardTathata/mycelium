@@ -70,7 +70,7 @@ async fn client_timer_periods_are_bounded_at_both_routes() {
     // what will run the unit, the node does nothing with it; with a stem section the file is still refused (422).
     let with_runtime = "principal = \"p\"\nruntime = \"python\"\n[[capability]]\nns = \"plan\"\nname = \"route\"\nttl_secs = 30\n";
     assert_eq!(post_status(&client, &units, serde_json::json!({"toml": with_runtime})).await, 200, "a runtime key is accepted and ignored");
-    let hosting = "principal = \"p\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n";
+    let hosting = "principal = \"p\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n";
     assert_eq!(post_status(&client, &units, serde_json::json!({"toml": hosting})).await, 422, "a stem section is a stem's, whatever the runtime");
     agent.shutdown().await;
 }

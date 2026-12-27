@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! mycelium-stem --units <unit.toml> [-c <gossip.toml>] [-p <port>] [--host <ip>] [-r <peers>]
-//!               [--library <dir>] [--librarian <manifest> --publisher ed25519:<hex>]
+//!               [--library <dir>] [--librarian <manifest> --publisher pair:<hex>]
 //!               [--tick-ms <n>] [--self-elect <p>] [--trace-dir <dir>]
 //! ```
 //!
@@ -38,7 +38,7 @@ fn usage() -> ! {
                                         librarian over a store: $TMPDIR/mycelium-librarian-stage-<node>). One stage\n\
                                         directory per process: opening it removes an earlier run's half-written files\n\
              --librarian <manifest>     also take the librarian role over --library and this manifest\n\
-             --publisher ed25519:<hex>  the manifest's publisher key (with --librarian)\n\
+             --publisher pair:<hex>  the manifest's publisher key (with --librarian)\n\
              --tick-ms <n>              provisioner tick (default 500)\n\
              --self-elect <p>           self-election probability per round (default 0.5)\n\
              --trace-dir <dir>          write the decision trace (decisions.jsonl + its counters) there on shutdown\n\
@@ -160,18 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The librarian's publisher key, parsed once: the librarian owns it, and (A3) the gateway
     // publish route refuses entries under it, since the librarian's manifest would tombstone them.
-    let librarian_publisher: Option<[u8; 32]> = match (&librarian, &publisher) {
+    let librarian_publisher: Option<mycelium::sig::KeyId> = match (&librarian, &publisher) {
         (Some(_), Some(p)) => {
-            let key = p.strip_prefix("ed25519:").ok_or("--librarian needs --publisher ed25519:<hex>")?;
-            let bytes = (0..32)
-                .map(|i| u8::from_str_radix(key.get(2 * i..2 * i + 2).unwrap_or("zz"), 16))
-                .collect::<Result<Vec<u8>, _>>()
-                .map_err(|_| "--publisher must be ed25519:<64 hex>")?;
-            let mut k = [0u8; 32];
-            k.copy_from_slice(&bytes);
-            Some(k)
+            Some(mycelium_wasm_host::publisher_from_str(p).map_err(|e| format!("--publisher: {e}"))?)
         }
-        (Some(_), None) => return Err("--librarian needs --publisher ed25519:<hex>".into()),
+        (Some(_), None) => return Err("--librarian needs --publisher pair:<hex>".into()),
         _ => None,
     };
 

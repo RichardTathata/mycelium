@@ -30,6 +30,7 @@ here ship under the `tls` and `compliance` features unless noted.
 |---|---|---|
 | **Digital-twin state** (L1/L2/L3) | KV store + WAL/snapshot on disk | The concentrated map of every SPOF, critical path, and escalation route in the deployment. The highest-value target. |
 | **Node identity keys** | Ed25519 signing key (`tls`), on disk | Compromise lets an attacker impersonate a node: forge signed KV writes, role claims, audit records, consensus votes. |
+| **Publisher and reviewer keys** | key pairs in the publisher's and the reviewer's secret stores, on no node | A publisher's key decides what installs in the namespaces it is bound to; a reviewer's, which proposals load for real. |
 | **Audit trail** | `sys/audit/{node}/{seq}` | The tamper-evidence record. An attacker wants to edit history without detection. |
 | **Role/clearance claims** | `sys/role/{node}` | Authorization input; forging one would grant access. |
 | **Outbound reach** | network egress | A compromised node with open egress is the data-exfiltration vector. |
@@ -127,6 +128,18 @@ make undetected mutation require a node's private key.
 *Residual:* a valid cluster member is trusted to gossip; mTLS authenticates
 *membership*, not *intent*. RBAC (WS1) constrains what a member may *assert/serve*;
 the audit trail (WS2) records what it did.
+
+**The supply chain inside the domain.** Any member can put a line in the gossiped catalogue. What installs is decided on each
+host, from its own configuration:
+
+| Attempt | What stops it | What is left |
+|---|---|---|
+| a line no trusted publisher signed, or one altered after signing | the publisher's signature, by a key pair: both halves must verify, so neither a forged Ed25519 signature nor a forged ML-DSA-65 one is enough | a stolen publisher key signs anything, in the namespaces it is bound to |
+| a trusted publisher's line for a name it may not provide | the operator's binding of the key to namespaces | the names inside the binding |
+| other bytes under a good line | the content address, and the size the line states | — |
+| an old line, offered again | its expiry, by each host's clock | until it expires, a withdrawn line can be offered again ([ledger](operations/what-is-proven.md#catalogue-line-cannot-be-replayed)) |
+| an acceptance given in one fleet, used in another | the acceptance names its fleets, inside the reviewer's signature | one given for any fleet, on purpose |
+| a host's clock set back | nothing here | an expired line installs on that host while its clock is behind; keep the time service trusted |
 
 ### Boundary C — external egress
 

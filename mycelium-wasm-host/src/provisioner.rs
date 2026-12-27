@@ -26,10 +26,13 @@ use std::time::Duration;
 use mycelium::control::ledger::{PublishedRightsHead, RightsLedger};
 use mycelium::mandate::PrincipalId;
 use mycelium::decision::{DecisionSink, InputSnapshot, OutcomeKind, Provenance};
+use mycelium::sig::KeyId;
 use mycelium::{CapFilter, CapValue, Capability, CapabilityReg, GossipAgent};
 
 use crate::artifact::{ArtifactId, ArtifactKind, ArtifactSource};
-use crate::catalog::{InstallableCatalog, InstallableEntry, PublisherBindings, PublisherStanding, ResourceRequirements};
+use crate::catalog::{
+    key_name, AcceptanceStanding, InstallableCatalog, InstallableEntry, PublisherBindings, PublisherStanding, ResourceRequirements,
+};
 use crate::host::WasmHost;
 use crate::resources::{ResourceProbe, SystemResourceProbe};
 use crate::runtime::{
@@ -381,12 +384,15 @@ pub struct Provisioner {
     /// Capability-presence invariants this node supervises (M14).
     policies:     Vec<SupervisionPolicy>,
     /// If non-empty, only catalog entries with valid provenance from one of these publisher keys
-    /// are installed (Ed25519 over the entry — kind, content address, declared-provide). Empty =
+    /// are installed ([`InstallableEntry::verify_provenance`]). Empty =
     /// accept any (integrity-only).
-    trusted_publishers: Vec<[u8; 32]>,
+    trusted_publishers: Vec<KeyId>,
     /// D20: the reviewer keys whose acceptance promotes a proposed entry from the shadow lane to
     /// a real load. Empty = no proposal is ever loadable here (it can still shadow).
-    trusted_reviewers: Vec<[u8; 32]>,
+    trusted_reviewers: Vec<KeyId>,
+    /// What the last round found of each trusted line that an operator should know, by catalogue key and sequence, so each is
+    /// said once ([`note_lines`](Self::note_lines)).
+    noted_lines: HashMap<(String, u64), LineNote>,
     /// SR5: the namespaces (or `ns/name`s) each trusted key may provide here ([`bind_publishers`](Self::bind_publishers)).
     /// Empty = every trusted key is unbound: each provides nothing, its lines refused `namespace_not_bound` (#1060,
     /// `deprecations.md` §243).
@@ -395,7 +401,7 @@ pub struct Provisioner {
     unbound_refused: AtomicU64,
     contested:        AtomicU64,
     not_bound:        AtomicU64,
-    /// Skip entries whose `size_bytes` hint exceeds this (node-local install budget). `None` =
+    /// Skip entries whose `size_bytes` exceeds this (node-local install budget). `None` =
     /// unbounded.
     install_budget_bytes: Option<u64>,
     /// Resource-aware eligibility (§4.4): a probe of this node's free memory/disk plus a
@@ -433,7 +439,7 @@ pub struct Provisioner {
 use crate::runtime::TraceCtx as Trace;
 
 /// One round's recorder: every decision point in `provision_round` hands it the values it already
-/// produced. G7: no clock (the record's `at_ms` is absent — the round reads none), no draw of its own,
+/// produced. G7: no clock (the record's `at_ms` is absent; the round's one reading decides what has expired, and is not recorded), no draw of its own,
 /// never under `hosted` (row 21), and the sink never waits (row 53).
 struct RoundTrace<'a> {
     trace: &'a Trace,
@@ -458,6 +464,14 @@ enum StartOutcome {
     NameHeld(ArtifactId),
     /// The provisioner has shut down (ER5): nothing is reserved after it.
     Closed,
+}
+
+/// What [`Provisioner::note_lines`] says of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineNote {
+    Expired,
+    Expiring,
+    OtherFleets,
 }
 
 fn holder_input(holder: &ArtifactId) -> InputSnapshot {
@@ -537,6 +551,7 @@ impl Provisioner {
             policies: Vec::new(),
             trusted_publishers: Vec::new(),
             trusted_reviewers: Vec::new(),
+            noted_lines: HashMap::new(),
             publisher_bindings: PublisherBindings::default(),
             unbound_refused: AtomicU64::new(0),
             contested: AtomicU64::new(0),
@@ -745,7 +760,7 @@ impl Provisioner {
         &self.catalog
     }
 
-    /// Cap the artifacts this node will elect to install by their `size_bytes` hint.
+    /// Cap the artifacts this node will elect to install by the size their lines state.
     pub fn set_install_budget(&mut self, max_bytes: u64) {
         self.install_budget_bytes = Some(max_bytes);
     }
@@ -781,7 +796,7 @@ impl Provisioner {
     /// in process, so a change of reviewers is a new provisioner, or a restart (`deprecations.md` §238). Before it, a
     /// later call replaces the list. A refusal is warned and counted (`mycelium_artifact_trust_list_refused_total`).
     #[must_use = "a call after the provisioner's first round is refused and leaves the reviewer list unchanged"]
-    pub fn require_reviewers(&mut self, reviewers: Vec<[u8; 32]>) -> Result<(), TrustListError> {
+    pub fn require_reviewers(&mut self, reviewers: Vec<KeyId>) -> Result<(), TrustListError> {
         self.trust_list_open("require_reviewers")?;
         self.trusted_reviewers = reviewers;
         Ok(())
@@ -801,9 +816,58 @@ impl Provisioner {
         Ok(())
     }
 
-    /// D20: is `entry` loadable for real here (not a proposal, or accepted by a listed reviewer)?
+    /// D20: is `entry` loadable for real here (not a proposal, or accepted by a listed reviewer for this node's fleet)?
     fn loadable(&self, entry: &InstallableEntry) -> bool {
-        entry.is_loadable(&self.trusted_reviewers)
+        entry.is_loadable(&self.trusted_reviewers, self.agent.fleet_id().as_ref())
+    }
+
+    /// D20: whether a listed reviewer accepted `entry` for other fleets and not for this node's.
+    fn accepted_for_other_fleets(&self, entry: &InstallableEntry) -> bool {
+        entry.acceptance_standing(&self.trusted_reviewers, self.agent.fleet_id().as_ref()) == AcceptanceStanding::NotForThisFleet
+    }
+
+    /// Say, once a line, what an operator should know of the trusted publishers' lines: one that has expired (nothing installs
+    /// from it here, while what it installed stays), one that expires within
+    /// [`RENEWAL_WINDOW_MS`](crate::catalog::RENEWAL_WINDOW_MS), and a proposal a reviewer accepted for other fleets. The three gauges are the counts of now.
+    fn note_lines(&mut self, now_ms: u64) {
+        let mut now: HashMap<(String, u64), LineNote> = HashMap::new();
+        for e in self.catalog.entries().iter().filter(|e| e.expires_at_ms != 0 && self.provenance_ok(e)) {
+            let note = if e.is_expired(now_ms) {
+                LineNote::Expired
+            } else if e.is_due_for_renewal(now_ms) {
+                LineNote::Expiring
+            } else if self.accepted_for_other_fleets(e) {
+                LineNote::OtherFleets
+            } else {
+                continue;
+            };
+            let key = (e.kv_key(), e.sequence);
+            if self.noted_lines.get(&key) != Some(&note) {
+                let (publisher, days) = (e.signer_id().map(|k| key_name(&k)).unwrap_or_default(), e.expires_at_ms.abs_diff(now_ms) / 86_400_000);
+                match note {
+                    LineNote::Expired => tracing::warn!(line = %key.0, %publisher, days_ago = days,
+                        "a catalogue line has expired by this node's clock: nothing installs from it here (line_expired), and what it \
+                         installed stays until it stops. The publisher publishes it again with `mycelium-artifact publish`"),
+                    LineNote::Expiring => tracing::warn!(line = %key.0, %publisher, days_left = days,
+                        "a catalogue line expires soon: the publisher publishes it again with `mycelium-artifact publish`, and a reviewer \
+                         accepts it again if it is a proposal"),
+                    LineNote::OtherFleets => tracing::warn!(line = %key.0, audience = %e.acceptance.as_ref().map(|a| a.audience.to_string()).unwrap_or_default(),
+                        "a proposal was accepted for other fleets, not for this node's: it stays in the shadow lane here \
+                         (acceptance_not_for_this_fleet). The reviewer accepts it with `--for <this fleet's ca-cert.pem>`"),
+                }
+            }
+            now.insert(key, note);
+        }
+        let count = |n: LineNote| now.values().filter(|x| **x == n).count() as f64;
+        metrics::gauge!("mycelium_artifact_lines_expired").set(count(LineNote::Expired));
+        metrics::gauge!("mycelium_artifact_lines_expiring").set(count(LineNote::Expiring));
+        metrics::gauge!("mycelium_artifact_acceptances_for_other_fleets").set(count(LineNote::OtherFleets));
+        self.noted_lines = now;
+    }
+
+    /// Whether a stem's staging leaves `entry`'s bytes where they are because the line has expired.
+    pub(crate) fn refused_by_expiry(&self, entry: &InstallableEntry) -> bool {
+        entry.is_expired(mycelium::sim_seam::wall_now_ms())
     }
 
     /// Number of capabilities live in the shadow lane (D20).
@@ -825,9 +889,9 @@ impl Provisioner {
             .collect()
     }
 
-    /// Require **signed provenance**: only install catalog entries carrying a valid Ed25519
-    /// signature over the entry (kind + content address + declared-provide) from one of `trusted`
-    /// publisher keys. Without this, the provisioner trusts the catalog for integrity (hash match)
+    /// Require **signed provenance**: only install catalog entries carrying a valid
+    /// signature over the entry ([`InstallableEntry::verify_provenance`]) by one of `trusted`, the ids of the
+    /// publishers' keys. Without this, the provisioner trusts the catalog for integrity (hash match)
     /// but not origin; with it, an unsigned or untrusted-signer artifact is refused even if its
     /// bytes hash correctly.
     ///
@@ -843,7 +907,7 @@ impl Provisioner {
     /// warned and counted (`mycelium_artifact_trust_list_refused_total`), and leaves the provisioner as it was: a refused
     /// *first* call leaves the list empty, which accepts any signer — so handle the `Result`.
     #[must_use = "a call after the provisioner's first round is refused and leaves the trust list unchanged"]
-    pub fn require_provenance(&mut self, trusted: Vec<[u8; 32]>) -> Result<(), TrustListError> {
+    pub fn require_provenance(&mut self, trusted: Vec<KeyId>) -> Result<(), TrustListError> {
         self.trust_list_open("require_provenance")?;
         self.trusted_publishers = trusted;
         Ok(())
@@ -895,17 +959,15 @@ impl Provisioner {
     fn warn_bindings_outside_the_trust_list(&self) {
         // #1060: and for each trusted key no binding names — every line it signs is refused here.
         for key in self.publisher_bindings.unbound(&self.trusted_publishers) {
-            let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-            tracing::warn!(key = %format!("ed25519:{hex}"),
+            tracing::warn!(key = %key_name(key),
                 "a trusted publisher key no binding names (Provisioner::bind_publishers, [hosts].publisher_namespaces) \
                  provides nothing here: every line it signs is refused namespace_not_bound (deprecations.md §243) — bind \
                  it to the namespaces it may provide");
         }
         for (key, patterns) in self.publisher_bindings.bound() {
             if !self.trusted_publishers.contains(key) {
-                let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
                 let patterns: Vec<String> = patterns.iter().map(ToString::to_string).collect();
-                tracing::warn!(key = %format!("ed25519:{hex}"), patterns = %patterns.join(", "),
+                tracing::warn!(key = %key_name(key), patterns = %patterns.join(", "),
                     "Provisioner::bind_publishers bound a key that is not in the trusted list (require_provenance): the binding \
                      is never read — add the key to the trusted list, or drop the binding");
             }
@@ -947,7 +1009,7 @@ impl Provisioner {
     ///   stricter; this comment said so.) A key bound here that this provisioner does not trust binds nothing and is
     ///   not read.
     fn binds_as(&self, policy: &mycelium::HostPolicy) -> bool {
-        let policy_keys: Vec<[u8; 32]> =
+        let policy_keys: Vec<KeyId> =
             policy.publisher_namespaces.keys().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
         let same = policy.publisher_namespaces.iter().all(|(k, patterns)| {
             let Ok(key) = crate::tools::publisher_from_str(k) else { return false };
@@ -963,14 +1025,15 @@ impl Provisioner {
         same && no_wider
     }
 
-    /// SR5: per capability name, the trusted-list rank of the first bound key holding a loadable line for it this round.
-    /// A name with none is absent: no bound key holds it (an unbound key's line is refused before it could compete).
-    fn name_holders(&self, entries: &[InstallableEntry]) -> HashMap<(Arc<str>, Arc<str>), usize> {
+    /// SR5: per capability name, the trusted-list rank of the first bound key holding a loadable line for it this round,
+    /// one that has not expired. A name with none is absent: no bound key holds it (an unbound key's line is refused before it
+    /// could compete).
+    fn name_holders(&self, entries: &[InstallableEntry], now_ms: u64) -> HashMap<(Arc<str>, Arc<str>), usize> {
         if self.publisher_bindings.is_empty() {
             return HashMap::new();
         }
         let mut by_name: HashMap<(Arc<str>, Arc<str>), Vec<&InstallableEntry>> = HashMap::new();
-        for e in entries.iter().filter(|e| self.loadable(e) && self.provenance_ok(e)) {
+        for e in entries.iter().filter(|e| !e.is_expired(now_ms) && self.loadable(e) && self.provenance_ok(e)) {
             by_name.entry((Arc::clone(&e.provides.namespace), Arc::clone(&e.provides.name))).or_default().push(e);
         }
         // The one rule `InstallableCatalog::resolve_bound` reads too.
@@ -1131,7 +1194,7 @@ impl Provisioner {
         // conditions and this provisioner requires no provenance (`require_provenance` not called: every entry passes);
         // (b) the policy names a fuel budget for the entry's publisher class and this runtime would run it unmetered.
         if let Some(policy) = self.agent.host_policy() {
-            let policy_keys: Vec<[u8; 32]> =
+            let policy_keys: Vec<KeyId> =
                 policy.trusted_publishers.iter().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
             let signed = !policy.accept_unsigned && !policy.trusted_publishers.is_empty();
             let reason = if signed && self.trusted_publishers.is_empty() {
@@ -1143,12 +1206,12 @@ impl Provisioner {
                 // (`bind_publishers` not called, or called with other bindings) — `host.install_namespaced` would read
                 // a binding this provisioner does not enforce.
                 Some(("policy_binding", "the attached host policy binds a publisher key to namespaces and this provisioner does not bind it to the same ones (bind_publishers)"))
-            } else if let Some(budget) = runtime.fuel_budget_for(&entry.signer) {
+            } else if let Some(budget) = runtime.fuel_budget_for(entry.signer_id().as_ref()) {
                 let operator = policy
                     .operator_publishers
                     .iter()
                     .filter_map(|k| crate::tools::publisher_from_str(k).ok())
-                    .any(|k| k.as_slice() == entry.signer.as_slice());
+                    .any(|k| Some(k) == entry.signer_id());
                 let named = if operator { policy.operator_fuel_per_call } else { policy.fuel_per_call };
                 named
                     .is_some_and(|n| budget.is_none_or(|b| b > n))
@@ -1636,6 +1699,9 @@ impl Provisioner {
         }
         self.rounds += 1;
         let hosted_now = self.hosted_count();
+        // One reading of the clock for the whole round, so both passes and the contest agree on what has expired.
+        let now_ms = mycelium::sim_seam::wall_now_ms();
+        self.note_lines(now_ms);
 
         // ── Probe-gated health (§4.2) ────────────────────────────────────────
         // A Live install whose probe fails is withdrawn — advertisement retracted, runtime
@@ -1675,17 +1741,17 @@ impl Provisioner {
         // so the demand pass below can bring the accepted entry live under its own name once
         // demand is unmet. Acceptance travels as the same catalogue line, rewritten.
         for artifact in self.shadow_artifacts() {
-            let still_a_proposal = self
-                .catalog
-                .entries()
-                .iter()
-                .any(|e| e.artifact == artifact && e.proposed && !self.loadable(e));
+            let proposal = self.catalog.entries().iter().find(|e| e.artifact == artifact && e.proposed && !self.loadable(e));
+            let still_a_proposal = proposal.is_some();
+            let for_other_fleets = proposal.is_some_and(|e| self.accepted_for_other_fleets(e));
             if !still_a_proposal {
                 tracing::info!(artifact = %artifact, "shadow withdrawn: its entry was accepted or retired");
                 self.withdraw(&artifact);
             }
             if let Some(t) = self.round_trace() {
-                if still_a_proposal {
+                if for_other_fleets {
+                    t.record("prov.promotion", OutcomeKind::Refusal, "acceptance_not_for_this_fleet", artifact.to_string(), Vec::new(), None);
+                } else if still_a_proposal {
                     t.record("prov.promotion", OutcomeKind::NoAction, "still_proposed", artifact.to_string(), Vec::new(), None);
                 } else {
                     t.record("prov.promotion", OutcomeKind::Action, "accepted_withdraw_shadow", artifact.to_string(), Vec::new(), Some(format!("withdraw {artifact}")));
@@ -1696,7 +1762,7 @@ impl Provisioner {
         // ── Demand-driven (M15) ──────────────────────────────────────────────
         let entries: Vec<InstallableEntry> = self.catalog.entries().to_vec();
         // SR5: which bound key holds each name this round, read by both passes, so they agree.
-        let holders = self.name_holders(&entries);
+        let holders = self.name_holders(&entries, now_ms);
         // One build per CAPABILITY NAME, not per artifact: two catalogue lines providing one `(ns,name)` via
         // different artifacts would both read demand as unmet (an install advertises only once it resolves)
         // and both start → two runtimes `rpc_rx` the same `cap.invoke/{ns}/{name}` kind, and
@@ -1734,6 +1800,13 @@ impl Provisioner {
             if !self.provenance_ok(&entry) {
                 if let Some(t) = self.round_trace() {
                     t.record("prov.demand_response", OutcomeKind::Refusal, "provenance_rejected", target, Vec::new(), None);
+                }
+                continue;
+            }
+            // Read after provenance, so it is the publisher's word. What an expired line installed before stays (D9, above).
+            if entry.is_expired(now_ms) {
+                if let Some(t) = self.round_trace() {
+                    t.record("prov.demand_response", OutcomeKind::Refusal, "line_expired", target, Vec::new(), None);
                 }
                 continue;
             }
@@ -1908,6 +1981,13 @@ impl Provisioner {
                     }
                 }
                 continue;
+            }
+            candidates.retain(|e| !e.is_expired(now_ms));
+            if candidates.is_empty() {
+                if let Some(t) = self.round_trace() {
+                    t.record("prov.presence_floor", OutcomeKind::Refusal, "line_expired", target, inputs(), None);
+                }
+                continue; // every line a trusted publisher signed for it has expired
             }
             // SR5: a line whose signer is bound elsewhere, or (#1060) bound nowhere, is refused by name; of the rest, only the lines of the bound
             // key that holds the name (first in the trusted list) are candidates — the demand pass's reading. Read
@@ -2275,6 +2355,8 @@ impl Drop for Provisioner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Audience;
+    use mycelium::PairKey;
     use crate::catalog::InstallableEntry;
     use crate::InMemorySource;
     use mycelium::Capability;
@@ -2614,18 +2696,17 @@ mod tests {
     /// eligible. Seen failing first with each check planted out: the entry was eligible while the report read the policy.
     #[tokio::test]
     async fn a_provisioner_looser_than_the_attached_policy_installs_nothing() {
-        let key = [0xabu8; 32];
-        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let key = PairKey::for_demo(0xab).id();
         let mut h = mycelium::HostsDecl::default();
         h.kinds = vec!["wasm-component".into()];
-        h.trusted_publishers = vec![format!("ed25519:{hex}")];
+        h.trusted_publishers = vec![key_name(&key)];
         h.fuel_per_call = Some(1_000);
         let host = Arc::new(WasmHost::metered().unwrap());
         let agent = unstarted_agent();
         agent.attach_host_policy(host.host_policy(&h)).unwrap();
         let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
         let mut entry = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
-        entry.signer = key.to_vec();
+        entry.signer = PairKey::for_demo(0xab).secret().public().as_bytes().to_vec();
         let before = prov.ineligible_skips();
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "no provenance required");
         prov.require_provenance(vec![key]).expect("before the first round");
@@ -2637,7 +2718,7 @@ mod tests {
         assert_eq!(prov.eligibility(&entry), Ok(()), "configured to match the policy");
         prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(500), operator_budget: None });
         assert_eq!(prov.eligibility(&entry), Ok(()), "a tighter budget is admitted");
-        prov.require_provenance(vec![key, [0xcdu8; 32]]).expect("before the first round");
+        prov.require_provenance(vec![key, KeyId::from_bytes([0xcd; 32])]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
         prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
@@ -2655,7 +2736,7 @@ mod tests {
         // looser than the report (`host.install_namespaced` would read a binding nothing enforces): `policy_binding`.
         // Seen failing first with the `binds_as` arm planted out (the entry was eligible).
         let mut bound = h.clone();
-        bound.publisher_namespaces = [(format!("ed25519:{hex}"), vec!["text".into(), "tool/echo".into()])].into();
+        bound.publisher_namespaces = [(key_name(&key), vec!["text".into(), "tool/echo".into()])].into();
         let host = Arc::new(WasmHost::metered().unwrap());
         let agent = unstarted_agent();
         agent.attach_host_policy(host.host_policy(&bound)).unwrap();
@@ -2779,9 +2860,8 @@ mod tests {
     /// again (`already_hosted`) against a first fix that read the hosted check before provenance.
     #[tokio::test]
     async fn a_cheaper_bad_entry_does_not_stall_the_presence_floor() {
-        use ed25519_dalek::SigningKey;
-        let trusted = SigningKey::from_bytes(&[42u8; 32]);
-        let stranger = SigningKey::from_bytes(&[43u8; 32]);
+        let trusted = PairKey::for_demo(42);
+        let stranger = PairKey::for_demo(43);
         for case in ["unsigned", "unsigned, same size", "untrusted signer", "kind with no runtime", "untrusted, naming a hosted artifact"] {
             // A node per case: a withdrawn install's tombstone need not have cleared the next case's view.
             let agent = live_agent().await;
@@ -2793,19 +2873,19 @@ mod tests {
             let cheap = match case {
                 "unsigned" => cheap,
                 "unsigned, same size" => cheap.with_cost(ECHO_COMPONENT.len() as u64, 1),
-                "untrusted, naming a hosted artifact" => cheap.signed_by(&stranger),
-                "untrusted signer" => cheap.signed_by(&stranger),
-                _ => cheap.with_kind(ArtifactKind::Blob).signed_by(&trusted),
+                "untrusted, naming a hosted artifact" => cheap.signed_for_test(&stranger),
+                "untrusted signer" => cheap.signed_for_test(&stranger),
+                _ => cheap.with_kind(ArtifactKind::Blob).signed_for_test(&trusted),
             };
             let mut catalog = InstallableCatalog::new();
             catalog.add(cheap);
             catalog.add(
                 InstallableEntry::new(Capability::new("text", "echo"), good)
                     .with_cost(ECHO_COMPONENT.len() as u64, 1)
-                    .signed_by(&trusted),
+                    .signed_for_test(&trusted),
             );
             let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-            trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
+            trust_bound(&mut prov, vec![trusted.id()]);
             prov.supervise(CapFilter::new("text", "echo"), 1);
             if case == "untrusted, naming a hosted artifact" {
                 // This node already holds `bad`, as something else (a reservation stands in for it).
@@ -2833,9 +2913,9 @@ mod tests {
         let mut source = InMemorySource::new();
         let bad = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), bad).signed_by(&stranger));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), bad).signed_for_test(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![trusted.id()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -2942,7 +3022,6 @@ mod tests {
     /// install is as consumed as one in flight.
     #[tokio::test]
     async fn installs_are_bounded_by_the_allocated_units_and_the_head_is_signed() {
-        use ed25519_dalek::SigningKey;
         use mycelium::control::ledger::{Right, RightState};
         use mycelium::mandate::TermId;
 
@@ -2970,7 +3049,7 @@ mod tests {
             })
             .await
             .expect("allocated");
-        let signing = SigningKey::from_bytes(&[7u8; 32]);
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
         let public = signing.verifying_key().to_bytes();
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
@@ -3203,12 +3282,11 @@ mod tests {
     #[tokio::test]
     async fn require_provenance_refuses_unsigned_but_installs_trusted_signed() {
         use crate::catalog::InstallableEntry;
-        use ed25519_dalek::SigningKey;
 
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let sk = SigningKey::from_bytes(&[42u8; 32]);
-        let trusted = sk.verifying_key().to_bytes();
+        let sk = PairKey::for_demo(42);
+        let trusted = sk.id();
 
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
@@ -3226,7 +3304,7 @@ mod tests {
 
         // Signed by the trusted publisher → installed.
         let mut signed_cat = InstallableCatalog::new();
-        signed_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&sk));
+        signed_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&sk));
         let mut p2 = Provisioner::new(Arc::clone(&agent), host, signed_cat, source, 1.0).expect("provisioner");
         trust_bound(&mut p2, vec![trusted]);
         p2.supervise(CapFilter::new("text", "echo"), 1);
@@ -3246,24 +3324,23 @@ mod tests {
     async fn an_agent_published_entry_that_loops_is_stopped_at_its_budget_and_the_operators_is_not() {
         use crate::catalog::InstallableEntry;
         use crate::runtime::{FuelPolicy, InvocationOutcome};
-        use ed25519_dalek::SigningKey;
         const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
         const AGENT_BUDGET: u64 = 1_000;
 
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::metered().expect("engine"));
-        let operator = SigningKey::from_bytes(&[11u8; 32]);
-        let author = SigningKey::from_bytes(&[12u8; 32]);
-        let operator_key = operator.verifying_key().to_bytes();
-        let author_key = author.verifying_key().to_bytes();
+        let operator = PairKey::for_demo(11);
+        let author = PairKey::for_demo(12);
+        let operator_key = operator.id();
+        let author_key = author.id();
 
         let mut source = InMemorySource::new();
         let spin = source.insert(SPIN_COMPONENT.to_vec());
         let echo = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         // The agent's loop and the operator's echo.
-        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).signed_by(&operator));
+        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_for_test(&author));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).signed_for_test(&operator));
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         trust_bound(&mut prov, vec![operator_key, author_key]);
@@ -3306,8 +3383,8 @@ mod tests {
             ("text/spin".to_string(), InvocationOutcome::FuelExhausted { budget: AGENT_BUDGET }),
             ("text/echo".to_string(), InvocationOutcome::Completed),
         ], "the execution record names the stop and the budget");
-        let signers: Vec<Vec<u8>> = prov.invocations().into_iter().map(|r| r.signer).collect();
-        assert_eq!(signers, vec![author_key.to_vec(), operator_key.to_vec()]);
+        let signers: Vec<Option<KeyId>> = prov.invocations().into_iter().map(|r| r.signer).collect();
+        assert_eq!(signers, vec![Some(author_key), Some(operator_key)]);
 
         // Still live: a stopped call is a stopped call, not a dead install — the trapped instance
         // is replaced (wasmtime refuses to re-enter one), and the next call gets a fresh budget.
@@ -3324,17 +3401,16 @@ mod tests {
     async fn hosting_spin(host: WasmHost, budget: Option<u64>) -> (Arc<GossipAgent>, Arc<WasmHost>, Provisioner) {
         use crate::catalog::InstallableEntry;
         use crate::runtime::FuelPolicy;
-        use ed25519_dalek::SigningKey;
         const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
         let agent = live_agent().await;
         let host = Arc::new(host);
-        let author = SigningKey::from_bytes(&[12u8; 32]);
+        let author = PairKey::for_demo(12);
         let mut source = InMemorySource::new();
         let spin = source.insert(SPIN_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
+        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_for_test(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![author.id()]);
         if budget.is_some() {
             prov.set_fuel_policy(FuelPolicy { operator_publishers: vec![], agent_budget: budget, operator_budget: None });
         }
@@ -3452,15 +3528,14 @@ mod tests {
     #[tokio::test]
     async fn a_tool_component_publishes_its_own_schema() {
         use crate::catalog::InstallableEntry;
-        use ed25519_dalek::SigningKey;
 
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let key = SigningKey::from_bytes(&[41u8; 32]);
+        let key = PairKey::for_demo(41);
         let mut source = InMemorySource::new();
         let id = source.insert(include_bytes!("../tests/fixtures/calculate_tool_component.wasm").to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
+        catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_for_test(&key));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let _req = agent.capabilities().declare_requirement(CapFilter::new("tool", "calculate"), Duration::from_secs(30));
         for _ in 0..40 {
@@ -3571,23 +3646,22 @@ mod tests {
     #[tokio::test]
     async fn a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it() {
         use crate::catalog::InstallableEntry;
-        use ed25519_dalek::SigningKey;
 
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let author = SigningKey::from_bytes(&[31u8; 32]);
-        let reviewer = SigningKey::from_bytes(&[32u8; 32]);
-        let stranger = SigningKey::from_bytes(&[33u8; 32]);
+        let author = PairKey::for_demo(31);
+        let reviewer = PairKey::for_demo(32);
+        let stranger = PairKey::for_demo(33);
 
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
-        let proposed = InstallableEntry::new(Capability::new("text", "echo"), id).as_proposed().signed_by(&author);
+        let proposed = InstallableEntry::new(Capability::new("text", "echo"), id).as_proposed().signed_for_test(&author);
         let mut catalog = InstallableCatalog::new();
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
-        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.id()]);
+        prov.require_reviewers(vec![reviewer.id()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("text", "echo"), Duration::from_secs(30));
         for _ in 0..40 {
@@ -3621,7 +3695,7 @@ mod tests {
 
         // A stranger's acceptance changes nothing.
         let mut cat = InstallableCatalog::new();
-        cat.add(proposed.clone().accepted_by(&stranger).unwrap());
+        cat.add(proposed.clone().accepted_by(&stranger, Audience::any_fleet()).unwrap());
         prov.refresh_catalog(cat);
         assert_eq!(prov.provision_round(), 0);
         assert_eq!(prov.shadow_count(), 1, "still a shadow under a forged acceptance");
@@ -3635,7 +3709,7 @@ mod tests {
         // round withdraws the shadow and starts the install — both synchronous, asserted at once — and the test then
         // waits on the install's own resolution (`installs_resolved`), bounded by the install deadline, not a count.
         let mut cat = InstallableCatalog::new();
-        cat.add(proposed.clone().accepted_by(&reviewer).unwrap());
+        cat.add(proposed.clone().accepted_by(&reviewer, Audience::any_fleet()).unwrap());
         prov.refresh_catalog(cat);
         prov.set_install_deadline(Duration::from_secs(60));
         assert_eq!(prov.provision_round(), 1, "the accepted entry's install starts in the round that withdraws its shadow");
@@ -3668,22 +3742,21 @@ mod tests {
     #[tokio::test]
     async fn a_shadow_lane_tool_proposal_is_not_registered_as_an_mcp_tool_until_accepted() {
         use crate::catalog::InstallableEntry;
-        use ed25519_dalek::SigningKey;
 
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let author = SigningKey::from_bytes(&[41u8; 32]);
-        let reviewer = SigningKey::from_bytes(&[42u8; 32]);
+        let author = PairKey::for_demo(41);
+        let reviewer = PairKey::for_demo(42);
 
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
-        let proposed = InstallableEntry::new(Capability::new("tool", "echo"), id).as_proposed().signed_by(&author);
+        let proposed = InstallableEntry::new(Capability::new("tool", "echo"), id).as_proposed().signed_for_test(&author);
         let mut catalog = InstallableCatalog::new();
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
-        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.id()]);
+        prov.require_reviewers(vec![reviewer.id()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("tool", "echo"), Duration::from_secs(30));
         for _ in 0..40 {
@@ -3714,7 +3787,7 @@ mod tests {
 
         // The listed reviewer's acceptance promotes it, and only then is it an MCP tool.
         let mut cat = InstallableCatalog::new();
-        cat.add(proposed.clone().accepted_by(&reviewer).unwrap());
+        cat.add(proposed.clone().accepted_by(&reviewer, Audience::any_fleet()).unwrap());
         prov.refresh_catalog(cat);
         let mut registered = false;
         for _ in 0..80 {
@@ -5914,18 +5987,17 @@ mod tests {
     /// pass: `provenance_ok` is read before the demand is (`provision_round`'s demand-driven loop).
     #[tokio::test]
     async fn demand_confers_no_installation_authority_only_a_trusted_signature_does() {
-        use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let trusted = SigningKey::from_bytes(&[71u8; 32]);
-        let stranger = SigningKey::from_bytes(&[72u8; 32]);
+        let trusted = PairKey::for_demo(71);
+        let stranger = PairKey::for_demo(72);
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&stranger));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![trusted.id()]);
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         for round in 0..3 {
             assert_eq!(prov.provision_round(), 0, "round {round}: demand alone started an install");
@@ -5933,7 +6005,7 @@ mod tests {
         assert_eq!((prov.hosted_count(), prov.installing_count()), (0, 0), "nothing reserved or live");
 
         // Control: the trusted publisher's line for the same bytes, under the same demand, installs.
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&trusted));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&trusted));
         prov.refresh_catalog(catalog);
         assert_eq!(prov.provision_round(), 1, "the trusted line installs on the same demand");
         sr4_settled(&prov, 1).await;
@@ -6028,7 +6100,7 @@ mod tests {
         agent.shutdown().await;
 
         // The hand-wired chooser: no binding chooses nothing.
-        assert_eq!(catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[]), None, "resolve_bound chose an unbound key's line");
+        assert_eq!(catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[], None), None, "resolve_bound chose an unbound key's line");
 
         // The gateway's publish route: 403 namespace_not_bound, nothing written.
         #[cfg(feature = "gateway")]
@@ -6045,23 +6117,20 @@ mod tests {
         }
     }
 
-    /// Two trusted keys, each signing a line for `text/echo` with different bytes and the same signed content size; the
-    /// second's `size_bytes` hint lowered after signing (it still verifies). Returns the catalogue, its source, the
+    /// Two trusted keys, each signing a line for `text/echo` with different bytes; the
+    /// second's states no size, so by the ranking it is the cheaper. Returns the catalogue, its source, the
     /// trusted list `[first, second]`, the two artifact ids and the two keys.
     fn sr5_two_publishers_of_one_name()
-        -> (InstallableCatalog, InMemorySource, Vec<[u8; 32]>, ArtifactId, ArtifactId, [ed25519_dalek::SigningKey; 2]) {
-        use ed25519_dalek::SigningKey;
+        -> (InstallableCatalog, InMemorySource, Vec<KeyId>, ArtifactId, ArtifactId, [PairKey; 2]) {
         const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
-        let first = SigningKey::from_bytes(&[73u8; 32]);
-        let second = SigningKey::from_bytes(&[74u8; 32]);
+        let first = PairKey::for_demo(73);
+        let second = PairKey::for_demo(74);
         let mut source = InMemorySource::new();
         let first_bytes = source.insert(ECHO_COMPONENT.to_vec());
         let second_bytes = source.insert(SPIN_COMPONENT.to_vec());
-        let firsts = InstallableEntry::new(Capability::new("text", "echo"), first_bytes).with_cost(1_000, 0).signed_by(&first);
-        let mut seconds = InstallableEntry::new(Capability::new("text", "echo"), second_bytes).with_cost(1_000, 0).signed_by(&second);
-        seconds.size_bytes = 1; // anyone holding the line can do this
-        let trusted = vec![first.verifying_key().to_bytes(), second.verifying_key().to_bytes()];
-        assert!(seconds.verify_provenance(&trusted), "the re-hinted line still verifies: size_bytes is outside the signature");
+        let firsts = InstallableEntry::new(Capability::new("text", "echo"), first_bytes).with_cost(ECHO_COMPONENT.len() as u64, 0).signed_for_test(&first);
+        let seconds = InstallableEntry::new(Capability::new("text", "echo"), second_bytes).signed_for_test(&second);
+        let trusted = vec![first.id(), second.id()];
         // The second's line first in the catalogue, so the demand pass (which takes lines in catalogue order) reaches it
         // first: the order of the catalogue decides nothing either.
         let mut catalog = InstallableCatalog::new();
@@ -6072,7 +6141,7 @@ mod tests {
 
     /// `require_provenance(keys)` and (#1060) each key bound to `text` and `tool`, the namespaces these tests' lines
     /// provide: a trusted key no binding names provides nothing (`deprecations.md` §243).
-    fn trust_bound(prov: &mut Provisioner, keys: Vec<[u8; 32]>) {
+    fn trust_bound(prov: &mut Provisioner, keys: Vec<KeyId>) {
         let bindings = sr5_bind(&keys.iter().map(|k| (*k, &["text", "tool"][..])).collect::<Vec<_>>());
         prov.require_provenance(keys).expect("before the first round");
         prov.bind_publishers(bindings).expect("before the first round");
@@ -6083,7 +6152,7 @@ mod tests {
         BindingCounts { unbound_refused, contested, namespace_not_bound }
     }
 
-    fn sr5_bind(pairs: &[([u8; 32], &[&str])]) -> PublisherBindings {
+    fn sr5_bind(pairs: &[(KeyId, &[&str])]) -> PublisherBindings {
         let mut b = PublisherBindings::new();
         for (key, patterns) in pairs {
             let parsed = patterns.iter().map(|p| mycelium::capability::NamespacePattern::parse(p).expect("a pattern")).collect();
@@ -6093,8 +6162,8 @@ mod tests {
     }
 
     /// SR5 (decision 4): **where two bound keys hold lines for one name, the node installs the line of the key that
-    /// comes first in the trusted list and counts the other as `contested`** — whatever the unsigned hint says, so SR4's
-    /// hint no longer chooses. Both keys bound to `text`; the second's line is the cheaper by its hint. Trusted
+    /// comes first in the trusted list and counts the other as `contested`** — whatever sizes the lines state. Both keys bound to `text`; the second's line is the
+    /// cheaper. Trusted
     /// `[first, second]`: the first's bytes install, at the presence pass and the demand pass alike (two nodes), and the
     /// second's line is counted contested and traced. The order is the decider: trusted `[second, first]` installs the
     /// second's. An unbound key earlier in the list takes nothing from a bound one: its line is refused (#1060). And the hand-wired
@@ -6164,9 +6233,9 @@ mod tests {
         agent.shutdown().await;
 
         // The hand-wired chooser reads the same rule.
-        assert_eq!(catalog.resolve_bound(&filter, &trusted, &both, &[]).map(|e| e.artifact), Some(first_bytes));
-        assert_eq!(catalog.resolve_bound(&filter, &reversed, &both, &[]).map(|e| e.artifact), Some(second_bytes));
-        assert_eq!(catalog.resolve_bound(&filter, &trusted, &second_only, &[]).map(|e| e.artifact), Some(second_bytes));
+        assert_eq!(catalog.resolve_bound(&filter, &trusted, &both, &[], None).map(|e| e.artifact), Some(first_bytes));
+        assert_eq!(catalog.resolve_bound(&filter, &reversed, &both, &[], None).map(|e| e.artifact), Some(second_bytes));
+        assert_eq!(catalog.resolve_bound(&filter, &trusted, &second_only, &[], None).map(|e| e.artifact), Some(second_bytes));
         let _ = (first, second);
     }
 
@@ -6232,13 +6301,12 @@ mod tests {
     /// `PublisherBindings::standing` planted to read a bound key as unbound: `text/upper` installed on demand.
     #[tokio::test]
     async fn a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route() {
-        use ed25519_dalek::SigningKey;
-        let key = SigningKey::from_bytes(&[75u8; 32]);
-        let trusted = vec![key.verifying_key().to_bytes()];
+        let key = PairKey::for_demo(75);
+        let trusted = vec![key.id()];
         let bindings = sr5_bind(&[(trusted[0], &["text/echo"])]);
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
-        let line = |ns: &str, name: &str| InstallableEntry::new(Capability::new(ns, name), id).signed_by(&key);
+        let line = |ns: &str, name: &str| InstallableEntry::new(Capability::new(ns, name), id).signed_for_test(&key);
         let (echo, upper, plan) = (line("text", "echo"), line("text", "upper"), line("route", "plan"));
         let mut catalog = InstallableCatalog::new();
         for l in [&upper, &plan, &echo] {
@@ -6338,24 +6406,23 @@ mod tests {
     /// before SR9 the `schedule`, `prov-shed`, `artifact` and `locality` lines were eligible and installed.
     #[tokio::test]
     async fn a_substrate_namespace_is_refused_at_eligibility() {
-        use ed25519_dalek::SigningKey;
         const NAMESPACES: [&str; 5] = ["llm-meta", "schedule", "prov-shed", "artifact", "locality"];
         assert_eq!(mycelium::capability::SUBSTRATE_NAMESPACES, NAMESPACES, "the one list is the one this test covers");
         assert!(mycelium::capability::is_substrate_namespace(SHED_NS), "the shed marks' namespace is in the list");
         assert!(mycelium::capability::is_substrate_namespace(crate::librarian::LIBRARIAN_NS), "the librarian's is in the list");
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let publisher = SigningKey::from_bytes(&[77u8; 32]);
+        let publisher = PairKey::for_demo(77);
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         let mut demands = Vec::new();
         for ns in NAMESPACES {
-            catalog.add(InstallableEntry::new(Capability::new(ns, "x"), id).signed_by(&publisher));
+            catalog.add(InstallableEntry::new(Capability::new(ns, "x"), id).signed_for_test(&publisher));
             demands.push(declare_and_await_demand(&agent, ns, "x").await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![publisher.id()]);
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for ns in NAMESPACES {
@@ -6378,7 +6445,7 @@ mod tests {
         }
 
         // Control: the same publisher, the same bytes, a namespace the substrate does not read — installs.
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&publisher));
         prov.refresh_catalog(catalog);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1, "the control line installs");
@@ -6419,21 +6486,20 @@ mod tests {
     /// all four lines were eligible.
     #[tokio::test]
     async fn a_line_claiming_a_plumbing_mark_is_refused_at_eligibility() {
-        use ed25519_dalek::SigningKey;
         const MARKS: [(&str, &str); 4] = [("tuple", "orders.primary"), ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")];
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let publisher = SigningKey::from_bytes(&[78u8; 32]);
+        let publisher = PairKey::for_demo(78);
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         let mut demands = Vec::new();
         for (ns, name) in MARKS {
-            catalog.add(InstallableEntry::new(Capability::new(ns, name), id).signed_by(&publisher));
+            catalog.add(InstallableEntry::new(Capability::new(ns, name), id).signed_for_test(&publisher));
             demands.push(declare_and_await_demand(&agent, ns, name).await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![publisher.id()]);
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for (ns, name) in MARKS {
@@ -6466,24 +6532,23 @@ mod tests {
     /// The install still stands and serves: SR7 adds no withdrawal (option (a), not chosen).
     #[tokio::test]
     async fn a_trust_list_cannot_be_narrowed_under_a_live_install() {
-        use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let publisher = SigningKey::from_bytes(&[75u8; 32]);
-        let other = SigningKey::from_bytes(&[76u8; 32]);
+        let publisher = PairKey::for_demo(75);
+        let other = PairKey::for_demo(76);
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&publisher));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![publisher.id()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
 
-        let refused = prov.require_provenance(vec![other.verifying_key().to_bytes()]);
+        let refused = prov.require_provenance(vec![other.id()]);
         assert_eq!(refused, Err(TrustListError::FixedAfterFirstRound { setter: "require_provenance" }), "the narrowing is refused");
-        assert_eq!(prov.trusted_publishers, vec![publisher.verifying_key().to_bytes()], "the list is the one the round ran under");
+        assert_eq!(prov.trusted_publishers, vec![publisher.id()], "the list is the one the round ran under");
         for _ in 0..3 {
             prov.provision_round();
         }
@@ -6501,15 +6566,15 @@ mod tests {
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
             .expect("provisioner");
-        prov.require_provenance(vec![[1u8; 32]]).expect("before the first round");
+        prov.require_provenance(vec![KeyId::from_bytes([1; 32])]).expect("before the first round");
         assert_eq!(prov.provision_round(), 0);
         for attempt in 0..2 {
-            let err = prov.require_provenance(vec![[2u8; 32]]).expect_err("a call after the first round");
+            let err = prov.require_provenance(vec![KeyId::from_bytes([2; 32])]).expect_err("a call after the first round");
             assert_eq!(err, TrustListError::FixedAfterFirstRound { setter: "require_provenance" }, "attempt {attempt}");
             assert_eq!(err.reason(), "fixed_after_first_round");
             let said = err.to_string();
             assert!(said.contains("require_provenance") && said.contains("fixed_after_first_round") && said.contains("restart"), "{said}");
-            assert_eq!(prov.trusted_publishers, vec![[1u8; 32]], "attempt {attempt}: the list is unchanged");
+            assert_eq!(prov.trusted_publishers, vec![KeyId::from_bytes([1; 32])], "attempt {attempt}: the list is unchanged");
         }
         agent.shutdown().await;
     }
@@ -6523,16 +6588,16 @@ mod tests {
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
             .expect("provisioner");
-        prov.require_reviewers(vec![[3u8; 32]]).expect("before the first round");
+        prov.require_reviewers(vec![KeyId::from_bytes([3; 32])]).expect("before the first round");
         assert_eq!(prov.provision_round(), 0);
         let err = prov.require_reviewers(Vec::new()).expect_err("a call after the first round");
         assert_eq!(err, TrustListError::FixedAfterFirstRound { setter: "require_reviewers" });
         assert_eq!(err.reason(), "fixed_after_first_round");
         assert!(err.to_string().contains("require_reviewers"), "{err}");
-        assert_eq!(prov.trusted_reviewers, vec![[3u8; 32]], "the list is unchanged");
+        assert_eq!(prov.trusted_reviewers, vec![KeyId::from_bytes([3; 32])], "the list is unchanged");
         // The two lists are fixed together: the first round closes both, whichever was set.
         assert_eq!(
-            prov.require_provenance(vec![[4u8; 32]]),
+            prov.require_provenance(vec![KeyId::from_bytes([4; 32])]),
             Err(TrustListError::FixedAfterFirstRound { setter: "require_provenance" })
         );
         // SR5 (review round 1, L1): and the publisher bindings with them.
@@ -6551,11 +6616,11 @@ mod tests {
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
             .expect("provisioner");
-        assert_eq!(prov.require_provenance(vec![[5u8; 32]]), Ok(()));
-        assert_eq!(prov.require_provenance(vec![[6u8; 32], [7u8; 32]]), Ok(()));
-        assert_eq!(prov.require_reviewers(vec![[8u8; 32]]), Ok(()));
+        assert_eq!(prov.require_provenance(vec![KeyId::from_bytes([5; 32])]), Ok(()));
+        assert_eq!(prov.require_provenance(vec![KeyId::from_bytes([6; 32]), KeyId::from_bytes([7; 32])]), Ok(()));
+        assert_eq!(prov.require_reviewers(vec![KeyId::from_bytes([8; 32])]), Ok(()));
         assert_eq!(prov.require_reviewers(Vec::new()), Ok(()));
-        assert_eq!(prov.trusted_publishers, vec![[6u8; 32], [7u8; 32]], "the later call replaced the list");
+        assert_eq!(prov.trusted_publishers, vec![KeyId::from_bytes([6; 32]), KeyId::from_bytes([7; 32])], "the later call replaced the list");
         assert!(prov.trusted_reviewers.is_empty());
         agent.shutdown().await;
     }
@@ -6577,9 +6642,9 @@ mod tests {
             // An accepted call, before the first round, never counts (review round 2's nit).
             prov.require_reviewers(Vec::new()).expect("before the first round");
             assert_eq!(prov.provision_round(), 0);
-            let _ = prov.require_provenance(vec![[9u8; 32]]);
-            let _ = prov.require_provenance(vec![[9u8; 32]]);
-            let _ = prov.require_reviewers(vec![[9u8; 32]]);
+            let _ = prov.require_provenance(vec![KeyId::from_bytes([9; 32])]);
+            let _ = prov.require_provenance(vec![KeyId::from_bytes([9; 32])]);
+            let _ = prov.require_reviewers(vec![KeyId::from_bytes([9; 32])]);
             assert!(prov.trusted_publishers.is_empty(), "refused: the empty list stands (it accepts any signer, as before)");
         });
         let snapshot = snapshotter.snapshot().into_vec();
@@ -6601,17 +6666,16 @@ mod tests {
     /// publisher again, it installs. (Each start is its own node, so no earlier advertisement is waited out.)
     #[tokio::test]
     async fn a_provisioner_started_again_re_decides_against_its_own_trust_list() {
-        use ed25519_dalek::SigningKey;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let signer = SigningKey::from_bytes(&[77u8; 32]);
-        let publisher = signer.verifying_key().to_bytes();
-        let other = SigningKey::from_bytes(&[78u8; 32]).verifying_key().to_bytes();
+        let signer = PairKey::for_demo(77);
+        let publisher = signer.id();
+        let other = PairKey::for_demo(78).id();
         let mut source = InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let source: Arc<dyn crate::ArtifactSource + Send + Sync> = Arc::new(source);
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&signer));
-        let start = |agent: &Arc<GossipAgent>, trusted: [u8; 32]| {
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_for_test(&signer));
+        let start = |agent: &Arc<GossipAgent>, trusted: KeyId| {
             let mut p = Provisioner::new(Arc::clone(agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
                 .expect("provisioner");
             trust_bound(&mut p, vec![trusted]);
@@ -6657,23 +6721,22 @@ mod tests {
     #[tokio::test]
     async fn a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree() {
         use crate::runtime::InvocationOutcome;
-        use ed25519_dalek::SigningKey;
         const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
         const AGENT_BUDGET: u64 = 1_000;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::metered().expect("engine"));
-        let author = SigningKey::from_bytes(&[79u8; 32]);
-        let operator = SigningKey::from_bytes(&[80u8; 32]);
+        let author = PairKey::for_demo(79);
+        let operator = PairKey::for_demo(80);
         let mut source = InMemorySource::new();
         let spin = source.insert(SPIN_COMPONENT.to_vec());
         let echo = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).as_proposed().signed_by(&author));
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).as_proposed().signed_by(&operator));
+        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).as_proposed().signed_for_test(&author));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).as_proposed().signed_for_test(&operator));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![author.id(), operator.id()]);
         prov.set_fuel_policy(FuelPolicy {
-            operator_publishers: vec![operator.verifying_key().to_bytes()],
+            operator_publishers: vec![operator.id()],
             agent_budget: Some(AGENT_BUDGET),
             operator_budget: None,
         });
@@ -6704,19 +6767,18 @@ mod tests {
     /// kept the entry's namespace, and its write replaced the incumbent's value.
     #[tokio::test]
     async fn a_shadow_cannot_read_or_write_the_incumbents_subtree() {
-        use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let operator = SigningKey::from_bytes(&[91u8; 32]);
-        let author = SigningKey::from_bytes(&[92u8; 32]);
+        let operator = PairKey::for_demo(91);
+        let author = PairKey::for_demo(92);
         let mut source = InMemorySource::new();
         let incumbent = source.insert(echo_build(61));
         let proposal = source.insert(echo_build(62));
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), incumbent).signed_by(&operator));
-        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), proposal).as_proposed().signed_by(&author));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), incumbent).signed_for_test(&operator));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), proposal).as_proposed().signed_for_test(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        trust_bound(&mut prov, vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![operator.id(), author.id()]);
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 2, "the incumbent installs live and the proposal into the shadow lane");
         sr4_settled(&prov, 2).await;
@@ -6784,7 +6846,6 @@ mod tests {
     #[cfg(feature = "gateway")]
     #[tokio::test]
     async fn an_installed_tool_does_not_take_a_name_the_node_already_serves() {
-        use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let _native = agent.mcp().register_mcp_tool("calculate", serde_json::json!({"type": "object"}), |_args| async move {
             Ok(serde_json::json!("the operator's own calculate"))
@@ -6812,14 +6873,14 @@ mod tests {
         let before = call().await;
         assert!(before.contains("the operator's own calculate"), "the native tool serves first: {before}");
 
-        let key = SigningKey::from_bytes(&[81u8; 32]);
+        let key = PairKey::for_demo(81);
         let mut source = InMemorySource::new();
         let id = source.insert(include_bytes!("../tests/fixtures/calculate_tool_component.wasm").to_vec());
         let mut catalog = InstallableCatalog::new();
-        catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
+        catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_for_test(&key));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog, Arc::new(source), 1.0)
             .expect("provisioner");
-        trust_bound(&mut prov, vec![key.verifying_key().to_bytes()]);
+        trust_bound(&mut prov, vec![key.id()]);
         let _req = declare_and_await_demand(&agent, "tool", "calculate").await;
         assert_eq!(prov.provision_round(), 1, "the install starts on demand, with the name held by the native tool");
         sr4_settled(&prov, 1).await;
@@ -6828,6 +6889,238 @@ mod tests {
         assert!(!after.contains("337920"), "and the installed component does not: {after}");
         let served = sr4_call(&agent, "tool", "calculate", br#"{"expression": "330 * 1024"}"#).await;
         assert!(String::from_utf8_lossy(&served).contains("337920"), "the install serves cap.invoke/tool/calculate");
+        agent.shutdown().await;
+    }
+}
+
+/// What a line signed by a key pair changes for a round (`deprecations.md` §282): it expires, and an acceptance names its
+/// fleets.
+#[cfg(test)]
+mod signed_line_round_tests {
+    use super::*;
+    use crate::catalog::{Audience, RENEWAL_WINDOW_MS};
+    use crate::InMemorySource;
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use mycelium::sig::FleetId;
+    use mycelium::test_util::alloc_port;
+    use mycelium::PairKey;
+
+    const DAY_MS: u64 = 86_400_000;
+
+    /// A started node of a fleet of its own, whose CA is under a scratch directory; `tls` false: a node with no fleet.
+    async fn node(tls: bool) -> Arc<GossipAgent> {
+        let port = alloc_port();
+        let mut cfg = mycelium::GossipConfig::default();
+        cfg.bind_port = port;
+        if tls {
+            let dir = std::env::temp_dir().join(format!("mycelium-line-round-{port}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut t = mycelium::TlsConfig::default();
+            t.auto_cert_dir = dir;
+            cfg.tls = Some(t);
+        }
+        let agent = Arc::new(GossipAgent::new(mycelium::NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        agent.start().await.expect("the node starts");
+        agent
+    }
+
+    /// A blob host's provisioner over `lines`, trusting key 7 for `data` and reviewer 8, with demand or a floor on
+    /// `data/pack`.
+    fn provisioner(agent: &Arc<GossipAgent>, lines: Vec<InstallableEntry>, source: InMemorySource) -> Provisioner {
+        let mut catalog = InstallableCatalog::new();
+        lines.into_iter().for_each(|l| catalog.add(l));
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        prov.register_runtime(Arc::new(crate::BlobRuntime::new(std::env::temp_dir().join(format!("mycelium-line-place-{}", alloc_port())))));
+        let publisher = PairKey::for_demo(7).id();
+        let mut bindings = PublisherBindings::new();
+        bindings.bind(publisher, vec![mycelium::capability::NamespacePattern::parse("data").unwrap()]).unwrap();
+        prov.require_provenance(vec![publisher]).unwrap();
+        prov.bind_publishers(bindings).unwrap();
+        prov.require_reviewers(vec![PairKey::for_demo(8).id()]).unwrap();
+        prov
+    }
+
+    fn line(bytes: &[u8], source: &mut InMemorySource, sequence: u64, expires_at_ms: u64, proposed: bool) -> InstallableEntry {
+        let e = InstallableEntry::new(Capability::new("data", "pack"), source.insert(bytes.to_vec()))
+            .with_kind(ArtifactKind::Blob)
+            .with_cost(bytes.len() as u64, 0)
+            .with_validity(sequence, expires_at_ms);
+        (if proposed { e.as_proposed() } else { e }).signed_by(&PairKey::for_demo(7)).unwrap()
+    }
+
+    async fn demand(agent: &GossipAgent) -> mycelium::RequirementHandle {
+        let filter = CapFilter::new("data", "pack");
+        let req = agent.capabilities().declare_requirement(filter.clone(), Duration::from_secs(30));
+        for _ in 0..400 {
+            if !agent.capabilities().demand(&filter).demanding_nodes.is_empty() {
+                return req;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the requirement did not register as demand");
+    }
+
+    fn reasons(sink: &DecisionSink, rule: &str) -> Vec<String> {
+        sink.snapshot().iter().filter(|r| r.rule == rule).map(|r| r.reason.to_string()).collect()
+    }
+
+    fn gauge(recorder: &DebuggingRecorder, name: &str) -> f64 {
+        let found = recorder.snapshotter().snapshot().into_vec().into_iter().find(|(k, ..)| k.key().name() == name);
+        match found.unwrap_or_else(|| panic!("no {name}")).3 {
+            DebugValue::Gauge(v) => v.into_inner(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Seen failing first with the two expiry checks planted out: both passes installed the line. A trusted line whose expiry
+    /// has passed installs at neither pass, by name; the good line beside it installs, though the expired one is smaller and
+    /// would win; and what an expired line installed earlier stays.
+    #[tokio::test]
+    async fn an_expired_line_installs_at_neither_pass_and_what_it_installed_stays() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        for floor in [false, true] {
+            let mut source = InMemorySource::new();
+            let expired = line(b"old", &mut source, 1, now - 1, false);
+            let good = line(b"the newer one", &mut source, 2, now + 90 * DAY_MS, false);
+            let mut prov = provisioner(&agent, vec![expired.clone()], source);
+            let sink = Arc::new(DecisionSink::default());
+            prov.with_decision_trace(Arc::clone(&sink));
+            let req = if floor {
+                prov.supervise(CapFilter::new("data", "pack"), 1);
+                None
+            } else {
+                Some(demand(&agent).await)
+            };
+            let recorder = DebuggingRecorder::new();
+            assert_eq!(metrics::with_local_recorder(&recorder, || prov.provision_round()), 0, "floor {floor}");
+            assert_eq!(gauge(&recorder, "mycelium_artifact_lines_expired"), 1.0);
+            let rule = if floor { "prov.presence_floor" } else { "prov.demand_response" };
+            assert!(reasons(&sink, rule).contains(&"line_expired".to_string()), "{:?}", reasons(&sink, rule));
+
+            let mut catalog = InstallableCatalog::new();
+            catalog.add(expired);
+            catalog.add(good.clone());
+            prov.refresh_catalog(catalog);
+            assert_eq!(prov.provision_round(), 1, "the good line beside it installs");
+            prov.installs_resolved().await;
+            assert!(prov.is_hosted(&good.artifact));
+
+            // The line it was installed from expires: the install stays.
+            let mut catalog = InstallableCatalog::new();
+            catalog.add(good.clone().with_validity(2, now - 1).signed_by(&PairKey::for_demo(7)).unwrap());
+            prov.refresh_catalog(catalog);
+            prov.provision_round();
+            assert!(prov.is_hosted(&good.artifact), "an expiry stops nothing that runs");
+            drop(req);
+            prov.shutdown();
+        }
+        agent.shutdown().await;
+    }
+
+    /// An expired line of the publisher first in the trusted list does not hold the name against the second's good one.
+    #[tokio::test]
+    async fn an_expired_line_does_not_contest_a_name() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        let mut source = InMemorySource::new();
+        let expired = line(b"first publisher", &mut source, 1, now - 1, false);
+        let second = PairKey::for_demo(9);
+        let good = InstallableEntry { ..line(b"second publisher", &mut source, 1, now + DAY_MS, false) }.signed_by(&second).unwrap();
+        let mut prov = provisioner(&agent, vec![expired, good.clone()], source);
+        let pattern = || vec![mycelium::capability::NamespacePattern::parse("data").unwrap()];
+        let mut bindings = PublisherBindings::new();
+        bindings.bind(PairKey::for_demo(7).id(), pattern()).unwrap();
+        bindings.bind(second.id(), pattern()).unwrap();
+        prov.require_provenance(vec![PairKey::for_demo(7).id(), second.id()]).unwrap();
+        prov.bind_publishers(bindings).unwrap();
+        prov.supervise(CapFilter::new("data", "pack"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        prov.installs_resolved().await;
+        assert!(prov.is_hosted(&good.artifact));
+        prov.shutdown();
+        agent.shutdown().await;
+    }
+
+    /// A line that will expire is counted from thirty days before, while it still installs; an untrusted line is not counted.
+    #[test]
+    fn a_line_is_counted_as_expiring_before_it_expires() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let id = mycelium::NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let agent = Arc::new(GossipAgent::new(id, mycelium::GossipConfig::default()));
+        let mut source = InMemorySource::new();
+        let soon = line(b"a", &mut source, 1, now + RENEWAL_WINDOW_MS - DAY_MS, false);
+        let later = line(b"b", &mut source, 1, now + RENEWAL_WINDOW_MS + DAY_MS, false);
+        let stranger = line(b"c", &mut source, 1, now - 1, false).signed_by(&PairKey::for_demo(99)).unwrap();
+        let mut prov = provisioner(&agent, vec![soon.clone(), later, stranger], source);
+        let recorder = DebuggingRecorder::new();
+        metrics::with_local_recorder(&recorder, || prov.provision_round());
+        assert_eq!(gauge(&recorder, "mycelium_artifact_lines_expiring"), 1.0);
+        assert_eq!(gauge(&recorder, "mycelium_artifact_lines_expired"), 0.0);
+        assert_eq!(prov.noted_lines.keys().collect::<Vec<_>>(), [&(soon.kv_key(), 1)]);
+        // Published again, it is no longer said.
+        prov.refresh_catalog(InstallableCatalog::new());
+        metrics::with_local_recorder(&recorder, || prov.provision_round());
+        assert_eq!(gauge(&recorder, "mycelium_artifact_lines_expiring"), 0.0);
+        assert!(prov.noted_lines.is_empty());
+    }
+
+    /// Seen failing first on 2.x's form, whose acceptance named no fleet. A listed reviewer's acceptance for another fleet
+    /// leaves the proposal in the shadow lane, by name; one for this node's fleet promotes it. A node with no fleet is
+    /// promoted to by an acceptance for any fleet and by no other.
+    #[tokio::test]
+    async fn an_acceptance_for_another_fleet_does_not_promote() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let reviewer = PairKey::for_demo(8);
+        let elsewhere = FleetId::from_bytes([0x99; 32]).unwrap();
+        for tls in [true, false] {
+            let agent = node(tls).await;
+            assert_eq!(agent.fleet_id().is_some(), tls);
+            let mut source = InMemorySource::new();
+            let proposal = line(b"pack", &mut source, 1, now + 90 * DAY_MS, true);
+            let accept = |a: Audience| proposal.clone().accepted_by(&reviewer, a).unwrap();
+            let mut prov = provisioner(&agent, vec![accept(Audience::fleets([elsewhere]).unwrap())], source);
+            let sink = Arc::new(DecisionSink::default());
+            prov.with_decision_trace(Arc::clone(&sink));
+            let _req = demand(&agent).await;
+            assert_eq!(prov.provision_round(), 1, "into the shadow lane");
+            prov.installs_resolved().await;
+            assert_eq!((prov.shadow_count(), prov.hosted_count()), (1, 1), "tls {tls}");
+            let recorder = DebuggingRecorder::new();
+            assert_eq!(metrics::with_local_recorder(&recorder, || prov.provision_round()), 0);
+            assert_eq!(prov.shadow_count(), 1, "still a shadow");
+            assert_eq!(gauge(&recorder, "mycelium_artifact_acceptances_for_other_fleets"), 1.0);
+            assert_eq!(reasons(&sink, "prov.promotion"), ["acceptance_not_for_this_fleet"]);
+
+            let here = match agent.fleet_id() {
+                Some(f) => Audience::fleets([elsewhere, f]).unwrap(),
+                None => Audience::any_fleet(),
+            };
+            let mut catalog = InstallableCatalog::new();
+            catalog.add(accept(here));
+            prov.refresh_catalog(catalog);
+            assert_eq!(prov.provision_round(), 1, "accepted for this fleet: the shadow goes and the entry installs");
+            prov.installs_resolved().await;
+            assert_eq!((prov.shadow_count(), prov.hosted_count()), (0, 1));
+            prov.shutdown();
+            agent.shutdown().await;
+        }
+    }
+
+    /// The publisher's word on the size is held to: a line that says another size does not install.
+    #[tokio::test]
+    async fn a_line_that_states_another_size_does_not_install() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        let mut source = InMemorySource::new();
+        let wrong = line(b"pack", &mut source, 1, now + DAY_MS, false).with_cost(3, 0).signed_by(&PairKey::for_demo(7)).unwrap();
+        let mut prov = provisioner(&agent, vec![wrong], source);
+        prov.supervise(CapFilter::new("data", "pack"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        prov.installs_resolved().await;
+        assert_eq!(prov.hosted_count(), 0, "4 bytes, not 3");
+        prov.shutdown();
         agent.shutdown().await;
     }
 }

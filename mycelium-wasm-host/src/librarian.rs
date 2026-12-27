@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mycelium::sig::KeyId;
 use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent};
 
 use crate::artifact::ArtifactSource;
@@ -45,11 +46,11 @@ pub struct LibrarianConfig {
     /// Path to the library's manifest ([`Manifest`] line-hex format). Updating the manifest is
     /// the *library's* concern (CI adds a blob + a signed entry row); the librarian only reads.
     pub manifest_path: PathBuf,
-    /// The library's publisher key (Ed25519 verifying key). Catalogue reconciliation is
+    /// The id of the library's publisher key (`pair:<64 hex>` in a unit file). Catalogue reconciliation is
     /// **scoped to entries signed by this key**: the librarian publishes and tombstones only its
     /// own publisher's announcements — a library removal never clobbers another publisher's
     /// entry (design §2). Manifest rows signed by other keys are ignored.
-    pub publisher: [u8; 32],
+    pub publisher: KeyId,
     /// Manifest poll / reconcile interval.
     pub sync_interval: Duration,
     /// Where the manifest is read from on each pass. `None` reads the file at `manifest_path`;
@@ -60,7 +61,7 @@ pub struct LibrarianConfig {
 
 impl LibrarianConfig {
     /// A librarian for `publisher`'s entries that reads the manifest file at `manifest_path` every `sync_interval`.
-    pub fn new(manifest_path: impl Into<PathBuf>, publisher: [u8; 32], sync_interval: Duration) -> Self {
+    pub fn new(manifest_path: impl Into<PathBuf>, publisher: KeyId, sync_interval: Duration) -> Self {
         Self { manifest_path: manifest_path.into(), publisher, sync_interval, manifest_source: None }
     }
 }
@@ -136,7 +137,7 @@ async fn sync_once(agent: &Arc<GossipAgent>, cfg: &LibrarianConfig) {
         Ok(None) => {
             let held = agent.kv().scan_prefix(INSTALLABLE_PREFIX).into_iter()
                 .filter_map(|(_key, bytes)| InstallableEntry::decode(&bytes))
-                .filter(|e| e.signer.as_slice() == cfg.publisher.as_slice())
+                .filter(|e| e.signer_id() == Some(cfg.publisher))
                 .count();
             if held > 0 {
                 metrics::counter!("mycelium_artifact_librarian_manifest_absent_total").increment(1);
@@ -155,7 +156,7 @@ async fn sync_once(agent: &Arc<GossipAgent>, cfg: &LibrarianConfig) {
     };
 
     let kv = agent.kv();
-    let ours = |e: &InstallableEntry| e.signer.as_slice() == cfg.publisher.as_slice();
+    let ours = |e: &InstallableEntry| e.signer_id() == Some(cfg.publisher);
 
     // The cluster's current view of this publisher's announcements (undecodable entries —
     // unknown version/kind, foreign publishers — are simply not ours to manage).
@@ -192,7 +193,7 @@ mod tests {
     use crate::artifact::FsLibrarySource;
     use crate::catalog::{InstallableCatalog, MANIFEST_FILE};
     use crate::mesh_source::MeshArtifactSource;
-    use ed25519_dalek::SigningKey;
+    use mycelium::PairKey;
     use mycelium::{Capability, NodeId};
 
     /// The bind-verified, process-unique allocator (#644's round-2 review: a bind-and-drop here raced the
@@ -232,13 +233,13 @@ mod tests {
         let lib = Arc::new(FsLibrarySource::open(&dir).unwrap());
         let manifest_path = dir.join(MANIFEST_FILE);
 
-        let ours_key = SigningKey::from_bytes(&[21u8; 32]);
-        let theirs_key = SigningKey::from_bytes(&[22u8; 32]);
+        let ours_key = PairKey::for_demo(21);
+        let theirs_key = PairKey::for_demo(22);
 
         // Library holds one blob, announced by a signed manifest row.
         let id = lib.store(b"deployable bytes").unwrap();
         let entry = InstallableEntry::new(Capability::new("route", "optimize"), id)
-            .signed_by(&ours_key);
+            .signed_for_test(&ours_key);
         Manifest::from_entries(vec![entry.clone()]).save(&manifest_path).unwrap();
 
         // Another publisher's entry already lives in the catalogue — not ours to manage.
@@ -246,7 +247,7 @@ mod tests {
             Capability::new("vision", "detect"),
             crate::ArtifactId::of(b"someone else's artifact"),
         )
-        .signed_by(&theirs_key);
+        .signed_for_test(&theirs_key);
         assert!(publish_installable(&a.kv(), &foreign));
 
         let _librarian = spawn_librarian(
@@ -254,7 +255,7 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path: manifest_path.clone(),
-                publisher: ours_key.verifying_key().to_bytes(),
+                publisher: ours_key.id(),
                 sync_interval: Duration::from_millis(100),
                 manifest_source: None,
             },
@@ -303,12 +304,12 @@ mod tests {
         let a = agent(alloc_port(), None).await;
         let dir = scratch_library("absent");
         std::fs::create_dir_all(&dir).unwrap();
-        let key = SigningKey::from_bytes(&[31u8; 32]);
-        let entry = InstallableEntry::new(Capability::new("route", "optimize"), crate::ArtifactId::of(b"held")).signed_by(&key);
+        let key = PairKey::for_demo(31);
+        let entry = InstallableEntry::new(Capability::new("route", "optimize"), crate::ArtifactId::of(b"held")).signed_for_test(&key);
         assert!(publish_installable(&a.kv(), &entry));
         let cfg = LibrarianConfig {
             manifest_path: dir.join(MANIFEST_FILE),
-            publisher: key.verifying_key().to_bytes(),
+            publisher: key.id(),
             sync_interval: Duration::from_secs(60),
             manifest_source: None,
         };
@@ -339,11 +340,11 @@ mod tests {
         let dir = scratch_library("resolve");
         let lib = Arc::new(FsLibrarySource::open(&dir).unwrap());
         let manifest_path = dir.join(MANIFEST_FILE);
-        let key = SigningKey::from_bytes(&[23u8; 32]);
+        let key = PairKey::for_demo(23);
 
         let id = lib.store(b"library-served artifact").unwrap();
         let entry =
-            InstallableEntry::new(Capability::new("route", "optimize"), id).signed_by(&key);
+            InstallableEntry::new(Capability::new("route", "optimize"), id).signed_for_test(&key);
         Manifest::from_entries(vec![entry]).save(&manifest_path).unwrap();
 
         let _librarian = spawn_librarian(
@@ -351,7 +352,7 @@ mod tests {
             Arc::clone(&lib) as Arc<_>,
             LibrarianConfig {
                 manifest_path,
-                publisher: key.verifying_key().to_bytes(),
+                publisher: key.id(),
                 sync_interval: Duration::from_millis(100),
                 manifest_source: None,
             },
@@ -369,7 +370,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let entry = found.expect("B discovers the entry through the gossiped catalogue");
-        assert!(entry.verify_provenance(&[key.verifying_key().to_bytes()]));
+        assert!(entry.verify_provenance(&[key.id()]));
 
         // B: discover the holder via the librarian capability and pull — verified on arrival.
         let mesh = MeshArtifactSource::resolving(

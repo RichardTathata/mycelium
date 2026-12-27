@@ -220,6 +220,7 @@ the notice.
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
+| 282 | **every publisher, every reviewer and every host with `[hosts]`**; Rust code that signs, checks or chooses a line, or builds a `Provisioner`'s lists, a `FuelPolicy` or a `LibrarianConfig` | 3.0.0 | `mycelium-artifact keygen` once a publisher and once a reviewer; name the ids it prints in the units; move each manifest aside and publish again | **Yes** for Rust; **no** for files: a 2.x key and a 2.x manifest are refused with what to do ([§282](#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12779,3 +12780,74 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+---
+
+## 282. A catalogue line is signed by a key pair and expires, and an acceptance names its fleets (3.0.0)
+
+**What changed.**
+
+- **A line and an acceptance are signed by a key pair**, Ed25519 and ML-DSA-65, in the signing envelope
+  ([signatures.md](../reference/signatures.md#what-a-catalogue-payload-holds)). Both halves must verify. A line of 2.x, signed with
+  Ed25519 alone, is not read.
+- **A key is named by its id**, `pair:<64 hex>`, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers`,
+  `publisher_namespaces`, and the options `--trusted`, `--reviewer` and `--publisher`. An `ed25519:` key is refused at load, with this
+  section's number. The line carries the key.
+- **The size is signed, and held to:** bytes of another size do not install.
+- **A line expires**, a year after it was published unless `--expires-in-days` says otherwise. An expired line installs nowhere
+  (`line_expired`). What it installed stays. It carries a sequence number too, which nothing compares yet.
+- **An acceptance names the fleets it is for.** Elsewhere the proposal stays in the shadow lane, `acceptance_not_for_this_fleet`.
+- **`publish` refuses a name every node refuses** (#1128), with the reasons a node gives: `shadow_name`, `shadow_namespace`,
+  `reserved_namespace`. The gateway's publish route refuses the first two as well, and `line_expired`, with 403.
+- **One parser reads a key** wherever one is named (#1130): white space, a sign before a digit and a character that is not hex are
+  refused everywhere. `mycelium-artifact --trusted` stopped with a panic on one of them.
+
+**Why.** A signature by one algorithm falls with it. A line without a date could be offered again for ever after its
+publisher withdrew it. And one fleet's review promoted a proposal in every fleet that listed the reviewer.
+
+**Who is affected.** Everyone who publishes, reviews or hosts.
+
+**What you do.** One command each, once:
+
+```sh
+mycelium-artifact keygen --out publisher.key                                  # each publisher
+mycelium-artifact keygen --out reviewer.key --fleet-ca ca-cert.pem            # each reviewer, with their fleet's CA certificate
+```
+
+Put the ids they print in each unit's `[hosts]`. Then, for each library:
+
+```sh
+mv library/manifest library/manifest.2x                                       # 3.0 does not read it, and does not delete it
+for d in artifacts/*.toml; do mycelium-artifact publish "$d" --library library --key publisher.key; done
+mycelium-artifact accept library route/optimize --key reviewer.key            # each proposal that had been accepted
+mycelium-artifact verify library --unit deploy/units/host.toml --fleet-ca ca-cert.pem
+```
+
+The blobs stay where they are. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, monthly
+or oftener: it does nothing until a line has thirty days left, and then renews it
+([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry), with what a wrong clock does).
+
+| Rust, before | Now |
+|---|---|
+| `entry.signed_by(&SigningKey) -> Self` | `entry.valid_for_days(365).signed_by(&PairKey) -> Result<Self, String>`; `PairKey` is `mycelium::PairKey` |
+| `entry.accepted_by(&SigningKey)` | `entry.accepted_by(&PairKey, Audience)`: `Audience::fleets([..])` or `Audience::any_fleet()` |
+| `[u8; 32]` for a publisher or a reviewer: `require_provenance`, `require_reviewers`, `PublisherBindings`, `LibrarianConfig::new`, `FuelPolicy::operator_publishers`, `verify_provenance`, `artifact_router_with_bindings` | `sig::KeyId`: `PairKey::id()`, or `publisher_from_str("pair:…")` |
+| `is_loadable(reviewers)`, `resolve_bound(filter, trusted, bindings, reviewers)` | one more argument, the node's fleet: `agent.fleet_id().as_ref()` |
+| `FuelPolicy::budget_for(&[u8])`, `ArtifactRuntime::fuel_budget_for(&[u8])` | `Option<&KeyId>`: `entry.signer_id()` |
+| `InvocationRecord::signer: Vec<u8>` | `Option<KeyId>` |
+| `Acceptance { reviewer: [u8; 32], signature: [u8; 64] }` | `audience`, `reviewer` (the public key) and `signature` as `Vec<u8>`; `reviewer_id()` |
+| `publish_artifact(d, lib, key)`, `accept_entry(lib, sel, key)`, `verify_library(..)` and their store forms | an expiry in days, an audience, a fleet; `build_entry` returns the entry unsigned |
+| `signing_key_from_hex`, `ENTRY_FORMAT_VERSION_V2`, `Manifest::upsert_republished` | `SigningFile::parse`; one format, 3; `Manifest::publish_line` |
+
+`mycelium-wasm-host` now always builds `mycelium` with `tls`, for the signing envelope; a node without `[tls]` runs as before. A line
+takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 to 300 bytes.
+
+**Not covered.** Until it expires, a line its publisher has withdrawn can be offered again by a member
+([what-is-proven](../operations/what-is-proven.md#catalogue-line-cannot-be-replayed)). A node judges the expiry by its own clock.
+
+**Will the compiler tell me?** Yes for the Rust items. No for keys, units and manifests, each refused by name when it is read.
+
+- ***Check:*** `mycelium-artifact verify <library> --unit <unit.toml> --fleet-ca <ca-cert.pem>` exits 0 for each host's unit;
+  `cargo test -p mycelium-wasm-host --lib --features stem,gateway -- signed_line pair_line pinned_line`.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`InstallableEntry`, `Audience`), `mycelium-wasm-host/src/tools.rs` (`keygen`,
+  `publish`, `accept`), `mycelium-wasm-host/src/provisioner.rs` (`provision_round`), `src/capability_config.rs` (`key_id_from_str`).

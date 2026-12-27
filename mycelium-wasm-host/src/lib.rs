@@ -63,7 +63,8 @@ pub use artifact::{
     InMemorySource, RangedArtifactSource, VerifyError,
 };
 pub use catalog::{
-    Acceptance, ENTRY_FORMAT_VERSION_V2, PublisherBindings, PublisherStanding,
+    key_name, Acceptance, AcceptanceStanding, Audience, PublisherBindings, PublisherStanding, Republished,
+    DEFAULT_LINE_DAYS, RENEWAL_WINDOW_MS,
     publish_installable, InstallableCatalog, InstallableEntry, Manifest, ManifestError,
     ResourceRequirements, ENTRY_FORMAT_VERSION, INSTALLABLE_PREFIX, MANIFEST_FILE,
 };
@@ -99,10 +100,10 @@ pub mod gateway;
 #[cfg(feature = "gateway")]
 pub use gateway::{artifact_router_with_bindings, ArtifactGateway};
 pub use tools::{
-    accept as accept_entry, acceptance_problem, build_entry, kind_from_name, kind_name, list as list_manifest,
+    accept as accept_entry, acceptance_problem, audience, build_entry, fleet_of_ca_file, keygen, kind_from_name, kind_name, list as list_manifest,
     publish as publish_artifact, publisher_from_str, read_description_and_bytes, render_entry, select_entry,
-    signing_key_from_hex, verify as verify_library, verify_against_unit as verify_library_against_unit, AcceptOutcome,
-    PublishOutcome, UnitTrust, VerifyReport,
+    utc, verify as verify_library, verify_against_unit as verify_library_against_unit, AcceptOutcome,
+    PublishOutcome, SigningFile, UnitTrust, VerifyReport,
 };
 #[cfg(feature = "object_store")]
 pub use object_store_source::{

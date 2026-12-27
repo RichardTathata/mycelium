@@ -174,6 +174,19 @@ strings.
 
 A descriptor is for whoever reads it and names no reader.
 
+### What a catalogue payload holds
+
+The scope is *none*: a publisher's line is good in every fleet that trusts the key, and an acceptance names its fleets in the
+payload. Integers are little-endian.
+
+| Domain | Payload, in order |
+|---|---|
+| `catalogue/entry` | proposed (1 byte, 0 or 1) · kind (1) · content address (32) · size in bytes (8) · disk bytes (8) · memory bytes (8) · sequence (8) · expires at, Unix ms (8) · the capability, encoded, to the end |
+| `catalogue/acceptance` | the publisher's key id (32) · **the fleets it is for**: `00` for any, or `01`, a count of 1 to 64 (1 byte) and that many ids (32 each), ascending and without a repeat · the `catalogue/entry` payload |
+
+A line carries the signer's public key beside the signature. A reader first asks whether it trusts that key's id. The one field
+of a line outside its signature is the install estimate.
+
 ### What a consensus payload holds
 
 The encoded message, whose bytes `tests/fixtures/wire/13.txt` pins for each kind. A `consensus.*` signal carries it with the

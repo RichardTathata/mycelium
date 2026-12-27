@@ -15,7 +15,10 @@
 //! The match itself is the **same `CapFilter::matches`** the live resolver uses — pointed at the
 //! `Capability` an artifact *would* provide once installed, instead of a live `cap/` entry.
 
-use mycelium::{CapFilter, Capability, KvHandle};
+use std::sync::LazyLock;
+
+use mycelium::sig::{self, domain, FleetId, KeyId, SecretKey, Signature, Suite};
+use mycelium::{CapFilter, Capability, KvHandle, PairKey};
 
 use crate::artifact::{ArtifactId, ArtifactKind};
 
@@ -24,25 +27,199 @@ use crate::artifact::{ArtifactId, ArtifactKind};
 /// provisioner can build its catalog from the cluster view.
 pub const INSTALLABLE_PREFIX: &str = "installable/";
 
-/// Format version of the [`InstallableEntry`] encoding. A decoder rejects versions it does not
-/// know (an entry from the future is invisible, and counted by the caller — detection, not
-/// prevention). Clean-slate v1 per `docs/design/artifact-library.md` §4.1 — the catalogue had no
-/// field deployments when the kind axis landed, so there is no pre-version format to accept.
-pub const ENTRY_FORMAT_VERSION: u8 = 1;
+/// Format version of the [`InstallableEntry`] encoding. A decoder reads this one and no other: 1 and 2 were 2.x's, signed
+/// with an Ed25519 key alone, and 3.0 reads no 2.x line.
+pub const ENTRY_FORMAT_VERSION: u8 = 3;
 
-/// Format version of an entry that carries D20's fields — `proposed` and a reviewer's
-/// acceptance. An entry with neither still encodes as v1, byte for byte, so nothing already
-/// published changes; a v1 decoder does not see a v2 entry (invisible, counted), which is the
-/// safe direction — an un-upgraded provisioner cannot load a proposed entry for real.
-pub const ENTRY_FORMAT_VERSION_V2: u8 = 2;
+/// A signer's public key as a line carries it: a pair's, Ed25519 then ML-DSA-65.
+const SIGNER_BYTES: usize = 32 + 1952;
+/// A carried pair signature: suite, key hint, Ed25519, ML-DSA-65.
+const SIGNATURE_BYTES: usize = 1 + 8 + 64 + 3309;
 
-/// A reviewer's co-signature on a proposed entry (plan D20): the award's shape — a record naming
-/// the party, verifiable against that party's key, over the publisher's signed content. A name
-/// without a signature is a claim; a signature under a key the host does not list is a stranger's.
+/// How long before its expiry a line is **due for renewal**: a node warns about it, `mycelium-artifact list` and `verify` say
+/// so, and publishing the same description again signs it anew.
+pub const RENEWAL_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// How long a line published without `--expires-in-days` is good for.
+pub const DEFAULT_LINE_DAYS: u32 = 365;
+
+/// The keys of the signers this process trusts, read once each.
+static KEYS: LazyLock<sig::KeyCache> = LazyLock::new(sig::KeyCache::default);
+
+/// The signatures this process has verified, by the SHA-256 of everything that was checked: domain, key, payload and
+/// signature. A provisioner reads every line of the catalogue several times a round, and a pair takes longer to verify than
+/// to hash. Only what verified is kept, so nothing refused is remembered as good, or as bad.
+static VERIFIED: LazyLock<papaya::HashSet<[u8; 32]>> = LazyLock::new(papaya::HashSet::new);
+/// Past this many it starts again.
+const VERIFIED_MAX: usize = 8192;
+
+/// Whether `signature` is `signer`'s over `payload` in `domain`. `id` is `signer`'s id, and the caller has checked that it
+/// trusts it.
+fn verified(domain: &sig::Domain<sig::Unscoped>, id: KeyId, signer: &[u8], payload: &[u8], signature: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [domain.info().name.as_bytes(), id.as_bytes(), payload, signature] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    let digest: [u8; 32] = h.finalize().into();
+    let seen = VERIFIED.pin();
+    if seen.contains(&digest) {
+        return true;
+    }
+    let Some(key) = KEYS.pair(id, signer) else { return false };
+    let Ok(signature) = Signature::from_bytes(signature) else { return false };
+    if sig::verify(domain, (), std::slice::from_ref(&key), payload, &signature).is_err() {
+        return false;
+    }
+    if seen.len() >= VERIFIED_MAX {
+        seen.clear();
+    }
+    seen.insert(digest);
+    true
+}
+
+/// The id of the pair whose public key these bytes are, or `None` when they have not its length.
+fn signer_id(signer: &[u8]) -> Option<KeyId> {
+    (signer.len() == SIGNER_BYTES).then(|| KeyId::of_bytes(Suite::Pair, signer))
+}
+
+/// A key as a configuration and every message names it: `pair:<64 hex>`.
+pub fn key_name(id: &KeyId) -> String {
+    format!("pair:{id}")
+}
+
+/// **The fleets an acceptance is for.** A reviewer promises something about the fleets they review for, and a line is the same
+/// bytes in every fleet, so the acceptance names them: without it, one fleet's review would promote the proposal wherever the
+/// reviewer is listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Audience(Option<Vec<FleetId>>);
+
+impl Audience {
+    /// The most fleets one acceptance names.
+    pub const MAX_FLEETS: usize = 64;
+
+    /// Every fleet that lists the reviewer. A reviewer has to ask for it.
+    pub fn any_fleet() -> Self {
+        Audience(None)
+    }
+
+    /// These fleets and no other: one to [`MAX_FLEETS`](Self::MAX_FLEETS), in any order, a repeated one counted once.
+    pub fn fleets(fleets: impl IntoIterator<Item = FleetId>) -> Result<Self, String> {
+        let mut fleets: Vec<FleetId> = fleets.into_iter().collect();
+        fleets.sort_by_key(|f| *f.as_bytes());
+        fleets.dedup();
+        match fleets.len() {
+            0 => Err("an acceptance names at least one fleet, or any fleet".into()),
+            n if n > Self::MAX_FLEETS => Err(format!("an acceptance names at most {} fleets, not {n}", Self::MAX_FLEETS)),
+            _ => Ok(Audience(Some(fleets))),
+        }
+    }
+
+    /// The fleets named, sorted by id; `None` for any fleet.
+    pub fn named(&self) -> Option<&[FleetId]> {
+        self.0.as_deref()
+    }
+
+    /// Whether the acceptance is for the fleet `fleet` names. A node with no fleet (no `[tls]`) is reached by "any fleet" only.
+    pub fn is_for(&self, fleet: Option<&FleetId>) -> bool {
+        match &self.0 {
+            None => true,
+            Some(named) => fleet.is_some_and(|f| named.contains(f)),
+        }
+    }
+
+    /// `[0]` for any fleet, else `[1][count][32B id]…`, the ids ascending.
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        match &self.0 {
+            None => out.push(0),
+            Some(fleets) => {
+                out.push(1);
+                out.push(fleets.len() as u8); // at most MAX_FLEETS
+                fleets.iter().for_each(|f| out.extend_from_slice(f.as_bytes()));
+            }
+        }
+    }
+
+    /// The inverse; any spelling [`encode_into`](Self::encode_into) does not write is refused.
+    fn decode(r: &mut Reader<'_>) -> Option<Self> {
+        if !r.flag()? {
+            return Some(Self::any_fleet());
+        }
+        let n = usize::from(r.take(1)?[0]);
+        let fleets = (0..n).map(|_| FleetId::from_bytes(r.array()?)).collect::<Option<Vec<_>>>()?;
+        let audience = Self::fleets(fleets.iter().copied()).ok()?;
+        (audience.named() == Some(&fleets)).then_some(audience)
+    }
+}
+
+impl std::fmt::Display for Audience {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("any fleet"),
+            Some(fleets) => {
+                let ids: Vec<String> = fleets.iter().map(ToString::to_string).collect();
+                write!(f, "fleet {}", ids.join(", "))
+            }
+        }
+    }
+}
+
+/// A reviewer's acceptance of a proposed entry (plan D20): a signature over the publisher's signed content, the publisher's
+/// key and the fleets it is for. A name without a signature is a claim; a signature under a key the host does not list is a
+/// stranger's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Acceptance {
-    pub reviewer:  [u8; 32],
-    pub signature: [u8; 64],
+    /// The fleets the reviewer accepts the entry for.
+    pub audience:  Audience,
+    /// The reviewer's public key.
+    pub reviewer:  Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+impl Acceptance {
+    /// The id a configuration names the reviewer by. A claim until [`InstallableEntry::acceptance_standing`] has verified it.
+    pub fn reviewer_id(&self) -> Option<KeyId> {
+        signer_id(&self.reviewer)
+    }
+}
+
+/// Where a proposal's acceptance stands on one node: which reviewers it lists and which fleet it is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AcceptanceStanding {
+    /// The publisher did not propose it: it needs no acceptance.
+    NotAProposal,
+    /// A listed reviewer accepted it for this node's fleet.
+    Accepted,
+    /// A listed reviewer accepted it, **for other fleets**: here it is still a proposal (`acceptance_not_for_this_fleet`).
+    NotForThisFleet,
+    /// No acceptance, or none a listed reviewer made.
+    NotAccepted,
+}
+
+/// Reads an encoded entry front to back.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_le_bytes)
+    }
+    /// 0 or 1, and nothing else.
+    fn flag(&mut self) -> Option<bool> {
+        match self.take(1)? {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// Publisher-declared **resource requirements** for hosting an artifact — what installing it
@@ -74,26 +251,40 @@ pub struct InstallableEntry {
     pub kind:              ArtifactKind,
     /// Content address of the artifact bytes to pull (hand to `WasmHost::provision`).
     pub artifact:          ArtifactId,
-    /// Optional ranking hints (0 = unknown): bytes to pull, estimated install seconds.
+    /// The artifact's size in bytes, 0 = not stated. Signed: a host refuses bytes of any other size. Among a trusted
+    /// publisher's lines it also ranks (the smallest first).
     pub size_bytes:        u64,
+    /// Estimated install seconds, 0 = unknown. A ranking hint, and the one field **outside** the signature.
     pub est_install_secs:  u64,
     /// Publisher-declared hosting requirements (0 = undeclared). Signed — see
     /// [`ResourceRequirements`].
     pub requires:          ResourceRequirements,
-    /// Optional **provenance**: an Ed25519 signature by a publisher over the *entry* — version,
-    /// kind, content address, and declared-provide (see the private `provenance_message`). Empty = unsigned.
-    /// The content hash gives *integrity* (the bytes are what the catalog named); this gives
-    /// *provenance* (a trusted publisher vouched for these bytes **as** this capability and kind —
-    /// a signed artifact cannot be re-labeled under a different capability or kind and still
-    /// verify). Cost hints stay outside the signature: they are ranking hints, not security claims.
-    pub signer:            Vec<u8>, // 32-byte verifying key, or empty
-    pub signature:         Vec<u8>, // 64-byte signature over provenance_message(), or empty
+    /// The line's place among its publisher's lines for this name: a later line has a higher number. Signed. Nothing compares
+    /// two lines by it yet.
+    pub sequence:          u64,
+    /// When the line stops being good, in Unix milliseconds. Signed. From then on no node installs from it; what it installed
+    /// stays. 0 = none, which only an unsigned line can have.
+    pub expires_at_ms:     u64,
+    /// **Provenance**: the publisher's public key and its signature over the *entry* (domain `catalogue/entry`): what it
+    /// provides, its kind, content address, size, requirements, sequence and expiry. Both empty = unsigned. The content hash
+    /// gives *integrity* (the bytes are what the catalogue named); this gives *provenance* (a trusted publisher vouched for
+    /// these bytes **as** this capability and kind, until then).
+    pub signer:            Vec<u8>,
+    pub signature:         Vec<u8>,
     /// D20: published as a *proposal* — loadable only into a shadow lane until a reviewer
-    /// accepts it. Inside the publisher's signature (a proposal cannot be promoted by flipping a
-    /// byte); the whole entry then encodes as v2.
+    /// accepts it. Inside the publisher's signature: a proposal cannot be promoted by flipping a byte.
     pub proposed:          bool,
     /// D20: the reviewer's acceptance, if any — outside the publisher's signature, over it.
     pub acceptance:        Option<Acceptance>,
+}
+
+#[cfg(test)]
+impl InstallableEntry {
+    /// Signed, and good for a year unless the test said otherwise.
+    pub(crate) fn signed_for_test(self, key: &PairKey) -> Self {
+        let line = if self.expires_at_ms == 0 { self.valid_for_days(365) } else { self };
+        line.signed_by(key).expect("a line with an expiry is signed")
+    }
 }
 
 impl InstallableEntry {
@@ -107,6 +298,8 @@ impl InstallableEntry {
             size_bytes: 0,
             est_install_secs: 0,
             requires: ResourceRequirements::default(),
+            sequence: 0,
+            expires_at_ms: 0,
             signer: Vec::new(),
             signature: Vec::new(),
             proposed: false,
@@ -128,7 +321,8 @@ impl InstallableEntry {
         self
     }
 
-    /// Attach ranking hints used by [`InstallableCatalog::resolve_best`].
+    /// State the artifact's size (signed; call **before** [`signed_by`](Self::signed_by)) and the install estimate, by which
+    /// [`InstallableCatalog::resolve_best`] ranks.
     pub fn with_cost(mut self, size_bytes: u64, est_install_secs: u64) -> Self {
         self.size_bytes = size_bytes;
         self.est_install_secs = est_install_secs;
@@ -142,218 +336,209 @@ impl InstallableEntry {
         self
     }
 
-    /// The domain-separated message provenance signs: binds the signature to the whole entry —
-    /// format version, kind, content address, **hosting requirements**, and declared-provide
-    /// capability. Signing only the content address would let anyone re-publish a trusted
-    /// publisher's artifact under a different capability or kind with provenance still
-    /// verifying; leaving requirements unsigned would let a tampered entry (mem lowered to 0)
-    /// make trusting nodes install something that OOMs them. Cost *hints* stay outside — they
-    /// are ranking inputs, not safety claims.
-    fn provenance_message(&self) -> Vec<u8> {
+    /// Number the line and say when it stops being good. Call **before** [`signed_by`](Self::signed_by), which refuses a line
+    /// with no expiry.
+    pub fn with_validity(mut self, sequence: u64, expires_at_ms: u64) -> Self {
+        self.sequence = sequence;
+        self.expires_at_ms = expires_at_ms;
+        self
+    }
+
+    /// [`with_validity`](Self::with_validity) by this machine's clock: good for `days` from now, and numbered by the time, so a
+    /// line made later has a higher number.
+    pub fn valid_for_days(self, days: u32) -> Self {
+        let now = mycelium::sim_seam::wall_now_ms();
+        self.with_validity(now, now.saturating_add(u64::from(days) * 24 * 60 * 60 * 1000))
+    }
+
+    /// What a publisher signs: `[1B proposed][1B kind][32B artifact][8B size][8B disk][8B mem][8B sequence][8B expiry]`, the
+    /// integers little-endian, then the encoded capability to the end. The envelope adds the domain and the key.
+    fn signed_payload(&self) -> Vec<u8> {
         let cap = self.provides.encode();
-        let mut m = Vec::with_capacity(33 + 2 + 32 + 16 + cap.len());
-        // A proposal signs under its own domain, so a proposed entry and an accepted one with
-        // the same content never share a signature; an accepted entry's message is the v1
-        // message, byte for byte.
-        m.extend_from_slice(if self.proposed { b"mycelium-installable-proposed-v1".as_slice() } else { b"mycelium-installable-v1" });
-        m.push(ENTRY_FORMAT_VERSION);
+        let mut m = Vec::with_capacity(74 + cap.len());
+        m.push(self.proposed as u8);
         m.push(self.kind.as_u8());
         m.extend_from_slice(self.artifact.as_bytes());
-        m.extend_from_slice(&self.requires.disk_bytes.to_le_bytes());
-        m.extend_from_slice(&self.requires.mem_bytes.to_le_bytes());
+        for n in [self.size_bytes, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.expires_at_ms] {
+            m.extend_from_slice(&n.to_le_bytes());
+        }
         m.extend_from_slice(&cap);
         m
     }
 
-    /// Sign the entry with `signing_key`, attaching publisher provenance. A provisioner
-    /// configured with the matching verifying key (see `Provisioner::require_provenance`) then only
-    /// installs artifacts a trusted publisher vouched for. Call **after** `with_kind` /
-    /// `with_requirements` — the signature covers the kind, requirements, and declared-provide
-    /// (not the cost hints).
-    pub fn signed_by(mut self, signing_key: &ed25519_dalek::SigningKey) -> Self {
-        use ed25519_dalek::Signer;
-        let sig = signing_key.sign(&self.provenance_message());
-        self.signer = signing_key.verifying_key().to_bytes().to_vec();
-        self.signature = sig.to_bytes().to_vec();
-        self
-    }
-
-    /// Verify provenance: the entry is signed, the signer is in `trusted`, and the signature is a
-    /// valid Ed25519 signature over the entry's provenance message (the private `provenance_message`). An unsigned
-    /// entry is **not** trusted; neither is a signed entry whose kind, artifact, or
-    /// declared-provide was altered after signing.
-    pub fn verify_provenance(&self, trusted: &[[u8; 32]]) -> bool {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        let (Ok(signer), Ok(sig_bytes)) =
-            (<[u8; 32]>::try_from(self.signer.as_slice()), <[u8; 64]>::try_from(self.signature.as_slice()))
-        else {
-            return false;
-        };
-        if !trusted.contains(&signer) {
-            return false;
+    /// Sign the line as its publisher. Call it **last**: the signature covers everything but the install estimate. Refused: a
+    /// line with no expiry, which no node would install.
+    pub fn signed_by(mut self, publisher: &PairKey) -> Result<Self, String> {
+        if self.expires_at_ms == 0 {
+            return Err("a signed line says when it stops being good: call with_validity or valid_for_days before signing".into());
         }
-        let Ok(vk) = VerifyingKey::from_bytes(&signer) else { return false };
-        vk.verify(&self.provenance_message(), &Signature::from_bytes(&sig_bytes)).is_ok()
-    }
-
-    /// The domain-separated message a reviewer's acceptance signs (D20): the publisher's signed
-    /// content **and** the publisher's signature, so an acceptance names one specific proposal
-    /// under one specific publisher key and nothing else.
-    fn acceptance_message(&self) -> Vec<u8> {
-        let mut m = b"mycelium-installable-accept-v1".to_vec();
-        m.extend_from_slice(&self.provenance_message());
-        m.extend_from_slice(&self.signature);
-        m
-    }
-
-    /// D20: a reviewer accepts a proposed, signed entry with `reviewer_key`. Refused by name when
-    /// the entry is not a proposal (nothing to accept) or carries no publisher signature (an
-    /// acceptance over an unsigned proposal would vouch for bytes nobody claimed).
-    pub fn accepted_by(mut self, reviewer_key: &ed25519_dalek::SigningKey) -> Result<Self, String> {
-        use ed25519_dalek::Signer;
-        if !self.proposed {
-            return Err("not a proposal: an entry the publisher did not mark proposed needs no acceptance".into());
-        }
-        if self.signature.len() != 64 || self.signer.len() != 32 {
-            return Err("unsigned proposal: an acceptance signs over the publisher's signature, and there is none".into());
-        }
-        let sig = reviewer_key.sign(&self.acceptance_message());
-        self.acceptance = Some(Acceptance { reviewer: reviewer_key.verifying_key().to_bytes(), signature: sig.to_bytes() });
+        self.signature = sign(&domain::CATALOGUE_ENTRY, publisher.secret(), &self.signed_payload())?;
+        self.signer = publisher.secret().public().as_bytes().to_vec();
         Ok(self)
     }
 
-    /// D20: is the acceptance genuine — present, by a reviewer in `reviewers`, and a valid
-    /// signature over this proposal under its publisher's signature? A forged acceptance (a
-    /// stranger's key, or a reviewer's name without their signature) is `false`.
-    pub fn verify_acceptance(&self, reviewers: &[[u8; 32]]) -> bool {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        let Some(a) = &self.acceptance else { return false };
-        if !self.proposed || !reviewers.contains(&a.reviewer) {
-            return false;
+    /// Whether the line carries a publisher's key and signature. It says nothing of either being good.
+    pub fn is_signed(&self) -> bool {
+        self.signer.len() == SIGNER_BYTES && self.signature.len() == SIGNATURE_BYTES
+    }
+
+    /// The id a configuration names this line's signer by, `None` when unsigned. A claim until
+    /// [`verify_provenance`](Self::verify_provenance) has verified it.
+    pub fn signer_id(&self) -> Option<KeyId> {
+        signer_id(&self.signer)
+    }
+
+    /// Verify provenance: the line is signed, by a key in `trusted`, and says what that publisher signed. An unsigned line is
+    /// **not** trusted. **It does not read the expiry**: ask [`is_expired`](Self::is_expired) too.
+    pub fn verify_provenance(&self, trusted: &[KeyId]) -> bool {
+        self.signer_id().filter(|id| trusted.contains(id)).is_some_and(|id| {
+            verified(&domain::CATALOGUE_ENTRY, id, &self.signer, &self.signed_payload(), &self.signature)
+        })
+    }
+
+    /// Whether the line has stopped being good at `now_ms`. A signed line with no expiry has; an unsigned one with none never
+    /// does.
+    pub fn is_expired(&self, now_ms: u64) -> bool {
+        (self.is_signed() || self.expires_at_ms != 0) && now_ms >= self.expires_at_ms
+    }
+
+    /// Whether the line is good at `now_ms` and stops being within [`RENEWAL_WINDOW_MS`]: the publisher should publish it again.
+    pub fn is_due_for_renewal(&self, now_ms: u64) -> bool {
+        self.expires_at_ms != 0 && !self.is_expired(now_ms) && self.expires_at_ms - now_ms <= RENEWAL_WINDOW_MS
+    }
+
+    /// Whether `other` is this publisher's line for the same content: everything signed but the sequence and the expiry.
+    fn same_content(&self, other: &Self) -> bool {
+        let undated = |e: &Self| Self { sequence: 0, expires_at_ms: 0, ..e.clone() }.signed_payload();
+        self.signer == other.signer && undated(self) == undated(other)
+    }
+
+    /// What a reviewer signs: the publisher's key id, the audience, and what the publisher signed. Not the publisher's
+    /// signature: two signatures over one line differ, and the acceptance is of the line.
+    fn accepted_payload(&self, publisher: &KeyId, audience: &Audience) -> Vec<u8> {
+        let mut m = publisher.as_bytes().to_vec();
+        audience.encode_into(&mut m);
+        m.extend_from_slice(&self.signed_payload());
+        m
+    }
+
+    /// D20: accept a proposed, signed entry as a reviewer, for the fleets `audience` names. Refused by name when the entry is
+    /// not a proposal (nothing to accept) or is unsigned (the acceptance would vouch for bytes nobody claimed).
+    pub fn accepted_by(mut self, reviewer: &PairKey, audience: Audience) -> Result<Self, String> {
+        if !self.proposed {
+            return Err("not a proposal: an entry the publisher did not mark proposed needs no acceptance".into());
         }
-        let Ok(vk) = VerifyingKey::from_bytes(&a.reviewer) else { return false };
-        vk.verify(&self.acceptance_message(), &Signature::from_bytes(&a.signature)).is_ok()
+        let Some(publisher) = self.signer_id().filter(|_| self.is_signed()) else {
+            return Err("unsigned proposal: an acceptance is of one publisher's line, and this one has none".into());
+        };
+        let signature = sign(&domain::CATALOGUE_ACCEPTANCE, reviewer.secret(), &self.accepted_payload(&publisher, &audience))?;
+        self.acceptance = Some(Acceptance { audience, reviewer: reviewer.secret().public().as_bytes().to_vec(), signature });
+        Ok(self)
     }
 
-    /// D20: may a provisioner load this entry for real (advertise it under its own name and take
-    /// demand)? An entry that is not a proposal always may; a proposal only once a listed
-    /// reviewer's acceptance verifies. A proposal that is not loadable may still be loaded into a
-    /// **shadow lane** (`Provisioner`), which takes no demand.
-    pub fn is_loadable(&self, reviewers: &[[u8; 32]]) -> bool {
-        !self.proposed || self.verify_acceptance(reviewers)
+    /// D20: whether the acceptance is genuine: present, by a key in `reviewers`, over this publisher's line as it stands.
+    /// **It does not read the audience**: [`acceptance_standing`](Self::acceptance_standing) does.
+    pub fn verify_acceptance(&self, reviewers: &[KeyId]) -> bool {
+        let Some((a, publisher)) = self.acceptance.as_ref().zip(self.signer_id()) else { return false };
+        self.proposed
+            && a.reviewer_id().filter(|id| reviewers.contains(id)).is_some_and(|id| {
+                verified(&domain::CATALOGUE_ACCEPTANCE, id, &a.reviewer, &self.accepted_payload(&publisher, &a.audience), &a.signature)
+            })
     }
 
-    /// Serialize for gossip: `[1B version][1B kind][32B artifact][8B size][8B est]
-    /// [8B req_disk][8B req_mem][1B signed][32B signer + 64B sig if signed]` then, for v2 only,
-    /// `[1B proposed][1B accepted][32B reviewer + 64B sig if accepted]`, then `[Capability
-    /// bytes]`. An entry with neither D20 field set encodes as v1 (byte-identical to before).
-    /// Built on the public `Capability::encode` (no internal codec).
+    /// D20: where this line stands on a node that lists `reviewers` and is of `fleet` (`None`: a node with no `[tls]`).
+    pub fn acceptance_standing(&self, reviewers: &[KeyId], fleet: Option<&FleetId>) -> AcceptanceStanding {
+        match &self.acceptance {
+            _ if !self.proposed => AcceptanceStanding::NotAProposal,
+            Some(a) if self.verify_acceptance(reviewers) => {
+                if a.audience.is_for(fleet) { AcceptanceStanding::Accepted } else { AcceptanceStanding::NotForThisFleet }
+            }
+            _ => AcceptanceStanding::NotAccepted,
+        }
+    }
+
+    /// D20: may a provisioner of `fleet` load this entry for real (advertise it under its own name and take demand)? An entry
+    /// that is not a proposal always may; a proposal only once a listed reviewer has accepted it for that fleet. A proposal
+    /// that is not loadable may still be loaded into a **shadow lane** (`Provisioner`), which takes no demand.
+    pub fn is_loadable(&self, reviewers: &[KeyId], fleet: Option<&FleetId>) -> bool {
+        matches!(self.acceptance_standing(reviewers, fleet), AcceptanceStanding::NotAProposal | AcceptanceStanding::Accepted)
+    }
+
+    /// Whether fetched bytes have the size the line states. Read after provenance, so a publisher's word is held to; an
+    /// unsigned line's size is anybody's hint, and 0 states none.
+    pub fn size_agrees(&self, fetched: u64) -> Result<(), String> {
+        if self.is_signed() && self.size_bytes != 0 && self.size_bytes != fetched {
+            return Err(format!("the line says {} bytes and the artifact has {fetched}", self.size_bytes));
+        }
+        Ok(())
+    }
+
+    /// Serialize for gossip: `[1B version][1B kind][32B artifact][8B size][8B est][8B disk][8B mem][8B sequence][8B expiry]
+    /// [1B proposed][1B signed]`, the signer's key and signature if signed, `[1B accepted]`, the audience, the reviewer's key
+    /// and signature if accepted, then the capability to the end. Built on the public `Capability::encode`.
     pub fn encode(&self) -> Vec<u8> {
         let cap = self.provides.encode();
-        let signed = self.signer.len() == 32 && self.signature.len() == 64;
-        let v2 = self.proposed || self.acceptance.is_some();
-        let mut out = Vec::with_capacity(67 + if signed { 96 } else { 0 } + if v2 { 98 } else { 0 } + cap.len());
-        out.push(if v2 { ENTRY_FORMAT_VERSION_V2 } else { ENTRY_FORMAT_VERSION });
+        let signed = self.is_signed();
+        let mut out = Vec::with_capacity(85 + cap.len() + if signed { SIGNER_BYTES + SIGNATURE_BYTES } else { 0 });
+        out.push(ENTRY_FORMAT_VERSION);
         out.push(self.kind.as_u8());
         out.extend_from_slice(self.artifact.as_bytes());
-        out.extend_from_slice(&self.size_bytes.to_le_bytes());
-        out.extend_from_slice(&self.est_install_secs.to_le_bytes());
-        out.extend_from_slice(&self.requires.disk_bytes.to_le_bytes());
-        out.extend_from_slice(&self.requires.mem_bytes.to_le_bytes());
+        for n in [self.size_bytes, self.est_install_secs, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.expires_at_ms] {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        out.push(self.proposed as u8);
         out.push(signed as u8);
         if signed {
             out.extend_from_slice(&self.signer);
             out.extend_from_slice(&self.signature);
         }
-        if v2 {
-            out.push(self.proposed as u8);
-            match &self.acceptance {
-                Some(a) => {
-                    out.push(1);
-                    out.extend_from_slice(&a.reviewer);
-                    out.extend_from_slice(&a.signature);
-                }
-                None => out.push(0),
+        match self.acceptance.as_ref().filter(|a| a.reviewer.len() == SIGNER_BYTES && a.signature.len() == SIGNATURE_BYTES) {
+            Some(a) => {
+                out.push(1);
+                a.audience.encode_into(&mut out);
+                out.extend_from_slice(&a.reviewer);
+                out.extend_from_slice(&a.signature);
             }
+            None => out.push(0),
         }
         out.extend_from_slice(&cap);
         out
     }
 
-    /// Inverse of [`encode`](Self::encode). `None` for an unknown format version or kind byte —
-    /// a node never guesses at an entry it cannot fully name (the caller counts the rejection).
+    /// Inverse of [`encode`](Self::encode). `None` for another format version, an unknown kind or a field out of its form: a
+    /// node never guesses at a line it cannot fully name.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 67 || !(bytes[0] == ENTRY_FORMAT_VERSION || bytes[0] == ENTRY_FORMAT_VERSION_V2) {
+        let mut r = Reader(bytes);
+        if r.take(1)? != [ENTRY_FORMAT_VERSION] {
             return None;
         }
-        let v2 = bytes[0] == ENTRY_FORMAT_VERSION_V2;
-        let kind = ArtifactKind::from_u8(bytes[1])?;
-        let mut id = [0u8; 32];
-        id.copy_from_slice(&bytes[2..34]);
-        let size_bytes = u64::from_le_bytes(bytes[34..42].try_into().ok()?);
-        let est_install_secs = u64::from_le_bytes(bytes[42..50].try_into().ok()?);
-        let requires = ResourceRequirements {
-            disk_bytes: u64::from_le_bytes(bytes[50..58].try_into().ok()?),
-            mem_bytes:  u64::from_le_bytes(bytes[58..66].try_into().ok()?),
-        };
-        let signed = bytes[66] == 1;
-        let mut off = 67;
-        let (signer, signature) = if signed {
-            if bytes.len() < off + 96 {
-                return None;
-            }
-            let signer = bytes[off..off + 32].to_vec();
-            let signature = bytes[off + 32..off + 96].to_vec();
-            off += 96;
-            (signer, signature)
+        let kind = ArtifactKind::from_u8(r.take(1)?[0])?;
+        let artifact = ArtifactId::from_bytes(r.array()?);
+        let (size_bytes, est_install_secs) = (r.u64()?, r.u64()?);
+        let requires = ResourceRequirements { disk_bytes: r.u64()?, mem_bytes: r.u64()? };
+        let (sequence, expires_at_ms) = (r.u64()?, r.u64()?);
+        let proposed = r.flag()?;
+        let (signer, signature) =
+            if r.flag()? { (r.take(SIGNER_BYTES)?.to_vec(), r.take(SIGNATURE_BYTES)?.to_vec()) } else { (Vec::new(), Vec::new()) };
+        let acceptance = if r.flag()? {
+            Some(Acceptance {
+                audience: Audience::decode(&mut r)?,
+                reviewer: r.take(SIGNER_BYTES)?.to_vec(),
+                signature: r.take(SIGNATURE_BYTES)?.to_vec(),
+            })
         } else {
-            (Vec::new(), Vec::new())
+            None
         };
-        let (proposed, acceptance) = if v2 {
-            if bytes.len() < off + 2 {
-                return None;
-            }
-            let proposed = match bytes[off] {
-                0 => false,
-                1 => true,
-                _ => return None,
-            };
-            let accepted = match bytes[off + 1] {
-                0 => false,
-                1 => true,
-                _ => return None,
-            };
-            off += 2;
-            let acceptance = if accepted {
-                if bytes.len() < off + 96 {
-                    return None;
-                }
-                let mut reviewer = [0u8; 32];
-                reviewer.copy_from_slice(&bytes[off..off + 32]);
-                let mut signature = [0u8; 64];
-                signature.copy_from_slice(&bytes[off + 32..off + 96]);
-                off += 96;
-                Some(Acceptance { reviewer, signature })
-            } else {
-                None
-            };
-            (proposed, acceptance)
-        } else {
-            (false, None)
-        };
-        let provides = Capability::decode(&bytes[off..])?;
+        let provides = Capability::decode(r.0)?;
         Some(Self {
-            provides,
-            kind,
-            artifact: ArtifactId::from_bytes(id),
-            size_bytes,
-            est_install_secs,
-            requires,
-            signer,
-            signature,
-            proposed,
+            provides, kind, artifact, size_bytes, est_install_secs, requires, sequence, expires_at_ms, signer, signature, proposed,
             acceptance,
         })
+    }
+
+    /// Whether these are a 2.x line's bytes: format 1 or 2. For saying so, not for reading it.
+    pub(crate) fn is_2x(bytes: &[u8]) -> bool {
+        matches!(bytes.first(), Some(1 | 2))
     }
 
     /// The KV key this entry is published under (`installable/{ns}/{name}/{artifact-hex}`).
@@ -365,6 +550,10 @@ impl InstallableEntry {
             self.artifact.to_hex()
         )
     }
+}
+
+fn sign(domain: &sig::Domain<sig::Unscoped>, key: &SecretKey, payload: &[u8]) -> Result<Vec<u8>, String> {
+    sig::sign(domain, (), key, payload).map(|s| s.to_bytes()).map_err(|e| e.to_string())
 }
 
 /// Publish an installable artifact to the cluster-wide catalog (gossiped KV). Any node may do this;
@@ -432,6 +621,9 @@ impl Manifest {
                 continue;
             }
             let bytes = hex_line(line).ok_or(ManifestError::BadLine(lineno + 1))?;
+            if InstallableEntry::is_2x(&bytes) {
+                return Err(ManifestError::OldLine(lineno + 1));
+            }
             let entry =
                 InstallableEntry::decode(&bytes).ok_or(ManifestError::BadLine(lineno + 1))?;
             entries.push(entry);
@@ -496,32 +688,40 @@ impl Manifest {
         }
     }
 
-    /// [`upsert`](Self::upsert) for a **republish** (ER21, R19 publish retry): when the row this entry replaces
-    /// carries a reviewer's acceptance and the new entry is the same signed content byte for byte, the acceptance is
-    /// carried onto it — after it is verified again over the new entry — so re-running a publish does not undo a
-    /// review. Any other change drops the acceptance, as it must: the reviewer accepted other content. Returns the
-    /// reviewer whose acceptance was kept.
-    pub fn upsert_republished(&mut self, entry: InstallableEntry) -> Option<[u8; 32]> {
-        let key = entry.kv_key();
-        let carried = match self.entries.iter().find(|e| e.kv_key() == key) {
-            Some(old) if entry.acceptance.is_none() => old.acceptance.as_ref().and_then(|a| {
-                let mut bare = old.clone();
-                bare.acceptance = None;
-                if bare.encode() != entry.encode() {
-                    return None;
-                }
-                let mut carried = entry.clone();
-                carried.acceptance = Some(a.clone());
-                carried.verify_acceptance(&[a.reviewer]).then_some(carried)
-            }),
-            _ => None,
+    /// [`upsert`](Self::upsert) for a **publish**: `line` is unsigned, and what the manifest then holds for it is signed by
+    /// `publisher`, numbered after every line that key has for the name, and good until `expires_at_ms`.
+    ///
+    /// **The same content published again keeps the line it has** (ER21), its reviewer's acceptance with it, so running a
+    /// publish job twice undoes no review. Unless `renew` is set, or the line has expired or is
+    /// [due for renewal](InstallableEntry::is_due_for_renewal): then it is signed anew, and the acceptance goes, since the
+    /// reviewer accepted the old expiry. Any other change drops the acceptance too: the reviewer accepted other content.
+    pub fn publish_line(&mut self, line: InstallableEntry, publisher: &PairKey, now_ms: u64, expires_at_ms: u64, renew: bool) -> Result<Republished, String> {
+        let (key, id) = (line.kv_key(), publisher.id());
+        let held = self.entries.iter().find(|e| e.kv_key() == key);
+        let had_acceptance = held.is_some_and(|e| e.acceptance.is_some());
+        let mut same = line.clone();
+        same.signer = publisher.secret().public().as_bytes().to_vec();
+        let kept = held
+            .filter(|h| !renew && h.same_content(&same) && h.verify_provenance(&[id]) && !h.is_expired(now_ms) && !h.is_due_for_renewal(now_ms))
+            .map(|h| InstallableEntry { est_install_secs: line.est_install_secs, ..h.clone() });
+        let (entry, unchanged) = match kept {
+            Some(kept) => (kept, true),
+            None => {
+                let last = self.entries.iter()
+                    .filter(|e| e.provides.namespace == line.provides.namespace && e.provides.name == line.provides.name && e.signer_id() == Some(id))
+                    .map(|e| e.sequence)
+                    .max();
+                // By the clock, so a library started again goes on counting; past the last one, so a slow clock does too.
+                let sequence = last.map_or(now_ms, |last| now_ms.max(last.saturating_add(1)));
+                (line.with_validity(sequence, expires_at_ms).signed_by(publisher)?, false)
+            }
         };
-        let kept = carried.as_ref().and_then(|c| c.acceptance.as_ref().map(|a| a.reviewer));
+        let out = Republished { entry: entry.clone(), unchanged, acceptance_dropped: had_acceptance && !unchanged };
         // A republished row moves to the end, so the manifest's last row of a capability is the one published last —
         // what `verify --descriptions` reads as the newest, a rollback (v1, v2, v1 again) included (ER21, review round 1).
         self.entries.retain(|e| e.kv_key() != key);
-        self.entries.push(carried.unwrap_or(entry));
-        kept
+        self.entries.push(entry);
+        Ok(out)
     }
 
     /// Diff two manifest revisions into the librarian's sync actions:
@@ -559,11 +759,24 @@ impl Manifest {
     }
 }
 
+/// What [`Manifest::publish_line`] left in the manifest.
+#[derive(Clone, Debug)]
+pub struct Republished {
+    /// The line as it stands.
+    pub entry: InstallableEntry,
+    /// The manifest held this content under this key already, and still does: nothing was signed.
+    pub unchanged: bool,
+    /// The line it replaced was accepted, and this one is not: a reviewer has to accept it again.
+    pub acceptance_dropped: bool,
+}
+
 /// Why a [`Manifest`] failed to load or save.
 #[derive(Debug)]
 pub enum ManifestError {
     /// Line `n` (1-indexed) is not a hex-encoded, decodable [`InstallableEntry`].
     BadLine(usize),
+    /// Line `n` (1-indexed) is a 2.x line, signed with an Ed25519 key alone.
+    OldLine(usize),
     Io(std::io::Error),
 }
 
@@ -571,6 +784,11 @@ impl std::fmt::Display for ManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BadLine(n) => write!(f, "manifest line {n} is not a valid installable entry"),
+            Self::OldLine(n) => write!(
+                f,
+                "manifest line {n} is a 2.x line, which 3.0 does not read: move the manifest aside and publish each description again \
+                 with a key from `mycelium-artifact keygen` (deprecations.md §282)"
+            ),
             Self::Io(e) => write!(f, "manifest io error: {e}"),
         }
     }
@@ -666,6 +884,10 @@ impl InstallableCatalog {
     pub fn from_kv(kv: &KvHandle) -> Self {
         let mut cat = Self::new();
         for (_key, bytes) in kv.scan_prefix(INSTALLABLE_PREFIX) {
+            if InstallableEntry::is_2x(&bytes) {
+                metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "old_format").increment(1);
+                tracing::debug!(key = %_key, "catalogue line refused: 2.x's format; its publisher publishes it again (deprecations.md §282)");
+            }
             if let Some(entry) = InstallableEntry::decode(&bytes) {
                 if names_the_shadow_lane(&entry.provides.name) {
                     metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "shadow_name").increment(1);
@@ -695,8 +917,8 @@ impl InstallableCatalog {
     /// `est_install_secs`. `None` if nothing satisfies the requirement.
     ///
     /// **It checks nothing** (SR8): not provenance, not a proposal's acceptance, not a name the provisioner refuses.
-    /// The ranking hints are outside the publisher's signature and any admitted member can gossip a line, so the line it
-    /// returns is whichever is cheapest, a decoy included. To choose a line to *install*, use
+    /// Any admitted member can gossip a line, signed or not, so the line it returns is whichever is cheapest, a decoy
+    /// included. To choose a line to *install*, use
     /// [`resolve_bound`](Self::resolve_bound), which checks before it chooses, or run a `Provisioner`. This is for
     /// asking whether the catalogue names a capability at all, and for ranking lines already checked.
     pub fn resolve_best(&self, filter: &CapFilter) -> Option<&InstallableEntry> {
@@ -706,8 +928,9 @@ impl InstallableCatalog {
     /// **The chooser that checks before it chooses** (SR8): of the lines matching `filter`, keep only those a
     /// `Provisioner` holding these lists would load for real — provenance verifies under `trusted`
     /// ([`InstallableEntry::verify_provenance`]), and the line is loadable (not a proposal, or one a reviewer in
-    /// `reviewers` accepted: [`InstallableEntry::is_loadable`]) — and whose name and namespace the provisioner does not
-    /// refuse for every node: not the shadow lane's (a name or a namespace ending `.shadow`) and not the substrate's
+    /// `reviewers` accepted for `fleet`, the node's own ([`GossipAgent::fleet_id`](mycelium::GossipAgent::fleet_id)):
+    /// [`InstallableEntry::is_loadable`]) — and whose name and namespace the provisioner does not
+    /// refuse for every node: not expired by this node's clock, not the shadow lane's (a name or a namespace ending `.shadow`) and not the substrate's
     /// (`mycelium::capability::is_reserved_for_the_substrate`, SR9). Then the cheapest, ranked as
     /// [`resolve_best`](Self::resolve_best) ranks. `None` when no line passes.
     ///
@@ -723,9 +946,8 @@ impl InstallableCatalog {
     /// cap) — a hand-wired caller installs one kind on one host, so it narrows the catalogue to that
     /// [`InstallableEntry::kind`] *before* calling this (a kind checked after the choice lets a cheaper trusted line of
     /// another kind win every time).
-    /// **Nor is currency:** a validly signed line its publisher has since withdrawn still verifies, any member can
-    /// gossip it again with a smaller `size_bytes` (a hint outside the signature), and this may then choose it — a
-    /// `Provisioner` shares that residual, which is CR7 item 3's.
+    /// **Nor is currency:** a line its publisher has since withdrawn still verifies until it expires, any member can gossip it
+    /// again, and this may then choose it. A `Provisioner` shares that residual, which is CR7 item 3's.
     ///
     /// **With the operator's publisher bindings** (SR5): a line is chosen only where its signer is bound to the line's namespace
     /// or name — a signer bound elsewhere, or **a trusted key `bindings` does not name** (refused from 2.45.0, #1060,
@@ -740,16 +962,19 @@ impl InstallableCatalog {
     pub fn resolve_bound(
         &self,
         filter: &CapFilter,
-        trusted: &[[u8; 32]],
+        trusted: &[KeyId],
         bindings: &PublisherBindings,
-        reviewers: &[[u8; 32]],
+        reviewers: &[KeyId],
+        fleet: Option<&FleetId>,
     ) -> Option<&InstallableEntry> {
+        let now_ms = mycelium::sim_seam::wall_now_ms();
         let checked = |e: &&InstallableEntry| {
             !names_the_shadow_lane(&e.provides.name)
                 && !in_a_shadow_namespace(&e.provides.namespace)
                 && !mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name)
                 && e.verify_provenance(trusted)
-                && e.is_loadable(reviewers)
+                && !e.is_expired(now_ms)
+                && e.is_loadable(reviewers, fleet)
                 && !bindings.standing(trusted, e).refuses()
         };
         let named = CapFilter::new(filter.namespace.clone(), filter.name.clone());
@@ -778,7 +1003,7 @@ fn cheapest<'a>(lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option
 /// binds nothing, and with no trust list (`accept_unsigned`) there is no verified signer to bind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublisherBindings {
-    bound: Vec<([u8; 32], Vec<mycelium::capability::NamespacePattern>)>,
+    bound: Vec<(KeyId, Vec<mycelium::capability::NamespacePattern>)>,
 }
 
 /// Where a line's verified signer stands under [`PublisherBindings`].
@@ -829,7 +1054,7 @@ impl PublisherBindings {
 
     /// Bind `key` to `patterns`. Refused: an empty list (a key bound to nothing would provide nothing — take it out of
     /// the trusted list instead), and a key bound twice.
-    pub fn bind(&mut self, key: [u8; 32], patterns: Vec<mycelium::capability::NamespacePattern>) -> Result<(), &'static str> {
+    pub fn bind(&mut self, key: KeyId, patterns: Vec<mycelium::capability::NamespacePattern>) -> Result<(), &'static str> {
         if patterns.is_empty() {
             return Err("a key bound to no namespace provides nothing: leave it out of the trusted list instead");
         }
@@ -840,7 +1065,7 @@ impl PublisherBindings {
         Ok(())
     }
 
-    /// The bindings a `[hosts]` table names (`publisher_namespaces`), each key parsed as `ed25519:<64 hex>` and each
+    /// The bindings a `[hosts]` table names (`publisher_namespaces`), each key parsed as `pair:<64 hex>` and each
     /// pattern as [`mycelium::capability::NamespacePattern`]. `NodeCapabilityConfig::validate` has already refused a key
     /// outside `trusted_publishers`, one bound twice or to nothing and a malformed pattern. A table built in code and
     /// never validated gets some of those refusals here, by name — a key that does not parse, a malformed pattern, a key
@@ -865,25 +1090,25 @@ impl PublisherBindings {
     }
 
     /// The patterns `key` is bound to, if it is bound.
-    pub fn patterns(&self, key: &[u8; 32]) -> Option<&[mycelium::capability::NamespacePattern]> {
+    pub fn patterns(&self, key: &KeyId) -> Option<&[mycelium::capability::NamespacePattern]> {
         self.bound.iter().find(|(k, _)| k == key).map(|(_, p)| p.as_slice())
     }
 
     /// Every bound key with its patterns, in the order bound.
-    pub fn bound(&self) -> impl Iterator<Item = (&[u8; 32], &[mycelium::capability::NamespacePattern])> {
+    pub fn bound(&self) -> impl Iterator<Item = (&KeyId, &[mycelium::capability::NamespacePattern])> {
         self.bound.iter().map(|(k, p)| (k, p.as_slice()))
     }
 
     /// The trusted keys no binding names, in trusted order — each provides nothing here: its lines are refused
     /// `namespace_not_bound` (from 2.45.0, `deprecations.md` §243).
-    pub fn unbound<'a>(&'a self, trusted: &'a [[u8; 32]]) -> impl Iterator<Item = &'a [u8; 32]> + 'a {
+    pub fn unbound<'a>(&'a self, trusted: &'a [KeyId]) -> impl Iterator<Item = &'a KeyId> + 'a {
         trusted.iter().filter(|k| self.patterns(k).is_none())
     }
 
     /// Where `entry`'s signer stands. It reads the signer field only: call it on a line whose provenance verified
     /// under `trusted` (an unverified line's signer is a claim).
-    pub fn standing(&self, trusted: &[[u8; 32]], entry: &InstallableEntry) -> PublisherStanding {
-        let Some(rank) = trusted.iter().position(|k| k.as_slice() == entry.signer.as_slice()) else {
+    pub fn standing(&self, trusted: &[KeyId], entry: &InstallableEntry) -> PublisherStanding {
+        let Some(rank) = entry.signer_id().and_then(|id| trusted.iter().position(|k| *k == id)) else {
             return PublisherStanding::Untrusted;
         };
         match self.patterns(&trusted[rank]) {
@@ -897,7 +1122,7 @@ impl PublisherBindings {
     /// install takes — or `None` when no bound key does (then no line for the name is chosen: an unbound key's is
     /// refused, §243). It
     /// decides a choice, not what a node already runs: a provisioner keeps a name it holds from another key's line.
-    pub fn first_bound<'a>(&self, trusted: &[[u8; 32]], lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<usize> {
+    pub fn first_bound<'a>(&self, trusted: &[KeyId], lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<usize> {
         lines
             .into_iter()
             .filter_map(|e| match self.standing(trusted, e) {
@@ -950,14 +1175,14 @@ mod tests {
 
     #[test]
     fn provenance_signs_and_verifies_against_trusted_keys() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[7u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
-        let entry = InstallableEntry::new(cap("llm", "summarize"), art(b"a.wasm")).signed_by(&sk);
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(7);
+        let vk = sk.id();
+        let entry = InstallableEntry::new(cap("llm", "summarize"), art(b"a.wasm")).signed_for_test(&sk);
 
         assert!(entry.verify_provenance(&[vk]), "trusted signer accepted");
 
-        let other = SigningKey::from_bytes(&[8u8; 32]).verifying_key().to_bytes();
+        let other = PairKey::for_demo(8).id();
         assert!(!entry.verify_provenance(&[other]), "untrusted signer rejected");
 
         let unsigned = InstallableEntry::new(cap("llm", "summarize"), art(b"a.wasm"));
@@ -971,10 +1196,10 @@ mod tests {
 
     #[test]
     fn signed_entry_encode_decode_round_trips() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[9u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
-        let e = InstallableEntry::new(cap("v", "d"), art(b"x")).with_cost(10, 2).signed_by(&sk);
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(9);
+        let vk = sk.id();
+        let e = InstallableEntry::new(cap("v", "d"), art(b"x")).with_cost(10, 2).signed_for_test(&sk);
         let back = InstallableEntry::decode(&e.encode()).expect("decode signed");
         assert_eq!(back.signer, e.signer);
         assert_eq!(back.signature, e.signature);
@@ -1077,12 +1302,12 @@ mod tests {
     #[test]
     fn provenance_binds_the_whole_entry_not_just_the_bytes() {
         use crate::artifact::ArtifactKind;
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[11u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(11);
+        let vk = sk.id();
         let entry = InstallableEntry::new(cap("llm", "summarize"), art(b"a.wasm"))
             .with_kind(ArtifactKind::WasmComponent)
-            .signed_by(&sk);
+            .signed_for_test(&sk);
         assert!(entry.verify_provenance(&[vk]));
 
         // Re-labeling a signed artifact under a different capability must break provenance…
@@ -1095,22 +1320,22 @@ mod tests {
         rekinded.kind = ArtifactKind::Blob;
         assert!(!rekinded.verify_provenance(&[vk]), "kind flip fails the signature");
 
-        // Cost hints are outside the signature (ranking hints, not security claims).
+        // The install estimate is outside the signature: it ranks, and decides nothing.
         let mut rehinted = entry;
-        rehinted.size_bytes = 999;
-        assert!(rehinted.verify_provenance(&[vk]), "cost hints may be updated without re-signing");
+        rehinted.est_install_secs = 999;
+        assert!(rehinted.verify_provenance(&[vk]), "the estimate may be updated without re-signing");
     }
 
     #[test]
     fn requirements_round_trip_and_are_bound_by_provenance() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[17u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(17);
+        let vk = sk.id();
 
         let entry = InstallableEntry::new(cap("llm", "weights"), art(b"model"))
             .with_kind(crate::artifact::ArtifactKind::Blob)
             .with_requirements(4_000_000_000, 5_000_000_000)
-            .signed_by(&sk);
+            .signed_for_test(&sk);
 
         // Round trip through the wire encoding.
         let back = InstallableEntry::decode(&entry.encode()).expect("decode");
@@ -1140,12 +1365,12 @@ mod tests {
 
     #[test]
     fn manifest_saves_loads_and_preserves_signatures() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[13u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(13);
+        let vk = sk.id();
 
         let mut m = Manifest::new();
-        m.add(InstallableEntry::new(cap("route", "optimize"), art(b"opt")).with_cost(10, 1).signed_by(&sk));
+        m.add(InstallableEntry::new(cap("route", "optimize"), art(b"opt")).with_cost(10, 1).signed_for_test(&sk));
         m.add(InstallableEntry::new(cap("llm", "weights"), art(b"w"))
             .with_kind(crate::artifact::ArtifactKind::Blob));
 
@@ -1202,14 +1427,14 @@ mod tests {
     /// accepted by provenance.
     #[test]
     fn decode_and_manifest_parse_are_total_over_adversarial_bytes() {
-        use ed25519_dalek::SigningKey;
-        let sk = SigningKey::from_bytes(&[3u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
+        use mycelium::PairKey;
+        let sk = PairKey::for_demo(3);
+        let vk = sk.id();
         let entry = InstallableEntry::new(cap("llm", "weights"), art(b"payload"))
             .with_kind(crate::artifact::ArtifactKind::Blob)
             .with_cost(123, 4)
             .with_requirements(1_000, 2_000)
-            .signed_by(&sk);
+            .signed_for_test(&sk);
         let good = entry.encode();
 
         // Every truncation: no panic, and never a decode that still passes provenance.
@@ -1220,9 +1445,9 @@ mod tests {
             }
         }
         // Single-byte corruption at every offset: no panic; if it still decodes, provenance
-        // must reject it (the signature covers version/kind/artifact/requirements/capability;
-        // only the unsigned cost-hint bytes may mutate and still verify — by design).
-        const HINTS: std::ops::Range<usize> = 34..50; // size_bytes + est_install_secs
+        // must reject it (the signature covers everything but the install estimate, which may
+        // change and still verify, by design).
+        const HINTS: std::ops::Range<usize> = 42..50; // est_install_secs
         for i in 0..good.len() {
             let mut bad = good.clone();
             bad[i] ^= 0xA5;
@@ -1230,7 +1455,7 @@ mod tests {
                 && d.verify_provenance(&[vk])
             {
                 assert!(HINTS.contains(&i),
-                    "corruption at offset {i} decoded AND passed provenance outside the unsigned hint bytes");
+                    "corruption at offset {i} decoded AND passed provenance outside the unsigned estimate");
             }
         }
         // Manifest lines: odd-length hex, non-hex, and corrupted-entry lines all error (never
@@ -1287,7 +1512,7 @@ mod tests {
 #[cfg(test)]
 mod d20_tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use mycelium::PairKey;
 
     fn entry() -> InstallableEntry {
         InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(b"optimizer bytes"))
@@ -1296,75 +1521,63 @@ mod d20_tests {
     }
 
     #[test]
-    fn an_entry_with_neither_d20_field_still_encodes_as_v1_byte_for_byte() {
-        let publisher = SigningKey::from_bytes(&[3u8; 32]);
-        let e = entry().signed_by(&publisher);
-        let bytes = e.encode();
-        assert_eq!(bytes[0], ENTRY_FORMAT_VERSION);
-        assert_eq!(bytes.len(), 67 + 96 + e.provides.encode().len(), "no v2 tail");
-        let back = InstallableEntry::decode(&bytes).unwrap();
-        assert_eq!(back, e);
-        assert!(!back.proposed && back.acceptance.is_none());
-        assert!(back.verify_provenance(&[publisher.verifying_key().to_bytes()]));
-    }
-
-    #[test]
-    fn a_proposal_round_trips_as_v2_and_its_signature_is_its_own() {
-        let publisher = SigningKey::from_bytes(&[3u8; 32]);
-        let proposed = entry().as_proposed().signed_by(&publisher);
-        let accepted_form = entry().signed_by(&publisher);
-        assert_ne!(proposed.signature, accepted_form.signature, "a proposal signs under its own domain");
+    fn a_proposal_round_trips_and_its_signature_is_its_own() {
+        let publisher = PairKey::for_demo(3);
+        let proposed = entry().as_proposed().signed_for_test(&publisher);
         let bytes = proposed.encode();
-        assert_eq!(bytes[0], ENTRY_FORMAT_VERSION_V2);
+        assert_eq!(bytes[0], ENTRY_FORMAT_VERSION);
         let back = InstallableEntry::decode(&bytes).unwrap();
         assert_eq!(back, proposed);
         assert!(back.proposed && back.acceptance.is_none());
-        assert!(back.verify_provenance(&[publisher.verifying_key().to_bytes()]));
+        assert!(back.verify_provenance(&[publisher.id()]));
         // Flipping the byte does not promote it: the publisher's signature no longer verifies.
         let mut flipped = back.clone();
         flipped.proposed = false;
-        assert!(!flipped.verify_provenance(&[publisher.verifying_key().to_bytes()]));
+        assert!(!flipped.verify_provenance(&[publisher.id()]));
     }
 
     #[test]
     fn acceptance_is_verifiable_by_a_listed_reviewer_and_a_forged_one_fails_by_name() {
-        let publisher = SigningKey::from_bytes(&[3u8; 32]);
-        let reviewer = SigningKey::from_bytes(&[4u8; 32]);
-        let stranger = SigningKey::from_bytes(&[5u8; 32]);
-        let reviewers = [reviewer.verifying_key().to_bytes()];
+        let publisher = PairKey::for_demo(3);
+        let reviewer = PairKey::for_demo(4);
+        let stranger = PairKey::for_demo(5);
+        let reviewers = [reviewer.id()];
 
-        let proposed = entry().as_proposed().signed_by(&publisher);
-        assert!(!proposed.is_loadable(&reviewers), "a proposal is not loadable before acceptance");
+        let proposed = entry().as_proposed().signed_for_test(&publisher);
+        assert!(!proposed.is_loadable(&reviewers, None), "a proposal is not loadable before acceptance");
 
-        let accepted = proposed.clone().accepted_by(&reviewer).unwrap();
+        let accepted = proposed.clone().accepted_by(&reviewer, Audience::any_fleet()).unwrap();
         assert!(accepted.verify_acceptance(&reviewers));
-        assert!(accepted.is_loadable(&reviewers));
+        assert!(accepted.is_loadable(&reviewers, None));
         let bytes = accepted.encode();
         let back = InstallableEntry::decode(&bytes).unwrap();
         assert_eq!(back, accepted);
-        assert!(back.is_loadable(&reviewers));
-        assert!(back.verify_provenance(&[publisher.verifying_key().to_bytes()]), "the publisher's signature is untouched");
+        assert!(back.is_loadable(&reviewers, None));
+        assert!(back.verify_provenance(&[publisher.id()]), "the publisher's signature is untouched");
         assert_eq!(back.kv_key(), proposed.kv_key(), "same key: the librarian republishes in place");
 
         // A stranger's acceptance: verifies as a signature, fails as an acceptance.
-        let by_stranger = proposed.clone().accepted_by(&stranger).unwrap();
+        let by_stranger = proposed.clone().accepted_by(&stranger, Audience::any_fleet()).unwrap();
         assert!(!by_stranger.verify_acceptance(&reviewers));
-        assert!(!by_stranger.is_loadable(&reviewers));
+        assert!(!by_stranger.is_loadable(&reviewers, None));
         // A reviewer's name without their signature.
         let mut forged = proposed.clone();
-        forged.acceptance = Some(Acceptance { reviewer: reviewer.verifying_key().to_bytes(), signature: [7u8; 64] });
+        forged.acceptance = Some(Acceptance {
+            audience: Audience::any_fleet(),
+            reviewer: reviewer.secret().public().as_bytes().to_vec(),
+            signature: vec![7u8; SIGNATURE_BYTES],
+        });
         assert!(!forged.verify_acceptance(&reviewers));
-        // An acceptance moved onto a different proposal (different *signed* content — the cost
-        // hints are outside the signature, so a proposal differing only there is the same claim).
-        let other = entry().with_requirements(0, 65).as_proposed().signed_by(&publisher);
+        // An acceptance moved onto a different proposal (different *signed* content).
+        let other = entry().with_requirements(0, 65).as_proposed().signed_for_test(&publisher);
         let mut moved = other.clone();
         moved.acceptance = accepted.acceptance.clone();
         assert!(!moved.verify_acceptance(&reviewers), "an acceptance names one proposal");
 
         // Nothing to accept / nothing signed, refused by name.
-        assert!(entry().signed_by(&publisher).accepted_by(&reviewer).unwrap_err().contains("not a proposal"));
-        assert!(entry().as_proposed().accepted_by(&reviewer).unwrap_err().contains("unsigned proposal"));
-        assert!(entry().signed_by(&publisher).is_loadable(&[]), "an entry that is not a proposal always loads");
+        assert!(entry().signed_for_test(&publisher).accepted_by(&reviewer, Audience::any_fleet()).unwrap_err().contains("not a proposal"));
+        assert!(entry().as_proposed().accepted_by(&reviewer, Audience::any_fleet()).unwrap_err().contains("unsigned proposal"));
+        assert!(entry().signed_for_test(&publisher).is_loadable(&[], None), "an entry that is not a proposal always loads");
     }
 
     /// SR5: where a signer stands under the bindings — bound with its rank, bound elsewhere at the namespace and at the
@@ -1372,14 +1585,14 @@ mod d20_tests {
     #[test]
     fn publisher_bindings_read_where_a_signer_stands_and_refuse_an_empty_or_repeated_binding() {
         use mycelium::capability::NamespacePattern;
-        let (a, b, c) = (SigningKey::from_bytes(&[81u8; 32]), SigningKey::from_bytes(&[82u8; 32]), SigningKey::from_bytes(&[83u8; 32]));
-        let trusted = [a.verifying_key().to_bytes(), b.verifying_key().to_bytes()];
+        let (a, b, c) = (PairKey::for_demo(81), PairKey::for_demo(82), PairKey::for_demo(83));
+        let trusted = [a.id(), b.id()];
         let mut bindings = PublisherBindings::new();
         assert!(bindings.is_empty());
         bindings.bind(trusted[0], vec![NamespacePattern::parse("route").unwrap(), NamespacePattern::parse("tool/echo").unwrap()]).unwrap();
         assert!(bindings.bind(trusted[0], vec![NamespacePattern::parse("text").unwrap()]).unwrap_err().contains("bound once"));
         assert!(bindings.bind(trusted[1], Vec::new()).unwrap_err().contains("bound to no namespace"));
-        let line = |ns: &str, name: &str, k: &SigningKey| InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(b"x")).signed_by(k);
+        let line = |ns: &str, name: &str, k: &PairKey| InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(b"x")).signed_for_test(k);
         assert_eq!(bindings.standing(&trusted, &line("route", "optimize", &a)), PublisherStanding::Bound { rank: 0 });
         assert_eq!(bindings.standing(&trusted, &line("tool", "echo", &a)), PublisherStanding::Bound { rank: 0 });
         assert_eq!(bindings.standing(&trusted, &line("tool", "grep", &a)), PublisherStanding::NotBound, "the ns/name grain");
@@ -1402,11 +1615,11 @@ mod d20_tests {
     /// (`an_unbound_trusted_publisher_is_refused_at_every_door`).
     #[test]
     fn resolve_bound_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
-        let publisher = SigningKey::from_bytes(&[3u8; 32]);
-        let reviewer = SigningKey::from_bytes(&[4u8; 32]);
-        let stranger = SigningKey::from_bytes(&[5u8; 32]);
-        let trusted = [publisher.verifying_key().to_bytes()];
-        let reviewers = [reviewer.verifying_key().to_bytes()];
+        let publisher = PairKey::for_demo(3);
+        let reviewer = PairKey::for_demo(4);
+        let stranger = PairKey::for_demo(5);
+        let trusted = [publisher.id()];
+        let reviewers = [reviewer.id()];
         let bind = |ns: &str| {
             let mut b = PublisherBindings::new();
             if let Ok(p) = mycelium::capability::NamespacePattern::parse(ns) {
@@ -1418,72 +1631,267 @@ mod d20_tests {
         let line = |seed: &[u8], size: u64| {
             InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1)
         };
-        let good = line(b"trusted", 1_000).signed_by(&publisher);
-        let mut tampered = line(b"tampered", 2).signed_by(&publisher);
+        let good = line(b"trusted", 1_000).signed_for_test(&publisher);
+        let mut tampered = line(b"tampered", 2).signed_for_test(&publisher);
         tampered.artifact = ArtifactId::of(b"something else");
 
         let mut cat = InstallableCatalog::new();
         cat.add(good.clone());
         cat.add(line(b"unsigned", 1));
-        cat.add(line(b"stranger", 1).signed_by(&stranger));
-        cat.add(line(b"proposal", 1).as_proposed().signed_by(&publisher));
-        cat.add(line(b"accepted by a stranger", 1).as_proposed().signed_by(&publisher).accepted_by(&stranger).unwrap());
+        cat.add(line(b"stranger", 1).signed_for_test(&stranger));
+        cat.add(line(b"proposal", 1).as_proposed().signed_for_test(&publisher));
+        cat.add(line(b"accepted by a stranger", 1).as_proposed().signed_for_test(&publisher).accepted_by(&stranger, Audience::any_fleet()).unwrap());
         cat.add(tampered);
         let filter = CapFilter::new("route", "optimize");
 
         assert_eq!(cat.resolve_best(&filter).map(|e| e.size_bytes), Some(1), "resolve_best checks nothing: a decoy wins");
-        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), Some(&good),
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers, None), Some(&good),
             "only the trusted, loadable line is chosen, though every other line is cheaper");
-        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[]), Some(&good), "no reviewer listed: no proposal is loadable");
-        assert_eq!(cat.resolve_bound(&filter, &[], &bindings, &reviewers), None, "an empty trust list chooses nothing");
-        assert_eq!(cat.resolve_bound(&CapFilter::new("route", "other"), &trusted, &bindings, &reviewers), None);
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[], None), Some(&good), "no reviewer listed: no proposal is loadable");
+        assert_eq!(cat.resolve_bound(&filter, &[], &bindings, &reviewers, None), None, "an empty trust list chooses nothing");
+        assert_eq!(cat.resolve_bound(&CapFilter::new("route", "other"), &trusted, &bindings, &reviewers, None), None);
 
         // A proposal a listed reviewer accepted is loadable, and the cheapest trusted line wins as `resolve_best` ranks.
-        let accepted = line(b"accepted", 10).as_proposed().signed_by(&publisher).accepted_by(&reviewer).unwrap();
+        let accepted = line(b"accepted", 10).as_proposed().signed_for_test(&publisher).accepted_by(&reviewer, Audience::any_fleet()).unwrap();
         cat.add(accepted.clone());
-        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), Some(&accepted));
-        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[]), Some(&good), "unless its reviewer is not listed");
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers, None), Some(&accepted));
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[], None), Some(&good), "unless its reviewer is not listed");
 
         // Names and namespaces the provisioner refuses for every node, whoever signed the line: the shadow lane's
         // (`names_the_shadow_lane`, `in_a_shadow_namespace` — refused at `from_kv`, but a catalogue built in code
         // holds them) and the substrate's (`is_reserved_for_the_substrate`, SR9).
         for (ns, name) in [("route", "optimize.shadow"), ("route.shadow", "optimize"), ("schedule", "nightly"), ("blackboard", "x.curator")] {
             let mut cat = InstallableCatalog::new();
-            cat.add(InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_by(&publisher));
+            cat.add(InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_for_test(&publisher));
             let filter = CapFilter::new(ns, name);
             assert!(cat.resolve_best(&filter).is_some());
-            assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), None, "{ns}/{name} is never chosen");
+            assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers, None), None, "{ns}/{name} is never chosen");
         }
     }
 }
 
-/// Ed25519 golden vectors (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): a publisher's provenance and a reviewer's
-/// acceptance, signed from fixed seeds over a fixed entry, give the signatures ed25519-dalek 2.2.0 gave (pinned in
-/// `tests/fixtures/ed25519/vectors.json`) and verify through their readers.
+/// What a line and an acceptance sign and how they are written, pinned: the fixture is a library's manifest line, made once,
+/// that every later build must still read.
 #[cfg(test)]
-mod ed25519_golden {
+mod pinned_line {
     use super::*;
 
+    const FIXTURE: &str = include_str!("../tests/fixtures/catalogue/line.txt");
+
+    fn line() -> InstallableEntry {
+        InstallableEntry::new(Capability::new("llm", "summarize"), ArtifactId::from_bytes([0xaa; 32]))
+            .with_kind(ArtifactKind::Blob)
+            .with_cost(0x0102, 9)
+            .with_requirements(0x0304, 0x0506)
+            .with_validity(7, 0x7fff_ffff_ffff)
+            .as_proposed()
+    }
+
+    fn audience() -> Audience {
+        Audience::fleets([2, 1].map(|n| FleetId::from_bytes([n; 32]).unwrap())).unwrap()
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
     #[test]
-    fn provenance_and_acceptance_sign_the_pinned_bytes() {
-        use ed25519_dalek::SigningKey;
-        let (publisher, reviewer) = (SigningKey::from_bytes(&[0x07; 32]), SigningKey::from_bytes(&[0x2a; 32]));
-        let mut entry = InstallableEntry::new(Capability::new("llm", "summarize"), ArtifactId::of(b"a.wasm")).signed_by(&publisher);
-        assert!(entry.verify_provenance(&[publisher.verifying_key().to_bytes()]));
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        let provenance = hex(&entry.signature);
-        entry.proposed = true;
-        let entry = entry.signed_by(&publisher).accepted_by(&reviewer).expect("a signed proposal");
-        assert!(entry.verify_acceptance(&[reviewer.verifying_key().to_bytes()]));
-        let acceptance = hex(&entry.acceptance.as_ref().expect("accepted").signature);
-        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
-        assert_eq!(
-            (pinned["wasm_host.catalog_provenance"].as_str(), pinned["wasm_host.catalog_acceptance"].as_str()),
-            (Some(provenance.as_str()), Some(acceptance.as_str())),
-            "now: wasm_host.catalog_provenance {provenance}, wasm_host.catalog_acceptance {acceptance}"
-        );
-        let mut mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("wasm_host.")).collect();
-        mine.sort();
-        assert_eq!(mine, ["wasm_host.catalog_acceptance", "wasm_host.catalog_provenance"], "a wasm_host.* entry this test does not check");
+    fn the_signed_bytes_are_laid_out_as_documented() {
+        let cap = hex(&Capability::new("llm", "summarize").encode());
+        let entry = format!("0101{}{}{}{}{}{}{cap}", "aa".repeat(32), "0201000000000000", "0403000000000000", "0605000000000000", "0700000000000000", "ffffffffff7f0000");
+        assert_eq!(hex(&line().signed_payload()), entry);
+        let publisher = PairKey::for_demo(7).id();
+        assert_eq!(hex(&line().accepted_payload(&publisher, &audience())), format!("{publisher}0102{}{}{entry}", "01".repeat(32), "02".repeat(32)));
+        assert_eq!(hex(&line().accepted_payload(&publisher, &Audience::any_fleet())), format!("{publisher}00{entry}"));
+    }
+
+    /// To make the fixture again: delete it, touch it, run this test and copy what it prints.
+    #[test]
+    fn a_line_written_once_still_reads_and_verifies() {
+        let (publisher, reviewer) = (PairKey::for_demo(7), PairKey::for_demo(8));
+        if FIXTURE.trim().is_empty() {
+            let line = line().signed_by(&publisher).unwrap().accepted_by(&reviewer, audience()).unwrap();
+            panic!("the fixture is empty; its content: {}", Manifest::from_entries(vec![line]).render());
+        }
+        let m = Manifest::parse(FIXTURE).unwrap();
+        let e = &m.entries()[0];
+        assert!(e.verify_provenance(&[publisher.id()]) && e.verify_acceptance(&[reviewer.id()]));
+        assert_eq!(InstallableEntry { signer: vec![], signature: vec![], acceptance: None, ..e.clone() }, line());
+        assert_eq!(e.acceptance.as_ref().unwrap().audience, audience());
+        assert_eq!(m.render(), FIXTURE);
+    }
+}
+
+/// The three holes a line of 2.x had, and what stands in their place (`deprecations.md` §282).
+#[cfg(test)]
+mod signed_line_tests {
+    use super::*;
+    use ed25519_dalek::Signer as _;
+
+    fn entry() -> InstallableEntry {
+        InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(b"bytes")).with_cost(5, 1)
+    }
+
+    fn fleet(n: u8) -> FleetId {
+        FleetId::from_bytes([n; 32]).unwrap()
+    }
+
+    /// Seen failing first on 2.x's form: a line signed by an Ed25519 key alone was accepted. In this form neither half is
+    /// enough, in either half's place or in both, and a 2.x line is not read.
+    #[test]
+    fn a_line_with_one_half_of_the_pair_is_refused() {
+        let key = PairKey::for_demo(7);
+        let good = entry().signed_for_test(&key);
+        assert!(good.verify_provenance(&[key.id()]));
+        // Ed25519 good, ML-DSA not; and the reverse.
+        for half in [9..9 + 64, 9 + 64..SIGNATURE_BYTES] {
+            let mut bad = good.clone();
+            bad.signature[half.clone()].fill(0);
+            assert!(!bad.verify_provenance(&[key.id()]), "{half:?}");
+        }
+        // An Ed25519 key and signature, as 2.x wrote them, in the fields and on the wire.
+        let mut alone = good.clone();
+        alone.signer.truncate(32);
+        alone.signature = key.ed25519().sign(&good.signed_payload()).to_bytes().to_vec();
+        assert!(!alone.is_signed() && alone.signer_id().is_none() && !alone.verify_provenance(&[key.id()]));
+        for version in [1, 2] {
+            let mut old = good.encode();
+            old[0] = version;
+            assert!(InstallableEntry::decode(&old).is_none() && InstallableEntry::is_2x(&old));
+        }
+        // A pair's line of another key, claimed under the trusted id: the id is of the key carried.
+        assert!(!entry().signed_for_test(&PairKey::for_demo(8)).verify_provenance(&[key.id()]));
+    }
+
+    /// Everything a line says but its install estimate is the publisher's word.
+    #[test]
+    fn a_signed_line_changes_in_no_field_but_the_estimate() {
+        let key = PairKey::for_demo(7);
+        let good = entry().signed_for_test(&key);
+        type Change = fn(&mut InstallableEntry);
+        let changes: [(&str, Change); 9] = [
+            ("size", |e| e.size_bytes += 1),
+            ("sequence", |e| e.sequence += 1),
+            ("expiry", |e| e.expires_at_ms += 1),
+            ("disk", |e| e.requires.disk_bytes += 1),
+            ("memory", |e| e.requires.mem_bytes += 1),
+            ("proposed", |e| e.proposed = true),
+            ("kind", |e| e.kind = ArtifactKind::Blob),
+            ("artifact", |e| e.artifact = ArtifactId::of(b"other")),
+            ("capability", |e| e.provides = Capability::new("route", "other")),
+        ];
+        for (what, change) in changes {
+            let mut e = good.clone();
+            change(&mut e);
+            assert!(!e.verify_provenance(&[key.id()]), "{what}");
+        }
+        assert!(InstallableEntry { est_install_secs: 99, ..good }.verify_provenance(&[key.id()]));
+    }
+
+    #[test]
+    fn a_signed_line_has_an_expiry_and_stops_being_good_at_it() {
+        let key = PairKey::for_demo(7);
+        assert!(entry().signed_by(&key).unwrap_err().contains("when it stops being good"));
+        let e = entry().with_validity(1, 1_000).signed_by(&key).unwrap();
+        assert!(!e.is_expired(999) && e.is_expired(1_000) && e.is_expired(u64::MAX));
+        assert!(e.is_due_for_renewal(999) && !e.is_due_for_renewal(1_000), "due, then gone");
+        assert!(!entry().is_expired(u64::MAX), "an unsigned line with none never expires");
+        // No publisher signs one, but a decoder can read one: signed, and no expiry.
+        assert!(InstallableEntry { expires_at_ms: 0, ..e }.is_expired(0));
+    }
+
+    /// Seen failing first on 2.x's form: an acceptance named no fleet, so one fleet's review promoted the proposal wherever the
+    /// reviewer was listed.
+    #[test]
+    fn an_acceptance_promotes_in_the_fleets_it_names_and_no_other() {
+        let (key, reviewer) = (PairKey::for_demo(7), PairKey::for_demo(8));
+        let reviewers = [reviewer.id()];
+        let proposal = entry().as_proposed().signed_for_test(&key);
+        let here = proposal.clone().accepted_by(&reviewer, Audience::fleets([fleet(1), fleet(3)]).unwrap()).unwrap();
+        for (f, standing) in [
+            (Some(fleet(1)), AcceptanceStanding::Accepted),
+            (Some(fleet(3)), AcceptanceStanding::Accepted),
+            (Some(fleet(2)), AcceptanceStanding::NotForThisFleet),
+            (None, AcceptanceStanding::NotForThisFleet),
+        ] {
+            assert_eq!(here.acceptance_standing(&reviewers, f.as_ref()), standing, "{f:?}");
+            assert_eq!(here.is_loadable(&reviewers, f.as_ref()), standing == AcceptanceStanding::Accepted);
+        }
+        // The audience is signed: widening it, or naming any fleet, breaks the acceptance.
+        for wider in [Audience::any_fleet(), Audience::fleets([fleet(1), fleet(2), fleet(3)]).unwrap()] {
+            let mut e = here.clone();
+            e.acceptance.as_mut().unwrap().audience = wider;
+            assert_eq!(e.acceptance_standing(&reviewers, Some(&fleet(2))), AcceptanceStanding::NotAccepted);
+        }
+        let any = proposal.clone().accepted_by(&reviewer, Audience::any_fleet()).unwrap();
+        assert!(any.is_loadable(&reviewers, None) && any.is_loadable(&reviewers, Some(&fleet(2))));
+        // An acceptance is of one line: not of the same content signed anew with another expiry, nor of another publisher's.
+        for other in [
+            InstallableEntry { sequence: 0, expires_at_ms: 0, ..proposal.clone() }.with_validity(2, u64::MAX).signed_by(&key).unwrap(),
+            proposal.clone().signed_by(&PairKey::for_demo(9)).unwrap(),
+        ] {
+            let moved = InstallableEntry { acceptance: any.acceptance.clone(), ..other };
+            assert!(!moved.is_loadable(&reviewers, None));
+        }
+        // A publisher's signature is not a reviewer's: the two are of two domains.
+        let mut posing = proposal.clone();
+        posing.acceptance = Some(Acceptance { audience: Audience::any_fleet(), reviewer: proposal.signer.clone(), signature: proposal.signature.clone() });
+        assert!(!posing.is_loadable(&[key.id()], None));
+    }
+
+    #[test]
+    fn an_audience_has_one_spelling_and_a_bound() {
+        let ids = |n: u8| (1..=n).map(fleet);
+        assert!(Audience::fleets([]).is_err() && Audience::fleets(ids(65)).is_err());
+        let most = Audience::fleets(ids(64)).unwrap();
+        assert_eq!(Audience::fleets(ids(64).chain(ids(3))).unwrap(), most, "a repeated id is one");
+        let read = |b: &[u8]| {
+            let mut r = Reader(b);
+            Audience::decode(&mut r).filter(|_| r.0.is_empty())
+        };
+        for a in [Audience::any_fleet(), most, Audience::fleets([fleet(9), fleet(2)]).unwrap()] {
+            let mut b = Vec::new();
+            a.encode_into(&mut b);
+            assert_eq!(read(&b), Some(a));
+        }
+        let list = |n: u8, ids: &[u8]| [vec![1, n], ids.iter().flat_map(|i| [*i; 32]).collect()].concat();
+        for bad in [list(0, &[]), list(2, &[2, 1]), list(2, &[1, 1]), list(1, &[0]), list(2, &[1]), vec![2], vec![], list(65, &(1..=65).collect::<Vec<_>>())] {
+            assert_eq!(read(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_signed_size_is_held_to_and_an_unsigned_one_is_a_hint() {
+        let signed = entry().signed_for_test(&PairKey::for_demo(7));
+        assert!(signed.size_agrees(5).is_ok() && signed.size_agrees(6).is_err() && entry().size_agrees(6).is_ok());
+        assert!(entry().with_cost(0, 0).signed_for_test(&PairKey::for_demo(7)).size_agrees(6).is_ok(), "0 states none");
+    }
+
+    /// The remembered signatures are remembered by everything they were checked over.
+    #[test]
+    fn a_verified_signature_vouches_for_nothing_else() {
+        let (key, other) = (PairKey::for_demo(0x31), PairKey::for_demo(0x32));
+        let e = entry().signed_for_test(&key);
+        for _ in 0..2 {
+            assert!(e.verify_provenance(&[key.id()]) && !e.verify_provenance(&[other.id()]) && !e.verify_provenance(&[]));
+            let mut claimed = e.clone();
+            claimed.signer = other.secret().public().as_bytes().to_vec();
+            assert!(!claimed.verify_provenance(&[other.id()]));
+        }
+    }
+
+    #[test]
+    fn the_chooser_passes_over_an_expired_line_and_one_accepted_elsewhere() {
+        let (key, reviewer) = (PairKey::for_demo(7), PairKey::for_demo(8));
+        let mut bindings = PublisherBindings::new();
+        bindings.bind(key.id(), vec![mycelium::capability::NamespacePattern::parse("route").unwrap()]).unwrap();
+        let line = |seed: &[u8], size| InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1);
+        let good = line(b"good", 100).signed_for_test(&key);
+        let mut cat = InstallableCatalog::new();
+        cat.add(line(b"expired", 1).with_validity(1, 1).signed_by(&key).unwrap());
+        cat.add(line(b"elsewhere", 2).as_proposed().signed_for_test(&key).accepted_by(&reviewer, Audience::fleets([fleet(1)]).unwrap()).unwrap());
+        cat.add(good.clone());
+        let choose = |f: Option<&FleetId>| cat.resolve_bound(&CapFilter::new("route", "optimize"), &[key.id()], &bindings, &[reviewer.id()], f).map(|e| e.size_bytes);
+        assert_eq!((choose(Some(&fleet(2))), choose(None), choose(Some(&fleet(1)))), (Some(100), Some(100), Some(2)));
     }
 }

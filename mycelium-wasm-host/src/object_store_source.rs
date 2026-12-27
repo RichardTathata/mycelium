@@ -300,23 +300,15 @@ impl ManifestSource for ObjectStoreFetcher {
 pub async fn publish_to_store(
     description: &std::path::Path,
     fetcher: &ObjectStoreFetcher,
-    key: &ed25519_dalek::SigningKey,
+    key: &mycelium::PairKey,
+    expires_in_days: Option<u32>,
 ) -> Result<crate::tools::PublishOutcome, String> {
     let (d, bytes) = crate::tools::read_description_and_bytes(description)?;
     let artifact = fetcher.put_blob(Bytes::from(bytes.clone())).await?;
-    let entry = crate::tools::build_entry(&d, &bytes, artifact, key)?;
     let mut manifest = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
-    // ER21: a republish of the same signed content keeps a reviewer's verified acceptance.
-    manifest.upsert_republished(entry.clone());
+    let out = crate::tools::publish_into(&mut manifest, &d, &bytes, artifact, key, expires_in_days)?;
     fetcher.write_manifest(&manifest).await?;
-    Ok(crate::tools::PublishOutcome {
-        artifact,
-        provides: entry.provides,
-        kind: entry.kind,
-        size_bytes: bytes.len() as u64,
-        signer: format!("ed25519:{}", key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>()),
-        proposed: d.proposed,
-    })
+    Ok(out)
 }
 
 /// [`crate::tools::accept`] against a store: read the manifest, accept the one entry `selector`
@@ -324,22 +316,11 @@ pub async fn publish_to_store(
 pub async fn accept_in_store(
     fetcher: &ObjectStoreFetcher,
     selector: &str,
-    reviewer: &ed25519_dalek::SigningKey,
+    reviewer: &mycelium::PairKey,
+    audience: crate::Audience,
 ) -> Result<crate::tools::AcceptOutcome, String> {
     let mut m = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
-    let entry = crate::tools::select_entry(&m, selector)?.clone();
-    if entry.acceptance.is_some() {
-        return Err(format!("{}/{} ({}) is already accepted", entry.provides.namespace, entry.provides.name, &entry.artifact.to_hex()[..12]));
-    }
-    let accepted = entry.accepted_by(reviewer)?;
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let out = crate::tools::AcceptOutcome {
-        artifact: accepted.artifact,
-        provides: accepted.provides.clone(),
-        signer: format!("ed25519:{}", hex(&accepted.signer)),
-        reviewer: format!("ed25519:{}", hex(&reviewer.verifying_key().to_bytes())),
-    };
-    m.upsert(accepted);
+    let out = crate::tools::accept_into(&mut m, selector, reviewer, audience)?;
     fetcher.write_manifest(&m).await?;
     Ok(out)
 }
@@ -365,24 +346,27 @@ pub async fn list_store(fetcher: &ObjectStoreFetcher) -> Result<String, String> 
 /// does.
 pub async fn verify_store(
     fetcher: &ObjectStoreFetcher,
-    trusted: &[[u8; 32]],
-    reviewers: &[[u8; 32]],
+    trusted: &[mycelium::sig::KeyId],
+    reviewers: &[mycelium::sig::KeyId],
+    fleet: Option<&mycelium::sig::FleetId>,
 ) -> Result<crate::tools::VerifyReport, String> {
-    verify_store_lines(fetcher, trusted, reviewers, None).await
+    verify_store_lines(fetcher, trusted, reviewers, fleet, None).await
 }
 
 /// [`verify_store`] against one node's unit (#1081), as [`crate::tools::verify_against_unit`] is for a directory.
 pub async fn verify_store_against_unit(
     fetcher: &ObjectStoreFetcher,
     unit: &crate::tools::UnitTrust,
+    fleet: Option<&mycelium::sig::FleetId>,
 ) -> Result<crate::tools::VerifyReport, String> {
-    verify_store_lines(fetcher, &[], &[], Some(unit)).await
+    verify_store_lines(fetcher, &[], &[], fleet, Some(unit)).await
 }
 
 async fn verify_store_lines(
     fetcher: &ObjectStoreFetcher,
-    trusted: &[[u8; 32]],
-    reviewers: &[[u8; 32]],
+    trusted: &[mycelium::sig::KeyId],
+    reviewers: &[mycelium::sig::KeyId],
+    fleet: Option<&mycelium::sig::FleetId>,
     unit: Option<&crate::tools::UnitTrust>,
 ) -> Result<crate::tools::VerifyReport, String> {
     let m = present_manifest(fetcher).await?;
@@ -390,11 +374,18 @@ async fn verify_store_lines(
     for (i, e) in m.entries().iter().enumerate() {
         r.checked += 1;
         let who = format!("line {} ({}/{}, {})", i + 1, e.provides.namespace, e.provides.name, &e.artifact.to_hex()[..12]);
-        r.problems.extend(crate::tools::line_problems(e, trusted, reviewers, unit).into_iter().map(|p| format!("{who}: {p}")));
+        r.problems.extend(crate::tools::line_problems(e, trusted, reviewers, fleet, unit).into_iter().map(|p| format!("{who}: {p}")));
+        r.notes.extend(crate::tools::renewal_note(e).map(|n| format!("{who}: {n}")));
         match fetcher.hash_matches(&e.artifact, crate::http_source::DEFAULT_RANGE_CHUNK_BYTES).await? {
             None => r.problems.push(format!("{who}: bytes are not in the store")),
             Some(false) => r.problems.push(format!("{who}: bytes in the store do not hash to their address")),
-            Some(true) => {}
+            Some(true) => {
+                if let Some(size) = fetcher.size(&e.artifact).await?
+                    && let Err(why) = e.size_agrees(size)
+                {
+                    r.problems.push(format!("{who}: {why}"));
+                }
+            }
         }
     }
     Ok(r)
@@ -404,7 +395,7 @@ async fn verify_store_lines(
 mod tests {
     use super::*;
     use crate::http_source::DiskStagedSource;
-    use crate::tools::signing_key_from_hex;
+    use mycelium::PairKey;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -480,9 +471,9 @@ mod tests {
             let bytes: Vec<u8> = (0..2u64 * 1024 * 1024).map(|i| (i.wrapping_mul(7) ^ (i >> 3)) as u8).collect();
             std::fs::write(dir.join("pack.bin"), &bytes).unwrap();
             std::fs::write(dir.join("pack.toml"), "kind = \"blob\"\nbytes = \"pack.bin\"\n[provides]\nns = \"data\"\nname = \"pack\"\n[requires]\ndisk_bytes = 4194304\nmem_bytes = 0\n").unwrap();
-            let key = signing_key_from_hex(&format!("{:02x}", 0x61 + i as u8).repeat(32)).unwrap();
+            let key = PairKey::for_demo(0x61 + i as u8);
             let store = ObjectStoreFetcher::from_url(&url, EgressPolicy::default()).unwrap();
-            let out = publish_to_store(&dir.join("pack.toml"), &store, &key).await.unwrap();
+            let out = publish_to_store(&dir.join("pack.toml"), &store, &key, None).await.unwrap();
             assert_eq!(out.artifact, ArtifactId::of(&bytes));
 
             // A librarian stem over the store: the manifest from the store, bytes served from what it stages.
@@ -493,17 +484,17 @@ mod tests {
                 Arc::new(lib_stage) as Arc<_>,
                 LibrarianConfig {
                     manifest_path: dir.join("unused"),
-                    publisher: key.verifying_key().to_bytes(),
+                    publisher: key.id(),
                     sync_interval: Duration::from_millis(200),
                     manifest_source: Some(Arc::new(ObjectStoreFetcher::from_url(&url, EgressPolicy::default()).unwrap())),
                 },
             );
 
             // A hosting stem whose source IS the store.
-            let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            let publisher_hex: String = key.id().to_string();
             let place = dir.join("placed");
             let units = NodeCapabilityConfig::from_toml_str(&format!(
-                "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\"]}}\nplacement_root=\"{}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
+                "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher_hex}\"]\npublisher_namespaces={{\"pair:{publisher_hex}\"=[\"data\"]}}\nplacement_root=\"{}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
                 place.display()
             )).unwrap();
             let node = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port())).await;
@@ -550,10 +541,10 @@ mod tests {
         let bytes: Vec<u8> = (0..3u64 * 1024 * 1024).map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8).collect();
         std::fs::write(dir.join("weights.bin"), &bytes).unwrap();
         std::fs::write(dir.join("weights.toml"), DESCRIPTION).unwrap();
-        let key = signing_key_from_hex(&"a5".repeat(32)).unwrap();
+        let key = PairKey::for_demo(0xa5);
 
         let fetcher = ObjectStoreFetcher::from_url(url, EgressPolicy::default()).unwrap().with_max_bytes(1 << 20);
-        let out = publish_to_store(&dir.join("weights.toml"), &fetcher, &key).await.unwrap();
+        let out = publish_to_store(&dir.join("weights.toml"), &fetcher, &key, None).await.unwrap();
         assert_eq!(out.artifact, ArtifactId::of(&bytes));
 
         // The manifest is in the store, and a second fetcher over the same URL reads it.
@@ -570,25 +561,25 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("stage").join(out.artifact.to_hex())).unwrap(), bytes);
 
         // verify: provenance and a streamed hash, over the store.
-        let r = verify_store(&again, &[key.verifying_key().to_bytes()], &[]).await.unwrap();
+        let r = verify_store(&again, &[key.id()], &[], None).await.unwrap();
         assert!(r.problems.is_empty(), "{:?}", r.problems);
-        let other = signing_key_from_hex(&"5a".repeat(32)).unwrap().verifying_key().to_bytes();
-        let r = verify_store(&again, &[other], &[]).await.unwrap();
+        let other = PairKey::for_demo(0x5a).id();
+        let r = verify_store(&again, &[other], &[], None).await.unwrap();
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
 
         // #1081: against a unit binding the publisher to another namespace, the store's line is named
         // `namespace_not_bound`; bound to `llm`, it is ok. Seen failing first with the binding branch planted out.
-        let named = format!("ed25519:{}", key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let named = format!("pair:{}", key.id());
         let unit = |pattern: &str| {
             crate::tools::UnitTrust::from_unit_str(&format!(
                 "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{named}\"]\n[hosts.publisher_namespaces]\n\"{named}\" = [\"{pattern}\"]\n"
             ))
             .unwrap()
         };
-        let r = verify_store_against_unit(&again, &unit("text")).await.unwrap();
+        let r = verify_store_against_unit(&again, &unit("text"), None).await.unwrap();
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
         assert!(r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
-        let r = verify_store_against_unit(&again, &unit("llm")).await.unwrap();
+        let r = verify_store_against_unit(&again, &unit("llm"), None).await.unwrap();
         assert!(r.problems.is_empty(), "{:?}", r.problems);
 
         // A miss is a miss.
@@ -669,7 +660,7 @@ mod tests {
     async fn object_store_source_verify_and_list_refuse_a_store_with_no_manifest() {
         let dir = scratch("no-manifest");
         let store = ObjectStoreFetcher::from_url(&file_url(&dir), EgressPolicy::default()).unwrap();
-        let e = verify_store(&store, &[], &[]).await.expect_err("no manifest is no library to verify");
+        let e = verify_store(&store, &[], &[], None).await.expect_err("no manifest is no library to verify");
         assert!(e.contains("no manifest"), "{e}");
         let e = list_store(&store).await.expect_err("no manifest is no library to list");
         assert!(e.contains("no manifest"), "{e}");

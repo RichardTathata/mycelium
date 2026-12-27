@@ -62,6 +62,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   3.0. Gone with 2.x's peers: the reader of version 11, six consensus messages only a 2.x node sent or read, the second
   COMMIT of a decision, and three `/stats` fields about forms no peer signs. **Source breaks:** `PREV_WIRE_VERSION`,
   `FrameVersion`, `decode_wire_v11`, `read_frame`'s answer, `UnsupportedWireVersion`'s `prev`, a `SystemStats` literal.
+- **Breaking: a catalogue line or acceptance signed with an Ed25519 key alone, a 2.x manifest, and an `ed25519:` publisher or
+  reviewer key are refused** (2026-12-27, `deprecations.md` §282), each with what to do: `mycelium-artifact keygen` once a
+  publisher and once a reviewer, their ids in the units, and each library published again. Gone: `signing_key_from_hex`,
+  `ENTRY_FORMAT_VERSION_V2`, `Manifest::upsert_republished`.
 - **Breaking: a CA, a CA key or a node key a 2.x release made is refused** (2026-12-26, `deprecations.md` §268), at a node's
   start, by `mycelium doctor` and by every `mycelium tls` command, by name and with what to type. A 3.0 fleet is founded with
   `mycelium tls ca` and everything is issued again under it; §268 has the commands in order. No file is overwritten or
@@ -86,6 +90,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
+  `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
+  before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.
+- **`mycelium-artifact keygen`** (2026-12-27): a publisher's or a reviewer's key pair, in a file only its owner can read, and the line a
+  unit file names it by.
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
   `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
   the successor.
@@ -130,6 +139,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a reviewer's acceptance names the fleets it is for** (2026-12-27, `deprecations.md` §282): the one the reviewer's key was
+  made for, those of `--for <ca-cert.pem>`, or every fleet with `--any-fleet`, which has to be typed. In another fleet the proposal stays
+  in the shadow lane (`acceptance_not_for_this_fleet`).
+- **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
+  key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
+  `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
 - **A consensus message counts in its own fleet only** (2026-12-26, `deprecations.md` §276). Votes, promises and proposals are
   signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
   key and the same address. A member can still send a genuine message of its own fleet again.
@@ -186,6 +201,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
+  and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
+- **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character
+  across a pair of digits, and took `+f` for a byte; a host policy built in code took white space.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

@@ -122,7 +122,7 @@ A **stem node** declares from the file at startup: `mycelium-stem --units <unit.
 `[[requirement]]`, defines every `[[group]]`, and, with `[hosts]`, runs a provisioner from it with
 every `[[presence]]` as a standing want — `--library <dir>` to read bytes from a directory,
 `--library <url>` from an object store, none to pull them over the mesh from a librarian,
-`--librarian <manifest> --publisher ed25519:<hex>` to take the librarian role too. The file and the runtime vocabulary are then one thing; every declaration
+`--librarian <manifest> --publisher pair:<hex>` to take the librarian role too. The file and the runtime vocabulary are then one thing; every declaration
 still travels as its own evaporating entry and no other node reads the file. A unit that declares in
 code keeps working; the `mycelium` node binary itself does not read the file, because the provisioner
 lives in the wasm-host crate and the dependency runs the other way. An **SDK agent's** unit file
@@ -160,7 +160,7 @@ when the unit file has a `[[serve]]` section.
 | `--stage-dir <dir>` | `<placement_root>/stage-<node>` | where a mesh or store pull stages what it fetches, verified, before the runtime reads it; one directory per process — opening it removes an earlier run's half-written parts |
 | `--librarian <manifest>` | off | also take the librarian role over `--library` and this manifest file; needs `--library` and `--publisher` |
 | `--manifest-source <url>` | off | with `--librarian`: read the manifest from the store at this URL instead of the file; with a URL `--library`, the librarian also mirrors what the manifest names to its stage |
-| `--publisher ed25519:<hex>` | none | the manifest's publisher key (with `--librarian`) |
+| `--publisher pair:<hex>` | none | the manifest's publisher key (with `--librarian`) |
 | `--tick-ms <n>` | `500` (minimum `50`) | the provisioner's tick |
 | `--self-elect <p>` | `0.5` (clamped to `0..1`) | self-election probability per round |
 | `--trace-dir <dir>` | off | the **decision trace**: every provisioning decision (what it read, how it ended, the typed reason) recorded from the values the round produced, written as `<dir>/decisions.jsonl` with `decisions.stats.json` (what was dropped) and `coverage.json` (which rules this stem could record) on shutdown; read it with `mycelium explain <dir>/decisions.jsonl --catalogue docs/reference/rule-catalogue.json`. It changes no decision and never waits; the catalogue of what each record means is [`docs/reference/rule-catalogue.md`](../reference/rule-catalogue.md) |
@@ -175,8 +175,8 @@ mycelium-stem --units /repo/examples/units/model_deploy/model-host.toml --librar
 ## 4 · Publish — the catalogue
 
 For every artifact in `deploy/artifacts/`: build the bytes, then `mycelium-artifact publish
-<description> --library <dir> --key-env <SEED>` stores them, signs the entry and appends the manifest
-line; `mycelium-artifact verify <library> --trusted ed25519:<hex> --descriptions deploy/artifacts` in CI keeps the reviewable
+<description> --library <dir> --key-env <KEY>` stores them, signs the entry and appends the manifest
+line; `mycelium-artifact verify <library> --trusted pair:<hex> --descriptions deploy/artifacts` in CI keeps the reviewable
 description and the signed manifest from drifting ([artifacts.md](artifacts.md) §2), and `verify <library> --unit
 <unit.toml>` names each line a node with that unit refuses under its publisher bindings. A librarian reconciles the
 manifest to the gossiped catalogue, so every node sees the entry; the bytes travel only to the nodes

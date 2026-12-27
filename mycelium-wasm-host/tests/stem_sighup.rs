@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::Capability;
 use mycelium_wasm_host::{ArtifactKind, FsLibrarySource, InstallableEntry, Manifest, MANIFEST_FILE};
 
@@ -171,15 +171,15 @@ fn sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_ke
     let lib = FsLibrarySource::open(&lib_dir).unwrap();
     let bytes = b"bytes for a confined runtime behind its egress proxy";
     let id = lib.store(bytes).unwrap();
-    let key = SigningKey::from_bytes(&[7u8; 32]);
+    let key = PairKey::for_demo(7);
     let entry = InstallableEntry::new(Capability::new("data", "pack"), id)
         .with_kind(ArtifactKind::Blob)
         .with_cost(bytes.len() as u64, 1)
-        .signed_by(&key);
+        .valid_for_days(365).signed_by(&key).unwrap();
     Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
-    let publisher: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let publisher: String = key.id().to_string();
     let head = format!(
-        "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher}\"]\npublisher_namespaces={{\"ed25519:{publisher}\"=[\"data\"]}}\nplacement_root=\"{}\"\n",
+        "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{publisher}\"]\npublisher_namespaces={{\"pair:{publisher}\"=[\"data\"]}}\nplacement_root=\"{}\"\n",
         placed.display()
     );
 
@@ -197,7 +197,7 @@ fn sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_ke
             "--port", &port.to_string(), "--host", "127.0.0.1",
             "--library", lib_dir.to_str().unwrap(),
             "--librarian", lib_dir.join(MANIFEST_FILE).to_str().unwrap(),
-            "--publisher", &format!("ed25519:{publisher}"),
+            "--publisher", &format!("pair:{publisher}"),
             "--self-elect", "1", "--tick-ms", "200",
         ])
         .env("NO_COLOR", "1")

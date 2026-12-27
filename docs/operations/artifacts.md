@@ -72,8 +72,8 @@ time by `call_deadline_ms` (default 5000): past it the call is interrupted and r
 exceeded*, and the guest runs on a blocking thread, never on the node's async workers. A description with `proposed = true` publishes an
 entry the host loads only into the shadow lane (`{ns}/{name}.shadow`, callable by name, never
 resolved by a requirer's filter) until a key in `trusted_reviewers` co-signs it with
-`mycelium-artifact accept <library> <ns/name> --key <reviewer-seed>`; `verify --reviewer` names a
-forged or unlisted acceptance. The four uses this envelope exists for, the five gates and the honest
+`mycelium-artifact accept <library> <ns/name> --key <reviewer.key>`, for the fleets that acceptance names
+([Keys](#keys-fleets-and-expiry)); `verify --reviewer` names a forged or unlisted acceptance. The four uses this envelope exists for, the five gates and the honest
 limit are in [guide 16 § Agent-authored functions](../guide/16-guardrails.md#agent-authored-functions-the-legitimate-uses-of-dynamic-load).
 
 The byte source is **untrusted**: `pull_artifact` / `MeshArtifactSource` verify
@@ -83,8 +83,8 @@ hash) on arrival — a peer cannot substitute different bytes. That covers
 
 For *origin*, sign the catalogue entry. A publisher signs with a key
 (`InstallableEntry::signed_by(&key)`); an installer that sets
-`Provisioner::require_provenance([trusted_pubkey])` and binds the key (below) (or, installing by hand,
-chooses with `catalog.resolve_bound(&filter, &[trusted_pubkey], &bindings, &reviewers)`,
+`Provisioner::require_provenance([publisher_id])` and binds the key (below) (or, installing by hand,
+chooses with `catalog.resolve_bound(&filter, &[publisher_id], &bindings, &reviewers, fleet)`,
 which checks before it chooses — [§ 3](#3--how-another-node-installs-it)) refuses
 any entry not signed by a trusted publisher — even if its bytes hash correctly.
 Calling `verify_provenance` on a line some other chooser already picked is not
@@ -102,24 +102,63 @@ that name, the rules written for it). Bind each trusted key to what it publishes
 
 ```toml
 [hosts]
-trusted_publishers = ["ed25519:<the data team's key>", "ed25519:<the tools team's key>"]
+trusted_publishers = ["pair:<the data team's key>", "pair:<the tools team's key>"]
   [hosts.publisher_namespaces]
-  "ed25519:<the data team's key>"  = ["data", "route"]
-  "ed25519:<the tools team's key>" = ["tool/echo", "tool/grep"]
+  "pair:<the data team's key>"  = ["data", "route"]
+  "pair:<the tools team's key>" = ["tool/echo", "tool/grep"]
 ```
 
 A line whose signer is bound, but not to its namespace or name, is refused `namespace_not_bound` at
 both provisioning passes, at the publish route (403), at staging and by `resolve_bound`; where two bound keys provide one
 name, a new install takes the line of the key first in `trusted_publishers` (a node already holding
 the name from another key's line keeps it until a probe failure, a withdrawal or a restart) and the other's line is counted
-`contested` (`mycelium_artifact_publisher_contested_total`), whatever the lines' unsigned size hints
-say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before the first round, and
+`contested` (`mycelium_artifact_publisher_contested_total`), whatever sizes the lines
+state. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before the first round, and
 `resolve_bound` for a hand-wired choice. **A trusted key with no binding provides nothing**: it has
 promised no namespace here, so every line it signs is refused `namespace_not_bound` at the same doors,
 counted (`mycelium_artifact_publisher_unbound_total{at}`, `at` ∈ `demand` · `presence` · `publish`),
 and the stem names the unbound keys once at start
 (the refusal's [upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)).
 Bind every key before upgrading. `host.install_namespaced` reads *enforced* on every signed host.
+
+### Keys, fleets and expiry
+
+**Every publisher and every reviewer has a key pair**, Ed25519 and ML-DSA-65, made once, where the key will be used:
+
+```sh
+mycelium-artifact keygen --out publisher.key                             # on the publishing host
+mycelium-artifact keygen --out reviewer.key --fleet-ca ca-cert.pem       # on the reviewer's, for their fleet
+```
+
+`keygen` writes the file for its owner alone (mode 0600), never over a file that is there, and prints the line a unit file
+names the key by, `pair:<64 hex>`. The file is the only copy of the key: put it in the secret store. `--key <file>` reads it,
+and `--key-env <VAR>` reads the same text from a variable. The unit names the key's id, and each line carries the key itself, so
+a host needs nothing else of the publisher.
+
+**An acceptance names the fleets it is for.** A line is the same bytes in every fleet, and a reviewer may be listed in several.
+`accept` accepts for the fleet the key was made for (`--fleet-ca`), or for those named by `--for <ca-cert.pem>`, given once a fleet,
+up to 64. `--any-fleet` accepts for every fleet that lists the reviewer, and has to be typed; with none of the three, `accept`
+refuses. A host of another fleet keeps the proposal in the shadow lane and says so (`acceptance_not_for_this_fleet`). A node with
+no `[tls]` is of no fleet: only `--any-fleet` reaches it. The same reviewer may accept a line again for other fleets, which
+replaces their acceptance.
+
+**A line expires.** `publish` signs it for 365 days, or for `--expires-in-days <n>`. From then on no node installs from it
+(`line_expired`). **What it installed goes on running** until it stops for another reason: a restart, a failed probe, a
+withdrawal. Then it does not come back, so renew lines in time:
+
+| When | What you see |
+|---|---|
+| 30 days before | each host that trusts the line warns once, naming it; `mycelium_artifact_lines_expiring` is above 0; `mycelium-artifact list` and `verify` say *publish it again* |
+| from the expiry on | a warning that nothing installs from it; `mycelium_artifact_lines_expired`; the trace says `line_expired`; `verify` exits 1; the publish route answers 403 |
+
+To renew, run the same `publish` again. More than 30 days before the expiry it changes nothing (*unchanged*), and a reviewer's
+acceptance stands. Within them it signs the line anew, and a proposal has to be accepted again, since the reviewer accepted the
+old date. So a publish job that runs every week or month renews by itself. Passing `--expires-in-days` always signs anew.
+
+**Each node reads the expiry by its own clock.** A node whose clock is behind goes on installing from an expired line for as long
+as it is behind. One whose clock is ahead refuses a good line early, by that much, and says `line_expired` with the number of
+days. Neither stops anything that runs. A host with no clock at start (1970) takes every line, expired ones too, until its time
+is set, so set the time first. A publisher whose clock is wrong writes a wrong date: `publish` prints the date it signed.
 
 ### Publishing through a gateway (A3)
 
@@ -187,7 +226,7 @@ run is recorded yet; this page will carry the dates when they are.
 
 The catalogue is the **per-cluster** gossip KV — it does *not* automatically span
 clusters. But because an `InstallableEntry` is **content-addressed and
-Ed25519-signed**, the *same* artifact is byte-identical and verifies identically in
+signed**, and its signature names no fleet, the *same* artifact is byte-identical and verifies identically in
 every cluster, so an org-wide catalogue is a publishing pattern, not missing
 machinery:
 
@@ -246,24 +285,25 @@ mem_bytes  = 67108864
 ```
 
 ```sh
-# the key: a 32-byte Ed25519 seed as 64 hex characters, from a file or a secret in the environment
-mycelium-artifact publish artifacts/route-optimizer.toml --library /srv/mycelium-library --key-env PUBLISHER_SEED
+# the key: the file `mycelium-artifact keygen` wrote, or its text in a variable
+mycelium-artifact publish artifacts/route-optimizer.toml --library /srv/mycelium-library --key-env PUBLISHER_KEY
 mycelium-artifact list   /srv/mycelium-library                       # the manifest, in the description shape
-mycelium-artifact verify /srv/mycelium-library --trusted ed25519:<hex> --descriptions artifacts/
+mycelium-artifact verify /srv/mycelium-library --trusted pair:<hex> --descriptions artifacts/
 mycelium-artifact verify /srv/mycelium-library --unit deploy/units/host.toml       # what a node with this unit refuses
 ```
 
 `publish` stores the bytes content-addressed, builds and signs the entry, and appends the manifest
-line (idempotent: the same bytes are one line and one blob). Re-running a publish of the same signed content keeps a
-reviewer's acceptance, verified again over the new entry; any change to the content drops it, since the review was of
-other content (ER21). A blob already at the address is checked — its size, then its hash, streamed — and replaced if
+line (idempotent: the same bytes are one line and one blob). Re-running a publish of the same content keeps the line it
+has, a reviewer's acceptance with it, until the line is [due for renewal](#keys-fleets-and-expiry); any change to the content drops
+the acceptance, since the review was of other content. A name every node refuses is refused here, before a byte is stored: one
+of the shadow lane's (`shadow_name`, `shadow_namespace`) or of the substrate's (`reserved_namespace`). A blob already at the address is checked — its size, then its hash, streamed — and replaced if
 damaged, at the cost of one more read of it (the publish already read and hashed the source bytes). The manifest (`manifest` in the
 library directory) is **line-hex**: one signed `InstallableEntry` per line, the lowercase hex of its
 canonical encoding, signature included. A malformed line is an error, not a skip. `list` renders every line back into the
 description shape with the content address and the signer shown, as TOML a description reader parses back (keys
 quoted where TOML needs it, strings escaped as TOML spells them). `verify` exits 1 naming each
-problem: a signer outside the trusted keys, bytes missing from the library or not hashing to their
-address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability (the one published last: a
+problem: a signer outside the trusted keys, a line that has expired, bytes missing from the library, not hashing to their
+address or not of the size the line states, an acceptance for other fleets than `--fleet-ca <ca-cert.pem>` names, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability (the one published last: a
 republished row moves to the end of the manifest, so a rollback to an earlier version reads as the newest),
 which is the check a CI job runs so the reviewable file and the signed truth cannot drift. `--trusted` checks only who
 signed a line, not whether a node takes it: `verify --unit <unit.toml>` reads one node's `[hosts]` instead — its
@@ -288,12 +328,13 @@ let entry = InstallableEntry::new(Capability::new("route", "optimize"), id)
     .with_kind(ArtifactKind::WasmComponent)             // install dispatch (Blob for models)
     .with_cost(bytes.len() as u64, /* est_install_secs */ 1)
     .with_requirements(/* disk */ 0, /* mem */ 64 << 20) // the resource footprint — see below
-    .signed_by(&publisher_key);                         // ed25519 SigningKey (KMS in prod)
+    .valid_for_days(365)                                // a signed line says when it stops being good
+    .signed_by(&publisher_key)?;                        // a `mycelium::PairKey`, last
 Manifest::append_entry(&std::path::Path::new("/srv/mycelium-library").join(MANIFEST_FILE), entry)?;
 ```
 
 **Declaring `with_requirements(disk_bytes, mem_bytes)`** — what hosting the
-artifact *consumes*, as opposed to `with_cost` (transfer-size ranking hints):
+artifact *consumes*, as opposed to `with_cost` (the artifact's size, which is signed and held to, and an install estimate):
 
 - `disk_bytes` — the placed footprint at the runtime's placement root. For a
   `Blob` this is the file size; for a `WasmComponent` it is `0` (memory-resident).
