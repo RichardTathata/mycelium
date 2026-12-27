@@ -49,20 +49,24 @@ pub(crate) fn decisions_path(base: &Path, node: &NodeId) -> PathBuf {
     base.join(node.to_string()).join("grants").join("decisions.journal")
 }
 
+/// The kinds of entry the two journals hold (`e`). A journal with another one is a later version's, as one with another `v` is.
+const KINDS: [&str; 4] = ["used", "released", "answered", "withdrawn"];
+
 /// What wrote an entry that is not of this form.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Other {
     /// Mycelium 2.x: an entry with no `v`.
     Older,
-    /// Something after this: an entry with another `v`.
+    /// Something after this: an entry with another `v`, or of a kind this one does not know.
     Newer,
 }
 
 fn of_another_form(bytes: &[u8]) -> Option<Other> {
-    let entry: serde_json::Value = serde_json::from_slice(bytes).ok().filter(|v: &serde_json::Value| v["e"].is_string())?;
+    let entry: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let known = KINDS.contains(&entry["e"].as_str()?);
     match entry.get("v") {
         None => Some(Other::Older),
-        Some(v) => (v.as_u64() != Some(u64::from(FORM))).then_some(Other::Newer),
+        Some(v) => (!known || v.as_u64() != Some(u64::from(FORM))).then_some(Other::Newer),
     }
 }
 

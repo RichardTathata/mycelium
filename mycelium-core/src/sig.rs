@@ -63,8 +63,8 @@
 //! # What is not here
 //!
 //! The CA's endorsement of a node's key and its revocation of one, a node's revocation of its own, the consensus
-//! messages, a gateway's caller envelope with its window, a grant's use, the federation's statements (`mycelium::federation`) and
-//! AgentFacts (`mycelium-agentfacts`) are signed in this form. Each other kind moves here in a
+//! messages, a gateway's caller envelope with its window, a grant's use, the federation's statements (`mycelium::federation`),
+//! AgentFacts (`mycelium-agentfacts`) and the contract net's (`mycelium-commitment`) are signed in this form. Each other kind moves here in a
 //! change of its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
@@ -415,12 +415,16 @@ registry! {
     FACTS_DOCUMENT = "facts/document", Ed25519, Origin, Live;
     /// One field of AgentFacts.
     FACTS_FIELD = "facts/field", Ed25519, Origin, Live;
+    /// A commitment's announcement, by its declarer.
+    COMMITMENT_ANNOUNCEMENT = "commitment/announcement", Ed25519, Fleet, Configured;
     /// A commitment's offer.
     COMMITMENT_OFFER = "commitment/offer", Ed25519, Fleet, Configured;
     /// The close of a commitment's offers.
     COMMITMENT_CLOSE = "commitment/close", Ed25519, Fleet, Configured;
     /// A commitment's award.
     COMMITMENT_AWARD = "commitment/award", Ed25519, Fleet, Configured;
+    /// The awardee's report on a commitment.
+    COMMITMENT_REPORT = "commitment/report", Ed25519, Fleet, Configured;
     /// The assessment of a commitment.
     COMMITMENT_ASSESSMENT = "commitment/assessment", Ed25519, Fleet, Configured;
     /// A publisher's line in the artifact catalogue.

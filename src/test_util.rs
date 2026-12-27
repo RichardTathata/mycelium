@@ -258,8 +258,8 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
 
 /// **A loaded runner at the top of shutdown, for a test** (#913's review, round 2): the recording's thread held for
 /// `hold_ms` of wall time (a loaded runner; the replay's paused clock does not see it), then one unrecorded tokio wait of
-/// `wait_ms` in both runs (a driver's poll), before the tally heartbeat's stop. That is the production plant under
-/// which a build before #913 diverged 10/10 in the faults replay class. Set per thread, so a test arms only its own
+/// `wait_ms` in both runs (a driver's poll), before the shutdown's first fence. That is the production plant under
+/// which a build without a fence diverged 10/10 in the faults replay class. Set per thread, so a test arms only its own
 /// node's runtime (a current-thread runtime on the test's thread); `None` disarms it. Only with `sim` and `test-util`.
 #[cfg(all(feature = "sim", feature = "test-util"))]
 pub fn hold_before_shutdown(plant: Option<(u64, u64)>) {
@@ -281,7 +281,7 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
-/// The warnings this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+/// The warnings and errors this thread logs while the guard lives, each as its fields' text (`message` first where it is).
 #[cfg(all(test, feature = "tls"))]
 pub(crate) struct Warnings {
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -315,7 +315,7 @@ impl tracing::Subscriber for WarningLog {
         tracing::subscriber::Interest::sometimes()
     }
     fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-        m.is_event() && *m.level() == tracing::Level::WARN
+        m.is_event() && *m.level() <= tracing::Level::WARN
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)

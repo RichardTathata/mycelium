@@ -341,6 +341,10 @@ or whose key was stolen while it held one — attempting to commit under the old
   the retry loop; **three lifecycle events kept separate** — role expiry, permission withdrawal, outstanding-operation
   invalidation; a forged epoch fails signature verification against the issuer's key and admission; fail-closed
   authority restart; the handover journal is history, never inherited conclusions; incumbency rules.
+- **A signature a client or a supervisor made for another fleet** counts for nothing here, though both fleets hold a certificate for
+  its key: a call, a proof of possession and a decision on a grant are each signed for one fleet, whose id the signer has from its
+  issuer. A gateway cannot collect such a signature by naming another fleet, for no signer asks a gateway for the id
+  ([signatures](reference/signatures.md#what-a-client-and-a-supervisor-sign)).
 - **An appointment made for another fleet** counts for nothing here, though the same authority signed it with the same key: a
   grant, a `call:` mandate and a revocation checkpoint are signed for one fleet
   ([signatures](reference/signatures.md#what-a-mandate-signs)).

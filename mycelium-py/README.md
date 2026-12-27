@@ -216,28 +216,34 @@ A gateway with an execution authority establishes a mandate you present, so poli
 can be satisfied. You hold a grant signed by the appointing authority, and sign a possession proof with your
 own key over the exact request bytes. A `ClientSigner` holding your key does it
 (`prove_possession(grant, operation, resource, arguments)`); the bytes are `mandate_request_bytes` inside
-`possession_message`, pinned by `tests/fixtures/possession/vector.json`:
+`possession_payload`, signed for one fleet and pinned by `tests/fixtures/possession/vector.json`:
 
 ```python
 from mycelium import A2aClient, ClientSigner
 
-signer = ClientSigner(key_pem, "token:fleet/dispatcher")
+# client-fleet-dispatcher.json: whom the certificate names and the id of its fleet, written by `mycelium tls issue`
+signer = ClientSigner.from_client_file(key_pem, open("client-fleet-dispatcher.json").read())
 mandate = signer.prove_possession(grant, "skill.invoke", "skill:depot/dispatch", {"text": message})
 client.send("depot/dispatch", message, mandate=mandate)
 ```
 
-### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.15)
+### A service's own key: signed calls and its own grants
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
-(`pip install 'mycelium-py[sign]'`). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
+(`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
+`client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
+they are. Never ask a gateway for the id: it could name another fleet. Against
+a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
+([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
 grant is called under one the service holds:
 
 ```python
 from mycelium import ClientSigner, McpClient
 
-mcp = McpClient("https://gw:8300", token=token, signer=ClientSigner(key_pem, "token:fleet/forecaster"))
+signer = ClientSigner.from_client_file(key_pem, open("client-fleet-forecaster.json").read())
+mcp = McpClient("https://gw:8300", token=token, signer=signer)
 asked = mcp.request_grant("weather.forecast", {"city": "Lyon"})   # POST /gateway/grants/request (mcp:invoke)
 answer = mcp.wait_for_grant(asked["request"])                     # GET /gateway/grants/request/{request}
 mcp.call_tool("weather.forecast", {"city": "Lyon"}, grant=answer["grant"])   # possession proved for this call
@@ -254,7 +260,7 @@ answers `400 unsafe_integer`, and a call presenting a grant over it is refused a
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
 `McpError` otherwise, with the provider's reason in `.data["reason"]`: `client_key_unknown` (the gateway has not read
-the certificate yet — retry), `client_key_superseded`, `client_signature_invalid`, `client_signature_unsafe_integer`
+the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, raised as `httpx.HTTPStatusError` whose JSON body names `error`: `not_a_client_holder` (publish the
 certificate first), `too_many_pending` (retry after an answer or an expiry), `not_durable` (retry), `no_provider`.
@@ -274,10 +280,10 @@ signed decision naming the block, and **admits a bearer's `shown` while ignoring
 so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. A node's
 grant is presented by its holder, the agent's node; a client's own grant by the client (above). `grant_revoke(agent, request, reason=…)` revokes at the issuing
 node, and `grants_stream()` is the requests as they come (an async iterator of `grant_request` and `grant_answered`
-events). **Pass `signer=ClientSigner(key, principal)` to both verbs: the gateway refuses a decision without one**
+events). **Pass `signer=` (a `ClientSigner`) to both verbs: the gateway refuses a decision without one**
 (403 `decision_unsigned`, whichever scope the bearer holds). The decision is then signed: the node records the signer as its actor, so the client's own bearer needs only `grant:relay`; the addressed node
 is read from `GET /health` unless `node=` is given, and `agent` is the holder's principal as the pending list names it.
-A signed decision is refused 403 `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
+A signed decision is refused 403 `decision_wrong_fleet`, `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
 `not_addressed_here`. `A2aClient.get_task(id)` and `cancel(id)` are `tasks/get`
 and `tasks/cancel`: the task as the node holds it, readable and cancellable by the identity that created it; a
 cancel records the task `canceled`, which its send, its stream and `get_task` then read too, and stops the work only on a

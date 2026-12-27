@@ -66,8 +66,9 @@ pub async fn run_rate_decider(ctx: Arc<CoreCtx>, mut shutdown: tokio::sync::watc
     let mut tick = crate::sim_seam::interval_ms("rate/decide", 2_000, tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            _ = tick.tick() => decide_once(&ctx),
+            biased;
             _ = shutdown.wait_for(|v| *v) => break,
+            _ = tick.tick() => decide_once(&ctx),
         }
     }
 }

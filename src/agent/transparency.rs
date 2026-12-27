@@ -117,7 +117,12 @@ pub fn verify_inclusion(leaf: &[u8; 32], proof: &[ProofStep], root: &[u8; 32]) -
 /// retirement, and then those of the fleet's CA by path (so the root is deterministic). The leaf hash commits to the full signed revocation.
 #[cfg(feature = "compliance")]
 fn node_leaves(ctx: &TaskCtx, node: &NodeId) -> Vec<([u8; 32], [u8; 32])> {
-    let own = super::revocation::counted_revocations(ctx, node).into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
+    leaves(ctx, node, super::revocation::counted_revocations(ctx, node))
+}
+
+#[cfg(feature = "compliance")]
+fn leaves(ctx: &TaskCtx, node: &NodeId, counted: Vec<super::revocation_record::SignedRevocation>) -> Vec<([u8; 32], [u8; 32])> {
+    let own = counted.into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
     let by_ca = ctx.identity_ledger.ca_ended.records(node).into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
     own.chain(by_ca).collect()
 }
@@ -126,7 +131,20 @@ fn node_leaves(ctx: &TaskCtx, node: &NodeId) -> Vec<([u8; 32], [u8; 32])> {
 /// and how many there are. Recomputable on any node from its local gossip view.
 #[cfg(feature = "compliance")]
 pub(crate) fn revocation_head(ctx: &TaskCtx, node: &NodeId) -> ([u8; 32], usize) {
-    let leaves = node_leaves(ctx, node);
+    head(&node_leaves(ctx, node))
+}
+
+/// [`revocation_head`] of every node with a revocation, the store read once for all of them.
+#[cfg(all(feature = "compliance", feature = "gateway"))]
+pub(crate) fn revocation_heads(ctx: &TaskCtx) -> Vec<(NodeId, [u8; 32], usize)> {
+    super::revocation::all_counted_revocations(ctx).into_iter().map(|(node, counted)| {
+        let (root, count) = head(&leaves(ctx, &node, counted));
+        (node, root, count)
+    }).collect()
+}
+
+#[cfg(feature = "compliance")]
+fn head(leaves: &[([u8; 32], [u8; 32])]) -> ([u8; 32], usize) {
     let hashes: Vec<[u8; 32]> = leaves.iter().map(|(_, h)| *h).collect();
     (merkle_root(&hashes), hashes.len())
 }

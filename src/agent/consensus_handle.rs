@@ -104,7 +104,8 @@ impl ConsensusHandle {
     ///
     /// It fires when a decision's record reaches this node (a renewal's too), when a large value arrives after its record, and
     /// when the decision is released. **It does not fire when a lease runs out**: that is no write, so a reader that waits for
-    /// a leader to be gone reads `consensus_get` at the lease's end. Call it within a tokio runtime; it ends with the node.
+    /// a leader to be gone reads `consensus_get` at the lease's end. It is a task behind the store, so right after a write of this
+    /// node's own, wait for `changed()` or read `consensus_get`. Call it within a tokio runtime; it ends with the node.
     #[must_use]
     pub fn consensus_rx(&self, slot: &str) -> tokio::sync::watch::Receiver<Option<Bytes>> {
         // The slot's records, not `consensus/committed/{slot}`: that key can come before the record, and then nothing told the

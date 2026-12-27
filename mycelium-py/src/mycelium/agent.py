@@ -244,6 +244,11 @@ async def _raise_if_stream_refused(resp: httpx.Response, stream: str) -> None:
     as :class:`ProtectedStreamError`, and any other refusal as the :class:`httpx.HTTPStatusError` it is — never
     as the SSE reader's content-type error."""
     if resp.status_code < 400:
+        # The reader's own error for this is a transport error, which a loop that subscribes again takes for a lost connection.
+        content = resp.headers.get("content-type", "")
+        if content.partition(";")[0].strip().lower() != "text/event-stream":
+            raise RuntimeError(f"not the gateway's event stream: HTTP {resp.status_code}, content type {content!r} (a proxy's page?)")
+        resp.headers["content-type"] = "text/event-stream"  # the reader compares the case, which a media type does not have
         return
     await resp.aread()
     _raise_if_protected(resp, stream=stream)
@@ -1037,7 +1042,7 @@ class MyceliumAgent:
           ``decision_in_flight`` while another decision on the request is being answered at that node — retry, and it
           answers ``already_answered`` once that one is written;
         - a signed decision: 400 ``decision_signature_malformed``; 403 ``not_the_decider`` (another key, a superseded
-          one, or terms the signature does not cover); 403 ``decision_retargeted``; 409 ``not_addressed_here``; 403
+          one, or terms the signature does not cover); 403 ``decision_wrong_fleet``; 403 ``decision_retargeted``; 409 ``not_addressed_here``; 403
           ``stale``; 403 ``decider_lacks_scope``; 403 ``decision_unverifiable`` (the node has no identity); 409
           ``gateway_identity_issuer_unset``; 403 ``decision_grade_mismatch`` (a body naming a grade other than the
           one recorded for its key — a service's is ``service``; identity-and-lifecycle I7);

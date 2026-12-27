@@ -60,6 +60,14 @@ fn set_pending_gauge(ctx: &TaskCtx, now_ms: u64) {
     let _ = (ctx, now_ms);
 }
 
+/// The signed decision in a body. One with no `f` was signed for 2.x, and its refusal says what to do.
+fn read_signed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::agent::grant_decision::SignedDecision>, D::Error> {
+    use serde::{de::Error as _, Deserialize as _};
+    let Some(signed) = Option::<serde_json::Value>::deserialize(d)? else { return Ok(None) };
+    let of_2_x = if signed.get("f").is_none() { crate::agent::client_sig::SIGNED_FOR_NO_FLEET } else { "" };
+    serde_json::from_value(signed).map(Some).map_err(|e| D::Error::custom(format!("{e}{of_2_x}")))
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct GrantDecisionBody {
     /// `"issue"` or `"refuse"`.
@@ -72,7 +80,7 @@ pub(super) struct GrantDecisionBody {
     reason: Option<String>,
     /// The decider's signature over this decision (identity-and-lifecycle I3, D3): required, whichever scope the bearer
     /// holds (§9 O6). Optional here so its absence is refused by name (`decision_unsigned`), not as a parse error.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_signed")]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
     /// Where a bearer's unsigned decision named what it was made on (identity-and-lifecycle I7-S, D4). A signed
     /// decision names its block inside `signed`, and a body carrying both is refused.
@@ -262,10 +270,10 @@ pub(super) const GRANT_DECISION_BODY_LIMIT: usize = 64 * 1024;
 /// denials, evicting its permits and leaving its history-limited rules `Indeterminate`. Under the bearer, a flood is
 /// the flooder's own, and attributed to the credential that sent it.
 ///
-/// Nothing here bounds the journal: each refusal costs one appended record, as each evaluator refusal at `/mcp` or
-/// `/a2a` does. The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
+/// Nothing here bounds the journal: each refusal is one more record, as each evaluator refusal at `/mcp` or `/a2a` is, unless as
+/// many as may wait for the disk already do ([`EvidenceJournal::append_refusal`](super::evidence_journal::EvidenceJournal)). The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
 /// (`docs/features/grants.md`).
-async fn record_refusal(
+pub(super) async fn record_refusal(
     ctx: &Arc<TaskCtx>,
     subject: &str,
     decision: &str,
@@ -318,7 +326,7 @@ async fn record_refusal(
     let decided = ae::Decision::new(*verdict, detail, "").checking(checked);
     let mut evidence = ae::AeEvidence::for_decision(&envelope, &decided, ae::Execution::None, ENFORCEMENT_POINT_GRANT_ISSUE);
     evidence.signed_decision = signed_decision;
-    if let Err(e) = ae_record(ctx, &evidence).await {
+    if let Err(e) = ae_record(ctx, &evidence, super::authz::Recording::OfRefusal).await {
         // The refusal stands either way: nothing runs on it.
         tracing::warn!(code, subject, error = ?e, "a grant decision's refusal could not be recorded in the evidence journal; it is refused all the same");
     }
@@ -433,14 +441,15 @@ impl Drop for DecisionClaim<'_> {
 /// (identity-and-lifecycle I7-S, PR 2; #819's review — before, `seq` was read unverified, so a member's forged
 /// sequence ≥ 2 blocked an issue as `already_revoked`). Anything else is absent, counted
 /// (`grant_decision_memory.checkpoints_unverified`): the owner-signed rule. A tombstone is absent and not counted; the
-/// answers this node gave are its spent-decision memory's, read before this.
+/// answers this node gave are its spent-decision memory's, read before this. One signed under a key this node has since replaced is
+/// absent too: whoever kept that key could otherwise date one back, and no grant would be issued here on that request.
 fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{key}/checkpoint"))?;
     let this_node = gateway_caller::node_principal(&ctx.node_id);
     let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
         c.checkpoint.authority.as_str() == this_node
             && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
-            && ctx.tls.get().is_some_and(|tls| sig::verify(&sig::domain::MANDATE_CHECKPOINT, tls.fleet(), &own_keys(ctx, tls), &c.checkpoint.canonical_bytes(), &c.signature).is_ok())
+            && gateway_caller::signed_by_node(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.checkpoint.canonical_bytes(), &c.signature.to_base64())
     });
     if verified.is_none() {
         ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -601,7 +610,7 @@ impl GrantRefusal {
     }
 
     /// A refusal on authority grounds before the evaluator, with the verdict its record carries (#911).
-    fn authority(status: StatusCode, code: &'static str, detail: impl Into<String>, verdict: super::action_evaluator::Verdict) -> Self {
+    pub(super) fn authority(status: StatusCode, code: &'static str, detail: impl Into<String>, verdict: super::action_evaluator::Verdict) -> Self {
         GrantRefusal::Authority { status, code, detail: detail.into(), verdict, evaluated: None }
     }
 
@@ -1325,7 +1334,7 @@ pub(super) struct GrantRevokeBody {
     #[serde(default)]
     reason: Option<String>,
     /// The decider's signature over this revocation (identity-and-lifecycle I3, D3): required (§9 O6).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_signed")]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
 }
 
@@ -1414,9 +1423,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     let Some(tls) = ctx.tls.get() else {
         return Err(GrantRefusal::authority(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint", super::action_evaluator::Verdict::Indeterminate));
     };
-    // Any key this node has held counts, not only the current one: a grant issued before a `rotate_identity` is still
-    // this node's to revoke (#743's review, round 2). Bytes no key of this node signed are refused.
-    if sig::verify(&sig::domain::MANDATE_GRANT, tls.fleet(), &own_keys(ctx, tls), &grant.mandate.canonical_bytes(), &grant.signature).is_err() {
+    // A key this node has retired counts, for a grant made before that: a grant issued before a `rotate_identity` is still
+    // this node's to revoke (#743's review, round 2). One it called stolen does not. Bytes no key of this node signed are refused.
+    if !gateway_caller::signed_by_node_once(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &grant.mandate.canonical_bytes(), &grant.signature.to_base64(), grant.mandate.valid_from_ms) {
         return Err(unreadable(format!("{key}/issued is not signed, for this fleet, by any key of this node's identity")));
     }
     if grant.mandate.holder.as_str() != holder_principal {
@@ -1531,25 +1540,6 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
         }
     }
-}
-
-/// Every key this node's identity has held — the current one, those its identity record carries (`peer_keys` for
-/// itself, the rotation history) and its certificate-anchored ones: the set `gateway_member_keys` holds for this node,
-/// read without the `compliance` feature that builds the rest of that map.
-fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<sig::PublicKey> {
-    let mut keys = vec![tls.verifying_key_bytes()];
-    let mut add = |k: &[u8; 32]| {
-        if !keys.contains(k) {
-            keys.push(*k);
-        }
-    };
-    if let Some(held) = ctx.peer_keys.pin().get(&ctx.node_id) {
-        held.iter().for_each(&mut add);
-    }
-    if let Some(standing) = ctx.key_standing.get(&ctx.node_id) {
-        standing.anchored.iter().flatten().for_each(&mut add);
-    }
-    keys.iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
 }
 
 /// This node's identity key did not sign: its cryptographic backend failed.
@@ -1770,7 +1760,8 @@ mod refusal_bound_tests {
         let b64 = base64::engine::general_purpose::STANDARD;
         // The newline early, inside the bound the detail is cut to, so cutting alone does not hide it.
         let decider = format!("token:fleet/a\nWARN mycelium: a line the caller wrote {}", "x".repeat(1 << 20));
-        let signed = crate::agent::grant_decision::SignedDecision::from_parts(&decider, "127.0.0.1:1", "token:fleet/forecaster", "r1", 1, b64.encode([1u8; 32]), b64.encode([2u8; 64]), Some("tty"));
+        let sig = mycelium_core::sig::forge::carry(mycelium_core::sig::Suite::Ed25519, [1; 8], &[2; 64]).to_base64();
+        let signed = crate::agent::grant_decision::SignedDecision::from_parts("01".repeat(32), &decider, "127.0.0.1:1", "token:fleet/forecaster", "r1", 1, b64.encode([1u8; 32]), sig, Some("tty"));
         let relay = ResolvedPrincipal { principal: "token:fleet/relay".into(), scopes: vec!["grant:relay".into()], subject_token: None };
         let seen = Arc::new(Mutex::new(Vec::new()));
         let answer = {
@@ -1779,6 +1770,7 @@ mod refusal_bound_tests {
         };
         let status = answer.err().map(|r| r.status().as_u16());
         assert_eq!(status, Some(403), "refused decision_grade_mismatch");
+        a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let records = crate::read_evidence_journal(&dir.join("evidence.log")).unwrap();
         drop(a);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1829,7 +1821,7 @@ mod freshness_edge_tests {
         let (behind, _) = crate::agent::gateway_caller::client_issue_time_window(ctx);
         let now = 10_000_000_000u64;
         let at = |t: u64| Relayed {
-            signed: crate::agent::grant_decision::SignedDecision::from_parts("token:fleet/treasurer", "n", "token:fleet/forecaster", "r1", t, "a2V5", "c2ln", Some("service")),
+            signed: crate::agent::grant_decision::SignedDecision::from_parts("f", "token:fleet/treasurer", "n", "token:fleet/forecaster", "r1", t, "a2V5", "c2ln", Some("service")),
             signed_with: crate::agent::grant_decision::SignedWith::service(),
             relay: "relay".into(),
             decision: "issue",

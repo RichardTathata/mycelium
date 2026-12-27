@@ -1,7 +1,7 @@
 //! Identity-and-lifecycle I1 (D1′): a client's own signature on a gateway call — the vector, the provider's checks
 //! at its receive boundary, the replay window, and the `/mcp` door.
 
-use super::client_sig::{client_signature_message, door_binding_mcp, ClientNonce, ClientSignature, ClientSigner};
+use super::client_sig::{client_signature_payload, door_binding_mcp, ClientNonce, ClientSignature, ClientSigner};
 use super::gateway_caller::{self, CallerError};
 use super::GossipAgent;
 #[cfg(feature = "compliance")]
@@ -10,6 +10,7 @@ use crate::config::{GossipConfig, TlsConfig};
 use crate::node_id::NodeId;
 use crate::test_util::alloc_port;
 use bytes::{BufMut, Bytes, BytesMut};
+use mycelium_core::sig;
 use rustls::pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "compliance")]
@@ -89,39 +90,45 @@ fn sign(signer: &ClientSigner, arguments: &serde_json::Value) -> (ClientSignatur
     signer.sign(&op, &res, &d)
 }
 
-/// **The cross-language vector** (`tests/fixtures/cs/vector.json`): the message rebuilt from its inputs, the
+/// The fleet a vector file is signed for.
+fn vector_fleet(v: &serde_json::Value) -> sig::FleetId {
+    v["fleet_id_hex"].as_str().unwrap().parse().unwrap()
+}
+
+/// **The cross-language vector** (`tests/fixtures/cs/vector.json`): the payload rebuilt from its inputs, the
 /// arguments' canonical digest, and the deterministic Ed25519 signature under the seed's key. jest and pytest check
 /// the same file.
 #[test]
 fn the_client_signature_vector_is_the_same_in_every_language() {
-    use base64::Engine as _;
-    use ed25519_dalek::Signer as _;
     let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/cs/vector.json")).unwrap();
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&v["seed_hex"].as_str().unwrap()[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let (key, fleet) = (ed25519_dalek::SigningKey::from_bytes(&seed), vector_fleet(&v));
+    let signed = |payload: &[u8]| sig::sign(&sig::domain::CALL_CLIENT, fleet, &sig::SecretKey::ed25519(&key), payload).unwrap().to_base64();
     assert_eq!(serde_json::to_string(&v["arguments"]).unwrap(), v["arguments_canonical"].as_str().unwrap());
     let (op, res, d) = door_binding_mcp("weather.forecast", &v["arguments"]).unwrap();
     assert_eq!((op.as_str(), hex(&d)), (v["operation"].as_str().unwrap(), v["arguments_digest_hex"].as_str().unwrap().to_string()));
     assert_eq!(res, "tool:weather.forecast");
     let instance = u64::from_str_radix(v["instance_hex"].as_str().unwrap(), 16).unwrap();
-    let msg = client_signature_message(
+    let msg = client_signature_payload(
         v["principal"].as_str().unwrap(), &op, v["resource"].as_str().unwrap(), &d,
         v["issued_at_ms"].as_u64().unwrap(), instance, v["counter"].as_u64().unwrap(),
     );
-    assert_eq!(hex(&msg), v["message_hex"].as_str().unwrap());
-    let b64 = base64::engine::general_purpose::STANDARD;
-    assert_eq!(b64.encode(key.verifying_key().to_bytes()), v["verifying_key_b64"].as_str().unwrap());
-    assert_eq!(b64.encode(key.sign(&msg).to_bytes()), v["signature_b64"].as_str().unwrap());
+    assert_eq!(hex(&msg), v["payload_hex"].as_str().unwrap());
+    assert_eq!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, key.verifying_key().to_bytes()), v["verifying_key_b64"].as_str().unwrap());
+    assert_eq!(signed(&msg), v["signature"].as_str().unwrap());
+    let signer = ClientSigner::with_instance(key.clone(), v["principal"].as_str().unwrap(), fleet, instance);
+    let (cs, _) = (0..=v["counter"].as_u64().unwrap()).map(|_| signer.sign_at(&op, &res, &d, v["issued_at_ms"].as_u64().unwrap())).last().unwrap();
+    assert_eq!(serde_json::to_value(cs).unwrap(), v["meta"]["cs"], "what the signer sends, the fleet's id with it");
     let meta: (ClientSignature, ClientNonce) = (serde_json::from_value(v["meta"]["cs"].clone()).unwrap(), serde_json::from_value(v["meta"]["cn"].clone()).unwrap());
     assert_eq!(meta.1.instance(), Some(instance));
     // A name holding `@` is bound whole (#745's confirm round): `weather@v2` signs as itself, not as `weather`.
     let c = &v["at_case"];
     let (op2, res2, d2) = door_binding_mcp(c["name"].as_str().unwrap(), &c["arguments"]).unwrap();
     assert_eq!((res2.as_str(), hex(&d2)), (c["resource"].as_str().unwrap(), c["arguments_digest_hex"].as_str().unwrap().to_string()));
-    let msg2 = client_signature_message(v["principal"].as_str().unwrap(), &op2, &res2, &d2, v["issued_at_ms"].as_u64().unwrap(), instance, v["counter"].as_u64().unwrap());
-    assert_eq!(hex(&msg2), c["message_hex"].as_str().unwrap(), "AT: the message cut the name at its `@`");
-    assert_eq!(b64.encode(key.sign(&msg2).to_bytes()), c["signature_b64"].as_str().unwrap());
+    let msg2 = client_signature_payload(v["principal"].as_str().unwrap(), &op2, &res2, &d2, v["issued_at_ms"].as_u64().unwrap(), instance, v["counter"].as_u64().unwrap());
+    assert_eq!(hex(&msg2), c["payload_hex"].as_str().unwrap(), "AT: the message cut the name at its `@`");
+    assert_eq!(signed(&msg2), c["signature"].as_str().unwrap());
 }
 
 /// **The arguments' canonical form is the same in every language** (#742's review, finding 1): RFC 8785 — exponent-form
@@ -153,11 +160,11 @@ async fn the_provider_checks_the_client_signature_binding_signature_and_key_stan
     let args = serde_json::json!({"city": "Lyon", "days": 3});
     let kind = crate::signal::signal_kind::MCP_INVOKE;
 
-    let signer = ClientSigner::new(k1.clone(), PRINCIPAL);
+    let signer = ClientSigner::new(k1.clone(), PRINCIPAL, a.fleet_id().unwrap());
     let ok = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, kind, &args, &sign(&signer, &args)));
     let ok_key = ok.as_ref().ok().and_then(|c| c.as_ref()).and_then(|c| c.client_signed.as_ref()).map(|s| s.key);
 
-    let rogue = ClientSigner::new(ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]), PRINCIPAL);
+    let rogue = ClientSigner::new(ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]), PRINCIPAL, a.fleet_id().unwrap());
     let foreign = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, kind, &args, &sign(&rogue, &args)));
 
     let other = serde_json::json!({"city": "Brest", "days": 3});
@@ -192,14 +199,14 @@ async fn a_replayed_cn_is_dropped_and_reordered_and_concurrent_honest_calls_are_
     let kind = crate::signal::signal_kind::MCP_INVOKE;
     let (op, res, d) = door_binding_mcp(TOOL, &args).unwrap();
     let t = mycelium_core::sim_seam::wall_now_ms();
-    let p1 = ClientSigner::with_instance(k1.clone(), PRINCIPAL, 0x1111);
+    let p1 = ClientSigner::with_instance(k1.clone(), PRINCIPAL, a.fleet_id().unwrap(), 0x1111);
     let first = p1.sign_at(&op, &res, &d, t);
     let second = p1.sign_at(&op, &res, &d, t);
     let verify = |s: &(ClientSignature, ClientNonce)| gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, kind, &args, s));
     let later_first = verify(&second);
     let earlier_second = verify(&first);
     let again = verify(&second);
-    let p2 = ClientSigner::with_instance(k1, PRINCIPAL, 0x2222);
+    let p2 = ClientSigner::with_instance(k1, PRINCIPAL, a.fleet_id().unwrap(), 0x2222);
     let other_process = verify(&p2.sign_at(&op, &res, &d, t));
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -246,7 +253,7 @@ async fn the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_nee
     });
     tokio::time::sleep(Duration::from_millis(150)).await;
     let args = serde_json::json!({"city": "Lyon", "days": 3});
-    let signer = ClientSigner::new(k1, PRINCIPAL);
+    let signer = ClientSigner::new(k1, PRINCIPAL, a.fleet_id().unwrap());
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{http_port}/mcp");
     let call_as = |bearer: &'static str, meta: Option<serde_json::Value>| {
@@ -332,7 +339,7 @@ async fn the_instance_cap_is_answered_and_the_eviction_floor_refuses_at_or_below
         a.task_ctx.client_replay.admit(PRINCIPAL, &ClientSigned { key: kb, issued_at_ms: now, instance: 10_000 + i, counter: 0 }, Some(kb), 0).unwrap();
     }
     let args = serde_json::json!({"city": "Lyon"});
-    let one_more = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, &sign(&ClientSigner::with_instance(k1, PRINCIPAL, 1), &args)));
+    let one_more = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, &sign(&ClientSigner::with_instance(k1, PRINCIPAL, a.fleet_id().unwrap(), 1), &args)));
     let refused = a.task_ctx.client_replay.instances_refused.load(std::sync::atomic::Ordering::Relaxed);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -376,7 +383,7 @@ async fn an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider() 
     let skill = unsigned(PRINCIPAL, "skill.invoke");
     let keyless = unsigned("token:fleet/auditor", crate::signal::signal_kind::MCP_INVOKE);
     let other_kind = unsigned(PRINCIPAL, "some.other.kind");
-    let signed = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, &sign(&ClientSigner::new(k1, PRINCIPAL), &args)));
+    let signed = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, &sign(&ClientSigner::new(k1, PRINCIPAL, a.fleet_id().unwrap()), &args)));
     let counted = a.task_ctx.unsigned_actions.at_provider.load(std::sync::atomic::Ordering::Relaxed);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -403,7 +410,7 @@ async fn the_llm_doors_refuse_a_client_signature_rather_than_drop_it() {
     cfg.http_port = Some(http_port);
     let a = started(cfg).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
-    let signed = ClientSigner::meta(&ClientSigner::new(ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]), PRINCIPAL).sign("x", "y", &[0u8; 32]));
+    let signed = ClientSigner::meta(&ClientSigner::new(ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]), PRINCIPAL, a.fleet_id().unwrap()).sign("x", "y", &[0u8; 32]));
     let body = serde_json::json!({"ns": "demo", "name": "hello", "input": "hi", "_meta": signed});
     let client = reqwest::Client::new();
     let call = client.post(format!("http://127.0.0.1:{http_port}/gateway/llm/call")).json(&body).send().await.unwrap();
@@ -469,7 +476,7 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
     serve(&a, Arc::clone(&seen));
     until_advertised(&a).await;
     let k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
-    let signer = ClientSigner::new(k1, PRINCIPAL);
+    let signer = ClientSigner::new(k1, PRINCIPAL, a.fleet_id().unwrap());
     let meta = || {
         let (op, res, d) = super::client_sig::door_binding_a2a("depot/dispatch", "go");
         ClientSigner::meta(&signer.sign(&op, &res, &d))
@@ -541,7 +548,7 @@ async fn an_integer_beyond_2_53_is_refused_at_the_signer_and_at_the_provider() {
     let sent: serde_json::Value = serde_json::from_str(r#"{"id":9007199254740993}"#).unwrap();
     let neighbour: serde_json::Value = serde_json::from_str(r#"{"id":9007199254740992}"#).unwrap();
     assert_eq!(super::client_sig::client_arguments_digest(&sent), super::client_sig::client_arguments_digest(&neighbour), "the two digest alike");
-    let signer = ClientSigner::new(k1, PRINCIPAL);
+    let signer = ClientSigner::new(k1, PRINCIPAL, a.fleet_id().unwrap());
     let signed = signer.sign("tools/call", &format!("tool:{TOOL}"), &super::client_sig::client_arguments_digest(&neighbour));
     let verified = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &sent, &signed));
     let at_signer = signer.sign_tools_call(TOOL, &sent);
@@ -586,6 +593,88 @@ async fn mcp_post(http_port: u16, name: &str, args: &serde_json::Value, meta: se
         .send().await.unwrap().json().await.unwrap_or_default()
 }
 
+/// **A client's signature counts in the fleet it was made for, and as a call's signature.** Two fleets can hold a certificate
+/// for one key: a call signed for the first is refused in the second, by name where it says which fleet it is for and as a
+/// signature that does not verify where it hides it. So are a signature made as a possession proof, one that names no
+/// fleet, and one in the form that states neither. Each at the door, and those a gateway can frame at the provider.
+///
+/// Seen failing first: the door took the call signed for the other fleet.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_signature_for_another_fleet_or_made_as_another_record_is_refused_at_the_door_and_at_the_provider() {
+    let (a, http_port, key, ran, dir) = door_node("other-fleet", TOOL, true).await;
+    let (key, here) = (key.unwrap(), a.fleet_id().unwrap());
+    let elsewhere = ClientSigner::new(key.clone(), PRINCIPAL, sig::FleetId::from_bytes([2; 32]).unwrap());
+    let signer = ClientSigner::new(key.clone(), PRINCIPAL, here);
+    let args = serde_json::json!({"city": "Lyon"});
+    let (op, res, d) = door_binding_mcp(TOOL, &args).unwrap();
+
+    let named = sign(&elsewhere, &args);
+    let mut hidden = sign(&elsewhere, &args);
+    hidden.0.f = here.to_string();
+    let mut as_possession = sign(&signer, &args);
+    let payload = client_signature_payload(PRINCIPAL, &op, &res, &d, as_possession.1.t, as_possession.1.instance().unwrap(), as_possession.1.c);
+    let sk = sig::SecretKey::ed25519(&key);
+    as_possession.0.sig = sig::sign(&sig::domain::MANDATE_POSSESSION, here, &sk, &payload).unwrap().to_base64();
+    let mut bare = sign(&signer, &args);
+    bare.0.sig = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig::forge::raw(&sk, &payload));
+    let mut no_id = sign(&signer, &args);
+    no_id.0.f = here.to_string().to_uppercase();
+
+    let mut got = Vec::new();
+    for (what, signed) in [("for another fleet", &named), ("for another fleet, hidden", &hidden), ("as a possession proof", &as_possession), ("no envelope", &bare), ("no fleet's id", &no_id)] {
+        let door = mcp_post(http_port, TOOL, &args, ClientSigner::meta(signed)).await;
+        let provider = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, signed));
+        let Err(CallerError::ClientSignature(provider)) = provider else { panic!("{what}: {provider:?}") };
+        got.push((what, door["error"]["data"]["reason"].as_str().unwrap_or("RAN").to_string(), provider));
+    }
+    let mut unnamed = ClientSigner::meta(&sign(&signer, &args));
+    unnamed["cs"].as_object_mut().unwrap().remove("f");
+    let unnamed = mcp_post(http_port, TOOL, &args, unnamed).await;
+    let ran_before = ran.load(Ordering::SeqCst);
+    let honest = mcp_post(http_port, TOOL, &args, ClientSigner::meta(&sign(&signer, &args))).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let expected = [
+        ("for another fleet", "client_signature_wrong_fleet"),
+        ("for another fleet, hidden", "client_signature_invalid"),
+        ("as a possession proof", "client_signature_invalid"),
+        ("no envelope", "client_signature_malformed"),
+        ("no fleet's id", "client_signature_malformed"),
+    ];
+    assert_eq!(got, expected.map(|(what, code)| (what, code.to_string(), code)));
+    assert_eq!(unnamed["error"]["data"]["reason"], "request_malformed", "no field for the fleet: {unnamed}");
+    assert!(["§281", "mycelium-py", "1.0"].iter().all(|w| unnamed["error"]["message"].as_str().unwrap().contains(w)), "and says what to do: {unnamed}");
+    assert!(unnamed.to_string().contains("missing field `f`"), "{unnamed}");
+    assert_eq!(ran_before, 0, "none of them ran");
+    assert!(honest.get("result").is_some(), "signed for this fleet, it runs: {honest}");
+}
+
+/// **A signer reads who it signs as, and for which fleet, from the file beside its key**, and from no other text.
+#[test]
+fn a_signer_is_made_from_the_file_the_issuer_wrote() {
+    let dir = fresh("client-file");
+    crate::mint_ca(&dir.join("ca")).unwrap();
+    crate::issue_client_cert(&dir.join("ca"), "fleet", "forecaster", &dir.join("out")).unwrap();
+    let file = std::fs::read_to_string(dir.join("out").join(crate::client_file_name("fleet", "forecaster"))).unwrap();
+    let key = || ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+    let ca = std::fs::read_to_string(dir.join("ca").join("ca-cert.pem")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = rustls::pki_types::CertificateDer::from_pem_slice(ca.as_bytes()).unwrap();
+    let signer = ClientSigner::from_client_file(key(), &file).expect("the issuer's file");
+    let decision = signer.sign_grant_decision("n", "a", "r", "revoke", None, None);
+    assert_eq!((decision.decider.as_str(), decision.f), (PRINCIPAL, crate::fleet_profile(&ca).unwrap().fleet.to_string()));
+    for (what, text) in [("not JSON", "hello".to_string()), ("another schema", file.replace("mycelium.client/1", "other/1")), ("no fleet", file.replace("fleet_id", "fleet")), ("no principal", file.replace("\"principal\"", "\"who\"")), ("a person's", file.replace("token:", "consent:")), ("an empty principal", file.replace(PRINCIPAL, "")), ("no issuer", file.replace(PRINCIPAL, "token:/forecaster")), ("a cut id", file.replacen(&decision_fleet_prefix(&file), "", 1))] {
+        assert!(ClientSigner::from_client_file(key(), &text).is_err(), "{what} read as a client's file");
+    }
+}
+
+/// The first eight digits of the id a client's file names.
+fn decision_fleet_prefix(file: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(file).unwrap()["fleet_id"].as_str().unwrap()[..8].to_string()
+}
+
 /// **A tool whose name holds an `@` binds its signature** (#745's review, item 7): the provider reads the tool from the
 /// envelope's claim `tool:{name}@{provider}` up to the **last** `@`, so `weather@v2`'s signed call runs. Seen failing
 /// first with the claim cut at the first `@` (`client_signature_unbound`).
@@ -594,7 +683,7 @@ async fn mcp_post(http_port: u16, name: &str, args: &serde_json::Value, meta: se
 async fn a_tool_whose_name_holds_an_at_sign_binds_its_signature() {
     const AT: &str = "weather@v2";
     let (a, http_port, key, ran, dir) = door_node("at-sign", AT, true).await;
-    let signer = ClientSigner::new(key.unwrap(), PRINCIPAL);
+    let signer = ClientSigner::new(key.unwrap(), PRINCIPAL, a.fleet_id().unwrap());
     let args = serde_json::json!({"city": "Lyon"});
     let (op, res, d) = door_binding_mcp(AT, &args).unwrap();
     let answer = mcp_post(http_port, AT, &args, ClientSigner::meta(&signer.sign(&op, &res, &d))).await;
@@ -616,7 +705,7 @@ async fn a_tool_whose_name_holds_an_at_sign_binds_its_signature() {
 #[tokio::test]
 async fn the_door_refuses_a_stale_an_unsafe_and_an_unverifiable_signature_by_name() {
     let (a, http_port, key, ran, dir) = door_node("door-refusals", TOOL, true).await;
-    let signer = ClientSigner::new(key.unwrap(), PRINCIPAL);
+    let signer = ClientSigner::new(key.unwrap(), PRINCIPAL, a.fleet_id().unwrap());
     let args = serde_json::json!({"city": "Lyon"});
     let (op, res, d) = door_binding_mcp(TOOL, &args).unwrap();
     let old = mycelium_core::sim_seam::wall_now_ms() - gateway_caller::CALLER_CONTEXT_MAX_AGE_MS - a.task_ctx.config.max_clock_drift_ms - 60_000;
@@ -658,7 +747,7 @@ async fn a_providers_refusal_reaches_an_mcp_client_as_json_rpc_with_its_reason()
         a.task_ctx.client_replay.admit(PRINCIPAL, &ClientSigned { key: kb, issued_at_ms: now, instance: 10_000 + i, counter: 0 }, Some(kb), 0).unwrap();
     }
     let args = serde_json::json!({"city": "Lyon"});
-    let answer = mcp_post(http_port, TOOL, &args, ClientSigner::meta(&sign(&ClientSigner::with_instance(key, PRINCIPAL, 1), &args))).await;
+    let answer = mcp_post(http_port, TOOL, &args, ClientSigner::meta(&sign(&ClientSigner::with_instance(key, PRINCIPAL, a.fleet_id().unwrap(), 1), &args))).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(answer["jsonrpc"], "2.0", "RAW: {answer}");
@@ -707,7 +796,7 @@ async fn a_providers_refusal_is_a_failed_task_at_both_a2a_doors_and_on_the_recor
     for i in 0..CLIENT_INSTANCES_PER_KEY as u64 {
         a.task_ctx.client_replay.admit(PRINCIPAL, &ClientSigned { key: kb, issued_at_ms: now, instance: 10_000 + i, counter: 0 }, Some(kb), 0).unwrap();
     }
-    let signer = ClientSigner::with_instance(k1, PRINCIPAL, 1);
+    let signer = ClientSigner::with_instance(k1, PRINCIPAL, a.fleet_id().unwrap(), 1);
     let meta = || {
         let (op, res, d) = super::client_sig::door_binding_a2a("depot/dispatch", "go");
         ClientSigner::meta(&signer.sign(&op, &res, &d))
@@ -754,44 +843,41 @@ fn rfc_8785_writes_every_sampled_double_as_ecmascript_does() {
 
 /// **The grant-decision signature is the same in every language** (identity-and-lifecycle I3): every case of
 /// `tests/fixtures/decision/vector.json` — generated by the Python implementation, reproduced by jest — has the
-/// message `grant_decision_message` writes and the signature `ClientSigner::sign_grant_decision` makes (Ed25519 is
+/// payload `grant_decision_payload` writes and the signature `ClientSigner::sign_grant_decision` makes (Ed25519 is
 /// deterministic), over a reason outside ASCII and both empty terms.
 #[test]
 fn the_decision_vector_is_the_same_in_every_language() {
     let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/decision/vector.json")).unwrap();
     let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&v["seed_hex"].as_str().unwrap()[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let (key, fleet) = (ed25519_dalek::SigningKey::from_bytes(&seed), vector_fleet(&v));
     let (decider, node, agent, t) = (v["decider"].as_str().unwrap(), v["node"].as_str().unwrap(), v["agent"].as_str().unwrap(), v["t"].as_u64().unwrap());
     for case in v["cases"].as_array().unwrap() {
         let (request, decision) = (case["request"].as_str().unwrap(), case["decision"].as_str().unwrap());
         let (ttl, reason) = (case["ttl_secs"].as_u64(), case["reason"].as_str());
-        let msg = crate::grant_decision_message(decider, node, agent, request, decision, ttl, reason, t);
+        let msg = crate::grant_decision_payload(decider, node, agent, request, decision, ttl, reason, t, None, None);
         let hex: String = msg.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, case["message_hex"].as_str().unwrap(), "{case}");
-        let signed = crate::sign_grant_decision(&key, decider, node, agent, request, decision, ttl, reason, t);
+        assert_eq!(hex, case["payload_hex"].as_str().unwrap(), "{case}");
+        let signed = crate::sign_grant_decision(&key, fleet, decider, node, agent, request, decision, ttl, reason, t);
         assert_eq!(serde_json::to_value(&signed).unwrap(), case["signed"], "{case}");
     }
 }
 
-/// **The grade is in the signed message, the same in every language** (identity-and-lifecycle I7): the `graded`
+/// **The grade is in the signed payload, the same in every language** (identity-and-lifecycle I7): the `graded`
 /// section of `tests/fixtures/decision/vector.json`, generated once and pinned, read by this test, jest and pytest.
-/// - Each case's message is the ungraded message followed by a `u32` little-endian length and the grade's bytes, and
-///   every ungraded case above is unchanged (`the_decision_vector_is_the_same_in_every_language`): a pre-I7 signature
-///   stands.
 /// - A service naming `service` (Ed25519, deterministic) signs exactly the pinned signature.
 /// - A consent principal's P-256 signature — ECDSA is randomised, so it is verified, not reproduced — verifies over
-///   the message with its grade (`SignedDecision::verify_signature`, the production path) and not with any other
+///   the payload with its grade (`SignedDecision::verify_signature`, the production path) and not with any other
 ///   grade or none: **a relay altering the grade breaks the signature**. One case per consent grade. Were the
 ///   gate closed (a provisional OID; since the registered PEN 67762 it is open in every build) the same genuine
 ///   signature would verify under nothing.
 ///
-/// Seen failing first with the message written without the grade (each graded message differed from its pin).
+/// Seen failing first with the payload written without the grade (each graded payload differed from its pin).
 #[test]
 fn the_graded_decision_vector_is_the_same_in_every_language() {
     let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/decision/vector.json")).unwrap();
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&v["seed_hex"].as_str().unwrap()[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let (key, fleet) = (ed25519_dalek::SigningKey::from_bytes(&seed), vector_fleet(&v));
     let (decider, node, agent, t) = (v["decider"].as_str().unwrap(), v["node"].as_str().unwrap(), v["agent"].as_str().unwrap(), v["t"].as_u64().unwrap());
     let terms = |case: &serde_json::Value| (case["request"].as_str().unwrap().to_string(), case["decision"].as_str().unwrap().to_string(), case["ttl_secs"].as_u64(), case["reason"].as_str().map(str::to_string), case["grade"].as_str().unwrap().to_string());
     let service = v["graded"]["service"].as_array().unwrap();
@@ -799,15 +885,11 @@ fn the_graded_decision_vector_is_the_same_in_every_language() {
     for case in service {
         let (request, decision, ttl, reason, grade) = terms(case);
         assert_eq!(grade, crate::GRADE_SERVICE);
-        let msg = crate::grant_decision_message_graded(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade));
-        assert_eq!(hex(&msg), case["message_hex"].as_str().unwrap(), "{case}");
-        let mut expected = crate::grant_decision_message(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t);
-        expected.extend_from_slice(&(grade.len() as u32).to_le_bytes());
-        expected.extend_from_slice(grade.as_bytes());
-        assert_eq!(msg, expected, "the grade follows the ungraded message: {case}");
-        let signed = crate::sign_grant_decision_graded(&key, decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade));
+        let msg = crate::grant_decision_payload(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade), None);
+        assert_eq!(hex(&msg), case["payload_hex"].as_str().unwrap(), "{case}");
+        let signed = crate::sign_grant_decision_graded(&key, fleet, decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade));
         assert_eq!(serde_json::to_value(&signed).unwrap(), case["signed"], "{case}");
-        assert!(signed.verify_signature(&decision, ttl, reason.as_deref()));
+        assert!(signed.verify_signature(fleet, &decision, ttl, reason.as_deref()));
     }
     let consent = &v["graded"]["consent"];
     let cases = consent["cases"].as_array().unwrap();
@@ -825,41 +907,39 @@ fn the_graded_decision_vector_is_the_same_in_every_language() {
             assert_eq!(hex(&base64::engine::general_purpose::STANDARD.decode(&signed.k).unwrap()), consent["point_hex"].as_str().unwrap());
         }
         assert_eq!(crate::p256_point_from_spki_pem(consent["spki_pem"].as_str().unwrap()).map(|p| hex(&p)).as_deref(), Ok(consent["point_hex"].as_str().unwrap()));
-        assert_eq!(hex(&signed.message(&decision, ttl, reason.as_deref())), case["message_hex"].as_str().unwrap(), "{case}");
+        assert_eq!(hex(&signed.payload(&decision, ttl, reason.as_deref())), case["payload_hex"].as_str().unwrap(), "{case}");
         // A build that reads no consent certificate (its gate closed, as for a provisional OID) verifies no consent
         // signature — the genuine one included. Open in every build since the registered PEN 67762.
         if !mycelium_core::tls::consent_grade_oid_open() {
-            assert!(!signed.verify_signature(&decision, ttl, reason.as_deref()), "VERIFIED: a consent signature by a build whose provisional gate is closed: {case}");
+            assert!(!signed.verify_signature(fleet, &decision, ttl, reason.as_deref()), "VERIFIED: a consent signature by a build whose provisional gate is closed: {case}");
             continue;
         }
-        assert!(signed.verify_signature(&decision, ttl, reason.as_deref()), "VERIFY: the pinned consent signature: {case}");
+        assert!(signed.verify_signature(fleet, &decision, ttl, reason.as_deref()), "VERIFY: the pinned consent signature: {case}");
         for other in all.iter().copied().chain(["service"]).map(Some).chain([None]) {
             if other == Some(grade.as_str()) {
                 continue;
             }
             let altered = crate::SignedDecision { grade: other.map(str::to_string), ..signed.clone() };
-            assert!(!altered.verify_signature(&decision, ttl, reason.as_deref()), "ALTERED: the grade rewritten to {other:?} still verifies: {case}");
+            assert!(!altered.verify_signature(fleet, &decision, ttl, reason.as_deref()), "ALTERED: the grade rewritten to {other:?} still verifies: {case}");
         }
     }
 }
 
-/// **What the decider saw is in the signed message, the same in every language** (identity-and-lifecycle I7-S): the
+/// **What the decider saw is in the signed payload, the same in every language** (identity-and-lifecycle I7-S): the
 /// `shown` section of `tests/fixtures/decision/vector.json`, generated once and pinned, read by this test, jest and
 /// pytest.
-/// - Each case's message is the graded message followed by `shown/1`, the tool, the resource and the digest (each
-///   length-prefixed) and the request's expiry as a `u64`; the cases above, naming no block, are unchanged.
 /// - A service naming the block (Ed25519, deterministic) signs exactly the pinned body, through
 ///   `sign_grant_decision_naming` (which names the grade `service`) and through `ClientSigner`'s record form.
 /// - A consent principal's pinned P-256 signature verifies with its block and **not with any one field of the block
 ///   altered, nor with the block removed**: a relay cannot change what the decider says it saw.
 ///
-/// Seen failing first with the block's expiry written before the digest (every message differed from its pin).
+/// Seen failing first with the block's expiry written before the digest (every payload differed from its pin).
 #[test]
 fn the_shown_decision_vector_is_the_same_in_every_language() {
     let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/decision/vector.json")).unwrap();
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let seed: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&v["seed_hex"].as_str().unwrap()[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let (key, fleet) = (ed25519_dalek::SigningKey::from_bytes(&seed), vector_fleet(&v));
     let (decider, node, agent, t) = (v["decider"].as_str().unwrap(), v["node"].as_str().unwrap(), v["agent"].as_str().unwrap(), v["t"].as_u64().unwrap());
     let terms = |c: &serde_json::Value| (c["request"].as_str().unwrap().to_string(), c["decision"].as_str().unwrap().to_string(), c["ttl_secs"].as_u64(), c["reason"].as_str().map(str::to_string), c["grade"].as_str().unwrap().to_string());
     let shown_of = |c: &serde_json::Value| -> crate::Shown { serde_json::from_value(c["shown"].clone()).unwrap() };
@@ -868,38 +948,31 @@ fn the_shown_decision_vector_is_the_same_in_every_language() {
     for case in service {
         let (request, decision, ttl, reason, grade) = terms(case);
         let shown = shown_of(case);
-        let msg = crate::grant_decision_message_shown(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade), Some(&shown));
-        assert_eq!(hex(&msg), case["message_hex"].as_str().unwrap(), "{case}");
-        let mut expected = crate::grant_decision_message_graded(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade));
-        for part in ["shown/1", shown.tool.as_str(), shown.resource.as_str(), shown.arguments_digest.as_str()] {
-            expected.extend_from_slice(&(part.len() as u32).to_le_bytes());
-            expected.extend_from_slice(part.as_bytes());
-        }
-        expected.extend_from_slice(&shown.request_expires_at_ms.to_le_bytes());
-        assert_eq!(msg, expected, "the block follows the graded message: {case}");
-        let signed = crate::sign_grant_decision_naming(&key, decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, &shown);
+        let msg = crate::grant_decision_payload(decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, Some(&grade), Some(&shown));
+        assert_eq!(hex(&msg), case["payload_hex"].as_str().unwrap(), "{case}");
+        let signed = crate::sign_grant_decision_naming(&key, fleet, decider, node, agent, &request, &decision, ttl, reason.as_deref(), t, &shown);
         assert_eq!(serde_json::to_value(&signed).unwrap(), case["signed"], "{case}");
-        assert!(signed.verify_signature(&decision, ttl, reason.as_deref()));
+        assert!(signed.verify_signature(fleet, &decision, ttl, reason.as_deref()));
         // The block from a request record names the same four fields.
         let record = serde_json::json!({ "agent": agent, "request": request, "tool": shown.tool, "resource": shown.resource, "arguments_digest": shown.arguments_digest, "expires_at_ms": shown.request_expires_at_ms });
         assert_eq!(crate::Shown::from_record(&record), Some(shown.clone()));
-        let from_signer = crate::ClientSigner::new(key.clone(), decider).sign_grant_decision_naming(node, &record, &decision, ttl, reason.as_deref()).unwrap();
+        let from_signer = crate::ClientSigner::new(key.clone(), decider, fleet).sign_grant_decision_naming(node, &record, &decision, ttl, reason.as_deref()).unwrap();
         assert_eq!((from_signer.shown.as_ref(), from_signer.grade.as_deref()), (Some(&shown), Some("service")));
-        assert!(from_signer.verify_signature(&decision, ttl, reason.as_deref()));
+        assert!(from_signer.verify_signature(fleet, &decision, ttl, reason.as_deref()));
         // A block with no grade verifies as nothing: the block requires one.
-        assert!(!crate::SignedDecision { grade: None, ..signed.clone() }.verify_signature(&decision, ttl, reason.as_deref()));
+        assert!(!crate::SignedDecision { grade: None, ..signed.clone() }.verify_signature(fleet, &decision, ttl, reason.as_deref()));
     }
     let consent = &v["shown"]["consent"];
     for case in consent["cases"].as_array().unwrap() {
         let (request, decision, ttl, reason, grade) = terms(case);
         let signed: crate::SignedDecision = serde_json::from_value(case["signed"].clone()).unwrap();
         assert_eq!((signed.decider.as_str(), signed.request.as_str(), signed.grade.as_deref(), signed.shown.as_ref()), (consent["decider"].as_str().unwrap(), request.as_str(), Some(grade.as_str()), Some(&shown_of(case))));
-        assert_eq!(hex(&signed.message(&decision, ttl, reason.as_deref())), case["message_hex"].as_str().unwrap(), "{case}");
+        assert_eq!(hex(&signed.payload(&decision, ttl, reason.as_deref())), case["payload_hex"].as_str().unwrap(), "{case}");
         if !mycelium_core::tls::consent_grade_oid_open() {
-            assert!(!signed.verify_signature(&decision, ttl, reason.as_deref()), "VERIFIED: a consent signature by a build whose provisional gate is closed: {case}");
+            assert!(!signed.verify_signature(fleet, &decision, ttl, reason.as_deref()), "VERIFIED: a consent signature by a build whose provisional gate is closed: {case}");
             continue;
         }
-        assert!(signed.verify_signature(&decision, ttl, reason.as_deref()), "VERIFY: the pinned consent signature: {case}");
+        assert!(signed.verify_signature(fleet, &decision, ttl, reason.as_deref()), "VERIFY: the pinned consent signature: {case}");
         let s = shown_of(case);
         let altered = [
             ("tool", crate::Shown { tool: format!("{}x", s.tool), ..s.clone() }),
@@ -910,8 +983,31 @@ fn the_shown_decision_vector_is_the_same_in_every_language() {
         for (field, other) in altered {
             assert_eq!(s.differs_from(&other), Some(field));
             let body = crate::SignedDecision { shown: Some(other), ..signed.clone() };
-            assert!(!body.verify_signature(&decision, ttl, reason.as_deref()), "ALTERED: {field} rewritten still verifies: {case}");
+            assert!(!body.verify_signature(fleet, &decision, ttl, reason.as_deref()), "ALTERED: {field} rewritten still verifies: {case}");
         }
-        assert!(!crate::SignedDecision { shown: None, ..signed.clone() }.verify_signature(&decision, ttl, reason.as_deref()), "REMOVED: the block dropped still verifies: {case}");
+        assert!(!crate::SignedDecision { shown: None, ..signed.clone() }.verify_signature(fleet, &decision, ttl, reason.as_deref()), "REMOVED: the block dropped still verifies: {case}");
+    }
+}
+
+/// **What a client's call and a decision sign is what the vectors state**, made without this code.
+#[test]
+fn a_calls_and_a_decisions_payload_are_the_vectors() {
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let vectors = |file: &str| serde_json::from_str::<serde_json::Value>(file).unwrap()["vectors"].as_array().unwrap().clone();
+    for v in vectors(include_str!("../../tests/fixtures/sig-v3/call__client.json")) {
+        let s = &v["states"];
+        let text = |k: &str| s[k].as_str().unwrap();
+        let digest = crate::client_arguments_digest(&serde_json::from_str(text("arguments_canonical")).unwrap());
+        let instance = u64::from_str_radix(text("instance_hex"), 16).unwrap();
+        let ours = client_signature_payload(text("principal"), text("operation"), text("resource"), &digest, s["issued_at_ms"].as_u64().unwrap(), instance, s["counter"].as_u64().unwrap());
+        assert_eq!(hex(&ours), v["payload_hex"], "{s}");
+    }
+    let decisions = [include_str!("../../tests/fixtures/sig-v3/grant__decision-service.json"), include_str!("../../tests/fixtures/sig-v3/grant__decision-consent.json")];
+    for v in decisions.into_iter().flat_map(vectors) {
+        let s = &v["states"];
+        let text = |k: &str| s[k].as_str().unwrap();
+        let shown: Option<crate::Shown> = serde_json::from_value(s["shown"].clone()).unwrap();
+        let ours = crate::grant_decision_payload(text("decider"), text("node"), text("agent"), text("request"), text("decision"), s["ttl_secs"].as_u64(), s["reason"].as_str(), s["issued_at_ms"].as_u64().unwrap(), s["grade"].as_str(), shown.as_ref());
+        assert_eq!(hex(&ours), v["payload_hex"], "{s}");
     }
 }

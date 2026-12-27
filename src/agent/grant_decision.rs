@@ -4,7 +4,7 @@
 //!
 //! The signed bytes name the decider, the node the decision is addressed to, the request's holder and id, the decision
 //! and its terms (an issue's `ttl_secs`, a refusal's or revocation's reason), and the decider's clock
-//! ([`grant_decision_message`]). The addressed node verifies, in order: the signature under the key it carries, that
+//! ([`grant_decision_payload`]), for **one fleet**, in the signing envelope (`docs/reference/signatures.md`). The addressed node verifies, in order: the signature under the key it carries, that
 //! key the decider's current client key here (`client_cert::client_key_standing`) — else `not_the_decider`; the
 //! holder and request the same as the route's path — else `decision_retargeted`; the addressed node itself — else
 //! `not_addressed_here`; the clock inside the caller envelope's window — else `stale`. The decision routes take one
@@ -14,13 +14,12 @@
 //!
 //! **What the signature names** (identity-and-lifecycle I7-S, PR 1; the maintainer's decisions of 2026-11-20). Since
 //! I7-S a decision names **what its decider saw**: the request's tool, resource, arguments digest and expiry, in one
-//! block ([`Shown`]) signed after the grade ([`grant_decision_message_shown`]). The addressed node compares the block
+//! block ([`Shown`]) signed after the grade. The addressed node compares the block
 //! with its own copy of the request record, field by field, and refuses a difference by name
 //! (`decision_names_another_request`, `http/grants.rs`): a member who rewrites the record after the decider read it
 //! no longer moves the decision onto another request. A consent decider's decision names the block or is refused
 //! (`decision_shown_missing`); a service's that names nothing is refused by default (`decision_names_nothing`;
-//! `gateway_accept_unnamed_decisions`, one release, counted, `deprecations.md` §123). A decision with no block has
-//! exactly the bytes it had before, so every earlier signature stands.
+//! `gateway_accept_unnamed_decisions`, one release, counted, `deprecations.md` §123).
 //!
 //! **The replay** (#813's review, F1, 2026-11-19; open from I3 until I7-S's second PR): the answer a replay "found"
 //! was `…/issued`, a KV record any member can tombstone — with it gone, the same signed body was admitted again within
@@ -32,18 +31,18 @@
 //!
 //! ## The grade (identity-and-lifecycle I7: P1, P2, P4 as H2 revised it, P7)
 //!
-//! A decider is one of two kinds, told apart by its principal and bound to its key's kind:
+//! A decider is one of two kinds, told apart by its principal, which **picks the domain**, and with it the kind of key: a
+//! signature made as the other kind verifies nowhere, at the routes or by [`SignedDecision::verify_signature`].
 //!
-//! - a **service**, `token:{issuer}/{name}`, signing with its client certificate's Ed25519 key (`k` 32 bytes, `sig`
-//!   64). Its decision is recorded `signed_with.grade = "service"`. Its body names no grade (a pre-I7 SDK's body, which
-//!   verifies unchanged) or names `service`; any other grade is refused;
+//! - a **service**, `token:{issuer}/{name}`, signing with its client certificate's Ed25519 key (`k` 32 bytes) as
+//!   `grant/decision-service`. Its decision is recorded `signed_with.grade = "service"`. Its body names no grade or names `service`; any other grade is refused;
 //! - a **consent principal**, `consent:{issuer}/{name}`, signing with the P-256 key its consent certificate names
-//!   (`k` the 65-byte uncompressed point, `sig` an ASN.1 DER ECDSA signature over SHA-256). Its body **names its
+//!   (`k` the 65-byte uncompressed point) as `grant/decision-consent`. Its body **names its
 //!   grade** — a body without one is refused before anything else is checked — and the grade must be the one in the
 //!   **certificate at the principal's mark**, or the decision is refused. A key of the other kind under either
 //!   principal is refused: a service key is never a consent key.
 //!
-//! The grade is inside the signed message ([`grant_decision_message_graded`]), so a relay cannot alter it.
+//! The grade is inside the signed payload, so a relay cannot alter it.
 //!
 //! **What the grade says.** A consent grade is *what the operator who issued the certificate was told* about where
 //! the key lives; the fleet CA signed that statement, and no verifier can observe it (S-presence: a software key and
@@ -56,7 +55,7 @@
 //! 67762, so the gate is open in every build, closed only by a test's switch —
 //! (`mycelium_core::tls::consent_grade_oid_open`), a build that is not a test build refuses a consent decider's
 //! decision by name (`consent_grade_oid_provisional`) before it reads a key or checks a signature, and
-//! `mycelium_core::tls::verify_consent_p256` verifies nothing.
+//! [`SignedDecision::verify_signature`] verifies no consent decision.
 //!
 //! `recording` is accepted only in a `sim` build.
 //!
@@ -68,10 +67,9 @@
 //! read the newer one would take its grade. The entry is the operator's configuration, which no member writes — so a
 //! node never relies on which certificate reached it first.
 
+#[cfg(feature = "tls")]
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
-
-/// Domain tag of the signed message.
-pub const GRANT_DECISION_TAG: &[u8] = b"mycelium.gateway/grant-decision/1";
 
 /// A decision's signature, sent as the decision body's `signed` field.
 ///
@@ -81,7 +79,7 @@ pub const GRANT_DECISION_TAG: &[u8] = b"mycelium.gateway/grant-decision/1";
 /// struct literal is refused (`docs/guide/deprecations.md` §118).
 ///
 /// ```
-/// let d = mycelium::SignedDecision::from_parts("consent:fleet/richard", "127.0.0.1:7946", "token:fleet/forecaster", "r1", 1, "a2V5", "c2ln", Some("tty"))
+/// let d = mycelium::SignedDecision::from_parts("fleet id", "consent:fleet/richard", "127.0.0.1:7946", "token:fleet/forecaster", "r1", 1, "a2V5", "c2ln", Some("tty"))
 ///     .naming(mycelium::Shown::new("weather.forecast", "tool:weather.forecast@127.0.0.1:7946", "ab12", 2));
 /// assert_eq!((d.grade.as_deref(), d.shown.as_ref().map(|s| s.tool.as_str())), (Some("tty"), Some("weather.forecast")));
 /// ```
@@ -89,13 +87,16 @@ pub const GRANT_DECISION_TAG: &[u8] = b"mycelium.gateway/grant-decision/1";
 /// The same fields as a literal do not compile — the twin of the block above, so the error is the literal:
 ///
 /// ```compile_fail
-/// let d = mycelium::SignedDecision { decider: "consent:fleet/richard".into(), node: "127.0.0.1:7946".into(), agent: "token:fleet/forecaster".into(), request: "r1".into(), t: 1, k: "a2V5".into(), sig: "c2ln".into(), grade: Some("tty".into()) };
+/// let d = mycelium::SignedDecision { f: "fleet id".into(), decider: "consent:fleet/richard".into(), node: "127.0.0.1:7946".into(), agent: "token:fleet/forecaster".into(), request: "r1".into(), t: 1, k: "a2V5".into(), sig: "c2ln".into(), grade: Some("tty".into()) };
 /// # let _ = d;
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SignedDecision {
+    /// The fleet the decider signs for: its id, 64 lowercase hex digits. The signature holds it; this copy only lets a node of
+    /// another fleet say so (`decision_wrong_fleet`).
+    pub f: String,
     /// The principal who decided, as its client certificate names it (`token:{issuer}/{name}`).
     pub decider: String,
     /// The node the decision is addressed to: its node id, as `GET /health` reports it.
@@ -109,20 +110,15 @@ pub struct SignedDecision {
     /// Base64 of the decider's key: a service's client-certificate Ed25519 key (32 bytes), or a consent principal's
     /// P-256 point (65 bytes, uncompressed X9.63 — identity-and-lifecycle I7).
     pub k: String,
-    /// Base64 of the signature over [`grant_decision_message_graded`]: Ed25519 (64 bytes) under a service key, ASN.1
-    /// DER ECDSA over SHA-256 under a consent key.
+    /// The signature over [`grant_decision_payload`], as a record carries it: one base64 string (`sig::Signature`).
     pub sig: String,
-    /// The grade the signer names, inside the signature (identity-and-lifecycle I7). Absent from a service's body (a
-    /// pre-I7 body), or `service` there; **required** of a consent principal, and equal to its certificate's. Never
-    /// empty. Serialised only when present, so a pre-I7 body is byte-for-byte what it was — and a node before I7
-    /// refuses a body that carries it (unknown field), so verifiers are upgraded before a signer names a grade.
+    /// The grade the signer names, inside the signature (identity-and-lifecycle I7). Absent from a service's body, or
+    /// `service` there; **required** of a consent principal, and equal to its certificate's. Never empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<String>,
     /// **What the decider saw** (identity-and-lifecycle I7-S): the request's tool, resource, arguments digest and
     /// expiry, inside the signature after the grade — so a block requires a grade. The addressed node compares it
-    /// with its own copy of the request record and refuses a difference by name. Serialised only when present, so a
-    /// body without it is byte-for-byte what it was — and a node before I7-S refuses a body that carries it (unknown
-    /// field), so the gateways are upgraded before a signer names the block.
+    /// with its own copy of the request record and refuses a difference by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Shown>,
 }
@@ -149,9 +145,6 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// The block's marker in the signed message: room for later fields under another version.
-    pub const MARKER: &'static str = "shown/1";
-
     /// A block from its fields.
     pub fn new(tool: impl Into<String>, resource: impl Into<String>, arguments_digest: impl Into<String>, request_expires_at_ms: u64) -> Self {
         Self { tool: tool.into(), resource: resource.into(), arguments_digest: arguments_digest.into(), request_expires_at_ms }
@@ -255,7 +248,7 @@ impl SignedWith {
 }
 
 /// Whether `principal` is a consent principal (`consent:{issuer}/{name}`, identity-and-lifecycle I7).
-#[cfg(all(feature = "gateway", feature = "tls"))]
+#[cfg(feature = "tls")]
 pub(crate) fn is_consent_principal(principal: &str) -> bool {
     principal.starts_with("consent:")
 }
@@ -265,89 +258,54 @@ pub fn recording_grade_accepted_when(sim_build: bool) -> bool {
     sim_build
 }
 
-/// A decision's key, decoded by its kind (identity-and-lifecycle I7, P2).
+/// The key a decision carries, by its kind.
 #[cfg(feature = "tls")]
+#[derive(Clone, Debug)]
 enum DeciderKey {
-    Ed25519([u8; 32], [u8; 64]),
-    P256(Box<[u8; 65]>, Vec<u8>),
+    Ed25519([u8; 32]),
+    P256(Box<[u8; 65]>),
 }
-
-/// The longest ASN.1 DER ECDSA P-256 signature: a SEQUENCE of two 33-byte INTEGERs.
-#[cfg(feature = "tls")]
-const P256_DER_SIG_MAX: usize = 72;
 
 #[cfg(feature = "tls")]
 impl DeciderKey {
-    /// `k` and `sig` decoded by `k`'s length: 32 bytes is an Ed25519 key with a 64-byte signature, 65 a P-256 point
-    /// with a DER signature. Anything else is `None`.
+    /// `k` by its length: 32 bytes is an Ed25519 key, 65 a P-256 point. Anything else is `None`.
     fn decode(signed: &SignedDecision) -> Option<Self> {
         use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let (k, sig) = (b64.decode(&signed.k).ok()?, b64.decode(&signed.sig).ok()?);
+        let k = base64::engine::general_purpose::STANDARD.decode(&signed.k).ok()?;
         match k.len() {
-            32 => Some(Self::Ed25519(k.try_into().ok()?, sig.try_into().ok()?)),
-            65 if !sig.is_empty() && sig.len() <= P256_DER_SIG_MAX => Some(Self::P256(Box::new(k.try_into().ok()?), sig)),
+            32 => Some(Self::Ed25519(k.try_into().ok()?)),
+            65 => Some(Self::P256(Box::new(k.try_into().ok()?))),
             _ => None,
         }
     }
 
-    fn verifies(&self, msg: &[u8]) -> bool {
+    /// The key as the signing envelope's verifier takes it; `None` for bytes that are no key of their kind.
+    fn public(&self) -> Option<sig::PublicKey> {
         match self {
-            Self::Ed25519(key, sig) => crate::tls::verify_bytes(key, msg, sig),
-            // Gated: `false` in a build that reads no consent certificate.
-            Self::P256(point, sig) => mycelium_core::tls::verify_consent_p256(point, msg, sig),
+            Self::Ed25519(key) => sig::PublicKey::from_bytes(sig::Suite::Ed25519, key).ok(),
+            Self::P256(point) => sig::PublicKey::from_bytes(sig::Suite::P256, point.as_slice()).ok(),
         }
     }
 }
 
-/// The bytes a decider signs: [`GRANT_DECISION_TAG`], then the decider, the addressed node, the holder, the request,
+/// The domain a decision of `decider` is signed in: **the principal picks it**, never the key's length. A key of the other
+/// kind fits no signature of the domain.
+#[cfg(feature = "tls")]
+fn domain_of(decider: &str) -> &'static sig::Domain<sig::Fleet> {
+    if is_consent_principal(decider) { &sig::domain::GRANT_DECISION_CONSENT } else { &sig::domain::GRANT_DECISION_SERVICE }
+}
+
+/// What a decider signs: the decider, the addressed node, the holder, the request,
 /// the decision (`issue`, `refuse` or `revoke`), an issue's `ttl_secs` in decimal (empty when absent) and the reason
 /// (empty when absent) — each as a `u32` little-endian length and its bytes — then `issued_at_ms` as a `u64`
-/// little-endian. **Published format**: the SDKs compute it, and `tests/fixtures/decision/vector.json` pins it in all
-/// three languages. This is the message of a decision naming **no grade**; [`grant_decision_message_graded`] is the
-/// whole format.
+/// little-endian; then one byte, 1 where a grade is named and 0 where none is, and the grade as a length and its bytes, empty
+/// where there is none; then one byte, 1 where the decision names what the decider saw ([`Shown`]) and 0 where it does not, and
+/// for 1 the tool, the resource and the arguments digest, each as a length and its bytes, and the request's expiry as a `u64`.
+///
+/// **A block requires a grade**: a verifier refuses a body naming the block without one (`decision_shown_ungraded`).
+/// **Published format**: the SDKs compute it, and `tests/fixtures/sig-v3/grant__decision-*.json` pin it in all three languages.
 #[allow(clippy::too_many_arguments)]
-pub fn grant_decision_message(
-    decider: &str,
-    node: &str,
-    agent: &str,
-    request: &str,
-    decision: &str,
-    ttl_secs: Option<u64>,
-    reason: Option<&str>,
-    issued_at_ms: u64,
-) -> Vec<u8> {
-    grant_decision_message_shown(decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, None, None)
-}
-
-/// [`grant_decision_message`] with the signer's **grade** (identity-and-lifecycle I7): when `grade` is `Some`, a `u32`
-/// little-endian length and the grade's bytes follow `issued_at_ms`; when it is `None` nothing follows, so a decision
-/// naming no grade has exactly the message it had before I7 and every signature over it stands. An empty grade is no
-/// grade a verifier accepts (a signed decision naming `""` is refused), and this writes it as its zero length.
-/// **Published format**, pinned with and without a grade in `tests/fixtures/decision/vector.json`.
-#[allow(clippy::too_many_arguments)]
-pub fn grant_decision_message_graded(
-    decider: &str,
-    node: &str,
-    agent: &str,
-    request: &str,
-    decision: &str,
-    ttl_secs: Option<u64>,
-    reason: Option<&str>,
-    issued_at_ms: u64,
-    grade: Option<&str>,
-) -> Vec<u8> {
-    grant_decision_message_shown(decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, grade, None)
-}
-
-/// [`grant_decision_message_graded`] with **what the decider saw** (identity-and-lifecycle I7-S, D1): when `shown` is
-/// `Some`, after the grade come [`Shown::MARKER`], the tool, the resource and the arguments digest — each a `u32`
-/// little-endian length and its bytes — then the request's `expires_at_ms` as a `u64` little-endian. When it is
-/// `None` nothing follows the grade, so every earlier signature stands. **A block requires a grade**: a verifier
-/// refuses a body naming the block without one (`decision_shown_ungraded`). **Published format**, pinned in
-/// `tests/fixtures/decision/vector.json` (`shown`).
-#[allow(clippy::too_many_arguments)]
-pub fn grant_decision_message_shown(
+pub fn grant_decision_payload(
     decider: &str,
     node: &str,
     agent: &str,
@@ -359,21 +317,22 @@ pub fn grant_decision_message_shown(
     grade: Option<&str>,
     shown: Option<&Shown>,
 ) -> Vec<u8> {
-    let ttl = ttl_secs.map(|t| t.to_string()).unwrap_or_default();
-    let mut out = GRANT_DECISION_TAG.to_vec();
-    for part in [decider, node, agent, request, decision, ttl.as_str(), reason.unwrap_or("")] {
+    fn text(out: &mut Vec<u8>, part: &str) {
         out.extend_from_slice(&(part.len() as u32).to_le_bytes());
         out.extend_from_slice(part.as_bytes());
     }
-    out.extend_from_slice(&issued_at_ms.to_le_bytes());
-    if let Some(grade) = grade {
-        out.extend_from_slice(&(grade.len() as u32).to_le_bytes());
-        out.extend_from_slice(grade.as_bytes());
+    let ttl = ttl_secs.map(|t| t.to_string()).unwrap_or_default();
+    let mut out = Vec::new();
+    for part in [decider, node, agent, request, decision, ttl.as_str(), reason.unwrap_or("")] {
+        text(&mut out, part);
     }
+    out.extend_from_slice(&issued_at_ms.to_le_bytes());
+    out.push(u8::from(grade.is_some()));
+    text(&mut out, grade.unwrap_or(""));
+    out.push(u8::from(shown.is_some()));
     if let Some(shown) = shown {
-        for part in [Shown::MARKER, shown.tool.as_str(), shown.resource.as_str(), shown.arguments_digest.as_str()] {
-            out.extend_from_slice(&(part.len() as u32).to_le_bytes());
-            out.extend_from_slice(part.as_bytes());
+        for part in [&shown.tool, &shown.resource, &shown.arguments_digest] {
+            text(&mut out, part);
         }
         out.extend_from_slice(&shown.request_expires_at_ms.to_le_bytes());
     }
@@ -381,11 +340,12 @@ pub fn grant_decision_message_shown(
 }
 
 impl SignedDecision {
-    /// A signed decision from its parts, as a signer outside this crate assembles one: `k` and `sig` base64 (see the
+    /// A signed decision from its parts, as a signer outside this crate assembles one: `f` the fleet's id, `k` and `sig` base64 (see the
     /// fields), `grade` the grade named inside the signature, if any. Nothing is checked here; the node the decision
     /// is addressed to verifies it.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
+        f: impl Into<String>,
         decider: impl Into<String>,
         node: impl Into<String>,
         agent: impl Into<String>,
@@ -395,43 +355,48 @@ impl SignedDecision {
         sig: impl Into<String>,
         grade: Option<&str>,
     ) -> Self {
-        Self { decider: decider.into(), node: node.into(), agent: agent.into(), request: request.into(), t, k: k.into(), sig: sig.into(), grade: grade.map(str::to_string), shown: None }
+        Self { f: f.into(), decider: decider.into(), node: node.into(), agent: agent.into(), request: request.into(), t, k: k.into(), sig: sig.into(), grade: grade.map(str::to_string), shown: None }
     }
 
-    /// The same decision naming what its decider saw (identity-and-lifecycle I7-S): `sig` must be over the message
-    /// with the block ([`grant_decision_message_shown`]).
+    /// The same decision naming what its decider saw (identity-and-lifecycle I7-S): `sig` must be over the payload
+    /// with the block ([`grant_decision_payload`]).
     pub fn naming(mut self, shown: Shown) -> Self {
         self.shown = Some(shown);
         self
     }
 
-    /// Whether `sig` is a signature under `k` over this decision — the signed fields, the decision's terms and the
+    /// Whether `sig` is a signature under `k` over this decision, made for `fleet` as the kind its decider's principal says —
+    /// the signed fields, the decision's terms and the
     /// grade the body names — for re-verifying a record afterwards (an evidence record's `signed_decision`, a
-    /// refusal's or revocation's `signed`). It checks the signature only, under the key's kind (Ed25519, or P-256 for
-    /// a consent key): whether `k` was the decider's current key at `t`, and whether the grade is its certificate's,
+    /// refusal's or revocation's `signed`). It checks the signature only, and a key of the other kind
+    /// never fits: whether `k` was the decider's current key at `t`, and whether the grade is its certificate's,
     /// are read from the decider's `sys/client-cert/` records. `false` for a body naming an empty grade, and for a
     /// consent key's signature in a build that reads no consent certificate (the provisional gate).
     #[cfg(feature = "tls")]
-    pub fn verify_signature(&self, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> bool {
+    pub fn verify_signature(&self, fleet: sig::FleetId, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> bool {
         if self.grade.as_deref() == Some("") || (self.shown.is_some() && self.grade.is_none()) {
             return false;
         }
-        let Some(key) = DeciderKey::decode(self) else { return false };
-        key.verifies(&self.message(decision, ttl_secs, reason))
+        if is_consent_principal(&self.decider) && !mycelium_core::tls::consent_grade_oid_open() {
+            return false;
+        }
+        let (Some(key), Ok(carried)) = (DeciderKey::decode(self).and_then(|k| k.public()), sig::Signature::from_base64(&self.sig)) else { return false };
+        sig::verify(domain_of(&self.decider), fleet, &[key], &self.payload(decision, ttl_secs, reason), &carried).is_ok()
     }
 
-    /// The bytes this decision's signature is over, for `decision` and its terms.
-    pub fn message(&self, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> Vec<u8> {
-        grant_decision_message_shown(&self.decider, &self.node, &self.agent, &self.request, decision, ttl_secs, reason, self.t, self.grade.as_deref(), self.shown.as_ref())
+    /// What this decision's signature is over, for `decision` and its terms.
+    pub fn payload(&self, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>) -> Vec<u8> {
+        grant_decision_payload(&self.decider, &self.node, &self.agent, &self.request, decision, ttl_secs, reason, self.t, self.grade.as_deref(), self.shown.as_ref())
     }
 }
 
-/// Sign a decision with `key` as `decider`, at `issued_at_ms`, naming no grade (a service's decision is recorded
+/// Sign a decision with `key` as `decider`, for `fleet`, at `issued_at_ms`, naming no grade (a service's decision is recorded
 /// `service` either way).
 #[cfg(feature = "tls")]
 #[allow(clippy::too_many_arguments)]
 pub fn sign_grant_decision(
     key: &ed25519_dalek::SigningKey,
+    fleet: sig::FleetId,
     decider: &str,
     node: &str,
     agent: &str,
@@ -441,7 +406,7 @@ pub fn sign_grant_decision(
     reason: Option<&str>,
     issued_at_ms: u64,
 ) -> SignedDecision {
-    sign_grant_decision_graded(key, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, None)
+    sign_grant_decision_graded(key, fleet, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, None)
 }
 
 /// [`sign_grant_decision`] naming `grade` inside the signature (identity-and-lifecycle I7). An Ed25519 key is a
@@ -451,6 +416,7 @@ pub fn sign_grant_decision(
 #[allow(clippy::too_many_arguments)]
 pub fn sign_grant_decision_graded(
     key: &ed25519_dalek::SigningKey,
+    fleet: sig::FleetId,
     decider: &str,
     node: &str,
     agent: &str,
@@ -461,7 +427,7 @@ pub fn sign_grant_decision_graded(
     issued_at_ms: u64,
     grade: Option<&str>,
 ) -> SignedDecision {
-    sign_with(key, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, grade, None)
+    sign_with(&sig::SecretKey::ed25519(key), fleet, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, grade, None)
 }
 
 /// [`sign_grant_decision`] **naming what the decider saw** (identity-and-lifecycle I7-S): the block `shown`, after the
@@ -471,6 +437,7 @@ pub fn sign_grant_decision_graded(
 #[allow(clippy::too_many_arguments)]
 pub fn sign_grant_decision_naming(
     key: &ed25519_dalek::SigningKey,
+    fleet: sig::FleetId,
     decider: &str,
     node: &str,
     agent: &str,
@@ -481,13 +448,14 @@ pub fn sign_grant_decision_naming(
     issued_at_ms: u64,
     shown: &Shown,
 ) -> SignedDecision {
-    sign_with(key, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, Some(GRADE_SERVICE), Some(shown))
+    sign_with(&sig::SecretKey::ed25519(key), fleet, decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, Some(GRADE_SERVICE), Some(shown))
 }
 
 #[cfg(feature = "tls")]
 #[allow(clippy::too_many_arguments)]
-fn sign_with(
-    key: &ed25519_dalek::SigningKey,
+pub(crate) fn sign_with(
+    key: &sig::SecretKey,
+    fleet: sig::FleetId,
     decider: &str,
     node: &str,
     agent: &str,
@@ -500,17 +468,17 @@ fn sign_with(
     shown: Option<&Shown>,
 ) -> SignedDecision {
     use base64::Engine as _;
-    use ed25519_dalek::Signer as _;
-    let msg = grant_decision_message_shown(decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, grade, shown);
-    let b64 = base64::engine::general_purpose::STANDARD;
+    let payload = grant_decision_payload(decider, node, agent, request, decision, ttl_secs, reason, issued_at_ms, grade, shown);
+    let sig = sig::sign(&sig::domain::GRANT_DECISION_SERVICE, fleet, key, &payload).expect("an Ed25519 key signs");
     SignedDecision {
+        f: fleet.to_string(),
         decider: decider.to_string(),
         node: node.to_string(),
         agent: agent.to_string(),
         request: request.to_string(),
         t: issued_at_ms,
-        k: b64.encode(key.verifying_key().to_bytes()),
-        sig: b64.encode(key.sign(&msg).to_bytes()),
+        k: base64::engine::general_purpose::STANDARD.encode(key.public().as_bytes()),
+        sig: sig.to_base64(),
         grade: grade.map(str::to_string),
         shown: shown.cloned(),
     }
@@ -520,8 +488,10 @@ fn sign_with(
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DecisionRefusal {
-    /// `signed` does not decode: a key or signature of the wrong length or not base64.
+    /// `signed` does not decode: no fleet's id, no key, or no signature a record carries.
     Malformed,
+    /// Signed for another fleet, by its `f` (the id it names, in the detail).
+    WrongFleet(String),
     /// The signature does not verify under the key it carries, or that key is not the decider's current client key
     /// here (unknown, superseded, or no certificate on record) — the detail says which.
     NotTheDecider(String),
@@ -580,6 +550,7 @@ impl DecisionRefusal {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Malformed => "decision_signature_malformed",
+            Self::WrongFleet(_) => "decision_wrong_fleet",
             Self::NotTheDecider(_) | Self::CertificateUnread(_) | Self::KeyNotOnRecord(_) => "not_the_decider",
             Self::Retargeted => "decision_retargeted",
             Self::NotAddressedHere(_) => "not_addressed_here",
@@ -613,7 +584,8 @@ impl DecisionRefusal {
 
     pub(crate) fn detail(&self) -> String {
         match self {
-            Self::Malformed => "signed.k is not a base64 32-byte Ed25519 key with a base64 64-byte signature, nor a base64 65-byte P-256 point with a base64 DER signature".into(),
+            Self::Malformed => "signed.f is not a fleet's id (64 lowercase hex digits), signed.k not a base64 Ed25519 key or P-256 point, or signed.sig not a signature in base64".into(),
+            Self::WrongFleet(f) => format!("the decision is signed for the fleet {f}, not this one: sign with the fleet's id that `mycelium tls issue` wrote beside the certificate"),
             Self::NotTheDecider(why) | Self::CertificateUnread(why) | Self::KeyNotOnRecord(why) => why.clone(),
             Self::Retargeted => "the signed agent or request is not this route's: a decision is signed for one request".into(),
             Self::NotAddressedHere(node) => format!("the decision is addressed to {node}, not this node; deliver it there"),
@@ -652,7 +624,8 @@ impl DecisionRefusal {
             | Self::ConsentUnread
             | Self::CertificateUnread(_)
             | Self::KeyNotOnRecord(_) => Verdict::Indeterminate,
-            Self::NotTheDecider(_)
+            Self::WrongFleet(_)
+            | Self::NotTheDecider(_)
             | Self::Retargeted
             | Self::NotAddressedHere(_)
             | Self::Stale
@@ -736,6 +709,8 @@ pub(crate) fn verify_key(
         return Err(DecisionRefusal::ConsentUnread);
     }
     let key = DeciderKey::decode(signed).ok_or(DecisionRefusal::Malformed)?;
+    let carried = sig::Signature::from_base64(&signed.sig).map_err(|_| DecisionRefusal::Malformed)?;
+    let named = signed.f.parse::<sig::FleetId>().map_err(|_| DecisionRefusal::Malformed)?;
     if matches!(key, DeciderKey::P256(..)) && !mycelium_core::tls::consent_grade_oid_open() {
         return Err(DecisionRefusal::ConsentUnread);
     }
@@ -752,8 +727,9 @@ pub(crate) fn verify_key(
     if let Some(refusal) = shown_refusal(ctx, signed.shown.is_some(), signed.grade.is_some(), consent, decision) {
         return Err(refusal);
     }
-    if ctx.tls.get().is_none() {
-        return Err(DecisionRefusal::Unverifiable);
+    let Some(tls) = ctx.tls.get() else { return Err(DecisionRefusal::Unverifiable) };
+    if named != tls.fleet() {
+        return Err(DecisionRefusal::WrongFleet(signed.f.clone()));
     }
     // The key's kind is the principal's: a service key is never a consent key, nor the reverse (H1).
     match (&key, consent) {
@@ -765,21 +741,21 @@ pub(crate) fn verify_key(
         }
         _ => {}
     }
-    let msg = signed.message(decision, ttl_secs, reason);
-    if !key.verifies(&msg) {
+    let public = key.public().ok_or(DecisionRefusal::Malformed)?;
+    if sig::verify(domain_of(&signed.decider), tls.fleet(), &[public], &signed.payload(decision, ttl_secs, reason), &carried).is_err() {
         return Err(DecisionRefusal::NotTheDecider(format!("the signature is not {}'s over this decision", signed.decider)));
     }
     // After the signature, so a forgery answers as one.
     let superseded = || DecisionRefusal::NotTheDecider(format!("the key is one {} held before a newer certificate", signed.decider));
     let signed_with = match &key {
-        DeciderKey::Ed25519(key, _) => match super::client_cert::client_key_standing(ctx, &signed.decider, key) {
+        DeciderKey::Ed25519(key) => match super::client_cert::client_key_standing(ctx, &signed.decider, key) {
             ClientKeyStanding::Current => {
                 SignedWith::service().from_certificate(ctx.client_certs.mark(&signed.decider).filter(|m| m.key == *key).map(|m| m.serial), None)
             }
             ClientKeyStanding::Superseded => return Err(superseded()),
             _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s client key on record here", signed.decider))),
         },
-        DeciderKey::P256(point, _) => match super::client_cert::consent_key_grade(ctx, &signed.decider, point) {
+        DeciderKey::P256(point) => match super::client_cert::consent_key_grade(ctx, &signed.decider, point) {
             (ClientKeyStanding::Current, Some(read)) => {
                 let certified = read.grade;
                 // `GradeMissing` returned above, so the body names one.

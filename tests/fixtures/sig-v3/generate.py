@@ -43,8 +43,8 @@ DOMAINS = [
     ('federation/descriptor', ED, NONE), ('knowledge/member-record', ED, FLEET), ('knowledge/member-head', ED, FLEET),
     ('knowledge/external-record', ED, NONE), ('knowledge/external-head', ED, NONE), ('knowledge/cohort', ED, FLEET),
     ('rights/head', ED, FLEET), ('facts/document', ED, ORIGIN), ('facts/field', ED, ORIGIN),
-    ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
-    ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
+    ('commitment/announcement', ED, FLEET), ('commitment/offer', ED, FLEET), ('commitment/close', ED, FLEET), ('commitment/award', ED, FLEET),
+    ('commitment/report', ED, FLEET), ('commitment/assessment', ED, FLEET), ('catalogue/entry', PAIR, NONE), ('catalogue/acceptance', PAIR, NONE),
     ('app/example.note-1', ED, FLEET),
 ]
 
@@ -211,7 +211,7 @@ CALLER = {
     # What travels beside the statement: any JSON here, for its layout is its own record's.
     'm': {'grant': {'mandate': {'term': 'r1'}, 'signature': 'c2ln'}, 'possession': 'cHJvb2Y='},
     'cm': {'term': 'c113718690000000001'},
-    'cs': {'k': 'a2V5', 'sig': 'c2ln'},
+    'cs': {'f': FLEET_ID.hex(), 'k': 'a2V5', 'sig': 'c2ln'},
     'cn': {'t': 1735214400000, 'i': '00000000000000ff', 'c': 7},
     'ot': 'eyJhbGciOiJSUzI1NiJ9.e30.c2ln',
 }
@@ -269,12 +269,56 @@ def mandate_checkpoint(c: dict) -> bytes:
             + struct.pack('<QQI', c['seq'], c['issued_at_ms'], len(c['revoked'])) + b''.join(map(text, c['revoked'])))
 
 
+def lp(value: bytes) -> bytes:
+    return struct.pack('<I', len(value)) + value
+
+
+# A client's own signature on one call: who calls, what, on which arguments, when, and which of this client's calls it is.
+CLIENT_CALL = {'principal': 'token:fleet/forecaster', 'operation': 'tools/call', 'resource': 'tool:weather.forecast',
+               'arguments_canonical': '{"city":"Lyon","days":3}', 'issued_at_ms': 1767225600000, 'instance_hex': '0123456789abcdef', 'counter': 5}
+
+
+def client_call(c: dict) -> bytes:
+    return (text(c['principal']) + text(c['operation']) + text(c['resource']) + hashlib.sha256(c['arguments_canonical'].encode()).digest()
+            + struct.pack('<QQQ', c['issued_at_ms'], int(c['instance_hex'], 16), c['counter']))
+
+
+# A holder's proof that a grant is its own, for one request.
+POSSESSION = {'grant': GRANT, 'request_hex': b'one call'.hex()}
+
+
+def possession(p: dict) -> bytes:
+    return hashlib.sha256(mandate_grant(p['grant'])).digest() + lp(bytes.fromhex(p['request_hex']))
+
+
+# A supervisor's answer to a grant request; `shown` is what it read of the request.
+SHOWN = {'tool': 'weather.forecast', 'resource': 'tool:weather.forecast@10.0.0.1:7946', 'arguments_digest': 'c74a2b58148ec8b6',
+         'request_expires_at_ms': 1735214460123}
+DECISION = {'decider': 'token:fleet/treasurer', 'node': '10.0.0.1:7946', 'agent': 'token:fleet/forecaster', 'request': 'r1', 'decision': 'issue',
+            'ttl_secs': 600, 'reason': None, 'issued_at_ms': 1735214400123, 'grade': 'service', 'shown': SHOWN}
+
+
+def decision(d: dict) -> bytes:
+    ttl, shown = '' if d['ttl_secs'] is None else str(d['ttl_secs']), d['shown']
+    out = b''.join(map(text, (d['decider'], d['node'], d['agent'], d['request'], d['decision'], ttl, d['reason'] or '')))
+    out += struct.pack('<Q', d['issued_at_ms']) + bytes([d['grade'] is not None]) + text(d['grade'] or '') + bytes([shown is not None])
+    if shown:
+        out += b''.join(text(shown[k]) for k in ('tool', 'resource', 'arguments_digest')) + struct.pack('<Q', shown['request_expires_at_ms'])
+    return out
+
+
+CONSENT = {**DECISION, 'decider': 'consent:fleet/richard', 'grade': 'tty'}
+
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
 STATED = {
     'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
     'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
     'mandate/grant': (mandate_grant, [GRANT, {**GRANT, 'holder': 'node:10.0.0.3:7946', 'scope': 'call:c7', 'term': 'c7', 'operations': []}]),
     'mandate/checkpoint': (mandate_checkpoint, [CHECKPOINT, {**CHECKPOINT, 'seq': 2, 'revoked': ['r1', 'r2']}]),
+    'mandate/possession': (possession, [POSSESSION, {**POSSESSION, 'request_hex': ''}]),
+    'call/client': (client_call, [CLIENT_CALL, {**CLIENT_CALL, 'operation': 'skill.invoke', 'resource': 'skill:weather/r\u00e9sum\u00e9', 'arguments_canonical': '{}', 'counter': 6}]),
+    'grant/decision-service': (decision, [DECISION, {**DECISION, 'decision': 'revoke', 'ttl_secs': None, 'reason': 'season over', 'grade': None, 'shown': None}]),
+    'grant/decision-consent': (decision, [CONSENT, {**CONSENT, 'decision': 'refuse', 'ttl_secs': None, 'reason': 'not today'}]),
     'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
 }
 
@@ -423,7 +467,8 @@ def agentfacts_of(signer: Signer, half: str, value: str | None = None) -> dict:
                 'a field as facts/{node}/{field} stores it, and the board domain.json serves with it, each a JSON text, with the RFC '
                 '8785 payload each signature covers. `refused` holds changed ones: without `at_node` a document, with it a field and '
                 'the node whose place it stands at. `another_signer` holds a document and a board that state this node and this fleet, signed by '
-                'another key: they verify, and only a reader that knows the node\'s key refuses them. Written by tests/fixtures/sig-v3/generate.py.',
+                'another key: they verify, and only a reader that knows the node\'s key refuses them. Not in WIRE_DIGEST, which tells apart '
+                'builds whose nodes talk to each other: a reader outside the fleet never sees it. Written by tests/fixtures/sig-v3/generate.py.',
         'secret_hex': ED_SEED.hex(), 'public_key_b64': key_b64, 'fleet': FLEET_ID.hex(), 'node': NODE,
         'document_served': served, 'document_payload': payload, 'field_stored': stored, 'field_payload': field_payload,
         'board_served': '{"domain":"facts/field","nodes":[{"fields":[%s],"node":"%s","public_key_b64":"%s"}]}' % (on_board, NODE, key_b64),

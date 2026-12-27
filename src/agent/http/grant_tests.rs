@@ -518,6 +518,7 @@ async fn a_grant_admits_one_call_at_each_door() {
     // evidence record it cites carries the reason.
     #[cfg(feature = "compliance")]
     {
+        a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let denied: Vec<String> = a.audit_stream(a.node_id()).into_iter()
             .filter(|r| r.record.action == crate::AuditAction::Invoke && r.record.outcome == crate::AuditOutcome::Denied && r.record.principal == agent_principal)
             .filter_map(|r| serde_json::from_str::<serde_json::Value>(r.record.detail.as_deref()?).ok()?["operation_id"].as_str().map(str::to_string))
@@ -1470,8 +1471,8 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
             let mut m = grant.mandate.clone();
             m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
             let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
-            let proof = mycelium_core::tls::sign_bytes(&key, &crate::mandate::grant::possession_message(&m, &request_bytes));
-            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::test_sign::grant(&key, m, a.fleet_id().unwrap()), possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
+            let proof = crate::mandate::test_sign::possession(&key, &m, &request_bytes, a.fleet_id().unwrap());
+            Some(serde_json::to_value(crate::PresentedMandate::new(crate::mandate::test_sign::grant(&key, m, a.fleet_id().unwrap()), &proof)).unwrap())
         }
         _ => None,
     };

@@ -7,8 +7,8 @@
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
 //! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
-//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records and AgentFacts,
-//! signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
+//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts and the contract
+//! net's, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;

@@ -109,6 +109,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   can have begun with an earlier call, and a leader that counted from its own led past its end.
 - **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
   `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
+- **`mycelium tls renew`** (`deprecations.md` §283): certificates made again for the keys they have, one file or a directory, before
+  they end or after. A running node takes the new file without a restart, and peers keep the certificate that ends last. A node that signs for
+  itself keeps its certificate over restarts and renews it 60 days before its end. `/health`, `/stats`, the log and `doctor` say when a
+  certificate is about to end.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
   the file to any member. It counts whatever the certificates' dates, and the CA certifies the key no more.
@@ -139,7 +143,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
   `sig::verify_app`. **The federation's records, the consensus
-  messages and AgentFacts are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  messages, AgentFacts and the contract net's are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -170,6 +174,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
   key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
   `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
+- **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). A refusal is
+  answered at once and its record follows; while 32 refusals wait for the disk, a further one is counted and not recorded. New on
+  `/stats`: `evidence_refusals_not_recorded`. The guarantee `ae.recorded_before_dispatch` (rev 3) speaks of the decisions that let
+  an action run.
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
@@ -182,6 +190,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **What a door wrote of a grant's use stays its own after its node replaces its key**: a use it gave back before is not read as forged, and
+  the node still revokes a grant it issued, both up to the moment the old key retired. A key called stolen does not count, also not
+  for revoking a grant it signed. A call's window and checkpoint count under the present key alone: the gateway signs both again for each call it
+  holds, within a minute.
+- **Breaking: a client's call, a proof of possession and a decision on a grant are signed for one fleet** (`deprecations.md` §281), in the
+  signing envelope, as `call/client`, `mandate/possession`, `grant/decision-service` and `grant/decision-consent`. One made for
+  another fleet that holds a certificate for the same key is refused by name (`client_signature_wrong_fleet`,
+  `decision_wrong_fleet`). `ClientSigner` takes the fleet's id in Rust, Python and TypeScript, and reads it with the principal
+  from the `client-{issuer}-{name}.json` that `mycelium tls issue --client` writes; it never asks a gateway. `tls issue --consent` writes
+  such a file too, and `mycelium dev consent enrol` reads it (`--ca-dir` for a development node). `mycelium-py` and
+  `mycelium-ts` become **1.0.0**.
+- **`SignedDecision::verify_signature` goes by the decider's principal.** It took the kind of key from the key's length, so it held a
+  person's decision that a service's key had signed. No gateway did. It takes the fleet of the record it checks.
+- **`GossipAgent::prove_possession` and `ClientSigner::prove_possession`** make a holder's proof of a grant; a node signed the bytes
+  itself before. A software consent key signs decisions on grants and nothing else (`sign_decision`).
 - **Breaking: a grant and a revocation checkpoint are signed for one fleet** (`deprecations.md` §280), in the signing envelope, as
   `mandate/grant` and `mandate/checkpoint`: one of another fleet counts for nothing, also under the same authority's key. An
   authority signs with the fleet's id (`SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`), and a verifier takes its
@@ -261,9 +284,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mixed mode:** 3.0 reads nothing 2.x signed, says so, and the reverse fails. `mycelium_agentfacts_records_refused_total` has a
   `reason`. New: `GossipAgent::{sign_origin, trusted_public_keys}`, `FactsRefused`, `SignedField::{from_served, verified_in}`. **Source breaks**, each named by the
   compiler: §279 lists them.
+- **Breaking: the contract net's records are signed in the signing envelope, for one fleet and about one announcement** (2026-12-27,
+  `deprecations.md` §284). An announcement, an offer, a close, an award, a report and an assessment (`mycelium-commitment`) each verify as
+  their own kind of record in the fleet they were made in; the announcement and the report were not signed before. **Every other
+  record carries the digest of the announcement it answers**, so a changed announcement drops the offers made on the earlier one, on
+  the unsigned path too, and terms a member rewrote bind nobody. **A declarer keeps its `Announcement` over a restart**, and
+  `announce_again` puts it back; announcing the same words gives back the one that stands. The checked readers take the
+  announcement the caller holds, so overwriting the head hides no award. **It keeps its `Award` too**: one a member hid is put back
+  (`award_again`) and never chosen anew, which gave the same work to two. `commit_award_linearizable_verified` lets only an award the
+  declarer signed into the slot; `commit_award` answers `Ok` only for one a reader finds. **Signing or checking needs a node with a `[tls]` identity**
+  (`CommitmentRefusal::NoFleet`). A record 2.x wrote is not read. **Source breaks**, each named by the compiler: §284 has the table.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
-  That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
-  them too, as `consent_key_envelope` (`deprecations.md` §267).
+  That is how a message in the signing envelope begins, and raw signing never makes one (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
 
@@ -285,6 +317,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The audit sink's mirroring resumes by itself after a failed write to the audit head journal** (2026-12-27, #1088,
   `docs/guide/deprecations.md` §245). One failed append, on a full disk for instance, stopped it until the node was restarted. The node
   now starts the journal anew 1 s to 60 s later, with the next audit record, and logs which records to export again.
+- **The public AgentFacts board is rendered at most about once a second** (#1206). `GET /.well-known/agent-facts/domain.json` verified
+  every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
+  requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second, or, where it
+  took longer than a third of one, of three times its length. It is dropped when a key its fields were judged by is no longer trusted.
+  A new field can show that much later.
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
@@ -304,6 +341,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
   `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
   **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
+- **Judging the identities of a fleet no longer costs the square of the number of node names in the store** (#1215). One tiny record
+  under each of 8,000 made-up names kept a judging busy for seconds. The store is read once for all of them; also for the list of ended
+  keys (`GET /gateway/identity/revoked`) and the heads of the transparency log.
 - **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
   signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
   machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
@@ -311,6 +351,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
   judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
   clock was right again.
+- **A shutdown replays as recorded for every loop** (#1107; builds with `sim` only). It records its place among the loops' waits twice, and a
+  replay's shutdown waits for that place; until now only the tally heartbeat's stop was recorded. `sim_seam::fence` replaces `stop_point`,
+  `step_or_stop`, `tick_or_stop` and `Waited`. Twelve background loops now look at the shutdown before their timer, so none does one more
+  pass after it. A bundle with a shutdown in it is recorded again.
+- **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
+  release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every
+  read of it with one value. A bundle of a run with a cancelled or repeated call, an A2A cancel, or a governed group is recorded again.
+- **A bound that runs out is the answer, in every build** (#833). The waits on a cancel's path looked at the work once more after
+  the bound; they answer now. So a cancel whose work ends in the instant the provider's wait runs out is `stop_requested`, where it could be
+  `stopped`: a stop asked for, which claims less. Work that has ended when the bound fires is `stopped`, as before.
+- **A cancel's receipt that is due is given before one more attempt is sent** (#833). A gateway held past both sent first, and answered
+  `delivery_unknown` where the provider had refused every attempt so far `unknown_signer`.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
@@ -350,7 +402,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The gateway's log-group consumer stops at the end of its lease** (#1201). A renewal that outlasted the lease could win the claim
   again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
   of one group at one node both had every entry; the second waits now. A consumer that goes, or whose node
-  shuts down, releases its claim.
+  shuts down, releases its claim. The SDKs' streams refuse a `200` that is not an event stream.
 - **A slot whose decision record is not here is undecided** (#1201, `deprecations.md` §286). A committed key that came before its record
   was read as a permanent decision, by the rule for decisions of nodes before 2.32.0, which is removed. `consensus_rx` follows the record, and holds what
   `consensus_get` reads; it woke its reader for the committed key, which could come first, and not again for the record.

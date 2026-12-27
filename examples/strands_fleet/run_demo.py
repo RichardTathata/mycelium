@@ -97,6 +97,14 @@ def evidence(journal: Path) -> list[dict]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+def refusals(journal: Path, subject: str, resource: str, want: int) -> list[dict]:
+    """The records of ``subject``'s decisions on ``resource``, once there are ``want``: a refusal is answered at once, and its record follows."""
+    def there():
+        found = [r for r in evidence(journal) if r.get("subject") == subject and r.get("resource", "").startswith(resource)]
+        return found if len(found) >= want else None
+    return until(there, within=20.0, what=f"{want} record(s) of {subject} on {resource}")
+
+
 def texts(agent: Agent) -> list[str]:
     out = []
     for m in agent.messages:
@@ -191,11 +199,13 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     agents_env = ",".join(f"{n}:{tokens[n]}:{public[n]}" for n in names)
     providers = ",".join(f"{skill}@127.0.0.1:{gossip}" for gossip, _, skill in NODES.values())
 
+    # The fleet everything here is signed for, as the holder of its CA names it.
+    fleet_id = (work / "ca" / "fleet-id").read_text()
     log = work / "operator.log"
     procs["operator"] = subprocess.Popen(
         [NODE], stdout=log.open("w"), stderr=subprocess.STDOUT,
         env={**os.environ, "ROLE": "operator", "OPERATOR_PORT": str(OPERATOR_PORT), "AUTHORITY_SEED": authority_seed,
-             "FLEET_ID": (work / "ca" / "fleet-id").read_text(),
+             "FLEET_ID": fleet_id,
              "APPOINT": "courier"},
     )
     wait_for_line(log, "ready", procs["operator"])
@@ -226,7 +236,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     check(courier_grant.status_code == 200 and courier_grant.json()["mandate"]["operations"] == [OP + "depot/dispatch"],
           "authority up; it appointed the courier to dispatch, and nothing else")
     check(grant("planner").status_code == 403, "the authority signs the planner no grant on request (403 not_appointed)")
-    mandates = {"collector": None, "planner": None, "courier": Mandate(grant=courier_grant.json(), key=keys["courier"])}
+    mandates = {"collector": None, "planner": None, "courier": Mandate(grant=courier_grant.json(), key=keys["courier"], fleet_id=fleet_id)}
     hub = f"http://127.0.0.1:{NODES['hub'][1]}"
     depot = f"http://127.0.0.1:{NODES['depot'][1]}"
     kitchen = f"http://127.0.0.1:{NODES['kitchen'][1]}"
@@ -268,26 +278,24 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     step("2. the planner tries to dispatch: it holds no dispatch mandate")
     refusal = callers["planner"].calls[0]
     check("refused" in refusal, f"the gateway refused the planner's depot/dispatch: {refusal.get('refused')}")
-    records = evidence(work / "hub" / "evidence.log")
+    refused = refusals(work / "hub" / "evidence.log", "token:fleet/planner", "skill:depot/dispatch@", 1)
     if os.environ.get("STRANDS_FLEET_SHOW_EVIDENCE"):
-        for r in records:
+        for r in evidence(work / "hub" / "evidence.log"):
             print("     ", json.dumps(r)[:400])
     # Not `deny`: the policy allows dispatch to anyone *with* a mandate, and the planner could not establish one —
     # so the decision is `indeterminate`, and an indeterminate decision runs nothing.
-    refused = [r for r in records if r.get("subject") == "token:fleet/planner" and r.get("resource", "").startswith("skill:depot/dispatch@")]
     check(len(refused) == 1 and refused[0]["decision"] == "indeterminate" and refused[0]["execution"] == "none",
           "the refusal is in the hub's evidence journal: token:fleet/planner, depot/dispatch, indeterminate, nothing executed")
     print(f"     {json.dumps({k: refused[0].get(k) for k in ('subject', 'resource', 'decision', 'execution', 'reason', 'checked')})}")
 
     # A grant names its holder, and the gateway establishes it only for that principal — the caller its bearer
     # names. The courier's grant, presented by the planner, establishes nothing (whatever key signs the proof).
-    borrowed = FleetCaller(hub, tokens["planner"], Mandate(grant=mandates["courier"].grant, key=keys["planner"]))
+    borrowed = FleetCaller(hub, tokens["planner"], Mandate(grant=mandates["courier"].grant, key=keys["planner"], fleet_id=fleet_id))
     borrowed.call("depot/dispatch", "van 1: Rye Lane bakery -> Northside shelter")
     errors = json.dumps(borrowed.calls[-1].get("refused", {}).get("data", {}).get("errors", []))
     check("refused" in borrowed.calls[-1] and "holder" in errors,
           f"the planner presenting the courier's grant is refused, on the holder: {errors[:160]}")
-    refused = [r for r in evidence(work / "hub" / "evidence.log")
-               if r.get("subject") == "token:fleet/planner" and r.get("resource", "").startswith("skill:depot/dispatch@")]
+    refused = refusals(work / "hub" / "evidence.log", "token:fleet/planner", "skill:depot/dispatch@", 2)
     check(len(refused) == 2 and all(r["execution"] == "none" for r in refused), "both refusals in the hub's journal, nothing executed")
 
     # ── 3. the courier sends the first van through the hub ───────────────────

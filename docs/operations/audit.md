@@ -414,19 +414,31 @@ rule saying no. The rule table and the trust walk are in [guide 21 § Eligibilit
 
 ## 10. Evidence export — what a gap looks like to the consumer
 
-Authorisation evidence does **not** live in this gossiped chain. Every decision and execution goes
-to a **node-local evidence journal**, fsynced and never gossiped; only a hash-bearing reference
+Authorisation evidence does **not** live in this gossiped chain. A decision or an execution goes
+to a **node-local evidence journal**, fsynced and never gossiped (what can be missing is below); only a hash-bearing reference
 enters the tamper-evident chain. That is deliberate: the chain reaches every node and the evidence
 is not for every node. A reader cross-checks what was exported against what the chain attests.
 
-Three things an operator has to get right:
+What an operator has to get right:
 
 - **Attach a journal, or the node records nothing.** A node with an action evaluator and no journal
   enforces and records nothing. It warns at attach time; treat that warning as a failed deployment.
 - **The profile decides what a recording failure does.** `Strict` refuses the dispatch when evidence
   cannot be recorded — enforcement and attribution stand or fall together. `Lenient` proceeds and the
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
-- **A gap is visible in the cursor, not inferred from silence.** Exporters read the journal through a
+- **Records can be missing, and neither a cursor nor a `seq` shows it.** Read beside an export, all from the node's start:
+  - `/stats` `evidence_refusals_not_recorded` (`mycelium_evidence_refusals_not_recorded_total{reason}`): refusals answered
+    while 32 others waited for the disk. The journal and the chain hold nothing of them. Somebody who is refused, or permitted, often
+    enough can bring this about on purpose.
+  - The chain's references (`ae:…`) whose `evidence` is not `on_disk`: `unknown` where the disk did not answer in time (also
+    `/stats` `evidence_append_timeouts`), `not_established` where a write failed. The decision was made and its record may
+    not exist: a refusal's under either profile, and under `Lenient` a permit's too.
+  - The log: a `warn` `AE: …` for each record that could not be established.
+
+  One gap shows nowhere: up to 32 refusals answered just before a crash, or before a shutdown that ran out of time, whose records had
+  not reached the disk.
+  Under `Strict` no action was dispatched without its record on disk.
+- **A cursor makes a re-read safe.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical
   bodies, which is why each record carries its **own event time** rather than its read time. A
   consumer that receives the same id with a different body must refuse it.

@@ -21,6 +21,9 @@ serde_json    = "1.0.157"
 base64        = "0.22"
 # The edge endpoint mounts onto the agent's embedded gateway declared public, via `with_declared_routes`.
 axum          = "0.8"
+bytes         = "1"
+# The domain board is rendered off the async workers, one render at a time.
+tokio         = { version = "1.53.3", features = ["rt", "sync"] }
 # The refused-record and unsafe-number counters through the `metrics` facade, as mycelium-reason's tripwires: a no-op without a
 # recorder, on the node's /metrics when the embedder enables mycelium's `metrics` feature.
 metrics       = "0.24"
@@ -30,7 +33,8 @@ metrics       = "0.24"
 ed25519-dalek = "3"
 # test-only: the bind-verified, process-unique port allocator (retires the free_port TOCTOU
 # flake class). Cargo unions this with the normal `mycelium` dep (tls,gateway) for the test target.
-mycelium = { path = "..", default-features = false, features = ["test-util"] }
+# `compliance`: revoking a node's key, to show that the kept board does not outlive it.
+mycelium = { path = "..", default-features = false, features = ["test-util", "compliance"] }
 # test-only: plant an advertisement stamped in the past (`store::apply_and_notify`), which the public API cannot.
 mycelium-core = { path = "../mycelium-core" }
 tokio   = { version = "1.53.3", features = ["full"] }

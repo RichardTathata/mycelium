@@ -43,15 +43,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mycelium::config::{GatewayNamedToken, TlsConfig};
 use mycelium::knowledge::issuer::TrustedExternalIssuers;
 use mycelium::knowledge::IssuerId;
 use mycelium::mandate::authority::{
     ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
 };
-use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use mycelium::mandate::grant::{prove_possession, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use mycelium::sig::SecretKey;
 use mycelium::{
@@ -269,11 +268,8 @@ async fn main() {
     let call = |args: serde_json::Value| {
         let (c, u, grant, resource, holder) = (client.clone(), url.clone(), grant.clone(), resource.clone(), holder_key.clone());
         async move {
-            let proof = holder.sign(&possession_message(&grant.mandate, &possession_request("tools/call", &resource, &arguments_digest(&args))));
-            let presented = serde_json::to_value(PresentedMandate {
-                grant,
-                possession: base64::engine::general_purpose::STANDARD.encode(proof.to_bytes()),
-            })
+            let proof = prove_possession(&grant.mandate, &possession_request("tools/call", &resource, &arguments_digest(&args)), &SecretKey::ed25519(&holder), fleet).expect("an Ed25519 key signs");
+            let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
             .unwrap();
             let body = serde_json::json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",

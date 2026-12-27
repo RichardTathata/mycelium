@@ -1,7 +1,7 @@
 # `tests/fixtures/decision/`
 
-`vector.json` pins the bytes a decider signs to answer a grant request (`grant_decision_message` and
-`grant_decision_message_graded`, `src/agent/grant_decision.rs`) and signatures over them. The Rust, Python and
+`vector.json` pins what a decider signs to answer a grant request (`grant_decision_payload`,
+`src/agent/grant_decision.rs`) and signatures over it, for the fleet `fleet_id_hex`. The Rust, Python and
 TypeScript suites each read this one file.
 
 **The keys in it are test keys.** `seed_hex` is an Ed25519 seed of thirty-two `0x07` bytes. `graded.consent.pkcs8_hex`

@@ -38,6 +38,12 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   **What an anonymous caller learns:** `domain.json` discloses every publishing node's gossip address (its node id)
   and Ed25519 identity key, as it did before SR1. That is opt-in — nothing is served until the routes are mounted — and
   is now declared.
+- **The board is rendered at most about once a second** however many ask, off the async workers, since rendering verifies every
+  field (about 80 ms for 2,000). One that takes longer than a third of a second answers for three times as long as it took. A field
+  published in that time shows after it; a key no longer trusted takes its fields off with
+  the next request (`requests_within_the_window_share_one_rendering`, `a_slow_rendering_is_shared_by_those_who_waited_for_it`,
+  `a_revoked_keys_field_leaves_the_kept_board_with_the_next_request`, in
+  [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs)).
 - `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer` and
   `every_route_is_declared_public_with_a_reason`, in [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs).
 - [`try_publish_field`](../../mycelium-agentfacts/src/crdt.rs) to add a signed field to the domain board — republish it within
@@ -58,8 +64,8 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   signed bytes are the envelope's, around the RFC 8785 form (JCS) of the document or the field
   ([upgrade note](../guide/deprecations.md#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)). The Python and TypeScript suites check
   [one shared file](../../tests/fixtures/agentfacts/vector.json) by those steps.
-- **To know whose facts they are,** get each node's public key from the fleet's operator beforehand, and compare it with
-  `public_key_b64`. Anybody can sign, with a key of their own, a document or a board that names your node and your fleet's id, and it
+- **To know whose facts they are,** get each node's public key from the fleet's operator beforehand, and compare the one for
+  the node the record names with `public_key_b64`: any key of the fleet will not do, or one node could sign for another. Anybody can sign, with a key of their own, a document or a board that names your node and your fleet's id, and it
   verifies (`only_a_pinned_key_tells_whose_a_record_is`): the fleet id is a filter, not a proof. The operator reads a node's key
   with [`identity_public_key`](../../src/agent/mod.rs), or from its own `agent-facts.json` inside the fleet.
 - **Judge the age by your own clock:** a document is good for `ttl` seconds from `issuedAt`; for a field, set a bound on
@@ -89,7 +95,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   `mycelium_agentfacts_records_refused_total{record,reason}` count a document or a field read as absent, by the reason's
   [`code`](../../mycelium-agentfacts/src/refused.rs): forged or altered, another node's or another fleet's, in another form.
   It is a rate of reads: one bad field on the board counts at every
-  pull. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
+  rendering, about one a second under load. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
   [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs):
   `a_field_does_not_verify_as_a_document`, `a_document_in_another_form_is_refused_by_name`,
   `a_field_in_another_form_is_refused_by_name`, `every_changed_vector_is_refused_by_name`,

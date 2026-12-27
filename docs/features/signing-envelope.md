@@ -8,10 +8,12 @@ identity key in this form, under a name of its own.
 
 **Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)), and
 the end of the window it gives a call; a door's record that a [grant](grants.md) was used; a
-[mandate](mandates.md)'s grant, and an authority's statement of what it revoked; the
+[mandate](mandates.md)'s grant, its holder's proof of possession, and an authority's statement of what it revoked; a
+[client's](client-certificates.md) signature on its call; a supervisor's or a [person's](consent-certificates.md) decision on a
+grant; the
 [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor —; the
 [consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; [AgentFacts](agentfacts.md), a
-node's document and each field; and an application's own data.
+node's document and each field; the [contract net's](contract-net.md) announcements, offers, closes, awards, reports and assessments; and an application's own data.
 **Not built yet:** every other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not
