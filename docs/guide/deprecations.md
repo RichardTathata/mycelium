@@ -227,6 +227,7 @@ the notice.
 | 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
 | 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
 | 282 | **every publisher, every reviewer and every host with `[hosts]`**; Rust code that signs, checks or chooses a line, or builds a `Provisioner`'s lists, a `FuelPolicy` or a `LibrarianConfig` | 3.0.0 | `mycelium-artifact keygen` once a publisher and once a reviewer; name the ids it prints in the units; move each manifest aside and publish again | **Yes** for Rust; **no** for files: a 2.x key and a 2.x manifest are refused with what to do ([§282](#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)) |
+| 283 | whoever reads `GET /gateway/identity/revoked`, or counts the files in a node's `auto_cert_dir` | 3.0.0 | nothing now; from here on a certificate is renewed for the same key ([§283](#283-a-certificate-is-renewed-for-the-same-key-300)) | nothing to change |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
@@ -13190,6 +13191,31 @@ takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 
   `cargo test -p mycelium-wasm-host --lib --features stem,gateway -- signed_line pair_line pinned_line`.
 - **Code:** `mycelium-wasm-host/src/catalog.rs` (`InstallableEntry`, `Audience`), `mycelium-wasm-host/src/tools.rs` (`keygen`,
   `publish`, `accept`), `mycelium-wasm-host/src/provisioner.rs` (`provision_round`), `src/capability_config.rs` (`key_id_from_str`).
+
+## 283. A certificate is renewed for the same key (3.0.0)
+
+**What changes.**
+
+- **`mycelium tls renew`** makes certificates again for the keys they have, at the CA's directory
+  ([the steps](../operations/cert-rotation.md#renewing-a-certificate)). A node takes a renewed file while it runs.
+- **Of two certificates of one key the one that ends last stands**, at the node that publishes it and at every peer. A node went on publishing the one
+  it found in its store, so its peers lost it when that one ended.
+- **A node that signs for itself keeps its certificate**, in `<node>.own-cert.pem` in `auto_cert_dir`. It made another at every start.
+- **`GET /health`, `GET /stats`, the log and `mycelium doctor` say when the certificate ends.** New: `certificate` on `/health`,
+  `identity_cert_ends_ms` and `identity_cert_days_left` on `/stats`, the gauge `gossip_identity_cert_days_left`.
+- **A connection refused because the peer's certificate has ended is counted by that name**, `ended`, in
+  `mesh_handshakes_refused_by_reason`, and the log says whose it is and since when. It was counted under no reason.
+- **`GET /gateway/identity/revoked`** also has `fleet_id`, `removed_members`, `listed_at_ms` and `node`, which is the node it was asked
+  for, or null for the whole fleet. `mycelium tls renew` takes only a whole list, and says how old it is.
+
+**What to do.** Nothing now: the certificates this release makes end in 2099.
+
+**Who is affected.** A script that expects two or three files in `auto_cert_dir` finds one more.
+
+**Will the compiler tell me?** Nothing to change.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- renewal_tests`; `cargo test -p mycelium-core --features tls --lib a_certificate_is_made_again`.
+- **Code:** `renew_certificate`, `renewed_record` and `stands_over` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`, `src/tls_renew.rs`.
 
 ## 286. A leadership says when its lease ends (3.0.0)
 

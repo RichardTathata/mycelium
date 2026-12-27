@@ -215,9 +215,13 @@ pub(crate) mod revocation_record;
 #[cfg(feature = "tls")]
 pub(crate) mod ca_ended;
 #[cfg(feature = "tls")]
+pub(crate) mod renewal;
+#[cfg(feature = "tls")]
 pub(crate) mod signed_stamps;
 #[cfg(all(test, feature = "tls"))]
 mod revocation_tests;
+#[cfg(all(test, feature = "tls", not(feature = "sim")))]
+mod renewal_tests;
 /// What this node found in the records it has checked, kept for as long as it holds them.
 #[cfg(feature = "tls")]
 pub(crate) mod record_memory;

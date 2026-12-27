@@ -109,6 +109,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   can have begun with an earlier call, and a leader that counted from its own led past its end.
 - **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
   `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
+- **`mycelium tls renew`** (`deprecations.md` §283): certificates made again for the keys they have, one file or a directory, before
+  they end or after. A running node takes the new file without a restart, and peers keep the certificate that ends last. A node that signs for
+  itself keeps its certificate over restarts and renews it 60 days before its end. `/health`, `/stats`, the log and `doctor` say when a
+  certificate is about to end.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
   the file to any member. It counts whatever the certificates' dates, and the CA certifies the key no more.

@@ -1,0 +1,468 @@
+//! **A certificate is made again before it ends, and nothing is lost when it does**: at the owner, which publishes and presents
+//! the new one, and at every peer, which keeps the one that ends last.
+use super::*;
+use crate::test_util::alloc_port;
+use mycelium_core::sim_seam::{step_wall_clock_for_test as step, wall_now_ms};
+use mycelium_core::tls::{self, node_record, NodeRecord};
+use std::path::{Path, PathBuf};
+
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+fn fresh(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("myc-renew-{tag}-{}-{}", std::process::id(), alloc_port()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn config(port: u16, tls: crate::TlsConfig, bootstrap: Vec<NodeId>, data: Option<PathBuf>) -> GossipConfig {
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.bootstrap_peers = bootstrap;
+    cfg.reconnect_backoff_secs = 1;
+    cfg.tls = Some(tls);
+    cfg.persistence = data.map(|d| {
+        let mut p = crate::config::PersistenceConfig::new(d);
+        p.sync_mode = crate::config::SyncMode::Flush;
+        p
+    });
+    cfg
+}
+
+/// A node that signs for itself with the CA in `dir`.
+fn beside(dir: &Path) -> crate::TlsConfig {
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = dir.to_path_buf();
+    tls
+}
+
+/// A node whose certificate was issued elsewhere: `<dir>/node.cert.pem` and its key, beside the CA's certificate alone.
+fn issued(ca: &Path, dir: &Path, node: &NodeId, ends: u64) -> crate::TlsConfig {
+    std::fs::create_dir_all(dir).unwrap();
+    let (cert, key) = tls::with_not_after_for_test(ends, || crate::issue_node_cert(ca, node, &dir.join("made"))).unwrap();
+    std::fs::rename(cert, dir.join("node.cert.pem")).unwrap();
+    std::fs::rename(key, dir.join("node.key.pem")).unwrap();
+    std::fs::copy(ca.join("ca-cert.pem"), dir.join("ca-cert.pem")).unwrap();
+    let mut tls = beside(dir);
+    tls.cert_pem = Some(dir.join("node.cert.pem"));
+    tls.key_pem = Some(dir.join("node.key.pem"));
+    tls
+}
+
+/// The CA certifies the key in `dir`'s certificate again, until `ends`, and the operator copies the file over.
+fn renew(ca: &Path, dir: &Path, node: &NodeId, ends: u64) {
+    let file = dir.join("node.cert.pem");
+    let old = node_record::from_pem(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let r = NodeRecord::parse(&old).unwrap();
+    let new = tls::with_not_after_for_test(ends, || tls::issue_node_cert_for_key(ca, node, &r.pair().unwrap(), Some(r.first_issued_ms), r.identity.issued_ms.unwrap())).unwrap();
+    std::fs::write(&file, node_record::to_pem(&new).unwrap()).unwrap();
+}
+
+async fn started(cfg: GossipConfig) -> (NodeId, GossipAgent) {
+    let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+    let a = GossipAgent::new(id.clone(), cfg);
+    a.start().await.unwrap();
+    (id, a)
+}
+
+async fn within(secs: u64, f: impl Fn() -> bool) -> bool {
+    let t = std::time::Instant::now();
+    while !f() {
+        if t.elapsed() > std::time::Duration::from_secs(secs) {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// Whether `at` trusts the key `of` runs with, judged now.
+fn trusts(at: &GossipAgent, of: &GossipAgent) -> bool {
+    revocation::refresh_through_for_test(&at.task_ctx);
+    at.task_ctx.trusted_keys(&of.node_id).contains(&of.identity_public_key().unwrap())
+}
+
+/// **A node whose certificate was renewed is trusted past the end of the old one.** It ran under a certificate that ends in an
+/// hour, was given one that ends in a year, and was started again. Then the hour passes.
+///
+/// Seen failing first: the node went on publishing the old certificate it found in its store, and its peer, which had never seen
+/// the new one, trusted it for nothing once the old one had ended.
+#[tokio::test]
+async fn a_renewed_node_is_trusted_when_its_old_certificate_ends() {
+    let dir = fresh("ends");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    let (ib, b) = started(config(alloc_port(), beside(&ca), vec![], None)).await;
+    let port = alloc_port();
+    let node = NodeId::new("127.0.0.1", port).unwrap();
+    let now = wall_now_ms();
+    let cfg = config(port, issued(&ca, &own, &node, now + HOUR), vec![ib], Some(dir.join("data")));
+    let (_, n) = started(cfg.clone()).await;
+    let before = within(20, || trusts(&b, &n)).await;
+    n.shutdown().await;
+    drop(n);
+    renew(&ca, &own, &node, now + 365 * DAY);
+    let (_, n) = started(cfg).await;
+    let path = revocation::cert_record_key(&node, &n.identity_public_key().unwrap());
+    let renewed = n.task_ctx.tls.get().unwrap().node_record();
+    let arrived = within(10, || b.kv().get(&path).as_deref() == Some(&renewed[..])).await;
+    let still = trusts(&b, &n);
+    step(2 * HOUR as i64);
+    let after = trusts(&b, &n);
+    step(0);
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before && still, "setup: {before} {still}");
+    assert!(after, "LOST: the peer trusts the renewed node for nothing once the old certificate has ended");
+    assert!(arrived, "and the new one is published at the start");
+}
+
+/// **A running node takes a renewed certificate without a restart**: it presents it, publishes it, and is trusted past the end of
+/// the old one, with the key it had. A file cut short, and one of another key, change nothing.
+///
+/// Seen failing first: nothing but a start read the file.
+#[tokio::test]
+async fn a_running_node_takes_a_renewed_certificate_and_no_other() {
+    let dir = fresh("live");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    let (ib, b) = started(config(alloc_port(), beside(&ca), vec![], None)).await;
+    let port = alloc_port();
+    let node = NodeId::new("127.0.0.1", port).unwrap();
+    let now = wall_now_ms();
+    let (_, n) = started(config(port, issued(&ca, &own, &node, now + HOUR), vec![ib], None)).await;
+    let known = within(20, || trusts(&b, &n)).await;
+    let (key, tls) = (n.identity_public_key().unwrap(), Arc::clone(n.task_ctx.tls.get().unwrap()));
+    let was = tls.node_record();
+    let file = own.join("node.cert.pem");
+    let whole = std::fs::read_to_string(&file).unwrap();
+    // Cut short in the copying, and somebody else's.
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let cut = renewal::take_renewed(&n.task_ctx);
+    crate::issue_node_cert(&ca, &node, &dir.join("another")).unwrap();
+    let name = node.as_str().replace([':', '.'], "_");
+    std::fs::copy(dir.join(format!("another/{name}.cert.pem")), &file).unwrap();
+    let alone = renewal::take_renewed(&n.task_ctx);
+    let (key_file, own_key) = (own.join("node.key.pem"), std::fs::read(own.join("node.key.pem")).unwrap());
+    std::fs::copy(dir.join(format!("another/{name}.key.pem")), &key_file).unwrap();
+    let foreign = renewal::take_renewed(&n.task_ctx);
+    renewal::round(&n.task_ctx);
+    std::fs::write(&key_file, own_key).unwrap();
+    let unchanged = tls.node_record() == was && tls.verifying_key_bytes() == key;
+    std::fs::write(&file, &whole).unwrap();
+    let same = renewal::take_renewed(&n.task_ctx);
+    renew(&ca, &own, &node, now + 365 * DAY);
+    let peers = n.peers().len();
+    renewal::round(&n.task_ctx);
+    let taken = tls.node_record();
+    let shown = NodeRecord::parse(&taken).map(|r| r.cert.to_vec()).ok() == Some(tls.node_cert_der());
+    let path = revocation::cert_record_key(&node, &key);
+    let arrived = within(10, || b.kv().get(&path).as_deref() == Some(&taken[..])).await;
+    let again = renewal::take_renewed(&n.task_ctx);
+    // One that ends sooner, for the same key.
+    renew(&ca, &own, &node, now + 30 * DAY);
+    let sooner = renewal::take_renewed(&n.task_ctx);
+    let kept = tls.node_record() == taken;
+    step(2 * HOUR as i64);
+    let after = trusts(&b, &n);
+    let write = n.kv().set("renewed/write".to_string(), b"v".to_vec());
+    let _ = write;
+    step(0);
+    let wrote = within(10, || b.kv().get("renewed/write").is_some()).await;
+    let connected = n.peers().len();
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(known, "setup");
+    assert!(cut.is_err() && alone.is_err() && foreign.as_ref().is_err_and(|e| e.to_string().contains("restart the node")), "{cut:?} {alone:?} {foreign:?}");
+    assert!(unchanged, "CHANGED by a file it refused");
+    assert_eq!(same.unwrap(), None);
+    assert!(taken != was && shown, "NOT TAKEN: the renewed certificate");
+    assert_eq!(tls.verifying_key_bytes(), key);
+    assert!(arrived && after, "published {arrived}, trusted past the old end {after}");
+    assert!(wrote && connected == peers, "and its sessions go on: {wrote} {peers} {connected}");
+    assert_eq!(again.unwrap(), None, "taken once");
+    assert!(sooner.unwrap().is_none() && kept, "TAKEN: one that ends sooner");
+}
+
+/// **A node that signs for itself keeps its certificate over restarts**, and makes the next one when 60 days are left: at a start
+/// and while it runs, for the same key, with the same first issue. After a new key it does not go back to the old file.
+///
+/// Seen failing first: every start made another.
+#[tokio::test]
+async fn a_node_that_signs_for_itself_keeps_its_certificate_until_it_nears_its_end() {
+    let dir = fresh("own");
+    let cfg = config(alloc_port(), beside(&dir), vec![], None);
+    let now = wall_now_ms();
+    let record = |n: &GossipAgent| n.task_ctx.tls.get().unwrap().node_record();
+    let first = |r: &[u8]| NodeRecord::parse(r).unwrap().first_issued_ms;
+    let ends = |r: &[u8]| tls::record_ends_ms(r).unwrap() / 1_000;
+    let start = async |ends: u64| {
+        let n = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg.clone());
+        // What a start does with the files, first with an end of the test's choosing.
+        tls::with_not_after_for_test(ends, || tls::load_or_generate(cfg.tls.as_ref().unwrap(), n.node_id(), Default::default(), Default::default())).unwrap();
+        n.start().await.unwrap();
+        n
+    };
+    let n = start(now + 100 * DAY).await;
+    let made = record(&n);
+    n.shutdown().await;
+    let n = start(now + 200 * DAY).await;
+    let kept = record(&n);
+    renewal::round(&n.task_ctx);
+    let still = record(&n);
+    // Fifty days are left while it runs.
+    step(50 * DAY as i64);
+    tls::with_not_after_for_test(now + 300 * DAY, || renewal::round(&n.task_ctx));
+    let live = record(&n);
+    n.shutdown().await;
+    let n = start(now + 400 * DAY).await;
+    let after = record(&n);
+    n.shutdown().await;
+    // The list of the CA is lost: the certificate still says when its key was first certified.
+    std::fs::remove_file(dir.join("issued.jsonl")).unwrap();
+    let n = start(now + 400 * DAY).await;
+    let unlisted = record(&n);
+    let key = n.rotate_identity(std::time::Duration::from_millis(10)).await.unwrap();
+    let rotated = record(&n);
+    n.shutdown().await;
+    let n = start(now + 500 * DAY).await;
+    let last = record(&n);
+    n.shutdown().await;
+    step(0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((ends(&made), &kept, &still), ((now + 100 * DAY) / 1_000, &made, &made), "MADE AGAIN: with 100 days to go");
+    assert_eq!((ends(&live), first(&live)), ((now + 300 * DAY) / 1_000, first(&made)), "NOT RENEWED: with 50 days to go");
+    assert_eq!(unlisted, live, "DATED ANEW: once the list was lost");
+    assert_eq!(after, live, "and the start after it finds the renewed one");
+    assert!(NodeRecord::parse(&rotated).unwrap().identity.key == key && last == rotated, "the new key's, kept as well");
+}
+
+/// **At a peer the certificate that ends last stands**, whichever arrives last: an old copy written back over the renewed one takes
+/// nothing away, before the old end or after it. A certificate that would raise the key's rank does not take the place of one that
+/// does not.
+#[tokio::test]
+async fn an_old_certificate_put_back_changes_nothing() {
+    let dir = fresh("back");
+    let (_, b) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let now = wall_now_ms();
+    let pair = crate::test_util::secret_pair(&ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
+    let key: [u8; 32] = pair.public().as_bytes()[..32].try_into().unwrap();
+    let made = |first: u64, floor: u64, ends: u64| tls::with_not_after_for_test(ends, || tls::issue_node_cert_for_key(&dir, &node, pair.public(), Some(first), floor)).unwrap();
+    let first = now - DAY;
+    let (old, new, raised) = (made(first, now - HOUR, now + HOUR), made(first, now - HOUR, now + 90 * DAY), made(now, now - HOUR, now + 300 * DAY));
+    let path = revocation::cert_record_key(&node, &key);
+    let mut seen = Vec::new();
+    for r in [&old, &new, &old, &raised, &old] {
+        let _ = mycelium_core::ops::kv_set(&b.task_ctx, path.clone().into(), r.clone().into());
+        revocation::refresh_through_for_test(&b.task_ctx);
+        seen.push(b.task_ctx.trusted_keys(&node).contains(&key));
+    }
+    let kept: Vec<_> = b.task_ctx.identity_ledger.kept_certs().into_iter().filter(|(n, _)| *n == node).map(|(_, d)| d).collect();
+    step(2 * HOUR as i64);
+    revocation::refresh_through_for_test(&b.task_ctx);
+    let after = b.task_ctx.trusted_keys(&node).contains(&key);
+    step(0);
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(seen, [true; 5], "setup");
+    assert_eq!(kept, [tls::sha256(&new)], "the renewed one, and neither the old one nor the one that raises the rank");
+    assert!(after, "LOST: with the old certificate, which was put back over the renewed one");
+}
+
+/// A service's renewed certificate, published at the gateway as the first was, keeps its key current past the old one's end.
+#[tokio::test]
+async fn a_renewed_client_certificate_keeps_its_key_current() {
+    use client_cert::ClientKeyStanding::{Current, Unknown};
+    let dir = fresh("client");
+    let (_, a) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let now = wall_now_ms();
+    let (file, _) = tls::with_not_after_for_test(now + HOUR, || crate::issue_client_cert(&dir, "fleet", "svc", &dir.join("out"))).unwrap();
+    let old = std::fs::read_to_string(file).unwrap();
+    let new = tls::with_not_after_for_test(now + 90 * DAY, || tls::renew_certificate(&dir, &old, &|_, _| None)).unwrap();
+    let der = |pem: &str| node_record::from_pem(pem).unwrap();
+    let key = crate::client_identity(&der(&old)).unwrap().key;
+    client_cert::publish(&a.task_ctx, &der(&old)).unwrap();
+    let mut standing = Vec::new();
+    for publish in [false, true] {
+        if publish {
+            client_cert::publish(&a.task_ctx, &der(&new.pem)).unwrap();
+        }
+        step(2 * HOUR as i64);
+        standing.push(client_cert::client_key_standing(&a.task_ctx, "token:fleet/svc", &key));
+        step(0);
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(standing, [Unknown, Current], "after the old one's end, without the renewed one and with it");
+}
+
+/// **A node says that its certificate is about to end**, from 60 days before: on `/health` and `/stats`, and `doctor` before a start.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn an_end_that_nears_is_said_before_it_comes() {
+    let dir = fresh("said");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    crate::mint_ca(&ca).unwrap();
+    let (port, http) = (alloc_port(), alloc_port());
+    let now = wall_now_ms();
+    let mut cfg = config(port, issued(&ca, &own, &NodeId::new("127.0.0.1", port).unwrap(), now + 61 * DAY + HOUR), vec![], None);
+    cfg.http_port = Some(http);
+    let (_, n) = started(cfg).await;
+    let toml = dir.join("node.toml");
+    std::fs::write(&toml, format!(
+        "bind_port = {port}\n[tls]\nauto_cert_dir = \"{0}\"\ncert_pem = \"{0}/node.cert.pem\"\nkey_pem = \"{0}/node.key.pem\"\n", own.display()
+    )).unwrap();
+    let get = async |path: &str| reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().json::<serde_json::Value>().await.unwrap();
+    let mut said = Vec::new();
+    for days in [0, 2, 62] {
+        let report = {
+            step((days * DAY) as i64);
+            let d = crate::doctor::run(Some(&toml));
+            (d.certificate.as_ref().map(|c| (c.state, c.days_left)), d.render().contains("certificate: "))
+        };
+        renewal::round(&n.task_ctx);
+        let (health, stats) = (get("/health").await, get("/stats").await);
+        assert_eq!(health["status"], "ok");
+        assert_eq!(stats["identity_cert_days_left"], health["certificate"]["days_left"]);
+        said.push((health["certificate"]["state"].as_str().unwrap().to_string(), health["certificate"]["days_left"].as_i64().unwrap(), report));
+    }
+    step(0);
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let want = [("ok", 61, false), ("ending", 59, true), ("ended", -1, true)];
+    assert_eq!(said, want.map(|(state, days, line)| (state.to_string(), days, (Some((state, days)), line))));
+}
+
+/// **The end is said when it comes, and once a day after**: near it, at once when it has passed though the last warning was an hour
+/// ago, and again where the last one lies ahead of the clock, which was set back.
+///
+/// Seen failing first: the two warnings shared one day, so the second could come a day late, and none came after a clock set back.
+#[tokio::test]
+async fn an_end_is_warned_of_when_it_comes_and_then_daily() {
+    let dir = fresh("warned");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    crate::mint_ca(&ca).unwrap();
+    let port = alloc_port();
+    let cfg = config(port, issued(&ca, &own, &NodeId::new("127.0.0.1", port).unwrap(), wall_now_ms() + 100 * DAY), vec![], None);
+    let (_, n) = started(cfg).await;
+    let log = crate::test_util::Warnings::capture();
+    let mut said = Vec::new();
+    for (days, hours) in [(1, 0), (50, 0), (50, 23), (51, 1), (99, 23), (100, 1), (100, 5), (101, 2), (150, 0), (120, 0), (120, 1)] {
+        step((days * DAY + hours * HOUR) as i64);
+        log.take();
+        renewal::round(&n.task_ctx);
+        let lines: Vec<String> = log.take().into_iter().filter(|l| l.contains("certificate ends") || l.contains("CERTIFICATE ENDED")).collect();
+        said.push(((days, hours), lines.iter().map(|l| l.contains("ENDED")).collect::<Vec<_>>()));
+    }
+    step(0);
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let (near, ended, nothing) = (vec![false], vec![true], vec![]);
+    assert_eq!(said, [
+        ((1, 0), nothing.clone()), ((50, 0), near.clone()), ((50, 23), nothing.clone()), ((51, 1), near.clone()), ((99, 23), near),
+        ((100, 1), ended.clone()), ((100, 5), nothing.clone()), ((101, 2), ended.clone()), ((150, 0), ended.clone()), ((120, 0), ended), ((120, 1), nothing),
+    ]);
+}
+
+/// **A node started under an ended certificate says that, once**, and not that the certificate does not name it.
+///
+/// Seen failing first: it advised to issue the certificate again because it did not name the node, which it did.
+#[tokio::test]
+async fn a_start_under_an_ended_certificate_says_so_once() {
+    let dir = fresh("late-start");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    crate::mint_ca(&ca).unwrap();
+    let port = alloc_port();
+    let cfg = config(port, issued(&ca, &own, &NodeId::new("127.0.0.1", port).unwrap(), wall_now_ms() + HOUR), vec![], None);
+    step(2 * HOUR as i64);
+    let log = crate::test_util::Warnings::capture();
+    let (_, n) = started(cfg).await;
+    let at_start = log.take();
+    renewal::round(&n.task_ctx);
+    let after = log.take();
+    step(0);
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let count = |lines: &[String], what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    assert_eq!(count(&at_start, "does not name it by URI"), 0, "WRONG ADVICE: {at_start:?}");
+    assert_eq!((count(&at_start, "CERTIFICATE ENDED"), count(&after, "CERTIFICATE ENDED")), (1, 0), "{at_start:?}");
+}
+
+/// **What a node publishes does not end before what it presents.** A node that signs for itself lost its files, so the CA certified its key
+/// as if for the first time; the store still has the certificate from before, which ranks higher and ends sooner. The node publishes
+/// that one while it is good, and its own when the other nears its end. So its peers go on trusting it.
+///
+/// Seen failing first: the old one stayed published, and when it ended the peer trusted the node for nothing, while the node said
+/// that all was well.
+#[tokio::test]
+async fn a_certificate_about_to_end_gives_way_to_the_one_in_use() {
+    let dir = fresh("published");
+    let (ib, b) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let (id, n) = started(config(alloc_port(), beside(&dir), vec![ib], None)).await;
+    let known = within(20, || trusts(&b, &n)).await;
+    let tls = Arc::clone(n.task_ctx.tls.get().unwrap());
+    let presented = tls.node_record();
+    let r = NodeRecord::parse(&presented).unwrap();
+    let before = tls::with_not_after_for_test(wall_now_ms() + 61 * DAY, || tls::issue_node_cert_for_key(&dir, &id, &r.pair().unwrap(), Some(r.first_issued_ms - DAY), 0)).unwrap();
+    let path = revocation::cert_record_key(&id, &tls.verifying_key_bytes());
+    let _ = n.kv().set(path.clone(), before.clone());
+    revocation::publish_own_certificate(&n.task_ctx, &tls);
+    let ranks = within(10, || b.kv().get(&path).as_deref() == Some(&before[..])).await;
+    renewal::round(&n.task_ctx);
+    let still = n.kv().get(&path).as_deref() == Some(&before[..]);
+    step(2 * DAY as i64);
+    renewal::round(&n.task_ctx);
+    let given_way = within(10, || b.kv().get(&path).as_deref() == Some(&presented[..])).await;
+    step(62 * DAY as i64);
+    let trusted = trusts(&b, &n);
+    step(0);
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(known && ranks && still, "setup: {known} {ranks} {still}");
+    assert!(given_way, "KEPT: the published certificate, 59 days before its end");
+    assert!(trusted, "LOST: the peer trusts the node for nothing, which has a good certificate");
+}
+
+/// **A node started after the old end connects to the renewed one**, and to one that was not renewed it does not. On real time: the
+/// dates of a handshake's certificate are read by the system clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_old_end_a_new_connection_needs_the_renewed_certificate() {
+    let dir = fresh("connect");
+    let ca = dir.join("ca");
+    crate::mint_ca(&ca).unwrap();
+    let ends = wall_now_ms() + 3_000;
+    let mut nodes = Vec::new();
+    for renewed in [true, false] {
+        let own = dir.join(format!("n-{renewed}"));
+        let port = alloc_port();
+        let node = NodeId::new("127.0.0.1", port).unwrap();
+        let (id, n) = started(config(port, issued(&ca, &own, &node, ends), vec![], None)).await;
+        if renewed {
+            renew(&ca, &own, &node, ends + 365 * DAY);
+            renewal::take_renewed(&n.task_ctx).unwrap().expect("taken");
+        }
+        nodes.push((id, n));
+    }
+    // A certificate's times are whole seconds.
+    while wall_now_ms() < ends + 1_000 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let (_, late) = started(config(alloc_port(), beside(&ca), nodes.iter().map(|(id, _)| id.clone()).collect(), None)).await;
+    let reached = within(20, || late.trusted_identity_keys(&nodes[0].0).contains(&nodes[0].1.identity_public_key().unwrap())).await;
+    let _ = nodes[0].1.kv().set("late/renewed".to_string(), b"v".to_vec());
+    let _ = nodes[1].1.kv().set("late/ended".to_string(), b"v".to_vec());
+    let wrote = within(20, || late.kv().get("late/renewed").is_some()).await;
+    let named = late.task_ctx.key_standing.handshakes_refused_at(mycelium_core::bounds::HandshakeRefusal::Ended);
+    let ended = late.kv().get("late/ended").is_some() || late.trusted_identity_keys(&nodes[1].0).contains(&nodes[1].1.identity_public_key().unwrap());
+    late.shutdown().await;
+    for (_, n) in nodes {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(reached && wrote, "REFUSED: the renewed node: {reached} {wrote}");
+    assert!(!ended, "plant: a node whose certificate ended was believed");
+    assert!(named > 0, "UNNAMED: the refusal says nothing of an end");
+}

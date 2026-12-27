@@ -70,11 +70,19 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
             })
         }
     };
-    Json(json!({
+    #[allow(unused_mut)]
+    let mut body = json!({
         "status":  "ok",
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
-    }))
+    });
+    // Alive, and perhaps soon believed by nobody: `status` stays, as for the disk.
+    #[cfg(feature = "tls")]
+    if let Some((ends, end)) = crate::agent::renewal::own_end(&ctx.agent_ctx) {
+        let days = crate::agent::renewal::days_left(ends, mycelium_core::sim_seam::wall_now_ms());
+        body["certificate"] = json!({ "state": end.as_str(), "ends_ms": ends, "days_left": days });
+    }
+    Json(body)
 }
 
 /// Readiness probe: returns 200 once soft-state keys (capabilities, locality)
@@ -556,6 +564,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         let l = &ctx.agent_ctx.identity_ledger;
         body["identity_cert_future"] = json!(load(&l.cert_future));
         body["identity_cert_refused"] = json!(load(&l.cert_refused));
+        if let Some((ends, _)) = crate::agent::renewal::own_end(&ctx.agent_ctx) {
+            body["identity_cert_ends_ms"] = json!(ends);
+            body["identity_cert_days_left"] = json!(crate::agent::renewal::days_left(ends, mycelium_core::sim_seam::wall_now_ms()));
+        }
         body["identity_records_over_cap"] = json!(load(&l.over_cap));
         body["revocation_journal_refused"] = json!(load(&l.journal_refused));
         // Identity-and-lifecycle I2 (PR 2a; #805's review F7): kept anchor certificates dropped because they fail this
@@ -694,7 +706,13 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
         }
         out.push(entry);
     }
-    Json(json!({ "revocations": out })).into_response()
+    // What `mycelium tls renew` needs, whose host sees no fleet: the members removed, and the fleet this list is of.
+    let removed: Vec<String> = ctx.agent_ctx.removed.nodes().iter().map(|n| n.to_string()).collect();
+    let fleet = ctx.agent_ctx.tls.get().map(|t| t.fleet().to_string());
+    // Whose list it is, and of when: a list of one node, or an old one, says nothing of the rest.
+    Json(json!({
+        "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed,
+    })).into_response()
 }
 
 #[cfg(feature = "tls")]

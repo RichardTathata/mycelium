@@ -452,7 +452,7 @@ async fn a_theft_needs_its_time_and_the_list_proves_itself() {
         let bytes = base64::engine::general_purpose::STANDARD.decode(r["record"].as_str().unwrap()).unwrap();
         assert!(SignedRevocation::decode(&bytes).unwrap().verify_signature(fleet), "a listed record does not prove itself");
     }
-    assert_eq!((elsewhere, forbidden, bad), (json!({ "revocations": [] }), 403, 400));
+    assert_eq!((elsewhere["revocations"].clone(), forbidden, bad), (json!([]), 403, 400));
 }
 
 /// **A retired key signs nothing that takes effect now, and still vouches for what stands.** The keys a node checks a mandate, a

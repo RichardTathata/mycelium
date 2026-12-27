@@ -39,6 +39,9 @@ certificate where the CA key is. The two-domain scaffold's
   ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)).
 - **A replaced key retires by itself**, at a rotation and at the first start under a new key: there is nothing to turn on.
   `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys that have ended.
+- **A certificate is renewed without a new key or a restart**: `mycelium tls renew` on the CA's host, for one file or a directory; a node
+  takes the new file while it runs. A node that signs for itself keeps its certificate over restarts and renews it by itself. From 60
+  days before the end the log, `/health`, `/stats` and `doctor` say so ([the steps](../operations/cert-rotation.md#renewing-a-certificate)).
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
   ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
@@ -46,7 +49,7 @@ certificate where the CA key is. The two-domain scaffold's
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
   [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
   reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`,
-  `revoked` and `other_fleet` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
+  `revoked`, `other_fleet` and `ended` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
   [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
   member's frames that still reach a node — on a session it opened before its removal, until the removal closes it (a
   short window: that session's next frame, counted in `sessions_closed_by_removal`); otherwise on a session without TLS;
@@ -83,6 +86,12 @@ which needs two processes and lives in the Docker suites.
   written because the node found no certificate of the old key: there the old key is good until its certificate ends.
 - **An ended key stays ended:** `a_revocation_counts_after_its_signers_certificate_has_ended` and
   `the_earliest_cut_off_holds_in_any_order_and_after_a_restart`, in the same file.
+- **A renewed node keeps its trust:** `a_renewed_node_is_trusted_when_its_old_certificate_ends`,
+  `a_running_node_takes_a_renewed_certificate_and_no_other` and `an_old_certificate_put_back_changes_nothing`, in
+  [`src/agent/renewal_tests.rs`](../../src/agent/renewal_tests.rs).
+- **What the end of a certificate does today:** no peer believes what its key signs, and none opens a new connection to the node. **Not:**
+  a start under an ended certificate is not refused, and open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`. The certificates this release makes end
+  in 2099, so none comes near its end yet.
 - **What calling a key stolen does not do yet:** no reader compares the date of a stored value or of a history record with the time
   given ([the ledger](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)).
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
