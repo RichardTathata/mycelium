@@ -43,7 +43,7 @@ test("a refusal leaves the loop", async () => {
   expect(String(error)).toContain("401");
 });
 
-test.each([new Error("no"), new TypeError("the handler's own")])("the handler's error leaves the loop: %s", async (thrown) => {
+test.each([["Error", new Error("no")], ["TypeError", new TypeError("the handler's own")]] as const)("the handler's error leaves the loop: %s", async (_name, thrown) => {
   const { asked, error } = await run([ended(1), ended(2)], async () => { throw thrown; });
   expect(asked).toBe(1);
   expect(error).toBe(thrown);

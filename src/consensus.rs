@@ -908,6 +908,7 @@ pub(crate) fn encode_lease_ms(ms: u64) -> Bytes {
 }
 
 /// `None` on malformed bytes.
+#[cfg(any(feature = "gateway", test))]
 pub(crate) fn decode_lease_ms(bytes: &Bytes) -> Option<u64> {
     (bytes.len() >= 8).then(|| u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0u8; 8])))
 }
