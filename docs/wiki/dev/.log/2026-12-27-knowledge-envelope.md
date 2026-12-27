@@ -15,8 +15,9 @@
 - **`not_linked` was left out**: a record names no stream, and nothing says that every record lies under a head, so a reader that held one
   head would drop honest records of another stream. It is the reader's own setting to make, for an issuer it knows.
 - **What an honest node does after a theft was the review's finding, three times.** A thief's head blocked the stream for good at a reader that had
-  taken it: a checkpoint now names its key and gives way. A withdrawn record counted again, since the withdrawal fell with its key: it now
-  stands until the member speaks of that record again. A changed byte in the journal of a node's own heads read as a torn tail.
-- **Fail towards less weight.** Where a stolen key's word can be the owner's or the thief's, take the reading under which a record counts for less.
+  taken it: a checkpoint now names its key and gives way. Withdrawn support counted again, since the withdrawal fell with its key: it now
+  stays out at a reader that held the withdrawal before. A changed byte in the journal of a node's own heads read as a torn tail.
+- **More careful is not less weight.** The first form let any withdrawal under a stolen key stand, and `Retracts` works on a challenge too: a thief
+  could have taken warnings away. The rule holds for support alone, and only for what was held before the theft was known.
 - **#1191:** after an append in doubt, a ledger that goes on hands the same units out twice. The doubt is set before the wait, so a
   caller that stops waiting leaves it too; a refusal's own record sets none.

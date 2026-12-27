@@ -212,9 +212,8 @@ So an honest node signs again, under its new key, what should still count:
 
 1. **Take the records from what you know you made**, not from a shared store: the thief's may lie there under your name. That is why
    there is no call that signs everything again.
-2. **Sign first what you withdrew or replaced**: the records with a `Retracts` or `Supersedes` link. A reader keeps such a withdrawal standing
-   though its key was stolen, but only until you sign the record it withdrew again; do not sign that one. If the thief withdrew a record of
-   yours, sign that record again, and it counts.
+2. **Sign first your withdrawals and replacements**: the records with a `Retracts` or `Supersedes` link. They fall with the stolen key like
+   any other, and what they had withdrawn would count again.
 3. **Sign each of the others and send it as before.** It is the same record, with the same id, so links to it stand.
 
    ```rust
@@ -228,6 +227,12 @@ So an honest node signs again, under its new key, what should still count:
    on disk too in a `DurableKnowledgeStore`.
 4. **Send your streams' heads again**: `own_knowledge_heads()` gives the newest of each under the new key, and it names the older ones by
    digest.
+
+**What readers do until then.** Support you had withdrawn stays out at a reader that held the withdrawal before it learned of the theft, with
+the reason `WithdrawnUnderStolenKey`: the withdrawal may be yours or the thief's, and the reader takes the more careful reading. So a
+challenge, or a provider's word against its own release, counts again, whoever withdrew it. A withdrawal that arrives after the theft is
+known does nothing. Two readers can therefore differ, by what each held before. To lift one the thief made, withdraw it: a record of
+yours with a `Retracts` link to the thief's. Signing the withdrawn record again does not lift it.
 
 **A stream the thief moved goes on.** A reader that took the thief's head holds it as its checkpoint. Once the key is called stolen, your
 head under the new key takes its place, whatever the two numbers; the reader answers `ReplacedAfterTheft` and counts it. The records the thief's

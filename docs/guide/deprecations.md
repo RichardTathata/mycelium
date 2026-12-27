@@ -13446,8 +13446,8 @@ and one key in two fleets, what was signed in the one counted in the other.
   stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
 - **A record under a stolen key counts for nothing, whatever its date**
   ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
-  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until the node signs a record again, one it
-  withdrew with the stolen key stays withdrawn.
+  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
+  withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
 - **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
