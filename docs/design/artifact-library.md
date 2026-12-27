@@ -180,7 +180,8 @@ signed artifact could be re-published under a different capability or kind with 
 still verifying (re-labeling `llm/summarize` as `admin/root-shell`). The signature now covers a
 domain-separated message over `version ‖ kind ‖ artifact ‖ capability`
 (`InstallableEntry::provenance_message`). Cost hints stay outside the signature — they are
-ranking hints, not security claims, and may be updated without re-signing.
+ranking hints, not security claims, and may be updated without re-signing. *(Since 3.0.0 the signature is a key pair's, and covers
+the size, a sequence and an expiry too; only the install estimate is outside it: `deprecations.md` §282.)*
 
 ### 4.2 `ArtifactRuntime` — install + lifecycle per kind
 

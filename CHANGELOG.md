@@ -62,6 +62,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   3.0. Gone with 2.x's peers: the reader of version 11, six consensus messages only a 2.x node sent or read, the second
   COMMIT of a decision, and three `/stats` fields about forms no peer signs. **Source breaks:** `PREV_WIRE_VERSION`,
   `FrameVersion`, `decode_wire_v11`, `read_frame`'s answer, `UnsupportedWireVersion`'s `prev`, a `SystemStats` literal.
+- **Breaking: a catalogue line or acceptance signed with an Ed25519 key alone, a 2.x manifest, and an `ed25519:` publisher or
+  reviewer key are refused** (2026-12-27, `deprecations.md` §282), each with what to do: `mycelium-artifact keygen` once a
+  publisher and once a reviewer, their ids in the units, and each library published again. Gone: `signing_key_from_hex`,
+  `ENTRY_FORMAT_VERSION_V2`, `Manifest::upsert_republished`.
 - **Breaking: a CA, a CA key or a node key a 2.x release made is refused** (2026-12-26, `deprecations.md` §268), at a node's
   start, by `mycelium doctor` and by every `mycelium tls` command, by name and with what to type. A 3.0 fleet is founded with
   `mycelium tls ca` and everything is issued again under it; §268 has the commands in order. No file is overwritten or
@@ -95,6 +99,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
+  `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
+  before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.
+- **`mycelium-artifact keygen`** (2026-12-27): a publisher's or a reviewer's key pair, in a file only its owner can read, and the line a
+  unit file names it by.
 - **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
   `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
@@ -152,6 +161,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a reviewer's acceptance names the fleets it is for** (2026-12-27, `deprecations.md` §282): the one the reviewer's key was
+  made for, those of `--for <ca-cert.pem>`, or every fleet with `--any-fleet`, which has to be typed. In another fleet the proposal stays
+  in the shadow lane (`acceptance_not_for_this_fleet`).
+- **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
+  key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
+  `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
@@ -230,6 +245,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
+  and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
+- **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after
+  another, each waiting five seconds for a holder that did not answer. It fetches beside the rounds now, four at a time, with a limit on
+  the whole stage (`--stage-limit-gib`, `StemOptions::max_stage_total_bytes`, 256 GiB), and a holder whose bytes are short or wrong is passed over.
+  A pull slower than 256 KiB a second is given up: lower `--stage-least-kib-per-sec` on a site with a slow line.
+- **A copy of a catalogue line at another key counts for nothing** (2026-12-27): it outlived the line's withdrawal, and made its
+  librarian write on every pass.
+- **A member's unsigned proposal no longer keeps an accepted one of the same bytes in the shadow lane** (2026-12-27).
+- **A stem no longer fetches the bytes of a catalogue line no trusted publisher signed** (2026-12-27). Any member can gossip one, and
+  the stem pulled and served its bytes, though it never installed them.
+- **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character
+  across a pair of digits, and took `+f` for a byte; a host policy built in code took white space.
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after

@@ -9,7 +9,7 @@
 //! only what the example can already observe: each stem's provisioning decisions (a `DecisionSink` tapped per
 //! stem, `StemOptions::trace`), the catalogue entries in each stem's KV, and the providers the seed resolves. The
 //! `--8<--` section comments mark the regions the docs page quotes.
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::test_util::alloc_port;
 use mycelium::{CapFilter, Capability, GossipAgent, NodeCapabilityConfig, NodeId};
 use mycelium_wasm_host::{
@@ -76,11 +76,11 @@ async fn main() {
         alloc_port()
     ));
     let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-    let key = SigningKey::from_bytes(&[7u8; 32]);
+    let key = PairKey::for_demo(7);
     let artifact = lib.store(ECHO_COMPONENT).unwrap();
     let entry = InstallableEntry::new(Capability::new("demo", "echo"), artifact)
         .with_cost(ECHO_COMPONENT.len() as u64, 1)
-        .signed_by(&key);
+        .valid_for_days(365).signed_by(&key).unwrap();
     Manifest::from_entries(vec![entry])
         .save(&lib_dir.join(MANIFEST_FILE))
         .unwrap();
@@ -88,15 +88,10 @@ async fn main() {
     let _librarian = spawn_librarian(
         Arc::clone(&seed),
         Arc::clone(&lib) as Arc<_>,
-        LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), key.verifying_key().to_bytes(), Duration::from_millis(200)),
+        LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), key.id(), Duration::from_millis(200)),
     );
     // --8<-- [end:library]
-    let publisher_hex: String = key
-        .verifying_key()
-        .to_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let publisher_hex = key.id().to_string();
 
     // ── one unit file, three stems ──────────────────────────────────────────
     // --8<-- [start:declare]
@@ -105,8 +100,8 @@ async fn main() {
 
 [hosts]
 kinds = ["wasm-component"]
-trusted_publishers = ["ed25519:{publisher_hex}"]
-publisher_namespaces = {{ "ed25519:{publisher_hex}" = ["demo/echo"] }}
+trusted_publishers = ["pair:{publisher_hex}"]
+publisher_namespaces = {{ "pair:{publisher_hex}" = ["demo/echo"] }}
 
 [[presence]]
 ns = "demo"

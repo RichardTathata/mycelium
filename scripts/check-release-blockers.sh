@@ -336,7 +336,7 @@ RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,ship
   refused manifest-path "(2f) --manifest-path"
   tree ws-deps
   printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["provisional-consent-grade"] }\n' >>"$dir/trees/ws-deps/Cargo.toml"
-  plant_in ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'
+  plant_in ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false, features = ["tls"] }' 'mycelium = { workspace = true, default-features = false, features = ["tls"] }'
   refused ws-deps "(2h) features from [workspace.dependencies]"
   # TEST-ONLY FEATURES (2026-12-11): `mycelium-core/test-support` and every other workspace feature named `test-…` or
   # `…-internals` are refused on the same paths as the provisional ones. The dev-dependency that turns `test-support`
@@ -360,7 +360,7 @@ shipped = ["mycelium-core/test-support"]'
   tree t-docs-rs; plant_in t-docs-rs mycelium-core/Cargo.toml 'features = ["tls", "metrics", "compliance"]' 'features = ["tls", "metrics", "compliance", "test-support"]'; refused t-docs-rs "docs.rs building mycelium-core with test-support"
   tree t-ws-deps
   printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["test-util"] }\n' >>"$dir/trees/t-ws-deps/Cargo.toml"
-  plant_in t-ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'
+  plant_in t-ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false, features = ["tls"] }' 'mycelium = { workspace = true, default-features = false, features = ["tls"] }'
   refused t-ws-deps "test-util from [workspace.dependencies]"
   # Any crate's test-only feature, not only the six that exist today: a `test-hooks` feature new in mycelium-wasm-host.
   tree t-new-crate; plant_in t-new-crate mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'test-hooks = []

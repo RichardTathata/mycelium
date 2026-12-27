@@ -23,7 +23,7 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
 `gs://` libraries; `gateway` adds the publish route.
 
 - `mycelium-stem --library <dir | url>`: read bytes from a directory or an object store; `--librarian <manifest>` with
-  `--publisher ed25519:<hex>` takes the librarian role, and `--manifest-source <url>` reads the manifest from the store
+  `--publisher pair:<hex>` takes the librarian role, and `--manifest-source <url>` reads the manifest from the store
   ([capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)).
 - In code, [`FsLibrarySource`](../../mycelium-wasm-host/src/artifact.rs),
   [`ObjectStoreFetcher`](../../mycelium-wasm-host/src/object_store_source.rs) (`object_store`), and
@@ -51,8 +51,9 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
   (`PublisherStanding::refuses_install`, in [`catalog.rs`](../../mycelium-wasm-host/src/catalog.rs); what
   [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) enforces), `reserved_namespace`
   for a substrate namespace or a plumbing mark, `shadow_name` and `shadow_namespace` for a name or namespace ending
-  `.shadow` (which every node's catalogue refuses at load; `publish` accepting one is #1128), and an accepted proposal
-  the unit does not promote. The unit is read and validated as a stem reads it at start; `--unit` beside `--trusted` or
+  `.shadow` (which every node's catalogue refuses at load, and `publish` refuses first), an accepted proposal
+  the unit does not promote, and `line_expired`. With `--fleet-ca <ca-cert.pem>`, an acceptance for other fleets than that one is a
+  problem too; without it a note says it was not checked. The unit is read and validated as a stem reads it at start; `--unit` beside `--trusted` or
   `--reviewer`, or given twice, exits 2, since a node reads only its unit and one run checks one node. Without `--unit`, `verify` checks provenance and bytes and says
   on stderr that no node's bindings were read; its output and exit codes are unchanged. In code,
   [`verify_against_unit`](../../mycelium-wasm-host/src/tools.rs) (re-exported as `verify_library_against_unit`) and

@@ -240,7 +240,7 @@ fn a_proposed_artifact_would_bind_after_acceptance_not_by_provisioning() {
 }
 
 /// #1086 (`docs/guide/deprecations.md` §252): the co-op fixture as it stood before, with the placeholder keys
-/// `ed25519:coop-ci` and `ed25519:coop-reviewer`, is refused by the loader wire-check and `test --faults` share, naming the
+/// `pair:coop-ci` and `pair:coop-reviewer`, is refused by the loader wire-check and `test --faults` share, naming the
 /// field — as a stem refuses it at start. The checked-in fixture carries real keys and loads. Seen failing first: the
 /// placeholder directory loaded, and wire-check counted its depots as hosts.
 #[test]
@@ -254,13 +254,13 @@ fn the_coop_fixture_with_placeholder_keys_is_refused_by_the_loader() {
         if p.extension().is_some_and(|x| x == "toml") {
             let text = std::fs::read_to_string(&p)
                 .unwrap()
-                .replace("ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "ed25519:coop-ci")
-                .replace("ed25519:d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48", "ed25519:coop-reviewer");
+                .replace("pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449", "pair:coop-ci")
+                .replace("pair:5ec303289a98545d531778d631fbf189ffd6b6a6e25ab7dbb98eb98871f4f47c", "pair:coop-reviewer");
             std::fs::write(dir.join(p.file_name().unwrap()), text).unwrap();
         }
     }
     let loaded = mycelium::faults::load_units(&dir);
     std::fs::remove_dir_all(&dir).unwrap();
     let Err(e) = loaded else { panic!("a placeholder key is refused at load") };
-    assert!(e.contains("hosts.trusted_publishers") && e.contains("\"ed25519:coop-ci\""), "{e}");
+    assert!(e.contains("hosts.trusted_publishers") && e.contains("\"pair:coop-ci\""), "{e}");
 }

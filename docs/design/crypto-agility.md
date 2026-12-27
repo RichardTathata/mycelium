@@ -28,7 +28,7 @@ The inventory is the first PR's first job; this list is where it starts, from `g
 | `src/agent/revocation.rs`, `src/agent/mod.rs` (`sys/identity`, proofs) | identity records, key revocations, proofs | 32-byte key, 64-byte signature, in record bodies |
 | `src/agent/grant_decision.rs`, `src/mandate/protected.rs` | grant decisions, mandates | 64-byte Ed25519 in record bodies |
 | `src/agent/knowledge_keys.rs` | knowledge-layer issuer keys | 32-byte keys |
-| `src/capability_config.rs` (`trusted_publishers`, `operator_publishers`); `mycelium-wasm-host/src/{catalog,artifact,librarian}.rs` | publisher keys, signed catalogue entries and artifacts | Ed25519; the publisher key is already written `ed25519:<64 hex>` — a textual tag, and a stem refuses any other |
+| `src/capability_config.rs` (`trusted_publishers`, `operator_publishers`); `mycelium-wasm-host/src/{catalog,artifact,librarian}.rs` | publisher keys, signed catalogue entries and artifacts | a pair, Ed25519 and ML-DSA-65, since 3.0.0; a key is named by its id, `pair:<64 hex>`, and a stem refuses any other |
 | the audit chain (`compliance`) | one signature per sealed record | Ed25519 |
 | companions: `mycelium-py`, `mycelium-ts`, `mycelium-agentfacts`, `mycelium-reason` | client signatures, signed documents, trace anchors | Ed25519; golden vectors pin the bytes (Q5) |
 

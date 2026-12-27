@@ -2624,7 +2624,6 @@ dependencies = [
  "axum 0.8.9",
  "bytes",
  "ed25519-dalek",
- "fastrand",
  "getrandom 0.2.17",
  "http-body-util",
  "hyper",

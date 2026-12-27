@@ -1694,7 +1694,7 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("mycelium-test-faults-activation-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let toml = format!(
-            "principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n[[activation]]\nns = \"demo\"\nname = \"thing\"\ncommand = [\"sh\", \"-c\", \"touch {}\"]\n",
+            "principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n[[activation]]\nns = \"demo\"\nname = \"thing\"\ncommand = [\"sh\", \"-c\", \"touch {}\"]\n",
             marker.display()
         );
         let units = vec![unit("p", &toml)];

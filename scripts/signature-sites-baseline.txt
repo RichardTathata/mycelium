@@ -85,8 +85,6 @@
 1 mycelium-ts/tests/sig_v3.test.ts import crypto  # the envelope's vectors, checked without the SDK
 1 mycelium-ts/tests/sig_v3.test.ts sign()  # the envelope's vectors, checked without the SDK
 3 mycelium-ts/tests/sig_v3.test.ts verify()  # the envelope's vectors, checked without the SDK
-2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Signer::sign
-2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Verifier::verify
 1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Signer::sign
 1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Verifier::verify
 1 mycelium-wiki/tests/git_store_authority.rs ed25519_dalek::Signer::sign
