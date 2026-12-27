@@ -52,7 +52,8 @@ reasoning log).
   `compact_log` shrinks it. Nothing caps it.
 - **A group consumer** delivers each entry after its persisted `(hlc, key)` position, recording the position as the
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
-  ([guide 04 § consumer groups](../guide/04-consensus.md)). The in-process consumer's task ends when its receiver is
+  ([guide 04 § consumer groups](../guide/04-consensus.md)). The gateway's stream ends when its
+  claim is lost or its lease ends, with a renewal still running or not: reconnect to stand for the claim again. The in-process consumer's task ends when its receiver is
   dropped or the node shuts down; entries already in the receiver are still delivered. Its claim
   (`lock/clog/{stream}/{group}/claim`) is advisory: it is not released at shutdown or when the receiver is dropped,
   and lapses 30 s after the task's last refresh (its `expires_ms`; the in-process path writes the claim but does not

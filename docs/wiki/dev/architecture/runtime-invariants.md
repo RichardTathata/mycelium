@@ -977,9 +977,10 @@ interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/c
 
 **A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
 one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
-from its own call outlives the lease every reader judges by. `Acquiring::deadline` (`src/agent/consensus_handle.rs`) is the
-one place a lock's is computed. `elect_leader` and the log-group claim name no deadline to their caller and re-propose one
-value, so the same holds for whoever assumes one: fence on the epoch.
+from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`) is the one rule, for a
+lock's guard (`Acquiring::deadline`), a `Leadership` and the log-group consumer's claim (#1201). It reads the monotonic clock
+before the wall clock. The elect route answers a duration counted from the request's arrival, so a client that adds it to the moment it
+sent the request is early by the network's delay, and never late.
 
 **A decision that stood before a proposal began is no answer to it (#882).** A renewal that was not decided finds its own
 earlier term live. `ConsensusEngine::settle` leaves that decision out (`Ending::stood`) and answers `Timeout`. Gates:

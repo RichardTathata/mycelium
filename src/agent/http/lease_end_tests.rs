@@ -1,0 +1,109 @@
+//! The end of the lease that was **decided** (#1201): on `Leadership`, in the elect route's answer, and as the moment a log
+//! group's consumer stops. A decision can be older than the call that hears of it, so none of the three counts from its call.
+
+use super::remainder_tests::{gateway_agent, put_log};
+use crate::consensus::{lease_deadline, ConsensusConfig};
+use crate::consensus_life::{Envelope, Term};
+use crate::{GossipAgent, LeaderTerm, LeadershipBasis};
+use bytes::Bytes;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn wall() -> u64 { mycelium_core::sim_seam::wall_now_ms() }
+
+/// This node's acceptor holds what an earlier call of its own proposed for `slot` and nobody decided: a lease of 30 s with
+/// `left_ms` of it left. The next call's phase 1 must carry it.
+fn an_earlier_call_proposed(a: &GossipAgent, slot: &str, left_ms: u64) -> Envelope {
+    let me = a.node_id();
+    let term = Term::Lease { ms: 30_000, expires_at_ms: wall() + left_ms };
+    let earlier = Envelope::new(slot, Bytes::from(me.to_string()), term, 1, me.clone(), a.task_ctx.hlc.tick());
+    assert!(crate::consensus::claim_envelope(&a.task_ctx.consensus_accepted, &Arc::from(slot), 1, &earlier.encode(), me.id_hash(), 0));
+    earlier
+}
+
+/// **A leader sees the end of the lease that was decided, not of the one it asked for.** Seen failing first with the deadline
+/// counted from the call: 20 s past the end every other node reads.
+#[tokio::test]
+async fn a_leadership_ends_with_the_lease_that_was_decided() {
+    let (a, base, client) = gateway_agent().await;
+    let _l = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    for g in ["lib", "http", "own", "perm"] { a.mesh().join_group(g); }
+
+    let earlier = an_earlier_call_proposed(&a, "leader/lib", 10_000);
+    let l = a.consensus().elect_leader_with("lib", LeaderTerm::Lease(Duration::from_secs(30))).await.expect("elected");
+    assert_eq!((&l.leader, l.epoch, l.basis), (a.node_id(), earlier.token, LeadershipBasis::Decided), "the earlier call's envelope was not carried: nothing is tested");
+    assert_eq!(l.expires_at_ms, earlier.expires_at_ms());
+    let left = l.deadline.expect("a lease").saturating_duration_since(Instant::now());
+    assert!(left <= Duration::from_millis(10_000), "PAST ITS LEASE: it may lead for {left:?} of a lease with 10 s left when it called");
+    assert!(left > Duration::from_secs(5) && !l.is_over(), "{left:?}");
+
+    // The route, which counts from when it was asked.
+    let earlier = an_earlier_call_proposed(&a, "leader/http", 10_000);
+    let elect = |body: serde_json::Value| client.post(format!("{base}/gateway/overlay/elect")).json(&body).send();
+    let sent = Instant::now();
+    let said: serde_json::Value = elect(serde_json::json!({"group": "http", "ttl_secs": 30})).await.unwrap().json().await.unwrap();
+    assert_eq!(said["epoch"], earlier.token.to_string(), "{said}");
+    assert_eq!((said["basis"].as_str(), said["expires_at_ms"].as_u64()), (Some("decided"), earlier.expires_at_ms()), "{said}");
+    let ends = sent + Duration::from_millis(said["lease_ends_in_ms"].as_u64().expect("a lease"));
+    let by_wall = Instant::now() + Duration::from_millis(earlier.expires_at_ms().unwrap() - wall());
+    assert!(ends <= by_wall + Duration::from_millis(5), "PAST ITS LEASE by {:?}: {said}", ends - by_wall);
+    assert!(ends > sent + Duration::from_secs(9), "counted from the answer and not from the request: {said}");
+
+    // The controls: a lease of its own, and none.
+    let began = Instant::now();
+    let own = a.consensus().elect_leader_with("own", LeaderTerm::Lease(Duration::from_secs(30))).await.expect("elected");
+    let ends = own.deadline.expect("a lease");
+    assert!(ends <= began + Duration::from_millis(30_010) && ends > began + Duration::from_secs(25), "{:?}", ends - began);
+    let perm: serde_json::Value = elect(serde_json::json!({"group": "perm", "permanent": true})).await.unwrap().json().await.unwrap();
+    assert!(perm["ok"] == true && perm["lease_ends_in_ms"].is_null() && perm.get("lease_ends_in_ms").is_some(), "{perm}");
+    a.shutdown().await;
+}
+
+/// **The one rule**: the record's end, no later than the term from the call's start. A term or a record that never ends is an
+/// end this node can compute: seen failing first for the term, `overflow when adding duration to instant`.
+#[test]
+fn a_lease_deadline_is_the_earlier_of_its_two_ends() {
+    let (now, s) = (Instant::now(), Duration::from_secs);
+    let near = |got: Option<Instant>, want: Duration| {
+        let left = got.expect("a lease").saturating_duration_since(now);
+        assert!(left <= want + s(1) && left + s(1) >= want, "{left:?}, not {want:?}");
+    };
+    near(lease_deadline(None, Some(wall() + 10_000)), s(10));
+    near(lease_deadline(Some((now, s(30))), Some(wall() + 10_000)), s(10));
+    near(lease_deadline(Some((now, s(4))), Some(wall() + 10_000)), s(4));
+    near(lease_deadline(Some((now, s(30))), Some(wall() - 1)), s(0));
+    assert_eq!(lease_deadline(Some((now, s(30))), None), None, "permanent");
+    assert!(lease_deadline(None, Some(u64::MAX)).unwrap() > now + s(3_600));
+    near(lease_deadline(Some((now, Duration::MAX)), Some(wall() + 10_000)), s(10));
+}
+
+/// **A log group's consumer stops when its lease ends**, though its renewal is still running and wins the claim again: by then
+/// another consumer may have had it and moved the position. The other member holds the renewal's proposal until the lease,
+/// 6 s, has lapsed, and then votes for it. Seen failing first: the task went on, from the position it held in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_group_consumer_stops_at_the_end_of_its_lease() {
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let slot = "clog/le.s/g/claim";
+    put_log(&a, "le.s", 0x100, "10.0.0.1:1", "first");
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (mut rx, task) = super::log_group_task(Arc::clone(&a.task_ctx), "le.s".into(), "g".into(), Arc::clone(&active), 8, Duration::from_secs(6));
+    let row = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("the claim is won").expect("a row");
+    assert_eq!(row.1.hlc, 0x100);
+    let hold = crate::consensus::hold_proposals(b.node_id(), slot);
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while crate::consensus::live_decision(&a.task_ctx.kv_state, slot, wall()).is_some() {
+        assert!(Instant::now() < give_up, "the lease never lapsed: nothing is tested");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(hold.reached() >= 1, "no renewal was under way when the lease lapsed: nothing is tested");
+    drop(hold);
+    put_log(&a, "le.s", 0x200, "10.0.0.1:1", "after the lease");
+    let ended = tokio::time::timeout(Duration::from_secs(4), task).await.is_ok();
+    let after = rx.try_recv().ok().map(|(_, row)| row.hlc);
+    assert!(ended && after.is_none(), "OUTLIVED ITS LEASE: ended {ended}, and it queued {after:x?}");
+    assert!(!active.load(std::sync::atomic::Ordering::Acquire), "what is queued would still be handed on");
+    a.shutdown().await;
+    b.shutdown().await;
+}

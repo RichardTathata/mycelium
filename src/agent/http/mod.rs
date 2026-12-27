@@ -999,6 +999,10 @@ mod listener_tests;
 #[cfg(test)]
 mod remainder_tests;
 
+/// The end of the lease that was decided, for a leader and for a log group's consumer (#1201).
+#[cfg(all(test, feature = "consensus"))]
+mod lease_end_tests;
+
 /// Adopter-surface Y12: a client's schedule run stream — runs received, acknowledged or not, a missed run decided
 /// while no client held, one key per slot under a partition.
 #[cfg(test)]

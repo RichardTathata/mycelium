@@ -221,6 +221,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
+| 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12833,3 +12834,26 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
   `f2_a_renewal_adopts_a_higher_foreign_acceptance`, which pinned the `Observed` of 2.46 and pins the `Timeout` now.
 - **Code:** `src/consensus.rs` (`settle`, `stand_back`, `ConsensusConfig::rival_wait`), `src/agent/lock_service.rs` (`lock`); `_CONSENSUS_TIMEOUT`
   in `mycelium-py/src/mycelium/agent.py`, `CONSENSUS_TIMEOUT_MS` in `mycelium-ts/src/agent.ts`.
+
+## 286. A leadership says when its lease ends (3.0.0)
+
+**What changes.** `elect_leader` can commit what an earlier call of the same node proposed, and the lease then began with that call.
+A leader that counts from its own call leads past the end every other node reads. `Leadership` now carries `expires_at_ms` and
+`deadline`, and `is_over()`. `POST /gateway/overlay/elect` answers `epoch`, `basis`, `expires_at_ms` and `lease_ends_in_ms` beside
+`leader`, and the SDKs have `elect_leader_receipt` and `electLeaderReceipt`.
+
+The gateway's log-group consumer ends its stream at the end of its lease. Before, a renewal that took longer than the lease could win
+the claim again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile.
+
+**What you do.**
+
+- A leader does its work until `deadline`, and renews well before it. Fence on `epoch` all the same.
+- Over HTTP without an SDK: add `lease_ends_in_ms` to the moment you **sent** the request. `null` is a permanent leadership.
+- A client of the log-group stream reconnects when it ends, as after a lost claim.
+- `Leadership` is `#[non_exhaustive]`: a pattern ends in `..`, and no code outside the crate builds one.
+
+**Will the compiler tell me?** For a literal or a full pattern, yes. For a leader that counts from its own call, no.
+
+- ***Check:*** `cargo test --lib --features tls -- lease_end_tests`; `pytest mycelium-py/tests/test_leadership.py`.
+- **Code:** `src/consensus.rs` (`lease_deadline`, `live_decision`), `src/agent/overlay_consistent.rs` (`Leadership`),
+  `src/agent/http/overlay.rs` (`gw_overlay_elect`, `log_group_task`).

@@ -65,7 +65,7 @@ sequenceDiagram
 | `scan_log(stream, from, to)` | `kv()` | Range scan the log by HLC window |
 | `distributed_lock(name, ttl)` | `consensus()` | Acquire an exclusive lock (returns a `LockGuard`); TTL prevents deadlock |
 | `elect_leader(group)` | `consensus()` | Nominate one node as leader — returns the id only, so it cannot tell you *how* it knows. **Leased** (30 s by default, since 2.32.0): call again to renew |
-| `elect_leader_receipt(group)` | `consensus()` | **Prefer this.** Returns `Leadership { leader, epoch, basis }` — the rung the answer reached, and a fencing token |
+| `elect_leader_receipt(group)` | `consensus()` | **Prefer this.** Returns `Leadership { leader, epoch, basis, expires_at_ms, deadline }` — the rung the answer reached, a fencing token, and when the leader must stop |
 | `elect_leader_with(group, term)` | `consensus()` | The same, with a `LeaderTerm`: `Lease(d)`, or `Permanent` by explicit opt-in |
 | `release_leadership(group)` | `consensus()` | Step down: the group reads as leaderless at once, and the next election does not re-elect you from the acceptors' memory |
 | `join_group(name)` / `leave_group(name)` | `mesh()` | Join or leave a group. **An election needs an electorate**: a group nobody has joined is refused, not decided alone |
@@ -796,9 +796,15 @@ a dead leader was named for ever: a role that escaped evaporation, which the phi
 litmus rules out. 30 s is the default anti-entropy interval (a lease shorter than that can lapse on a
 node before the node has seen it) and the lease the log-consumer claim and the gateway lock default to.
 
-**The lease may have begun with an earlier call.** When a first `elect_leader` ended in `Timeout`, a second one can commit
-what the first proposed, and its lease counts from the first. `Leadership` does not show when it ends. So call again early,
-and fence on `epoch`.
+**Lead until `deadline`, and not for a term counted from your call.** The lease may have begun with an earlier call: when a
+first one ended in `Timeout`, a second can commit what the first proposed, and its lease counts from the first.
+`Leadership::deadline`, from `elect_leader_receipt`, is a monotonic instant that is never past the end of the lease that was
+decided; `is_over()` reads it, and `expires_at_ms` is that end on the wall clock.
+
+```rust
+let l = agent.consensus().elect_leader_receipt("shard-0").await?;
+while l.leader == *agent.node_id() && !l.is_over() { /* one unit of work, fenced on l.epoch; renew well before */ }
+```
 
 ```rust
 use mycelium::LeaderTerm;
@@ -818,14 +824,17 @@ not read a live leadership of its own (one it originally proposed). A release ca
 leadership, or a later one of this node's: it names its lineage, not a ballot.
 
 **Locks know their deadline.** A `LockGuard` exposes `expires_at_ms()` — the lease's end on the wall clock every
-node judges it by — and `deadline()` / `is_expired()`, a **monotonic** local bound (the acquisition's start plus the
-TTL) by which the holder must stop whatever any clock says. A guard is never issued past its deadline. Fence the
+node judges it by — and `deadline()` / `is_expired()`, a **monotonic** local bound (the end of the lease
+that was decided, by the rule a `Leadership` has) by which the holder must stop whatever any clock says. A guard is never issued past its deadline. Fence the
 resource on `token` regardless. How a decision, its window and its end are recorded is in
 [`docs/design/lock-lifecycle.md`](../design/lock-lifecycle.md): one record per decided ballot, read by the highest
 ballot, so a window always travels with its decision and an adoption keeps the holder's window.
 
-Over HTTP: `POST /gateway/overlay/elect` takes `ttl_secs` (default 30, clamped to 1–3600) or `"permanent": true`,
-and `DELETE /gateway/overlay/elect/{group}` steps the gateway's node down (`200 {"ok": true}` once durable, `404
+Over HTTP: `POST /gateway/overlay/elect` takes `ttl_secs` (default 30, clamped to 1–3600) or `"permanent": true`. It
+answers `leader`, `epoch` (a decimal string), `basis`, `expires_at_ms` and `lease_ends_in_ms`. The last counts **from when the
+node received the request**: add it to the moment you sent it, and the sum is never past the lease's end. Both are `null` for
+a permanent leadership. In the SDKs: `elect_leader_receipt`, `electLeaderReceipt`.
+`DELETE /gateway/overlay/elect/{group}` steps the gateway's node down (`200 {"ok": true}` once durable, `404
 not_leader` when nothing was released, `500 release_unrecorded` when the release was applied and gossiped but the
 WAL did not acknowledge it). Both need `consensus:write`, which is **node-wide**: any principal holding it can step this
 node down from any group it leads, or make its leadership permanent.

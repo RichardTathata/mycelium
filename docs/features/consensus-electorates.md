@@ -105,6 +105,9 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   that heard the proposal could have written it. `elect_leader_receipt` answers `Decided` for counted votes only
   (`Observed` otherwise), and a fleet-history seat and `set_capability_authz_via_consensus` take effect for counted votes
   only. The locks grant for either; the fencing token at the resource is what makes a lock exclusive.
+- **A leadership says when it ends.** `Leadership::deadline`, and `lease_ends_in_ms` in the elect route's answer, are never
+  past the end of the lease that was decided, by the answering node's clock. That lease can be an earlier call's. The
+  gateway's log-group consumer stops at the end of its own: it ends the stream, though a renewal is still running.
 - **A lock's guard ends with the lease that was decided.** `LockService::lock` may win by an earlier try's envelope, whose
   lease began earlier; it renews it when under half is left. An acquire that gives up, or whose future is dropped, releases
   a lock it sees decided for itself. One that another node carries through later is held by nobody until its lease ends.

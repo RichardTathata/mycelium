@@ -954,12 +954,50 @@ pub(crate) fn live_committed_with_hlc(
     slot:   &str,
     now_ms: u64,
 ) -> Option<(Bytes, u64)> {
+    live_decision(kv, slot, now_ms).map(|d| (d.value, d.token))
+}
+
+/// A slot's live decision, as [`live_decision`] reads it.
+pub(crate) struct LiveDecision {
+    pub(crate) value:         Bytes,
+    /// Its fencing token.
+    pub(crate) token:         u64,
+    /// The end of its lease on the wall clock every reader judges it by; `None`: permanent.
+    pub(crate) expires_at_ms: Option<u64>,
+}
+
+/// [`live_committed_with_hlc`], with the end of the lease that was decided.
+pub(crate) fn live_decision(kv: &crate::store::KvState, slot: &str, now_ms: u64) -> Option<LiveDecision> {
     match crate::consensus_life::read_slot(kv, slot, mycelium_core::sim_seam::wall_now_ms()) {
-        crate::consensus_life::SlotView::Top(top) =>
-            if top.ended { None } else { top.value.map(|v| (v, top.env.token)) },
-        crate::consensus_life::SlotView::Unknown => None,
-        crate::consensus_life::SlotView::NoRecord => legacy_live(kv, slot, now_ms),
+        crate::consensus_life::SlotView::Top(top) if !top.ended => {
+            let (token, expires_at_ms) = (top.env.token, top.env.expires_at_ms());
+            top.value.map(|value| LiveDecision { value, token, expires_at_ms })
+        }
+        crate::consensus_life::SlotView::Top(_) | crate::consensus_life::SlotView::Unknown => None,
+        crate::consensus_life::SlotView::NoRecord => {
+            let (value, token) = legacy_live(kv, slot, now_ms)?;
+            // As `legacy_live` reads it: the lease runs from the committed entry's own time.
+            let lease = kv.store.pin().get(format!("{}{}", consensus_ns::LEASE, slot).as_str())
+                .and_then(|e| e.data.as_ref().and_then(decode_lease_ms));
+            Some(LiveDecision { value, token, expires_at_ms: lease.map(|ms| crate::hlc::physical_ms(token).saturating_add(ms)) })
+        }
     }
+}
+
+/// The longest term a deadline is counted for: a caller can ask for `Duration::MAX`, and that instant cannot be computed.
+const LEASE_TERM_MAX: Duration = Duration::from_secs(366 * 24 * 3600);
+
+/// **The monotonic instant by which the holder of a leased decision must stop**, the one rule for a lock's guard, a leadership
+/// and a log group's claim (`docs/wiki/dev/architecture/runtime-invariants.md`). It is the end of the lease that was
+/// **decided**, `expires_at_ms`, as this node's wall clock has it now; and no later than `term` after `began`, the start of
+/// the call that asked for it, when that is known. So it is never past the end its readers judge it by, by this node's clock.
+/// `None`: permanent.
+pub(crate) fn lease_deadline(began: Option<(std::time::Instant, Duration)>, expires_at_ms: Option<u64>) -> Option<std::time::Instant> {
+    // The monotonic reading first: time that passes between the two readings shortens the answer.
+    let now = mycelium_core::sim_seam::mono_instant();
+    let left = Duration::from_millis(expires_at_ms?.saturating_sub(mycelium_core::sim_seam::wall_now_ms()));
+    let by_record = now + left;
+    Some(began.map_or(by_record, |(began, term)| by_record.min(began + term.min(LEASE_TERM_MAX))))
 }
 
 /// The legacy reading, unchanged from before row A: `consensus/committed/{slot}`, expired by an 8-byte

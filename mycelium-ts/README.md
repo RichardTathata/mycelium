@@ -498,8 +498,23 @@ One-shot election for `group`. Returns the elected node's `"ip:port"` string. A 
 is refused (`electorate_unavailable`, thrown): absence is not authority.
 Since substrate 2.32.0 the leadership is **leased** (30 s): the leader keeps it by calling again (every
 ~10 s); a leader that stops — or dies — is no longer reported once the lease lapses. The gateway route
-also takes `ttl_secs` or `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
+also takes `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
 this SDK does not wrap either yet.
+
+#### `electLeaderReceipt(group, options?) → Promise<Leadership>`
+
+The same election, and **until when** it holds; `options.ttlSecs` is the lease asked for (30). The lease that was decided can
+have begun with an earlier call, so a leader that counts from its own call can outlast it. `Leadership.deadline` is on
+`performance.now()` and never past the lease's end; `msLeft()` and `isOver()` read it. `epoch` (`bigint`) is the fencing
+token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0 gateway, and rejects with an older one.
+
+```ts
+let l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });
+while (l.leader === (await agent.nodeId) && !l.isOver()) {
+  await serveOne({ fence: l.epoch });
+  if (l.msLeft() < 20_000) l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });   // renew
+}
+```
 
 #### `append(stream, value?) → Promise<bigint>`
 
@@ -851,7 +866,7 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 | `consistentGet` | `GET /gateway/overlay/consistent/get` | |
 | `distributedLock` | `POST /gateway/overlay/lock/acquire` | |
 | *(lock release)* | `DELETE /gateway/overlay/lock/{id}` | |
-| `electLeader` | `POST /gateway/overlay/elect` | |
+| `electLeader`, `electLeaderReceipt` | `POST /gateway/overlay/elect` | |
 | `append` | `POST /gateway/overlay/log/append` | |
 | `scanLog` | `GET /gateway/overlay/log/scan` | |
 | `compactLog` | `POST /gateway/overlay/log/compact` | |

@@ -86,6 +86,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A leadership says when its lease ends** (#1201, `deprecations.md` §286): `Leadership::deadline`, `expires_at_ms` and `is_over()`; the
+  same in the answer of `POST /gateway/overlay/elect`, with the epoch and the basis; `elect_leader_receipt` in both SDKs. The lease
+  can have begun with an earlier call, and a leader that counted from its own led past its end.
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
   `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
   the successor.
@@ -222,6 +225,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **The gateway's log-group consumer stops at the end of its lease** (#1201). A renewal that outlasted the lease could win the claim
+  again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile.
 - **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
   another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
   that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at

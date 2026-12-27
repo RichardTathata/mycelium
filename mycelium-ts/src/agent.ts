@@ -11,6 +11,7 @@ import {
   CapabilityHandle,
   UnitHandle,
   DemandStatus,
+  Leadership,
   LockGuard,
   LogEntry,
   MailboxEvent,
@@ -1526,6 +1527,28 @@ export class MyceliumAgent {
   async electLeader(group: string): Promise<string> {
     const data = await this._post("/gateway/overlay/elect", { group }, {}, this.consensusTimeout) as { leader: string };
     return data.leader;
+  }
+
+  /**
+   * Elects a leader for `group`, as {@link electLeader}, and says **until when**: a {@link Leadership}. `ttlSecs` is the
+   * lease asked for (30 when omitted; 1–3600), and calling again renews it. The lease that was decided can have begun with
+   * an earlier call, so act as the leader until `deadline`, and not for `ttlSecs`.
+   * Rejects when the gateway does not say when the lease ends (older than 3.0.0).
+   */
+  async electLeaderReceipt(group: string, options: { ttlSecs?: number } = {}): Promise<Leadership> {
+    const sent = performance.now();
+    const data = await this._post("/gateway/overlay/elect", {
+      group,
+      ...(options.ttlSecs === undefined ? {} : { ttl_secs: wholeSeconds(options.ttlSecs, 1, "ttlSecs") }),
+    }, {}, this.consensusTimeout) as {
+      leader: string; epoch: string; basis: "decided" | "observed"; expires_at_ms: number | null; lease_ends_in_ms?: number | null;
+    };
+    const ends = data.lease_ends_in_ms;
+    // Absent is not permanent: a gateway that does not say is not read as "for ever".
+    if (ends === undefined) {
+      throw new Error("the gateway did not say when the leadership ends (older than 3.0.0): use electLeader");
+    }
+    return new Leadership(data.leader, toBigInt(data.epoch), data.basis, data.expires_at_ms, ends === null ? null : sent + ends);
   }
 
   /**

@@ -613,13 +613,28 @@ One-shot election for `group`. Returns the elected node's `"ip:port"` string.
 All nodes calling concurrently converge on the same winner.
 Since substrate 2.32.0 the leadership is **leased** (30 s): the leader keeps it by calling again (every
 ~10 s); a leader that stops — or dies — is no longer reported once the lease lapses. The gateway route
-also takes `ttl_secs` or `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
+also takes `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
 this SDK does not wrap either yet.
 
 ```python
 leader = agent.elect_leader("shard-0")
 if leader == agent.node_id:   # this node's id, read once from /health and cached
     start_serving()
+```
+
+#### `elect_leader_receipt(group, *, ttl_secs=None) → Leadership`
+
+The same election, and **until when** it holds. The lease that was decided can have begun with an earlier call, so a leader
+that counts from its own call can outlast it. `Leadership.deadline` is on `time.monotonic()` and never past the lease's end;
+`seconds_left` and `is_over` read it. `epoch` is the fencing token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0
+gateway, and raises `RuntimeError` with an older one.
+
+```python
+l = agent.elect_leader_receipt("shard-0", ttl_secs=30)
+while l.leader == agent.node_id and not l.is_over:
+    serve_one(fence=l.epoch)
+    if l.seconds_left < 20:
+        l = agent.elect_leader_receipt("shard-0", ttl_secs=30)   # renew
 ```
 
 #### `append(stream, value) → int`
@@ -892,7 +907,7 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `consistent_get` | `GET /gateway/overlay/consistent/get` | |
 | `distributed_lock` | `POST /gateway/overlay/lock/acquire` | |
 | *(lock release)* | `DELETE /gateway/overlay/lock/{id}` | |
-| `elect_leader` | `POST /gateway/overlay/elect` | |
+| `elect_leader`, `elect_leader_receipt` | `POST /gateway/overlay/elect` | |
 | `append` | `POST /gateway/overlay/log/append` | |
 | `scan_log` | `GET /gateway/overlay/log/scan` | |
 | `compact_log` | `POST /gateway/overlay/log/compact` | |

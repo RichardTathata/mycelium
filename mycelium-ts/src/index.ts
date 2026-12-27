@@ -26,6 +26,7 @@ export {
   CommitResult,
   DemandStatus,
   KvReceipt,
+  Leadership,
   CausalOptions,
   LocalDurability,
   LockGuard,

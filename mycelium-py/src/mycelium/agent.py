@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Optional
 
@@ -660,6 +661,45 @@ class KvReceipt:
     def on_disk(self) -> bool:
         """The one state that establishes durability on the gateway node."""
         return self.local_durability == "on_disk"
+
+
+@dataclass(frozen=True)
+class Leadership:
+    """Who leads a group, and **until when** (``elect_leader_receipt``; the Rust ``Leadership``).
+
+    ``deadline`` is on this process's ``time.monotonic()`` clock: when a leader must have stopped, or renewed. It is counted
+    from the moment the request was sent, so it is never past the lease's end, however long the answer took. The wall clock
+    of the node that answered is ``expires_at_ms``. Both are ``None`` for a permanent leadership.
+
+    ``epoch`` is the fencing token: have the resource refuse a lower one. ``basis`` is ``"decided"`` when the gateway's node
+    counted a quorum's votes for itself, and ``"observed"`` when it reads who leads.
+    """
+    leader: str
+    epoch: int
+    basis: str
+    expires_at_ms: Optional[int]
+    deadline: Optional[float]
+
+    @property
+    def seconds_left(self) -> float:
+        """What is left until ``deadline``, never below 0; ``inf`` for a permanent leadership."""
+        return float("inf") if self.deadline is None else max(0.0, self.deadline - time.monotonic())
+
+    @property
+    def is_over(self) -> bool:
+        """Whether ``deadline`` has passed."""
+        return self.seconds_left == 0.0
+
+    @staticmethod
+    def _from_json(data: dict, sent: float) -> "Leadership":
+        # Absent is not permanent: a gateway that does not say is not read as "for ever".
+        if "lease_ends_in_ms" not in data:
+            raise RuntimeError("the gateway did not say when the leadership ends (older than 3.0.0): use elect_leader")
+        ends = data["lease_ends_in_ms"]
+        return Leadership(
+            leader=data["leader"], epoch=int(data["epoch"]), basis=data["basis"], expires_at_ms=data["expires_at_ms"],
+            deadline=None if ends is None else sent + ends / 1000.0,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2020,6 +2060,24 @@ class MyceliumAgent:
         if not data.get("ok"):
             raise RuntimeError(data.get("error", "election failed"))
         return data["leader"]
+
+    def elect_leader_receipt(self, group: str, *, ttl_secs: Optional[float] = None) -> Leadership:
+        """Elect a leader for ``group``, as :meth:`elect_leader`, and say **until when**: a :class:`Leadership`.
+
+        ``ttl_secs`` is the lease asked for (30 s when omitted; 1–3600). Calling again renews it. The lease that was decided can
+        have begun with an earlier call, so act as the leader until :attr:`Leadership.deadline`, and not for ``ttl_secs``.
+        Raises ``RuntimeError`` when the gateway does not say when the lease ends (older than 3.0.0)."""
+        body: dict[str, Any] = {"group": group}
+        if ttl_secs is not None:
+            body["ttl_secs"] = whole_seconds(ttl_secs, name="ttl_secs")
+        sent = time.monotonic()
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
+            resp = c.post("/gateway/overlay/elect", json=body)
+            _raise_if_superseded(resp)
+            data = resp.raise_for_status().json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error", "election failed"))
+        return Leadership._from_json(data, sent)
 
     # ── Cross-group consensus ───────────────────────────────────────────────
 
