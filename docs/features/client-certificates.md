@@ -25,10 +25,9 @@ every node that reads it.
   fleet CA's key ([`tls_issue_client`](../../src/main.rs)). The issuer is the fleet's
   [`gateway_identity_issuer`](../reference/configuration.md#gateway_identity_issuer), which must be set explicitly
   to 1–128 of `A-Z a-z 0-9 . _ -`: its default, the node id, holds a `:` and is refused as a client issuer. Issuing
-  over an existing key file needs `--force`. `--format json` prints the principal, the two paths and the
+  over an existing key file needs `--force`. Beside the key it writes `client-<issuer>-<name>.json`, which is public: the
+  principal and the fleet's id, for a client that signs its calls. `--format json` prints the principal, the two paths and the
   certificate's SPKI SHA-256, never the key ([`mycelium.tls/1`](../reference/cli-json.md#mycelium-tls----format-json--myceliumtls1)).
-- Upgrade every node first: an older node admits a client certificate at the mesh
-  ([`deprecations.md` §86](../guide/deprecations.md)).
 - [`tls`](../reference/configuration.md#tls): a node judges a client certificate against its CA anchor, so it needs
   `[tls]`.
 - [`persistence`](../reference/configuration.md#persistence): keeps a supersession across a restart.
@@ -78,7 +77,8 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   binary on the [ledger](../operations/what-is-proven.md#client-certificate-refused-at-mesh).
 - **Which key is current:** a record counts only if the fleet CA issued it, it names exactly the principal and key its
   path names, and it was not issued later than the wall clock plus the skew bound. A record's KV write time never
-  counts. Per principal the node keeps the newest issuance it has read, and only that key is current. A later
+  counts. Per principal the node keeps the key the CA **first** certified last, of those it has read, and only that key is
+  current; a certificate made again for an older key does not bring it back. A later
   overwrite or tombstone of the newer record cannot bring the older key back.
 - **Across a restart:** under `[persistence]` the newest issuance is journaled, within a budget of 64 journal records
   per principal and 65,536 in all. A node that only reads records spends one record per supersession, so about 64.
@@ -176,10 +176,12 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   arguments: the gateway sees only the proof. The digest it binds is RFC 8785 in every language since
   identity-and-lifecycle I3, so a float in exponent form no longer makes an honest proof fail.
 - **Reserved name:** no client certificate may be named `legacy`, the legacy token's principal.
-- **Ordering is the issuing host's clock.** The issuance is the serial, in ms, from the clock of the host that ran
-  `mycelium tls issue`. A host whose clock runs behind can issue a certificate that orders below the one it
-  replaces, and the door refuses it as superseded. A certificate without a readable issuance (a serial longer than
-  8 bytes, as other PKI tooling writes) is refused by name.
+- **Ordering is the issuing host's.** Each certificate says when its key was first certified, from the clock of the host that ran
+  `mycelium tls issue` and its [issue list](../operations/cert-rotation.md#the-issue-list): a new key is always dated after the
+  ones the list has for the name, and an issue is refused when the clock is more than five minutes behind the list. With the list
+  lost and the clock behind, a certificate can order below the one it replaces, and the door refuses it as superseded. A
+  certificate that does not say when it was issued or its key first certified, as other PKI tooling's do not, is refused by
+  name.
 - **Republished by its publisher.** The gateway that published a record writes it again when it is missing or
   overwritten, so a node that joins later, or restarts without `[persistence]`, still reads the newer certificate.
   Under `[persistence]` the publisher keeps its records across its own restart. A record whose publishing gateway

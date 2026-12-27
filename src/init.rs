@@ -215,18 +215,71 @@ mod tests {
     }
 
     /// The scaffold's provider holds each call's reply until its Strict evidence journal acknowledges the record, for up
-    /// to the journal's own bound; a caller that gives up no later than that bound reads a slow disk as a bare `Timeout`
+    /// to the bound its `node.toml` gives; a caller that gives up no later than that reads a slow disk as a bare `Timeout`
     /// (main's CI run on the v2.45.0 merge) instead of the permit or the named `evidence_not_recorded` refusal it is.
     #[test]
     fn the_scaffold_waits_longer_than_its_providers_journal() {
-        let main = template("governed-call").unwrap().files.iter().find(|(p, _)| *p == "src/main.rs").unwrap().1;
-        let calls: Vec<&str> = main.lines().filter(|l| l.contains("rpc_call(") && !l.trim_start().starts_with("//")).collect();
+        let file = |name: &str| template("governed-call").unwrap().files.iter().find(|(p, _)| *p == name).unwrap().1;
+        let cfg: mycelium_core::config::GossipConfig = toml::from_str(file("node.toml")).expect("node.toml parses");
+        let bound = std::time::Duration::from_millis(cfg.evidence_ack_timeout_ms);
+        let calls: Vec<&str> = file("src/main.rs").lines().filter(|l| l.contains("rpc_call(") && !l.trim_start().starts_with("//")).collect();
         assert!(!calls.is_empty(), "the scaffold's direct call");
         for call in calls {
             let secs: u64 = call.split("Duration::from_secs(").nth(1).and_then(|r| r.split(')').next()).and_then(|n| n.parse().ok())
                 .unwrap_or_else(|| panic!("each call's timeout, as Duration::from_secs(<whole seconds>) on its line: {call}"));
-            assert!(std::time::Duration::from_secs(secs) > crate::agent::journal::ACK_TIMEOUT,
-                "the call waits {secs} s; the provider's journal may take {:?} before it answers", crate::agent::journal::ACK_TIMEOUT);
+            assert!(std::time::Duration::from_secs(secs) > bound, "the call waits {secs} s; the provider's journal may take {bound:?} before it answers");
         }
+    }
+
+    /// **An example or a template that shows a `Strict` journal does not rest on one `fsync` finishing in five seconds**
+    /// (#1160: a CI runner's disk took longer, and the example was refused `evidence_not_recorded`, as it should be). Each
+    /// names a longer bound, in its code or in the `node.toml` it starts from, below the 30 s a gateway waits for a
+    /// provider. The openers are found, not listed.
+    #[test]
+    fn every_strict_journal_an_example_opens_names_a_bound_a_slow_disk_does_not_reach() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    if !p.ends_with("target") && !p.ends_with("node_modules") { walk(&p, out) }
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for d in ["examples", "templates"] { walk(&root.join(d), &mut files) }
+        // The bounds `text` names, as `evidence_ack_timeout_ms = N` or `set_ack_timeout_ms(N)`.
+        let named = |text: &str| -> Vec<u64> {
+            ["evidence_ack_timeout_ms = ", "set_ack_timeout_ms("].iter().flat_map(|k| text.split(k).skip(1).map(|r| {
+                r.chars().take_while(|c| c.is_ascii_digit() || *c == '_').filter(|c| *c != '_').collect::<String>().parse().expect("a bound")
+            }).collect::<Vec<_>>()).collect()
+        };
+        let (mut openers, mut wrong) = (0, Vec::new());
+        for f in files.iter().filter(|f| f.extension().is_some_and(|x| x == "rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            if !text.contains("EvidenceJournal::open(") { continue }
+            openers += 1;
+            // A template's bound is in the configuration files beside its sources; an example's is in its own code.
+            let mut bounds = named(&text);
+            if let Ok(rest) = f.strip_prefix(root.join("templates")) {
+                let template = root.join("templates").join(rest.components().next().unwrap());
+                let configs: Vec<_> = files.iter().filter(|t| t.starts_with(&template) && t.extension().is_some_and(|x| x == "toml"))
+                    .map(|t| std::fs::read_to_string(t).unwrap()).filter(|t| t.contains("\nbind_port")).collect();
+                assert!(!configs.is_empty(), "{}: no node configuration", template.display());
+                for c in &configs {
+                    let n = named(c);
+                    if n.is_empty() { bounds.push(0) }
+                    bounds.extend(n);
+                }
+            }
+            let default = mycelium_core::config::DEFAULT_EVIDENCE_ACK_TIMEOUT_MS;
+            if bounds.is_empty() || bounds.iter().any(|b| *b < 3 * default || *b >= 30_000) {
+                wrong.push(format!("{}: {bounds:?}", f.strip_prefix(root).unwrap().display()));
+            }
+        }
+        assert!(openers >= 7, "the openers are found: {openers}");
+        assert!(wrong.is_empty(), "a Strict journal on a CI runner's disk under the default bound, or one a gateway will not wait out: {wrong:#?}");
     }
 }

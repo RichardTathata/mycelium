@@ -153,23 +153,35 @@ struct Named {
     principal: String,
     key: [u8; 32],
     key_hex: String,
-    issued: Option<u64>,
+    /// When its key was first certified for the principal, and when this certificate was issued.
+    at: Option<(u64, u64)>,
     grade: Option<mycelium_core::tls::ConsentGrade>,
+}
+
+impl Named {
+    fn mark(&self) -> Option<Mark> {
+        self.at.map(|(issued, serial)| Mark { issued, key: self.key, serial })
+    }
 }
 
 fn named(der: &[u8]) -> Option<Named> {
     if let Some(id) = mycelium_core::tls::client_identity(der) {
-        return Some(Named { principal: id.principal(), key: id.key, key_hex: hex(&id.key), issued: id.issued_ms, grade: None });
+        return Some(Named { principal: id.principal(), key: id.key, key_hex: hex(&id.key), at: id.first_issued_ms.zip(id.issued_ms), grade: None });
     }
     let id = mycelium_core::tls::consent_identity(der)?;
-    Some(Named { principal: id.principal(), key: consent_key_id(&id.point), key_hex: hex(&id.point), issued: id.issued_ms, grade: Some(id.grade) })
+    Some(Named { principal: id.principal(), key: consent_key_id(&id.point), key_hex: hex(&id.point), at: id.first_issued_ms.zip(id.issued_ms), grade: Some(id.grade) })
 }
 
-/// A principal's newest verified issuance: the certificate's serial in ms, then its key.
+/// A principal's newest verified key, by when the CA **first** certified it (ms), so a certificate made again for an old
+/// key never puts it back in front; then by the key, and last by the issue of the certificate that says so (its serial, ms),
+/// which tells two certificates of one key apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Mark {
     pub(crate) issued: u64,
     pub(crate) key: [u8; 32],
+    /// Not in the journal: read again from the certificate beside the mark there.
+    #[serde(skip)]
+    pub(crate) serial: u64,
 }
 
 /// One journal record: a principal's mark rose to this, the principal was saturated, or this gateway published a
@@ -204,7 +216,7 @@ pub(crate) struct HeldMark {
 struct Facts {
     principal: String,
     key: [u8; 32],
-    issued: Option<u64>,
+    mark: Option<Mark>,
 }
 
 /// Where a client key stands for a principal.
@@ -281,7 +293,8 @@ impl ClientCertLedger {
                     self.count_journaled(&principal);
                 }
                 Ok(JournalEntry::RaisedWithCert { principal, mark, der }) => {
-                    self.raise_in_memory(&principal, mark, Some(Arc::from(der)));
+                    let serial = published_mark(&der).map_or(0, |m| m.serial);
+                    self.raise_in_memory(&principal, Mark { serial, ..mark }, Some(Arc::from(der)));
                     self.count_journaled(&principal);
                 }
                 Ok(JournalEntry::Saturated { principal }) => {
@@ -405,8 +418,7 @@ impl ClientCertLedger {
 
 /// A held record's order: its certificate's issuance and key, read without the chain (the door checked it).
 fn published_mark(der: &[u8]) -> Option<Mark> {
-    let id = named(der)?;
-    Some(Mark { issued: id.issued?, key: id.key })
+    named(der)?.mark()
 }
 
 fn skew_ms(ctx: &TaskCtx) -> u64 {
@@ -424,19 +436,19 @@ pub(crate) fn judge(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, principal:
     if f.principal != principal || expect.is_some_and(|k| k != f.key) {
         return None;
     }
-    // No readable issuance (a serial longer than 8 bytes, or zero): it cannot be ordered, so it never counts.
-    let Some(issued) = f.issued else {
+    // It does not say when its key was first certified, or when it was issued: it cannot be ordered, so it never counts.
+    let Some(mark) = f.mark else {
         ctx.client_certs.no_issuance.fetch_add(1, Ordering::Relaxed);
-        tracing::warn!(%principal, "client certificate with no readable issuance in its serial: ignored");
+        tracing::warn!(%principal, "client certificate that does not say when it was issued and its key first certified: ignored");
         return None;
     };
     // Time-dependent, so checked on every judgment rather than cached.
-    if issued > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) {
+    if mark.serial > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) {
         ctx.client_certs.future.fetch_add(1, Ordering::Relaxed);
-        tracing::warn!(%principal, issued_ms = issued, "client certificate issued in the future beyond the skew bound: ignored");
+        tracing::warn!(%principal, issued_ms = mark.serial, "client certificate issued in the future beyond the skew bound: ignored");
         return None;
     }
-    Some(Mark { issued, key: f.key })
+    Some(mark)
 }
 
 /// Whether `held` — `principal`'s mark — still stands (identity-and-lifecycle I2, #768's M4): its certificate is judged
@@ -495,7 +507,7 @@ fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der:
         Some(id) => {
             ledger.chain_checks.fetch_add(1, Ordering::Relaxed);
             let (generation, verified) = tls.verify_member_cert_tagged(der);
-            (generation, verified.then_some(Facts { principal: id.principal, key: id.key, issued: id.issued }))
+            (generation, verified.then(|| Facts { mark: id.mark(), key: id.key, principal: id.principal }))
         }
         None => {
             // Counted only once the fleet CA is shown to have issued it (#919's review): a record any member writes,
@@ -589,7 +601,7 @@ pub(crate) struct GradeRead {
 ///
 /// The grade is read from the record at the key's own path, judged again here (the fleet CA's chain, the path's
 /// principal and key, the issuance bound), and counted **only if that certificate is the one the mark names** — the
-/// same issuance and key. One key can hold two certificates with different grades (a re-issue over the same public
+/// same key and the same issue. One key can hold two certificates with different grades (a re-issue over the same public
 /// key), and any member can write the older one back at the path: its grade is then not the current one's, the
 /// answer is `(Current, None)`, the decision is refused and the read is counted (`grade_unread`) — absence fails
 /// closed (the owner-signed rule), until the newer certificate is republished.
@@ -608,7 +620,7 @@ pub(crate) fn consent_key_grade(ctx: &TaskCtx, principal: &str, point: &[u8; 65]
             return None;
         }
         let sha256 = hex(&Sha256::digest(&der));
-        mycelium_core::tls::consent_identity(&der).map(|id| GradeRead { grade: id.grade, issued_ms: mark.issued, sha256 })
+        mycelium_core::tls::consent_identity(&der).map(|id| GradeRead { grade: id.grade, issued_ms: mark.serial, sha256 })
     })();
     if grade.is_none() {
         ctx.client_certs.grade_unread.fetch_add(1, Ordering::Relaxed);
@@ -718,7 +730,7 @@ pub(crate) fn republish_own(ctx: &TaskCtx) -> usize {
         // key twice), is left alone: comparing bytes would have two gateways rewrite each other forever. The fold's own
         // judgment, skew bound included, so a far-future certificate planted at the path does not stop the restore.
         if let Some(stored) = stored
-            && judge(ctx, tls, principal, &stored, key).is_some_and(|m| m.issued >= own.issued)
+            && judge(ctx, tls, principal, &stored, key).is_some_and(|m| m >= own)
         {
             continue;
         }
@@ -753,8 +765,9 @@ pub enum PublishRefusal {
     NotIssuedByTheFleetCa,
     /// Its issuance is past the wall clock plus the skew bound.
     IssuedInTheFuture,
-    /// Its serial carries no issuance this tree can read (longer than 8 bytes, or zero), as a certificate from
-    /// general PKI tooling has: it could not be ordered against the principal's other certificates.
+    /// It does not say when it was issued (its serial) or when its key was first certified (the extension
+    /// `1.3.6.1.4.1.67762.3.1`), as one from general PKI tooling does not: it could not be ordered against the principal's
+    /// other certificates.
     NoReadableIssuance,
     /// A newer certificate for the principal has already been read: publishing this one would change nothing.
     Superseded,
@@ -787,6 +800,7 @@ pub struct Published {
     pub key: [u8; 32],
     /// The record path's key segment: the Ed25519 key's 64 hex digits, or the consent key's point's 130 (I7).
     pub key_hex: String,
+    /// When this certificate was issued, ms.
     pub issued_ms: u64,
     /// A consent certificate's grade (I7); `None` for a client certificate.
     pub grade: Option<mycelium_core::tls::ConsentGrade>,
@@ -812,26 +826,26 @@ pub fn publish(ctx: &Arc<TaskCtx>, der: &[u8]) -> Result<Published, PublishRefus
     if !tls.verify_member_cert(der) {
         return Err(PublishRefusal::NotIssuedByTheFleetCa);
     }
-    let issued = id.issued.ok_or(PublishRefusal::NoReadableIssuance)?;
-    if issued > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) {
+    let mark = id.mark().ok_or(PublishRefusal::NoReadableIssuance)?;
+    if mark.serial > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)) {
         return Err(PublishRefusal::IssuedInTheFuture);
     }
     fold(ctx, tls, &principal);
-    if ctx.client_certs.mark(&principal).is_some_and(|m| m > Mark { issued, key: id.key }) {
+    if ctx.client_certs.mark(&principal).is_some_and(|m| m > mark) {
         return Err(PublishRefusal::Superseded);
     }
     let path = format!("{CLIENT_CERT_PREFIX}{}/{}", hex(principal.as_bytes()), id.key_hex);
     let _ = super::helpers::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::copy_from_slice(der));
-    ctx.client_certs.raise(&principal, Mark { issued, key: id.key }, der);
+    ctx.client_certs.raise(&principal, mark, der);
     feed_client_keys(ctx);
     ctx.client_certs.hold_published(&principal, path, der.to_vec());
-    Ok(Published { principal, key: id.key, key_hex: id.key_hex, issued_ms: issued, grade: id.grade })
+    Ok(Published { principal, key: id.key, key_hex: id.key_hex, issued_ms: mark.serial, grade: id.grade })
 }
 
 /// A pre-I2 `Raised` journal entry — a mark with no certificate — as an older binary wrote it (I2, M4's tests).
 #[cfg(test)]
 pub(crate) fn raised_entry_for_test(principal: &str, issued: u64, key: [u8; 32]) -> Vec<u8> {
-    mycelium_core::serde_fixint::to_vec(&JournalEntry::Raised { principal: principal.into(), mark: Mark { issued, key } }).unwrap()
+    mycelium_core::serde_fixint::to_vec(&JournalEntry::Raised { principal: principal.into(), mark: Mark { issued, key, serial: 0 } }).unwrap()
 }
 
 /// **#805's review F6: the client-certificate journal's entries are pinned**, the pre-I2 `Raised` among them. Each
@@ -845,7 +859,7 @@ fn the_client_cert_journal_entries_are_pinned() {
     #[allow(dead_code)]
     enum Before { Raised { principal: String, mark: Mark }, Saturated { principal: String }, Published { principal: String, path: String, der: Vec<u8> } }
     let p = "token:fleet/svc".to_string();
-    let mark = Mark { issued: 1_700_000_000_123, key: [7u8; 32] };
+    let mark = Mark { issued: 1_700_000_000_123, key: [7u8; 32], serial: 0 };
     let entries = [
         ("Raised", JournalEntry::Raised { principal: p.clone(), mark }),
         ("Saturated", JournalEntry::Saturated { principal: p.clone() }),

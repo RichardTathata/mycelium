@@ -61,6 +61,8 @@ def test_set_carries_the_causal_fields_and_the_receipt_echoes_them(port):
     ({"ok": True, "operation_id": "op-7f3b", "local_durability": "failed",
       "local_durability_error": "the WAL append did not acknowledge"},
      "op-7f3b", "failed", "the WAL append did not acknowledge"),
+    ({"ok": True, "operation_id": "op-7f3c", "local_durability": "unknown",
+      "local_durability_detail": "the log did not answer within 5s"}, "op-7f3c", "unknown", None),
     ({"ok": True}, None, None, None),   # a pre-v2.16.0 gateway: a bare ok
 ])
 def test_set_returns_the_receipt(port, reply, operation_id, durability, error):
@@ -71,4 +73,21 @@ def test_set_returns_the_receipt(port, reply, operation_id, durability, error):
     assert r.operation_id == operation_id
     assert r.local_durability == durability
     assert r.local_durability_error == error
+    assert r.local_durability_detail == reply.get("local_durability_detail")
     assert r.on_disk is (durability == "on_disk")
+
+
+def test_a_quorum_writes_client_outwaits_the_nodes_own_write(monkeypatch):
+    """The route writes locally first: up to 5 s for the node's log and 2 s for a gossip shard, before the
+    ``timeout_secs`` it gives the peers. A client that gives up inside that reads a slow disk as a lost request."""
+    agent = MyceliumAgent("127.0.0.1", 1)
+    seen = []
+
+    def sync(timeout=None):
+        seen.append(timeout)
+        raise ConnectionError("not dialled")
+
+    monkeypatch.setattr(agent._pool, "sync", sync)
+    with pytest.raises(ConnectionError):
+        agent.set_with_min_acks("k", b"v", min_acks=1, timeout_secs=3.0)
+    assert seen[0] > 3.0 + 7.0

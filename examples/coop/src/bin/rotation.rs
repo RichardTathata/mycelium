@@ -2,8 +2,8 @@
 //!
 //! A depot rotates its Ed25519 identity mid-operation (routine hygiene). Its peers keep verifying
 //! everything it signed — **including AgentFacts fields signed by the now-retired key** — across the
-//! rotation, with no dropout. This is the runnable form of the retained-key-set fix: a node's
-//! `sys/identity/{node}` entry retains `new ‖ old`, and every verify path tries the whole set.
+//! rotation, with no dropout. This is the runnable form of the retained-key-set fix: the
+//! certificate records of both keys stay, and every verify path tries every key they name.
 //!
 //!   • `depot-a` — publishes a CRDT AgentFacts field (`status`), then rotates its identity.
 //!   • `depot-b` — a peer; reads + verifies A's field before the rotation, after the rotation (the
@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use coop::common::{alloc_ports, spawn_depot, DepotOpts};
+use coop::common::{alloc_ports, know_each_other, spawn_depot, DepotOpts};
 use mycelium_agentfacts::{try_publish_field, read_verified_fields};
 use serde_json::json;
 
@@ -55,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Wait until BOTH directions are established and B has firmly learned A's identity — so A's
     // signed facts frame won't be dropped as "unknown signer".
     wait_until(20, || !depot_a.agent.peers().is_empty() && !depot_b.agent.peers().is_empty()
-        && depot_b.agent.kv().get(&format!("sys/identity/{a_id}")).is_some()).await;
+        && know_each_other(&[&depot_a.agent, &depot_b.agent])).await;
 
     // ── Phase 1 — A publishes a CRDT fact (signed by its CURRENT key) ───────────
     assert!(try_publish_field(&depot_a.agent, "status", json!("accepting-donations")).is_ok(),
@@ -68,16 +68,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(seen_before, "depot-b verifies A's field before the rotation");
     println!("[phase 1] depot-b verified A's 'status' field (signed by A's original key) ✓");
 
-    // ── Phase 2 — A rotates its identity (sys/identity/{a} becomes new ‖ old) ────
+    // ── Phase 2 — A rotates its identity (a second certificate record; both keys stay) ────
     println!("[phase 2] depot-a rotating its Ed25519 identity …");
     let new_key = depot_a.agent.rotate_identity(Duration::from_millis(500)).await?;
     assert_ne!(new_key, old_key, "rotation produced a fresh key");
 
-    // depot-b learns the rotated identity history (new ‖ old) via gossip.
+    // depot-b learns the new key by its certificate record, and keeps the old one.
     let learned_rotation = wait_until(20, || {
-        depot_b.agent.kv().get(&format!("sys/identity/{a_id}")).map(|b| b.len() >= 64).unwrap_or(false)
+        let trusted = depot_b.agent.trusted_identity_keys(&depot_a.node_id());
+        trusted.contains(&new_key) && trusted.contains(&old_key)
     }).await;
-    assert!(learned_rotation, "depot-b learns A's new‖old identity history");
+    assert!(learned_rotation, "depot-b trusts A's new key beside the old one");
 
     // The field signed BEFORE the rotation (by the now-retired key) must still verify — the
     // retained-key-set posture. Without it, this field would silently vanish from B's view.

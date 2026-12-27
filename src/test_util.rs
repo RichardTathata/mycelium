@@ -281,6 +281,126 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
+/// The warnings this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+#[cfg(all(test, feature = "tls"))]
+pub(crate) struct Warnings {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    _default: tracing::subscriber::DefaultGuard,
+}
+
+#[cfg(all(test, feature = "tls"))]
+impl Warnings {
+    pub(crate) fn capture() -> Self {
+        let seen = std::sync::Arc::default();
+        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)) }
+    }
+
+    /// Those logged since the last call.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+struct WarningLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+#[cfg(all(test, feature = "tls"))]
+impl tracing::Subscriber for WarningLog {
+    // Asked at each event: another test's thread shares the call site and has no log.
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.is_event() && *m.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{field}={value:?} "));
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.0.lock().unwrap().push(text.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The fleet CA in `ca_dir`, to sign a certificate `mycelium tls issue` would not make.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn fleet_issuer(ca_dir: &std::path::Path) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    use rustls::pki_types::pem::PemObject;
+    let der = rustls::pki_types::CertificateDer::from_pem_file(ca_dir.join("ca-cert.pem")).expect("the CA's certificate");
+    let profile = crate::fleet_profile(&der).expect("a 3.0 CA");
+    let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(ca_dir.join("ca-key.pem")).expect("the CA's key")).expect("its Ed25519 block");
+    issuer_named(mycelium_core::tls::fleet_ca_subject(&profile.fleet, profile.generation), key)
+}
+
+/// A CA's name and key as rcgen signs with them.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn issuer_named(cn: String, key: rcgen::KeyPair) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    let mut params = rcgen::CertificateParams::new(vec![]).expect("params");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(rcgen::DnType::CommonName, rcgen::DnValue::Utf8String(cn));
+    rcgen::Issuer::new(params, key)
+}
+
+/// The second half of the key pair a test gives a node whose Ed25519 key it chose: [`node_key_file`]'s, and [`pair_with`]'s.
+#[cfg(all(test, feature = "tls"))]
+const SECOND_HALF: [u8; 32] = [0x5f; 32];
+
+/// The public pair of a node whose Ed25519 key is `ed25519`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn pair_with(ed25519: [u8; 32]) -> mycelium_core::sig::PublicKey {
+    use mycelium_core::sig::{PublicKey, Suite};
+    let any = mycelium_core::tls::key_file::PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[1; 32]), SECOND_HALF.into()).expect("a pair");
+    PublicKey::from_bytes(Suite::Pair, &[&ed25519[..], &any.secret().public().as_bytes()[32..]].concat()).expect("a pair's public half")
+}
+
+/// `cert`, a node's certificate, with the endorsement of the CA in `ca_dir`: a certificate record.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn endorsed(ca_dir: &std::path::Path, cert: &[u8]) -> Vec<u8> {
+    use rustls::pki_types::pem::PemObject;
+    let ca = rustls::pki_types::CertificateDer::from_pem_file(ca_dir.join("ca-cert.pem")).expect("the CA's certificate");
+    let key = mycelium_core::tls::cert_identity(cert).expect("a node's certificate").key;
+    let ca_key = std::fs::read(ca_dir.join("ca-key.pem")).expect("the CA's key");
+    mycelium_core::tls::node_record::endorse_for_test(&ca_key, crate::fleet_profile(&ca).expect("a 3.0 CA").fleet, cert, &pair_with(key))
+}
+
+/// The extension that says a certificate's key was first certified at `ms`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn first_issue(ms: u64) -> rcgen::CustomExtension {
+    rcgen::CustomExtension::from_oid_content(mycelium_core::tls::FIRST_ISSUED_OID, mycelium_core::tls::ca_generation_extension_der(ms))
+}
+
+/// A record the CA in `ca_dir` makes for `id` over `ed25519`, a key certified now for the first time.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn certified(ca_dir: &std::path::Path, id: &crate::NodeId, ed25519: [u8; 32]) -> Vec<u8> {
+    crate::tls::issue_node_cert_for_key(ca_dir, id, &pair_with(ed25519), None, 0).expect("a record")
+}
+
+/// `node`'s current key certified again by the CA in `ca_dir`, its first issue kept.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn certified_again(ca_dir: &std::path::Path, id: &crate::NodeId, node: &crate::tls::NodeTls) -> Vec<u8> {
+    let held = node.node_record();
+    let held = mycelium_core::tls::NodeRecord::parse(&held).expect("the node's own record");
+    crate::tls::issue_node_cert_for_key(ca_dir, id, &held.pair().expect("its pair"), Some(held.first_issued_ms), 0).expect("a record")
+}
+
+/// The text of a node's key file for `key`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
+    let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), SECOND_HALF.into()).expect("a pair");
+    pair.to_pem().expect("its text").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::alloc_port;

@@ -134,6 +134,13 @@ function startBinary(i) {
   children.set(i, child);
   return child;
 }
+// The gateway sends a call only to a provider whose caller-context marker it holds, and answers `no_provider` until then
+// (#802). Node 3's `ready` says node 3 holds its own marker, not that the gateway does; the tool's listing and a KV round
+// trip are other keys, which can arrive first (#809). The gateway lists the marker's name, not its value.
+const promised = () => until(`node 1 holding node 3's caller-context marker`, async () => {
+  const at1 = new sdk.MyceliumAgent("127.0.0.1", node(1).http, 5_000, { token: "prober-token" });
+  return (await at1.keys("sys/caller-context/")).includes(`sys/caller-context/${provider}`);
+});
 const readyAt = (i) => until(`node ${i} ready`, async () => (await fetch(`http://127.0.0.1:${node(i).http}/ready`)).ok);
 // The gateway dispatches to the provider over the mesh, so a call is sent only once a write at the gateway reaches the
 // provider. `/stats`'s peer count is not enough: after the gateway's restart it reads 2 while the gateway's writers to
@@ -189,6 +196,7 @@ await new Promise((resolve, reject) => {
 await readyAt(2);
 const plain = new sdk.McpClient(gw, { token: "forecaster-token" });
 await until("node 1 lists get_weather", async () => (await plain.listTools()).some((t) => t.name === "get_weather"));
+await promised();
 await meshed();
 console.log(`fleet: ${measured.version} — node 1 the gateway with [authority], node 2 a member, get_weather served from ${provider}`);
 
@@ -292,6 +300,7 @@ gwChild.kill("SIGTERM");
 await exited;
 startBinary(1);
 await readyAt(1);
+await promised();
 await until("node 1 lists get_weather after its restart", async () => (await plain.listTools()).some((t) => t.name === "get_weather"));
 await meshed({ back: false });
 const afterRestart = await callRetrying(mcp, "get_weather", paris, { grant: g2.grant });

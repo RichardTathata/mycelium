@@ -25,7 +25,6 @@
   "core.sign.seedseq.kib": "baf73f039828d100afff4577fb72c15d43655c9a5cd26f8d1f152d3ad899bd18b92f6a9ececc7e26542e7c833fa3e9c2661d72965ea1c8d6287ba61b92a53302",
   "root.consensus_payload": "b5559847cd88697691aad3a84cc5e0537d4cf91758bf854a2463c731867ac5bee9de9ce7b95d98d9b9a9a307dcdb416ae833bbbb625098f83008e607ac21bf0c",
   "root.member_removal": "236a9ab4243d37759c92b1af423455b130fa2781e71863572877d027ec99d49b2dda0c11a77dc3ff843a503419c6d8e968bd512c6e3945f169d1e832a4e7ee0d",
-  "root.federation_presented_call": "o0jZS9va6IH4t+lcWV6+w8sDolxZaGqtPvvRYW2iC90jVrKszQoHDAol3xnVqSLPlp8Z9h6cEVByJVI8j+4WDg==",
   "root.knowledge_record": "28c87b74c08dab6a67178c653fb0c353b2951dab70956ed991decbfd3a968a62af69f46bfc188f398d5ce67b4802455b23205a3f8e98fdce3cf6c34fd5c3ba04",
   "root.grant_use_record": "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=|EXPLH8yCB04SYCZL7PthmE1sI/zf3WUDJwVveESfW1XF0l9c0eFvvInWcmwS6QYh7PDi5MU8l6UIRn2F4qijCQ==",
   "root.audit_record": "6fa5b59d03d00cf439ce173ec550ec21ed9ec169cc66939393ef52cb32a35fc595cc8de5788decc1bfe550a601960334e53da72fcae64c18ef0f7dec0d9a5606",

@@ -642,12 +642,16 @@ class KvReceipt:
     """The receipt ``set`` returns (zero-gaps Z7): what ``POST /gateway/kv`` has answered since
     v2.16.0 — rung 1 (applied on the gateway node) always, rung 2 as ``local_durability`` with the
     same names ``CommitResult`` uses (``"on_disk"`` · ``"buffered"`` · ``"not_configured"`` ·
-    ``"failed"``, with ``local_durability_error`` for the last). Every field is ``None`` on a
+    ``"failed"``, with ``local_durability_error`` · ``"unknown"``, with ``local_durability_detail``: the
+    gateway node's log had not answered when the write stopped waiting for it, so it is neither on disk
+    nor failed as far as anyone knows). Every field is ``None`` on a
     gateway that predates v2.16.0, which answered a bare ``{"ok": true}``.
     """
     operation_id: Optional[str]
     local_durability: Optional[str] = None
     local_durability_error: Optional[str] = None
+    #: Why durability is ``"unknown"``; ``None`` for every other state.
+    local_durability_detail: Optional[str] = None
     #: The causal fields the write carried, echoed by the gateway (adopter-surface X4); ``None`` when none was sent.
     correlation: Optional[str] = None
     parent: Optional[str] = None
@@ -674,6 +678,9 @@ class CommitResult:
     * ``"failed"``         — committed and applied, and durability on that node was not established;
       ``local_durability_error`` says why. After a restart it recovers the slot from its peers:
       treat a run of these as a disk fault on the node you are talking to.
+    * ``"unknown"``        — committed and applied, and that node's log had not answered when the commit
+      stopped waiting for it: the records may be on disk, or reach it later. Neither durable nor failed;
+      ``local_durability_detail`` says which wait ran out.
     * ``None``             — the gateway did not say (older than v2.8.0).
 
     There is no ``persisted`` field (removed for gateway 3.0.0: it was ``True`` both for *on disk* and
@@ -682,6 +689,7 @@ class CommitResult:
     """
     local_durability: Optional[str] = None
     local_durability_error: Optional[str] = None
+    local_durability_detail: Optional[str] = None
 
     def __bool__(self) -> bool:
         raise TypeError(
@@ -692,16 +700,18 @@ class CommitResult:
     @property
     def on_disk(self) -> bool:
         """``True`` only when the gateway node established the slot on its own disk — not for
-        ``"not_configured"``, and not for ``"failed"``."""
+        ``"not_configured"``, and not for ``"failed"`` or ``"unknown"``."""
         return self.local_durability == "on_disk"
 
     @staticmethod
     def _from_json(data: dict) -> "CommitResult":
         d = data.get("local_durability")
         e = data.get("local_durability_error")
+        why = data.get("local_durability_detail")
         return CommitResult(
             local_durability=None if d is None else str(d),
             local_durability_error=None if e is None else str(e),
+            local_durability_detail=None if why is None else str(why),
         )
 
 
@@ -1338,6 +1348,7 @@ class MyceliumAgent:
             operation_id=data.get("operation_id"),
             local_durability=data.get("local_durability"),
             local_durability_error=data.get("local_durability_error"),
+            local_durability_detail=data.get("local_durability_detail"),
             correlation=data.get("correlation"),
             parent=data.get("parent"),
         )
@@ -1418,7 +1429,8 @@ class MyceliumAgent:
             "min_acks":     min_acks,
             "timeout_secs": timeout_secs,
         }
-        with self._pool.sync(timeout=timeout_secs + 2.0) as c:
+        # The node writes locally before it asks its peers: up to 7 s by default (wal_ack_timeout_ms + gossip_room_timeout_ms).
+        with self._pool.sync(timeout=timeout_secs + 10.0) as c:
             resp = c.post("/gateway/kv/quorum", json=body)
             _raise_if_protected(resp, key=key)
             resp.raise_for_status()

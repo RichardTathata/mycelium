@@ -67,20 +67,19 @@ An attacker who controls one node process (RCE, stolen host) gains:
   unconditionally since row F2:** under `[tls]` every KV write a node originates is signed (row F routed
   the agent's twenty-four unsigned write sites — the quorum-evidence write among them — through the
   signer), and a TLS receiver drops an unsigned `Data` frame, counted (`kv_unsigned_frames_refused`) —
-  except two records that authenticate themselves: a sealed identity record (its proof verifies under a
-  key it carries and chains to the keys the receiver already holds for that node, and whose history
-  contains every key held or stored for it, so a replayed pre-rotation record is refused,
-  `kv_identity_stale_refused`; first sighting stays trust on first use) and a CA-verified certificate
-  record, both counted (`kv_identity_exempt_frames`). No setting changes the refusal. An identity
+  except two records that authenticate themselves: a CA-verified certificate record, and, for a node that already has one, a
+  sealed identity record (its proof verifies under a certified key, and its history
+  contains every key held or stored for the node, so a replayed pre-rotation record is refused,
+  `kv_identity_stale_refused`), both counted (`kv_identity_exempt_frames`). No setting changes the refusal. An identity
   tombstone removes no keys, whoever signs it, so none silences a member at a receiver. **A member writing its own key
   into another's identity** — garbling the victim's sealed record and proof and writing a bare
   `sys/identity/{V}` key list under its *own* signature, a valid frame — **is refused by default** since
   post-360 plan row S (`require_identity_proofs` defaults to `true`): only a sealed record whose proof
-  chains to the keys held for `V` is merged, so the key reaches neither `V`'s verify-only history set nor,
-  for a node on a legacy certificate, its trusted set (`by_default_a_poisoned_identity_key_does_not_reach_the_history_set`,
-  `…_does_not_sign_for_a_legacy_certificate_node`). With the flag explicitly `false` (the opt-out) the
+  chains to the keys held for `V` is merged, so the key does not reach `V`'s verify-only history set
+  (`by_default_a_poisoned_identity_key_does_not_reach_the_history_set`). It never reaches `V`'s trusted set, with the flag or
+  without it: only a certificate the fleet CA issued puts a key there (`a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key`). With the flag explicitly `false` (the opt-out) the
   pre-row-S rule applies: the history merges, and the anchor tripwire counts it
-  (`identity_anchor_conflicts`) without stopping it. First sighting stays trust on first use. **The refusal is bypassable through anti-entropy:** a `StateResponse` entry
+  (`identity_anchor_conflicts`) without stopping it. The history of a node never seen is taken on first sight. **The refusal is bypassable through anti-entropy:** a `StateResponse` entry
   carries no author and no signature and is applied by LWW, unsolicited, so a compromised member can
   introduce a value for any key — another member's included — through a state reply, refusal or no.
   Closing it needs state entries that carry their originator's signature — a wire change, not built
@@ -254,8 +253,16 @@ principal of another domain — legitimately federated, or impersonating one.
   digest of its signed bytes until it expires, and refuses a second presentation as `Replayed` — so a captured call,
   body and all, is not served again at that gateway. Any answer spends the credential: one refused before the
   dispatch is refused again as `AlreadyAnswered` (counted apart from replays), so a refusal ends a credential and a
-  captured copy of a refused call never takes effect later; a retry is a fresh credential.
-- *Residual:* a federated principal is trusted to *invoke what was exported*; a captured credential can still be
+  captured copy of a refused call never takes effect later; a retry is a fresh credential. **A credential is good at one
+  domain and for one body:** both are in its signed bytes, so a partner that received it cannot present it to another
+  domain that trusts the same origin (`WrongDestination`, counted), and a payload rewritten on the way is refused
+  (`BodyMismatch`). There is no setting that relaxes either. **A
+  catalogue is relied on only when the partner signed it, for this domain, in answer to this request;** any other
+  catalogue is refused and counted, and changes nothing the client remembers; a reply that is no catalogue is a transport
+  error.
+- *Residual:* the destination is a **name**: a second deployment that keeps a domain's name and trust bundle, a staging copy
+  for one, accepts what was made for the first, so each environment needs a name and keys of its own; a signed
+  catalogue can be served again within the client's clock tolerance (30 seconds unless set); a federated principal is trusted to *invoke what was exported*; a captured credential can still be
   served **once at each other gateway** of the domain (the set is per gateway) and **once more after a restart**
   (it is in memory), inside its lifetime (300 s by default); a door an embedder builds on `FederationEdge::authorize`
   alone is replay-blind; one principal filling its partner's window raises the floor for every principal of that
@@ -390,7 +397,7 @@ embedding process it also holds the member's key (Boundary A, once per agent).
   - **P1, issuer binding** (#384; ADR `design/knowledge-issuer-binding.md`). A record is attributed only through
     two paths, member (`node:{id}`, the reader's retained keys) or configured external (never inside `node:`), and
     the reader reports `Current`, `Revoked` or `Unverifiable`. *Limit:* member-path strength rests on
-    `require_identity_proofs` (default-on since post-360 row S; first sighting stays TOFU). *Gate:* `issuer::tests` and the two-node
+    the fleet CA, whose certificate names the member. *Gate:* `issuer::tests` and the two-node
     `test_boundary_h_p1_issuer_binding_on_live_nodes`.
   - **K1, verify on storage** (#387; ADR `design/knowledge-validity.md` §1). `put_signed` checks integrity (the id
     is the content digest; a deserialised record is re-checked) and attribution, and refusals are counted. *Limit:*

@@ -65,6 +65,7 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
                 "wal_refusing_appends": reason.is_some(),
                 "reason": reason,
                 "dropped_appends": wal.dropped_appends(),
+                "uncovered_drops": wal.uncovered_drops(),
                 "inbound_in_flight": wal.inbound_in_flight(),
             })
         }
@@ -283,6 +284,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
     // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
     // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).
+    // #1152: this node's own writes that waited over a second for the log or a shard, and those that stopped waiting.
+    body["local_write_slow_waits"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::slow));
+    body["local_write_wait_timeouts"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::timed_out));
+    body["local_write_wait_timeouts_behind_snapshot"] = json!(ctx.agent_ctx.wal.get().map_or(0, |w| w.timeouts_behind_snapshot()));
     body["electorate_routes"] = json!(ctx.agent_ctx.electorate_routes.len());
     body["electorate_route_floods"] = json!(ctx.agent_ctx.electorate_routes.floods());
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
@@ -346,6 +351,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // journal, while rules with no limit decide as usual. 0 while it is being read, once read, and with no journal.
     #[cfg(feature = "tls")]
     {
+        // #1160: evidence appends that waited over a second for the disk, and those that stopped waiting at the bound.
+        let journal = ctx.agent_ctx.evidence_journal.get();
+        body["evidence_slow_appends"] = json!(journal.map_or(0, |j| j.slow_appends()));
+        body["evidence_append_timeouts"] = json!(journal.map_or(0, |j| j.append_timeouts()));
+        // Of the two, those the disk does not explain: the process had no thread or CPU for the journal.
+        body["evidence_waits_not_the_disk"] = json!(journal.map_or(0, |j| j.waits_not_the_disk()));
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.
@@ -522,6 +533,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // A refused call presented again with the same credential: refused, never served, not a replay.
         body["federation_credentials_already_answered"] =
             json!(ctx.agent_ctx.federation_edge.get().map_or(0, |e| e.already_answered()));
+        // A trusted partner's credential, made for another domain: refused at the auth layer.
+        body["federation_wrong_destination_refused"] =
+            json!(ctx.agent_ctx.federation_edge.get().map_or(0, |e| e.wrong_destination_refused()));
+        // The consumer side: partners' catalogues this node's clients did not rely on.
+        body["federation_catalogues_refused"] =
+            json!(ctx.agent_ctx.federation_clients.get().into_iter().flatten().map(|c| c.catalogues_refused()).sum::<u64>());
     }
     // Adopter-surface X4: a `correlation` or `parent` carried as a header or in the caller envelope — never read.
     body["causal_fields_misplaced"] = json!(ctx.agent_ctx.misplaced_causal_counts());
@@ -546,6 +563,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // cap (skipped), and counted revocations the journal could not take (the node saturated).
         let l = &ctx.agent_ctx.identity_ledger;
         body["identity_cert_future"] = json!(load(&l.cert_future));
+        body["identity_cert_refused"] = json!(load(&l.cert_refused));
         body["identity_records_over_cap"] = json!(load(&l.over_cap));
         body["revocation_journal_refused"] = json!(load(&l.journal_refused));
         // Identity-and-lifecycle I2 (PR 2a; #805's review F7): kept anchor certificates dropped because they fail this

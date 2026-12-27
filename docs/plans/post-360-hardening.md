@@ -2632,7 +2632,8 @@ on the frame's own receipt*.
 - `lib_tests::a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict` (P2's
   migration) — panicked at its `group_propose` on `g2` once, in the `tls,metrics,a2a,llm,test-frame-filter` lib run
   while `make check` loaded the same machine (#741, 2026-11-08); passed 3 of 3 alone. The branch touches no consensus
-  or electorate code.
+  or electorate code. Its other failure, `p`'s retirement refused because the drop was visible, was the test's: the
+  drop's records, taken out of A's and B's stores, came back (#1113, fixed 2026-12-26). This one is not explained.
 - `mycelium-wasm-host` `stem_shutdown` — "the stem never bound its port" at its 30 s bind deadline, 2 of 11 runs under
   load average 4–5 (#738's review, 2026-11-08); the binary run by hand binds in 0.16–0.3 s, 15 of 15. Load-sensitive
   wall-clock bound, stdout and stderr discarded so a failure leaves no log; named in no CI step of its own.
@@ -2647,7 +2648,9 @@ on the frame's own receipt*.
   `Timeout` while the other commits the first node's own envelope, so nobody holds the lock for its TTL (#1116, a
   product defect, built separately); (b) both return `Timeout` with no record for the slot, two proposers drawing
   ballots from the shared key and pre-empting each other through all three ballots, which waits on the maintainer's
-  decision on a proposer yield (#877/#882) and is *not built*.
+  decision on a proposer yield (#877/#882) and is *not built*. Reproduced at will on 2026-12-26 with three proposers instead of
+  two (`lib_tests::members_that_elect_at_once_run_out_of_ballots`, `#[ignore]`d): a `Timeout` in 59 and 60 of 60
+  rounds, nobody elected in 18 and 23, each answered within 0.3 s, no consensus message lost.
 - the Strands fleet demo — `IncompleteSession`: `msg/3` was missing when its count arrived, a race in the demo; passed
   on rerun.
 - `a_seat_decided_too_late_for_its_window_is_not_admitted` — failed once, under machine load.

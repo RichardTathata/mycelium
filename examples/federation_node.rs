@@ -58,6 +58,7 @@ use mycelium::federation::{
     DomainId, DomainPolicy, TrustBundle,
 };
 use mycelium::{ConsensusConfig, ConsensusResult, DomainProfile, GossipAgent, GossipConfig, NodeId, TlsConfig};
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -345,6 +346,8 @@ async fn run_node(role: &str) {
     let id = NodeId::new(&my_ip, port).expect("self node id");
 
     let mut cfg = GossipConfig::default();
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     cfg.cluster_name = Some(dom.clone());
     cfg.bind_address = my_ip.clone();
     cfg.bind_port = port;
@@ -416,21 +419,19 @@ async fn run_node(role: &str) {
         let e = Arc::new(
             FederationEdge::new(
                 domain(&dom),
+                signing,
                 exports.clone(),
                 DomainPolicy { domain: domain(&dom), revision: 1, grants: parse_grants(&env_or("FED_GRANTS", "")) },
                 parse_trust(&env_or("FED_TRUST", "")),
-                // Bodies bound into the credential and a per-partner slot count (`fed.body_bound`,
-                // `fed.partner_slots`); the dev posture keeps the defaults.
+                // A per-partner slot count (`fed.partner_slots`); the dev posture keeps the default.
                 if secure {
                     let mut calls = CallPolicy::default();
-                    calls.require_body_binding = true;
                     calls.max_in_flight_per_partner = 4;
                     calls
                 } else {
                     CallPolicy::default()
                 },
-            )
-            .with_signing_key(signing),
+            ),
         );
         agent = agent.with_a2a().with_federation_edge(Arc::clone(&e));
         edge = Some(e);
@@ -544,7 +545,7 @@ async fn probe_call(State(c): State<Arc<FederationClient>>, Json(req): Json<Call
 /// `POST /call_unbound` — one federated call whose credential carries **no body digest**, sent
 /// straight to one gateway (`{"gateway":"https://…","export":"…"}`), pinned like the client. A
 /// `FederationClient` always binds its body, so this is the only way the suite can put an unbound
-/// credential in front of an edge that requires binding (`fed.body_bound`). Returns the status and
+/// credential in front of an edge, which refuses it (`fed.body_bound`). Returns the status and
 /// the body the gateway answered.
 async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<UnboundReq>) -> Response {
     use mycelium::federation::{call::FederatedCaller, edge::PresentedCall};
@@ -557,6 +558,7 @@ async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<Unbound
     let presented = PresentedCall::sign(
         &FederatedCaller {
             origin_domain: p.origin.clone(),
+            destination_domain: p.partner.clone(),
             principal: p.principal.clone(),
             export: req.export.clone(),
             issued_at_ms: now,
@@ -593,6 +595,7 @@ struct UnboundReq {
 #[derive(Clone)]
 struct ProbeState {
     origin: DomainId,
+    partner: DomainId,
     principal: String,
     signing: ed25519_dalek::SigningKey,
     http: reqwest::Client,
@@ -622,22 +625,12 @@ async fn run_probe() {
     let principal = env_or("FED_PRINCIPAL", "svc/billing");
     let mut probe = ProbeState {
         origin: origin.clone(),
+        partner: partner.clone(),
         principal: principal.clone(),
         signing: signing.clone(),
         http: reqwest::Client::new(),
     };
-    let mut client = FederationClient::new(
-        origin,
-        principal,
-        signing,
-        partner,
-        endpoints,
-        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
-        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
-    );
-    if let Some(k) = env("FED_PARTNER_KEY") {
-        client = client.with_partner_key(hex32(&k));
-    }
+    let mut entry = mycelium::federation::PartnerTrust::new(partner, hex32(&must("FED_PARTNER_KEY")));
     // The partner's gateways serve HTTPS on their node identity; pin each one's SPKI, as the
     // partner publishes them (`fed.pinned`). The `pki` role writes one `.pin` per gateway.
     if let Some(dir) = env("FED_PINS_DIR") {
@@ -655,8 +648,18 @@ async fn run_probe() {
             .timeout(Duration::from_secs(30))
             .build()
             .expect("pinned HTTP client");
-        client = client.with_tls_pins(pins);
+        entry.tls_spki_sha256 = pins;
     }
+    let client = FederationClient::new(
+        origin,
+        principal,
+        signing,
+        entry,
+        endpoints,
+        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
+        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
+    )
+    .unwrap_or_else(|e| refuse(&format!("FED_PARTNER_KEY: {e}")));
     let client = Arc::new(client);
     let app = Router::new()
         .route("/ready", get(|| async { "ok" }))
@@ -681,23 +684,11 @@ async fn run_probe() {
 /// SPKI pin of its identity (what its HTTPS gateway serves) to `FED_PIN_OUT/<node>.pin`, for the
 /// partner to pin. Exits when done; the nodes wait for it.
 async fn run_pki() {
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
     let ca_dir = std::path::PathBuf::from(must("FED_CA_DIR"));
     let out = std::path::PathBuf::from(must("FED_CERT_OUT"));
     if !ca_dir.join("ca-key.pem").exists() {
-        // The CA is minted the one way the library mints one: a node started over an empty
-        // certificate directory. It runs here, beside the key, and never joins a mesh.
-        let mut cfg = GossipConfig::auto();
-        cfg.bind_address = "127.0.0.1".into();
-        cfg.bind_port = 57999;
-        cfg.tls = Some({
-            let mut tls = TlsConfig::default();
-            tls.auto_cert_dir = ca_dir.clone();
-            tls
-        });
-        let issuer = GossipAgent::new(NodeId::new("127.0.0.1", 57999).expect("issuer id"), cfg);
-        issuer.start().await.expect("the issuer mints the domain CA");
-        issuer.shutdown().await;
+        // What `mycelium tls ca` does: this domain's fleet is founded here, beside the key.
+        mycelium::mint_ca(&ca_dir).expect("the issuer mints the domain CA");
     }
     let node_list = must("FED_NODES");
     let nodes: Vec<&str> = node_list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -719,16 +710,13 @@ async fn run_pki() {
         let id = NodeId::new(host, port.parse().expect("port")).expect("node id");
         let sanitized = id.as_str().replace([':', '.'], "_");
         let dir = out.join(&sanitized);
-        let (_cert, key) = mycelium::issue_node_cert(&ca_dir, &id, &dir).expect("issue a node certificate");
+        let (cert, _key) = mycelium::issue_node_cert(&ca_dir, &id, &dir).expect("issue a node certificate");
         std::fs::copy(ca_dir.join("ca-cert.pem"), dir.join("ca-cert.pem")).expect("copy ca-cert.pem");
         if pin_nodes.iter().any(|p| p == node) {
             let pin_dir = std::path::PathBuf::from(must("FED_PIN_OUT"));
             std::fs::create_dir_all(&pin_dir).expect("pin dir");
-            let pem = std::fs::read_to_string(&key).expect("read node key");
-            let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-            let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).expect("PEM base64");
-            let sk = ed25519_dalek::SigningKey::from_pkcs8_der(&der).expect("PKCS#8 node key");
-            let pin = mycelium::federation::pinning::ed25519_spki_sha256(&sk.verifying_key().to_bytes());
+            let der = <CertificateDer as PemObject>::from_pem_file(&cert).expect("read the node's certificate");
+            let pin = mycelium::federation::pinning::spki_sha256(&der).expect("the pin of its key");
             std::fs::write(pin_dir.join(format!("{sanitized}.pin")), pin.iter().map(|b| format!("{b:02x}")).collect::<String>())
                 .expect("write pin");
         }

@@ -27,7 +27,7 @@
 #     allowance. The pods share one kind node and so one clock: the clock bound is declared, not exercised.
 # SKIP_NODES=1 runs phase 1 only.
 #
-# Needs: docker, kubectl, network access (images, Calico manifest). Uses `kind` from PATH, or $KIND, or downloads it.
+# Needs: docker, kubectl, network access (images). Calico's manifest is in tests/confined-fleet/. Uses `kind` from PATH, or $KIND, or downloads it.
 set -euo pipefail
 
 # Verification policy rule 3: the two phases are its cases. Each prints `@@case@@ <suite>::<case>` as it starts,
@@ -39,9 +39,15 @@ if [ "${1:-}" = --list ]; then
 fi
 
 CLUSTER="${CLUSTER:-mycelium-confined}"
-CALICO_VERSION="${CALICO_VERSION:-v3.28.2}"
+CALICO_VERSION=v3.28.2
 KIND_VERSION="${KIND_VERSION:-v0.24.0}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+# Calico's own manifest for that version, unchanged, kept here with its digest: this test installs what was reviewed,
+# and does not depend on another project's host (#1190: a 503 failed the job before any test ran). To move to another
+# version, add its directory (calico.yaml, calico.yaml.sha256, LICENSE) and change CALICO_VERSION.
+CALICO="$HERE/tests/confined-fleet/calico-$CALICO_VERSION"
+if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
+(cd "$CALICO" && "${sha256[@]}" -c calico.yaml.sha256) || { echo "FAIL  $CALICO/calico.yaml is not the manifest its digest names"; exit 1; }
 WORK="$(mktemp -d)"
 FAIL=0
 # A private kubeconfig: kind would otherwise switch the caller's current kubectl context.
@@ -75,7 +81,7 @@ if [ -n "${DOCKER_IO_MIRROR:-}" ]; then
     echo "== $node: docker.io hosts.toml"; docker exec "$node" cat /etc/containerd/certs.d/docker.io/hosts.toml
   done
 fi
-kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" >/dev/null
+kubectl apply -f "$CALICO/calico.yaml" >/dev/null
 kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
 # The evidence that the node's pulls (Calico's, so far) used the mirror: containerd's resolver logs each registry host it

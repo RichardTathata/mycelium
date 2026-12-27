@@ -376,6 +376,8 @@ pub enum HandshakeRefusal {
     Consent,
     /// The certificate's key was revoked by its node, by a revocation this node counted (post-360 row Q).
     Revoked,
+    /// The certificate's issuer is another fleet's CA, by name.
+    OtherFleet,
 }
 
 // One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build at the holder.
@@ -383,7 +385,7 @@ impl HandshakeRefusal {
     /// Every reason, in the order the counters are held.
     pub const ALL: &'static [HandshakeRefusal] = &[
         HandshakeRefusal::Removed, HandshakeRefusal::NoIdentityKey, HandshakeRefusal::UnreadableNames,
-        HandshakeRefusal::Client, HandshakeRefusal::Consent, HandshakeRefusal::Revoked,
+        HandshakeRefusal::Client, HandshakeRefusal::Consent, HandshakeRefusal::Revoked, HandshakeRefusal::OtherFleet,
     ];
 
     /// The reason's name on `/stats` (`mesh_handshakes_refused_by_reason`) and as the metric's `reason` label.
@@ -395,6 +397,7 @@ impl HandshakeRefusal {
             HandshakeRefusal::Client => "client",
             HandshakeRefusal::Consent => "consent",
             HandshakeRefusal::Revoked => "revoked",
+            HandshakeRefusal::OtherFleet => "other_fleet",
         }
     }
 }

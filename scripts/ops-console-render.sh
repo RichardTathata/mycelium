@@ -104,7 +104,7 @@ nodes="127.0.0.1:9061,127.0.0.1:9062,127.0.0.1:9063"
 for _ in $(seq 1 120); do
   n=0
   for p in 9061 9062 9063; do
-    curl -sf -H "Authorization: Bearer $token" "http://127.0.0.1:$p/gateway/tuple/overview" | grep -q '"stage":"intake"' && n=$((n+1))
+    grep -q '"stage":"intake"' <<<"$(curl -sf -H "Authorization: Bearer $token" "http://127.0.0.1:$p/gateway/tuple/overview")" && n=$((n+1))
   done
   [[ $n -eq 3 ]] && break; sleep 0.5
 done
