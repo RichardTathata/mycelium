@@ -369,7 +369,17 @@ the three nearest-ranked members still holds the seed in its own view. When all 
 sparse membership), a member that holds it still defers to them and the in-degree can be 0. With each view losing the
 seed independently, that is about 0.1% when one view in ten has lost it and 12.5% when half have. The one agent that
 can assess its own inbound path is the seed: `inbound_signal_silent_rounds` (`SystemStats`, `/stats`) is its reading
-of consecutive health ticks with no signal frame from a peer. A seed asking for a route when silent is a follow-up. A
+of consecutive health ticks with no signal frame from a peer. **And it asks** (#922, `mycelium_core::route_ask`, the health monitor's side in `src/agent/inbound_route.rs`):
+  - *When:* no forwarded frame for three ticks, **and** a pull brought an entry written **in this silence**. Silence alone is an idle
+    fleet. An entry written before it is what the others wrote as they started (`sys/caller-context/`, the first `sys/ae-tally/` heartbeat):
+    counted, it made nodes ask that were forwarded to. For the same reason the first three ticks with a peer are no silence. No age is asked for: a pull comes every tick, so nothing is a tick old, and
+    with a writer whose clock is ahead nothing ever is.
+  - *Clocks:* the silence's beginning stays while it goes on, so a clock that is behind delays the sign and does not prevent it.
+  - *Who:* the frame's sender, on its sender's own connection, a member; the payload holds the time and no name.
+  - *How it ends:* by itself. While it holds, the node cannot see whether it still needs it. A rule that stops when all is well swings.
+  - *The cost:* three links for such a node, an idle fleet's seed included; a member keeps three askers.
+
+A
 node keeps at most `k − 1` bootstrap peers (none at `k = 1`), so its active set stays within `k`. The seed's inbound load is three
 forwarding writers and three anti-entropy pulls per cooldown with agreeing views (about `3/q` with views holding a
 fraction *q* of the membership — near an ordinary node's `k` at the sparse Docker membership), not `O(N)`.
@@ -422,7 +432,7 @@ it. Its KV stays current through its own anti-entropy pulls (`docs/plans/v2-wsb-
 such path. #874 PR 1's first run, at N = 30, saw the seed's ballot `Timeout` with 0 votes and its promises reach every
 node but the seed. #916's review reproduced it at N = 14, where the seed received neither a `Cluster` nor an
 `Individual` signal. A test of `Individual` traffic at N > `k + k/3` must not use a shared seed as a target, or must
-give each node its own bootstrap. Open, as #917.
+give each node its own bootstrap, unless it waits for the seed to ask for a route (#922).
 
 ## A node can never observe its own write's propagation (2026-09-15)
 

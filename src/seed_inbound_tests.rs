@@ -173,3 +173,125 @@ async fn a_node_reads_its_own_inbound_silence_and_its_end() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// How many of `agents` have `who` in their forwarding set.
+fn forward_to(agents: &[Arc<GossipAgent>], who: &NodeId) -> usize {
+    agents.iter().filter(|a| a.peer_list_tx.borrow().contains(who)).count()
+}
+
+/// A fleet of fourteen on a 1 s tick whose members have all given their seed (node 0) up, as when the nearest ones have lost it
+/// from their views. Returned once the de-pin has run on each.
+async fn a_seed_nobody_keeps() -> (Vec<Arc<GossipAgent>>, Vec<NodeId>) {
+    const N: usize = 14;
+    let ids: Vec<NodeId> = (0..N).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let mut agents = Vec::new();
+    for i in 0..N {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = ids[i].to_socket_addr().port();
+        cfg.bootstrap_peers = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        crate::agent::tasks::TEST_NO_KEEPERS.pin().insert(ids[i].to_string());
+        agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
+    }
+    for a in &agents { a.start().await.unwrap(); }
+    // Nobody asks while the fleet forms.
+    let seen = std::cell::RefCell::new(vec![0u64; N]);
+    let began = std::time::Instant::now();
+    let watch = || for (i, a) in agents.iter().enumerate() {
+        let n = a.system_stats().inbound_route_asked;
+        if n > seen.borrow()[i] {
+            seen.borrow_mut()[i] = n;
+            assert_eq!(i, 0, "NOISE: node {i} asked {:?} after the start, and {} forward to it", began.elapsed(), forward_to(&agents, &ids[i]));
+        }
+    };
+    assert!(until(Duration::from_secs(60), || { watch(); agents.iter().all(|a| a.peers().len() == N - 1) }).await, "membership never converged");
+    let base: Vec<u64> = agents.iter().map(|a| a.depin_rounds.load(Ordering::Relaxed)).collect();
+    assert!(until(Duration::from_secs(60), || { watch(); agents.iter().zip(&base).all(|(a, b)| a.depin_rounds.load(Ordering::Relaxed) >= b + 2) }).await, "no de-pin");
+    (agents, ids)
+}
+
+/// **A seed that nobody forwards to asks, and hears again** (#922). The others signal and write twice a second for 60 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_seed_nobody_forwards_to_asks_for_a_route_and_hears_again() {
+    let (agents, ids) = a_seed_nobody_keeps().await;
+    let mut tap = agents[0].task_ctx.signal_handlers.register_tap(Arc::from("seed922"), 4096);
+    let mut heard = [false; 60];
+    let before: Vec<u64> = agents.iter().map(|a| a.system_stats().inbound_route_asked).collect();
+    for t in 0..600u32 {
+        if t % 5 == 0 {
+            let from = &agents[1 + (t as usize / 5) % 13];
+            assert!(from.mesh().emit("seed922", SignalScope::Cluster, Bytes::from(t.to_be_bytes().to_vec())));
+            let _ = from.kv().set(format!("seed922/{t}"), t.to_be_bytes().to_vec());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while tap.try_recv().is_ok() { heard[t as usize / 10] = true; }
+    }
+    let s = agents[0].system_stats();
+    let deaf = heard.iter().skip(10).filter(|h| !**h).count();
+    println!("MEASURED a seed nobody keeps: asked {}, helped {}, deaf in {deaf} of the last 50 s; {}", s.inbound_route_asked, s.inbound_route_helped,
+        heard.iter().map(|h| if *h { '#' } else { '.' }).collect::<String>());
+    let others: Vec<(usize, usize)> = (1..agents.len()).filter(|i| agents[*i].system_stats().inbound_route_asked > before[*i]).map(|i| (i, forward_to(&agents, &ids[i]))).collect();
+    for a in agents { a.shutdown().await; }
+    assert!(s.inbound_route_asked >= 1 && s.inbound_route_helped >= 1, "asked {}, helped {}", s.inbound_route_asked, s.inbound_route_helped);
+    assert!(deaf <= 20, "DEAF: in {deaf} of 50 s");
+    assert!(others.is_empty(), "NOISE: a node that is forwarded to asked: (node, how many forward to it) {others:?}");
+}
+
+/// **An idle fleet pays three links for a seed that nobody keeps, and none for anyone else**, however long it lasts: silence alone is no
+/// evidence, and the library's own heartbeats, one a node every ten seconds, reach every node by frame but that seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_idle_fleet_pays_three_links_for_a_seed_nobody_keeps() {
+    let (agents, ids) = a_seed_nobody_keeps().await;
+    let holding = || forward_to(&agents[1..], &ids[0]);
+    let mut asked: Vec<u64> = agents.iter().map(|a| a.system_stats().inbound_route_asked).collect();
+    let mut noise = Vec::new();
+    let (mut most, mut held) = (0, 0);
+    for _ in 0..600 {
+        let now = holding();
+        most = most.max(now);
+        held += usize::from(now > 0);
+        for i in 1..agents.len() {
+            let n = agents[i].system_stats().inbound_route_asked;
+            if n > asked[i] { asked[i] = n; noise.push((i, forward_to(&agents, &ids[i]))); }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let stats: Vec<_> = agents.iter().map(|a| { let s = a.system_stats(); (s.inbound_route_asked, s.inbound_route_helped) }).collect();
+    println!("MEASURED an idle fleet for 60 s: (asked, helped) {stats:?}, at most {most} keep the seed, somebody did for {} s", held / 10);
+    for a in agents { a.shutdown().await; }
+    assert!(stats[0].0 >= 1 && stats[0].1 >= 1, "the seed misses the heartbeats, and asks: {stats:?}");
+    assert!(noise.is_empty(), "NOISE: a node that is forwarded to asked: (node, how many forward to it) {noise:?}");
+    assert!(most <= mycelium_core::route_ask::ASKED, "MORE: {most} keep the seed");
+}
+
+/// **A member asks for itself only**: a request that names another host, or a node that is no member, keeps nobody. One that names
+/// the sender's own host does, and no handler sees any of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_route_is_kept_for_a_member_that_asks_itself() {
+    use mycelium_core::framing::{write_frame, WireMessage};
+    let me = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = me.to_socket_addr().port();
+    cfg.health_check_interval_secs = 60;
+    let a = Arc::new(GossipAgent::new(me.clone(), cfg));
+    a.start().await.unwrap();
+    let mut tap = a.task_ctx.signal_handlers.register_tap(Arc::from(mycelium_core::route_ask::ROUTE_ASK), 16);
+    let (own, elsewhere, stranger) = (NodeId::new("127.0.0.1", alloc_port()).unwrap(), NodeId::new("127.0.0.2", 4000).unwrap(), NodeId::new("127.0.0.1", alloc_port()).unwrap());
+    for p in [&own, &elsewhere] { a.peers.pin().insert(p.clone(), std::time::Instant::now()); }
+    let mut s = tokio::net::TcpStream::connect(me.to_socket_addr()).await.unwrap();
+    for (n, who) in [&elsewhere, &stranger, &own].into_iter().enumerate() {
+        let ask = WireMessage::Signal {
+            ttl: 5, nonce: 922_000 + n as u64, sender: who.clone(), scope: SignalScope::Individual(me.clone()),
+            kind: Arc::from(mycelium_core::route_ask::ROUTE_ASK), payload: Bytes::copy_from_slice(&6u32.to_le_bytes()), hlc_seq: None,
+        };
+        write_frame(&mut s, &mycelium_core::codec::wire_to_bytes(&ask)).await.unwrap();
+    }
+    let askers = &a.task_ctx.transport_bounds.route_asks.askers;
+    let mut kept = Vec::new();
+    // Read in order on one connection, so the last one's effect shows that the others were judged.
+    assert!(until(Duration::from_secs(10), || { kept = askers.tick(); !kept.is_empty() }).await, "LOST: a member's own request");
+    assert_eq!(kept, [own], "FORGED: a route kept for another than the asker");
+    assert!(tap.try_recv().is_err(), "a handler saw it");
+    a.shutdown().await;
+}

@@ -923,6 +923,10 @@ fn next_in_turn<'a>(members: impl Iterator<Item = &'a NodeId>, last: Option<&Nod
 /// anti-entropy pulls. Small and constant — below every `k` the fan-out resolves to (≥ 8 by default).
 pub(crate) const BOOTSTRAP_KEEPERS: usize = 3;
 
+/// **Test-only**: the nodes that keep no bootstrap peer, as when the nearest members have all lost it from their views (#922).
+#[cfg(test)]
+pub(crate) static TEST_NO_KEEPERS: std::sync::LazyLock<papaya::HashSet<String>> = std::sync::LazyLock::new(papaya::HashSet::new);
+
 /// A member's rendezvous rank for a bootstrap peer: SHA-256 over both canonical addresses, so every node
 /// computes the same rank for the same pair, on any platform and in any process (not `ahash`, whose output
 /// depends on the CPU's instruction set). Ties, which need a 64-bit collision, break on the address.
@@ -1078,6 +1082,8 @@ fn retire_links(
 #[allow(clippy::too_many_arguments)]
 /// Context for the health monitor (spawned once) — same idiom as `GossipShardContext`.
 pub(super) struct HealthMonitorContext {
+    /// The routes this node asks for, and those it keeps for others (#922).
+    pub(super) route_asks:      Arc<mycelium_core::route_ask::RouteAsks>,
     /// Remembers the members that time out (`SwimHealth::left`).
     pub(super) health:          Arc<mycelium_core::swim_health::SwimHealth>,
     // identity + peer state
@@ -1124,8 +1130,9 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
         dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
-        health_monitor_alive, depin_rounds, electorate_routes, tls, health,
+        health_monitor_alive, depin_rounds, electorate_routes, tls, health, route_asks,
     } = ctx;
+    let own_ttl = idle_timeout.own_ttl;
     let bootstrap_set: AHashSet<NodeId> = bootstrap_peers.iter().cloned().collect();
     let mut shutdown_rx = shutdown_tx.subscribe();
     health_monitor_alive.store(true, Ordering::Relaxed);
@@ -1208,6 +1215,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     // #917's detector: the inbound signal-frame count at the last tick, and the silent streak since.
     let mut last_inbound_frames: u64 = signal_handlers.inbound_frames();
     let mut inbound_silent_rounds: u64 = 0;
+    let mut route_asking = super::inbound_route::InboundRoute::default();
     // Sender plus its kernel stream, as in the forwarding task — a different stream family, because
     // this is a different task sending on the same channel.
     let mut ping_sender_cache: AHashMap<NodeId, (mycelium_core::outbound::WriterTx, Arc<str>)> = AHashMap::new();
@@ -1277,6 +1285,24 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 signal_handlers.set_inbound_silent_rounds(inbound_silent_rounds);
                 #[cfg(feature = "metrics")]
                 metrics::gauge!("gossip_inbound_signal_silent_rounds").set(inbound_silent_rounds as f64);
+                // #922: nobody forwards to this node, and its pulls show that others talk. With SWIM only: without it nothing takes a
+                // peer that every node knows out of every set.
+                if swim_enabled {
+                    for (member, frame) in route_asking.tick(&route_asks, hlc.decision_now_ms(), &current_peer_set, &node_id, own_ttl) {
+                        if let Some(tx) = mycelium_core::writer::get_or_spawn_writer(
+                            &member, &peer_writers, hot.writer_depth(), backoff, &idle_timeout,
+                            &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
+                        ) {
+                            // A member that lost this node from its view learns it again by the `Ping`.
+                            let mut some: Vec<NodeId> = current_peer_set.iter().cloned().collect();
+                            some.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                            some.truncate(ping_peer_sample_size);
+                            let hello = WireMessage::Ping { sender: node_id.clone(), known_peers: some };
+                            let _ = tx.try_send_counted("writer/route-ask", mycelium_core::codec::wire_to_bytes(&hello));
+                            let _ = tx.try_send_counted("writer/route-ask", frame);
+                        }
+                    }
+                }
                 let view_changed = current_peer_set != last_peer_set;
                 if view_changed {
                     // Fire a StateRequest for each bootstrap peer that just appeared in the
@@ -1315,6 +1341,19 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     bootstrap_keeps = select_bootstrap_keeps(
                         &node_id, &bootstrap_no_self, &current_peer_set, BOOTSTRAP_KEEPERS, k);
                 }
+                #[cfg(test)]
+                if TEST_NO_KEEPERS.pin().contains(node_id.as_str()) { bootstrap_keeps.clear(); }
+                // The peers that asked this node to forward to them, beside the kept bootstrap peers and within the same bound (#922).
+                let bootstrap_keeps = if swim_enabled {
+                    let mut kept = bootstrap_keeps.clone();
+                    for p in route_asks.askers.tick() {
+                        if kept.len() + 1 >= k { break; }
+                        if current_peer_set.contains(&p) { kept.insert(p); }
+                    }
+                    kept
+                } else {
+                    AHashSet::new()
+                };
                 // Without SWIM: keep the seed pinned until we've discovered a healthy number
                 // of peers (absolute floor), then de-pin — small clusters stay full mesh.
                 // With SWIM: never pin the bootstrap in the forwarding set; discovery is

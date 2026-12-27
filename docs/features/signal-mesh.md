@@ -172,7 +172,11 @@ does not depend on membership).
   nearest-ranked members still holds the seed in its own view. When all three have lost it, the in-degree can be 0
   (about 0.1% when one view in ten has lost the seed, 12.5% when half have). The seed reads that on
   `inbound_signal_silent_rounds` (`SystemStats`, `/stats`): consecutive health ticks with no signal frame from a peer.
-  A node keeps at most `k − 1` bootstrap peers, and none at `k = 1`. Test:
+  **A node that nobody forwards to asks for a route**: after three health ticks without a forwarded frame, when a state pull
+  has brought something written meanwhile, it asks three members, each of which forwards to it for 6 ticks. It asks for 12, 24 and 48
+  when it needs the route again soon after, and renews at half time once 48 are not enough. A member keeps three such peers at
+  most, and only one that asks for itself, on its own connection. `inbound_route` on `/stats` says that it asked and whether it helped.
+  A node keeps at most `k − 1` bootstrap peers, the ones that asked among them, and none at `k = 1`. Test:
   `a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin` (`src/seed_inbound_tests.rs`). **Not
   built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
   is unreachable until SWIM declares them dead and the next three take over.
@@ -185,7 +189,7 @@ does not depend on membership).
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
   two signal streams, the serve stream, the mailbox stream and the six raw send routes — refuse the substrate's own
   kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
-  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
+  `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.route-ask.v1`, `invoke.bulk`, and any kind starting `consensus.` or `sys.`) `403 protected_kind` for
   every token; the send routes refuse the RPC reply kinds, and the streams and the send routes a hosted
   capability's `cap.invoke/…`
   ([deprecations §103](../guide/deprecations.md), `src/agent/http/substrate_kind_tests.rs`). A member in the mesh

@@ -226,6 +226,7 @@ the notice.
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
 | 285 | Rust code that builds a `SystemStats` literal, calls `mycelium_core::connection::handle_connection`, or matches `mycelium_core::framing::ForwardHint`, or builds a `WriterTiming` literal; a node that more others call than it has `max_connections` for | 3.0.0 (#1194) | add `inbound_call_links_closed`; pass `InboundLinks::opened`'s guard; add arms for `Reply` and `Relays`; add `calls` to a `WriterTiming` literal | **Yes** for the Rust items; no for the rest ([§285](#285-a-node-calls-its-target-straight-and-keeps-room-for-its-members-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13045,3 +13046,23 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 292. A node that nobody forwards to asks for a route (3.0.0)
+
+**What changes.** Under SWIM a seed that every node names can end up in no node's forwarding set. It then received no fleet-wide or
+group signal, consensus proposals among them, and could only report it. Now it asks: after three health ticks without a
+forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
+ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
+
+**What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
+that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
+the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
+
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
+
+**Will the compiler tell me?** Yes for the literal. No for the alert.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.inbound_route, .inbound_signal_silent_rounds'`.
+- **Code:** `mycelium-core/src/route_ask.rs`, `src/agent/inbound_route.rs`, `src/agent/tasks.rs` (`run_health_monitor`).

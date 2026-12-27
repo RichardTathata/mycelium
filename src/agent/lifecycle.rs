@@ -1686,6 +1686,7 @@ impl GossipAgent {
     fn start_health_monitor(&self) {
         self.spawn_task(run_health_monitor(super::tasks::HealthMonitorContext {
             health:          Arc::clone(&self.task_ctx.swim_health),
+            route_asks:      Arc::clone(&self.task_ctx.transport_bounds.route_asks),
             node_id:         self.node_id.clone(),
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peers:           Arc::clone(&self.peers),
