@@ -36,8 +36,8 @@ const SIGNER_BYTES: usize = 32 + 1952;
 /// A carried pair signature: suite, key hint, Ed25519, ML-DSA-65.
 const SIGNATURE_BYTES: usize = 1 + 8 + 64 + 3309;
 
-/// How long before its expiry a line is **due for renewal**: a node warns about it, `mycelium-artifact list` and `verify` say
-/// so, and publishing the same description again signs it anew.
+/// How long before its expiry a line is **due for renewal**, at most: a node warns about it, `mycelium-artifact list` and `verify`
+/// say so, and publishing the same description again signs it anew. For a line good for less than sixty days it is half that time.
 pub const RENEWAL_WINDOW_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// How long a line published without `--expires-in-days` is good for.
 pub const DEFAULT_LINE_DAYS: u32 = 365;
@@ -45,37 +45,19 @@ pub const DEFAULT_LINE_DAYS: u32 = 365;
 /// The keys of the signers this process trusts, read once each.
 static KEYS: LazyLock<sig::KeyCache> = LazyLock::new(sig::KeyCache::default);
 
-/// The signatures this process has verified, by the SHA-256 of everything that was checked: domain, key, payload and
-/// signature. A provisioner reads every line of the catalogue several times a round, and a pair takes longer to verify than
-/// to hash. Only what verified is kept, so nothing refused is remembered as good, or as bad.
-static VERIFIED: LazyLock<papaya::HashSet<[u8; 32]>> = LazyLock::new(papaya::HashSet::new);
-/// Past this many it starts again.
-const VERIFIED_MAX: usize = 8192;
-
 /// Whether `signature` is `signer`'s over `payload` in `domain`. `id` is `signer`'s id, and the caller has checked that it
-/// trusts it.
+/// trusts it. The pair's ML-DSA half is looked at only where its Ed25519 half holds.
 fn verified(domain: &sig::Domain<sig::Unscoped>, id: KeyId, signer: &[u8], payload: &[u8], signature: &[u8]) -> bool {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for part in [domain.info().name.as_bytes(), id.as_bytes(), payload, signature] {
-        h.update((part.len() as u64).to_le_bytes());
-        h.update(part);
-    }
-    let digest: [u8; 32] = h.finalize().into();
-    let seen = VERIFIED.pin();
-    if seen.contains(&digest) {
-        return true;
-    }
+    #[cfg(test)]
+    CHECKED.set(CHECKED.get() + 1);
     let Some(key) = KEYS.pair(id, signer) else { return false };
-    let Ok(signature) = Signature::from_bytes(signature) else { return false };
-    if sig::verify(domain, (), std::slice::from_ref(&key), payload, &signature).is_err() {
-        return false;
-    }
-    if seen.len() >= VERIFIED_MAX {
-        seen.clear();
-    }
-    seen.insert(digest);
-    true
+    Signature::from_bytes(signature).is_ok_and(|s| sig::verify(domain, (), std::slice::from_ref(&key), payload, &s).is_ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many signatures this thread has checked.
+    pub(crate) static CHECKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The id of the pair whose public key these bytes are, or `None` when they have not its length.
@@ -402,9 +384,19 @@ impl InstallableEntry {
         (self.is_signed() || self.expires_at_ms != 0) && now_ms >= self.expires_at_ms
     }
 
-    /// Whether the line is good at `now_ms` and stops being within [`RENEWAL_WINDOW_MS`]: the publisher should publish it again.
+    /// How long the line was made for: from its sequence, which is the time it was published, to its expiry. A year where the two do not
+    /// say, as in a line numbered by hand or past one that a clock running ahead had numbered.
+    pub fn span_ms(&self) -> u64 {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+        let span = self.expires_at_ms.saturating_sub(self.sequence);
+        if (DAY_MS / 2..=3_650 * DAY_MS).contains(&span) { span } else { u64::from(DEFAULT_LINE_DAYS) * DAY_MS }
+    }
+
+    /// Whether the line is good at `now_ms` and will not be for long: [`RENEWAL_WINDOW_MS`] before its expiry, or half its span where
+    /// that is less. The publisher should publish it again.
     pub fn is_due_for_renewal(&self, now_ms: u64) -> bool {
-        self.expires_at_ms != 0 && !self.is_expired(now_ms) && self.expires_at_ms - now_ms <= RENEWAL_WINDOW_MS
+        let window = RENEWAL_WINDOW_MS.min(self.span_ms() / 2);
+        self.expires_at_ms != 0 && !self.is_expired(now_ms) && self.expires_at_ms - now_ms <= window
     }
 
     /// Whether `other` is this publisher's line for the same content: everything signed but the sequence and the expiry.
@@ -448,9 +440,14 @@ impl InstallableEntry {
 
     /// D20: where this line stands on a node that lists `reviewers` and is of `fleet` (`None`: a node with no `[tls]`).
     pub fn acceptance_standing(&self, reviewers: &[KeyId], fleet: Option<&FleetId>) -> AcceptanceStanding {
+        self.standing_if(|| self.verify_acceptance(reviewers), fleet)
+    }
+
+    /// [`acceptance_standing`](Self::acceptance_standing), for a caller that knows whether the acceptance verifies.
+    pub(crate) fn standing_if(&self, verifies: impl FnOnce() -> bool, fleet: Option<&FleetId>) -> AcceptanceStanding {
         match &self.acceptance {
             _ if !self.proposed => AcceptanceStanding::NotAProposal,
-            Some(a) if self.verify_acceptance(reviewers) => {
+            Some(a) if verifies() => {
                 if a.audience.is_for(fleet) { AcceptanceStanding::Accepted } else { AcceptanceStanding::NotForThisFleet }
             }
             _ => AcceptanceStanding::NotAccepted,
@@ -530,15 +527,29 @@ impl InstallableEntry {
             None
         };
         let provides = Capability::decode(r.0)?;
-        Some(Self {
+        let line = Self {
             provides, kind, artifact, size_bytes, est_install_secs, requires, sequence, expires_at_ms, signer, signature, proposed,
             acceptance,
-        })
+        };
+        // One spelling: nothing after the capability, and nothing the capability's own reader passes over.
+        (line.encode() == bytes).then_some(line)
     }
 
     /// Whether these are a 2.x line's bytes: format 1 or 2. For saying so, not for reading it.
     pub(crate) fn is_2x(bytes: &[u8]) -> bool {
         matches!(bytes.first(), Some(1 | 2))
+    }
+
+    /// The line stored at `key`. A line at any key but its own is counted and passed over: its publisher's withdrawal, which
+    /// tombstones [`kv_key`](Self::kv_key), does not reach a copy a member put elsewhere.
+    pub(crate) fn stored_at(key: &str, bytes: &[u8]) -> Option<Self> {
+        let line = Self::decode(bytes)?;
+        if key != line.kv_key() {
+            metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "wrong_key").increment(1);
+            tracing::debug!(%key, line = %line.kv_key(), "catalogue line passed over: it is stored at another key than its own");
+            return None;
+        }
+        Some(line)
     }
 
     /// The KV key this entry is published under (`installable/{ns}/{name}/{artifact-hex}`).
@@ -689,21 +700,27 @@ impl Manifest {
     }
 
     /// [`upsert`](Self::upsert) for a **publish**: `line` is unsigned, and what the manifest then holds for it is signed by
-    /// `publisher`, numbered after every line that key has for the name, and good until `expires_at_ms`.
+    /// `publisher`, numbered after every line that key has for the name, and good for `days`. `None` keeps the span of the line it
+    /// renews, and is a year for a new one.
     ///
     /// **The same content published again keeps the line it has** (ER21), its reviewer's acceptance with it, so running a
-    /// publish job twice undoes no review. Unless `renew` is set, or the line has expired or is
+    /// publish job twice undoes no review. Unless `days` is given, or the line has expired or is
     /// [due for renewal](InstallableEntry::is_due_for_renewal): then it is signed anew, and the acceptance goes, since the
     /// reviewer accepted the old expiry. Any other change drops the acceptance too: the reviewer accepted other content.
-    pub fn publish_line(&mut self, line: InstallableEntry, publisher: &PairKey, now_ms: u64, expires_at_ms: u64, renew: bool) -> Result<Republished, String> {
+    pub fn publish_line(&mut self, line: InstallableEntry, publisher: &PairKey, now_ms: u64, days: Option<u32>) -> Result<Republished, String> {
         let (key, id) = (line.kv_key(), publisher.id());
         let held = self.entries.iter().find(|e| e.kv_key() == key);
         let had_acceptance = held.is_some_and(|e| e.acceptance.is_some());
         let mut same = line.clone();
         same.signer = publisher.secret().public().as_bytes().to_vec();
         let kept = held
-            .filter(|h| !renew && h.same_content(&same) && h.verify_provenance(&[id]) && !h.is_expired(now_ms) && !h.is_due_for_renewal(now_ms))
+            .filter(|h| days.is_none() && h.same_content(&same) && h.verify_provenance(&[id]) && !h.is_expired(now_ms) && !h.is_due_for_renewal(now_ms))
             .map(|h| InstallableEntry { est_install_secs: line.est_install_secs, ..h.clone() });
+        let span = match (days, held.filter(|h| h.same_content(&same) && h.verify_provenance(&[id]))) {
+            (Some(days), _) => u64::from(days) * 24 * 60 * 60 * 1000,
+            (None, Some(h)) => h.span_ms(),
+            (None, None) => u64::from(DEFAULT_LINE_DAYS) * 24 * 60 * 60 * 1000,
+        };
         let (entry, unchanged) = match kept {
             Some(kept) => (kept, true),
             None => {
@@ -713,7 +730,7 @@ impl Manifest {
                     .max();
                 // By the clock, so a library started again goes on counting; past the last one, so a slow clock does too.
                 let sequence = last.map_or(now_ms, |last| now_ms.max(last.saturating_add(1)));
-                (line.with_validity(sequence, expires_at_ms).signed_by(publisher)?, false)
+                (line.with_validity(sequence, now_ms.saturating_add(span)).signed_by(publisher)?, false)
             }
         };
         let out = Republished { entry: entry.clone(), unchanged, acceptance_dropped: had_acceptance && !unchanged };
@@ -883,12 +900,12 @@ impl InstallableCatalog {
     /// `{reason="shadow_namespace"}`.
     pub fn from_kv(kv: &KvHandle) -> Self {
         let mut cat = Self::new();
-        for (_key, bytes) in kv.scan_prefix(INSTALLABLE_PREFIX) {
+        for (key, bytes) in kv.scan_prefix(INSTALLABLE_PREFIX) {
             if InstallableEntry::is_2x(&bytes) {
                 metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "old_format").increment(1);
-                tracing::debug!(key = %_key, "catalogue line refused: 2.x's format; its publisher publishes it again (deprecations.md §282)");
+                tracing::debug!(key = %key, "catalogue line refused: 2.x's format; its publisher publishes it again (deprecations.md §282)");
             }
-            if let Some(entry) = InstallableEntry::decode(&bytes) {
+            if let Some(entry) = InstallableEntry::stored_at(&key, &bytes) {
                 if names_the_shadow_lane(&entry.provides.name) {
                     metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "shadow_name").increment(1);
                     tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name, artifact = %entry.artifact,
@@ -1857,6 +1874,49 @@ mod signed_line_tests {
         for bad in [list(0, &[]), list(2, &[2, 1]), list(2, &[1, 1]), list(1, &[0]), list(2, &[1]), vec![2], vec![], list(65, &(1..=65).collect::<Vec<_>>())] {
             assert_eq!(read(&bad), None, "{bad:?}");
         }
+    }
+
+    /// A line has one spelling: with a byte added at its end it is not read.
+    #[test]
+    fn a_line_with_bytes_after_its_end_is_not_read() {
+        let key = PairKey::for_demo(7);
+        let signed = entry().signed_for_test(&key);
+        let accepted = entry().as_proposed().signed_for_test(&key).accepted_by(&PairKey::for_demo(8), Audience::any_fleet()).unwrap();
+        for e in [entry(), signed, accepted] {
+            let mut bytes = e.encode();
+            assert_eq!(InstallableEntry::decode(&bytes), Some(e));
+            bytes.push(0);
+            assert!(InstallableEntry::decode(&bytes).is_none());
+        }
+    }
+
+    /// A copy of a line at another key is passed over, so the line goes when its publisher withdraws it.
+    #[test]
+    fn a_line_counts_at_its_own_key_only() {
+        let agent = mycelium::GossipAgent::new(mycelium::NodeId::new("127.0.0.1", 1).unwrap(), mycelium::GossipConfig::default());
+        let (kv, line) = (agent.kv(), entry().signed_for_test(&PairKey::for_demo(7)));
+        assert!(publish_installable(&kv, &line) && kv.set("installable/zz/other/copy", line.encode()));
+        assert_eq!(InstallableCatalog::from_kv(&kv).entries(), std::slice::from_ref(&line));
+        assert!(kv.delete(line.kv_key()));
+        assert!(InstallableCatalog::from_kv(&kv).entries().is_empty());
+    }
+
+    /// A renewal is good for as long as the line it renews: a short line stays short, and is due halfway through its time.
+    #[test]
+    fn a_renewed_line_keeps_its_span() {
+        const DAY: u64 = 86_400_000;
+        let (key, now) = (PairKey::for_demo(7), 1_800_000_000_000);
+        let mut m = Manifest::new();
+        let first = m.publish_line(entry(), &key, now, Some(14)).unwrap();
+        assert_eq!(first.entry.expires_at_ms, now + 14 * DAY);
+        assert!(m.publish_line(entry(), &key, now + 6 * DAY, None).unwrap().unchanged);
+        let renewed = m.publish_line(entry(), &key, now + 7 * DAY, None).unwrap();
+        assert!(!renewed.unchanged);
+        assert_eq!(renewed.entry.expires_at_ms, now + 21 * DAY);
+        // Asked for, it changes; other content starts with a year.
+        assert_eq!(m.publish_line(entry(), &key, now + 8 * DAY, Some(90)).unwrap().entry.span_ms(), 90 * DAY);
+        let other = InstallableEntry::new(Capability::new("route", "other"), ArtifactId::of(b"other"));
+        assert_eq!(m.publish_line(other, &key, now, None).unwrap().entry.expires_at_ms, now + 365 * DAY);
     }
 
     #[test]

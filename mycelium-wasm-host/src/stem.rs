@@ -93,6 +93,10 @@ pub struct StemOptions {
     /// `artifact.size` reply past it — or past the entry's own `size_bytes` hint — is refused
     /// before a byte is requested.
     pub max_stage_bytes:    u64,
+    /// The most the stage may hold in all, in bytes (default
+    /// [`DEFAULT_MAX_STAGE_TOTAL_BYTES`](crate::DEFAULT_MAX_STAGE_TOTAL_BYTES), 256 GiB). Files no line this stem would install
+    /// names are removed to make room; a pull that still does not fit is refused.
+    pub max_stage_total_bytes: u64,
 }
 
 impl Default for StemOptions {
@@ -106,6 +110,7 @@ impl Default for StemOptions {
             trace:            None,
             stage_dir:        None,
             max_stage_bytes:  crate::DEFAULT_MAX_STAGE_BYTES,
+            max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
         }
     }
 }
@@ -442,7 +447,8 @@ impl Stem {
                         let fetcher = Arc::new(MeshRangedFetcher::resolving(Arc::clone(&agent), librarian_filter(), *timeout));
                         let staged = Arc::new(DiskStagedSource::open(fetcher, &stage_dir)
                             .map_err(|e| StemError(format!("stage {}: {e}", stage_dir.display())))?
-                            .with_max_stage_bytes(opts.max_stage_bytes));
+                            .with_max_stage_bytes(opts.max_stage_bytes)
+                            .with_max_total_bytes(opts.max_stage_total_bytes));
                         (Arc::clone(&staged) as Arc<dyn ArtifactSource + Send + Sync>, Some(staged))
                     }
                     StemSource::Library(dir) => (Arc::new(
@@ -457,7 +463,8 @@ impl Stem {
                         );
                         let staged = Arc::new(DiskStagedSource::open(fetcher, &stage_dir)
                             .map_err(|e| StemError(format!("stage {}: {e}", stage_dir.display())))?
-                            .with_max_stage_bytes(opts.max_stage_bytes));
+                            .with_max_stage_bytes(opts.max_stage_bytes)
+                            .with_max_total_bytes(opts.max_stage_total_bytes));
                         (Arc::clone(&staged) as Arc<dyn ArtifactSource + Send + Sync>, Some(staged))
                     }
                     #[cfg(not(feature = "object_store"))]
@@ -572,37 +579,28 @@ impl Stem {
                 let kv = agent.kv();
                 let hosted_w = Arc::clone(&hosted);
                 let cache_agent = Arc::clone(&agent);
+                // Staging runs beside the rounds: a holder that does not answer holds up neither them nor another line's pull.
+                // The provisioner takes a line up once its bytes are here.
+                let staging = mesh.as_ref().map(|m| {
+                    let staged = Arc::clone(m);
+                    prov.install_only(Arc::new(move |id: &crate::artifact::ArtifactId| crate::artifact::RangedArtifactSource::size(staged.stage(), id).is_some()));
+                    let (wanted, rx) = tokio::sync::watch::channel(Vec::new());
+                    (wanted, AbortOnDrop::new(tokio::spawn(run_staging(Arc::clone(m), rx))))
+                });
                 let ticker = tokio::spawn(async move {
                     let mut cache_cap: Option<CapabilityReg> = None;
-                    let mut backoff = StageBackoff::default();
-                    let mut ticks: u64 = 0;
                     loop {
                         if *stop_rx.borrow_and_update() {
                             break;
                         }
                         prov.refresh_catalog(InstallableCatalog::from_kv(&kv));
-                        if let Some(m) = &mesh {
-                            // Stage every catalogue entry of a kind this stem declares, once (idempotent:
-                            // a staged id is a size check, no request) — a component whole, a blob in
-                            // ranges, each bounded by the entry's size hint and the stage's ceiling. A
-                            // kind it cannot run is neither pulled nor re-served (#738's review). A line the
-                            // provisioner refuses by name — a substrate namespace or a plumbing mark (SR9) — is
-                            // not pulled either: it can never be installed here.
-                            let wanted: Vec<_> = prov
-                                .catalog()
-                                .entries()
-                                .iter()
-                                .filter(|e| stageable(&prov, e))
-                                .map(|e| (e.artifact, e.size_bytes))
-                                .collect();
-                            backoff.retain(|id| wanted.iter().any(|(w, _)| w == id));
-                            for (id, size_hint) in wanted {
-                                if !backoff.due(&id, ticks) {
-                                    continue;
-                                }
-                                let outcome = m.try_stage(&id, size_hint).await;
-                                backoff.record(id, outcome, ticks);
-                            }
+                        // The round first: it checks the signatures of the lines that came, once, and staging reads its answer.
+                        prov.provision_round();
+                        hosted_w.store(prov.hosted_count(), Ordering::Relaxed);
+                        if let (Some(m), Some((wanted, _))) = (&mesh, &staging) {
+                            // Every line this stem could install (`stageable`), once: a component whole, a blob in ranges, each
+                            // bounded by the line's size and the stage's limits.
+                            wanted.send_replace(prov.catalog().entries().iter().filter(|e| stageable(&prov, e)).map(|e| (e.artifact, e.size_bytes)).collect());
                             // Once the stage holds something, say so: a peer holder, not the
                             // library of record.
                             if cache_cap.is_none() && m.stage().list().map(|l| !l.is_empty()).unwrap_or(false) {
@@ -612,14 +610,12 @@ impl Stem {
                                 ));
                             }
                         }
-                        prov.provision_round();
-                        hosted_w.store(prov.hosted_count(), Ordering::Relaxed);
-                        ticks = ticks.wrapping_add(1);
                         tokio::select! {
                             _ = tokio::time::sleep(tick) => {}
                             _ = stop_rx.changed() => {}
                         }
                     }
+                    drop(staging);
                     drop(cache_cap);
                     // ER5: withdraw every advertisement and retire every install — its serve loop stops, its
                     // placed bytes stay. An abort of this task drops `prov`, which does the same.
@@ -833,6 +829,62 @@ impl StageBackoff {
                 e.0 = e.0.saturating_add(1);
                 e.1 = tick.saturating_add(1u64 << e.0.min(6));
             }
+        }
+    }
+}
+
+/// How many artifacts a stem pulls at once.
+const PULLS_AT_ONCE: usize = 4;
+
+/// Pull what `wanted` names into the stage until its sender goes: [`PULLS_AT_ONCE`] at a time, the artifact never tried before the one
+/// tried longest ago, each at most once a round and a failed one after its [`StageBackoff`]. So a line whose holder is silent costs the
+/// others one place among the pulls for the length of a request, and a new line goes ahead of it. Every round sends `wanted`, changed
+/// or not, and that is the clock here.
+async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watch::Receiver<Vec<(crate::artifact::ArtifactId, u64)>>) {
+    use std::collections::HashMap;
+    let mut backoff = StageBackoff::default();
+    let mut tried: HashMap<crate::artifact::ArtifactId, u64> = HashMap::new();
+    let mut running: HashMap<tokio::task::Id, crate::artifact::ArtifactId> = HashMap::new();
+    let mut pulls = tokio::task::JoinSet::new();
+    let mut round: u64 = 0;
+    loop {
+        tokio::select! {
+            sent = wanted.changed() => {
+                if sent.is_err() {
+                    return;
+                }
+                round += 1;
+            }
+            Some(done) = pulls.join_next_with_id() => {
+                let (task, outcome) = match done {
+                    Ok((task, outcome)) => (task, outcome),
+                    Err(e) => (e.id(), crate::http_source::StageOutcome::Failed),
+                };
+                if let Some(id) = running.remove(&task) {
+                    backoff.record(id, outcome, round);
+                }
+            }
+        }
+        let mut next = wanted.borrow_and_update().clone();
+        let named: std::collections::HashSet<_> = next.iter().map(|(id, _)| *id).collect();
+        backoff.retain(|id| named.contains(id));
+        tried.retain(|id, _| named.contains(id));
+        next.retain(|(id, _)| tried.get(id).is_none_or(|at| *at < round) && backoff.due(id, round));
+        next.sort_by_key(|(id, _)| tried.get(id).copied().unwrap_or(0));
+        for (id, size) in next {
+            if pulls.len() >= PULLS_AT_ONCE {
+                break;
+            }
+            if running.values().any(|r| *r == id) || crate::artifact::RangedArtifactSource::size(stage.stage(), &id).is_some() {
+                continue;
+            }
+            tried.insert(id, round);
+            let (stage, wanted) = (Arc::clone(&stage), wanted.clone());
+            let task = pulls.spawn(async move {
+                let named = |id: &crate::artifact::ArtifactId| wanted.borrow().iter().any(|(w, _)| w == id);
+                stage.try_stage_among(&id, size, Some(&named)).await
+            });
+            running.insert(task.id(), id);
         }
     }
 }
@@ -1382,6 +1434,7 @@ mod tests {
             trace: None,
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
+            max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
         }
     }
 
@@ -1441,6 +1494,44 @@ mod tests {
         assert!(!staged.contains(&component), "a kind this stem cannot run is not staged: {staged:?}");
         stem.stop().await;
         node.shutdown().await;
+        seed.shutdown().await;
+    }
+
+    /// Trusted lines whose holder never answers hold up neither the rounds nor another line's pull: the operator's pack installs while
+    /// they are asked for again and again. One after another, as staging once ran inside the round, the thirty would take a minute.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn silent_holders_hold_up_no_install() {
+        let lib_dir = scratch("silent-lib");
+        let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+        let key = PairKey::for_demo(12);
+        let mk = |name: String, id, size| InstallableEntry::new(Capability::new("data", name), id).with_kind(crate::artifact::ArtifactKind::Blob).with_cost(size, 1).signed_for_test(&key);
+        let silent: Vec<_> = (0..30u8).map(|i| mk(format!("silent{i}"), crate::ArtifactId::of(&[i]), 1)).collect();
+        Manifest::from_entries(silent.clone()).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+        let seed = agent(alloc_port(), None).await;
+        let port = seed.node_id().to_socket_addr().port();
+        // Announces the lines, and says it holds artifacts, and answers for none: nothing serves on this member.
+        let member = agent(alloc_port(), Some(port)).await;
+        let _cap = member.capabilities().advertise_capability(Capability::new(LIBRARIAN_NS, LIBRARIAN_NAME), Duration::from_secs(5));
+        silent.iter().for_each(|e| assert!(crate::catalog::publish_installable(&member.kv(), e)));
+        let node = agent(alloc_port(), Some(port)).await;
+        assert!(wait_until(20, || InstallableCatalog::from_kv(&node.kv()).entries().len() == 30
+            && !node.capabilities().resolve(&CapFilter::new(LIBRARIAN_NS, LIBRARIAN_NAME)).is_empty()).await);
+        let units = NodeCapabilityConfig::from_toml_str(&format!(
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{0}\"]\npublisher_namespaces={{\"pair:{0}\"=[\"data\"]}}\nplacement_root=\"{1}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
+            key.id(), scratch("silent-placed").display())).unwrap();
+        let opts = StemOptions { source: StemSource::Mesh { timeout: Duration::from_secs(2) }, stage_dir: Some(scratch("silent-stage")), ..stem_opts(&lib_dir) };
+        let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
+        // Now the library, and in it the operator's pack beside the thirty.
+        let pack = mk("pack".into(), lib.store(b"the operator's pack").unwrap(), 19);
+        let mut lines = silent;
+        lines.push(pack);
+        Manifest::from_entries(lines).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+        let _librarian = spawn_librarian(Arc::clone(&seed), Arc::clone(&lib) as Arc<_>, LibrarianConfig {
+            manifest_path: lib_dir.join(MANIFEST_FILE), publisher: key.id(), sync_interval: Duration::from_millis(200), manifest_source: None });
+        assert!(wait_until(30, || stem.hosted_count() == 1).await, "the pack waited for the silent ones");
+        stem.stop().await;
+        node.shutdown().await;
+        member.shutdown().await;
         seed.shutdown().await;
     }
 
@@ -2111,6 +2202,7 @@ mod tests {
             trace: None,
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
+            max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
         };
 
         // The installer: pulls from the librarian, hosts, and — once its cache holds the bytes —
@@ -2181,6 +2273,7 @@ mod tests {
             trace: None,
             stage_dir: None,
             max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
+            max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
         };
         // Three stems, started so that the fleet is **deterministic**: with `self_elect_p: 1.0`
         // (no herd damping) three stems started together can all elect in one round — three hosts

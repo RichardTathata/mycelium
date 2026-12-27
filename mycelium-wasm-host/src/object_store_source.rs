@@ -304,9 +304,10 @@ pub async fn publish_to_store(
     expires_in_days: Option<u32>,
 ) -> Result<crate::tools::PublishOutcome, String> {
     let (d, bytes) = crate::tools::read_description_and_bytes(description)?;
-    let artifact = fetcher.put_blob(Bytes::from(bytes.clone())).await?;
+    // What refuses the line refuses it before its bytes are stored, as in a directory.
     let mut manifest = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
-    let out = crate::tools::publish_into(&mut manifest, &d, &bytes, artifact, key, expires_in_days)?;
+    let out = crate::tools::publish_into(&mut manifest, &d, &bytes, crate::artifact::ArtifactId::of(&bytes), key, expires_in_days)?;
+    fetcher.put_blob(Bytes::from(bytes)).await?;
     fetcher.write_manifest(&manifest).await?;
     Ok(out)
 }
@@ -507,6 +508,7 @@ mod tests {
                 trace: None,
                 stage_dir: Some(dir.join("stem-stage")),
                 max_stage_bytes: crate::DEFAULT_MAX_STAGE_BYTES,
+                max_stage_total_bytes: crate::DEFAULT_MAX_STAGE_TOTAL_BYTES,
             };
             let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
             let mut hosted = false;

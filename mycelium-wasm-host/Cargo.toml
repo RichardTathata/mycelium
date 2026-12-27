@@ -68,9 +68,6 @@ async-trait = "0.1"
 bytes    = "1"
 tracing  = "0.1"
 sha2     = "0.10"
-# The signatures already verified, by digest (`catalog::Verified`): lock-free, as in the core.
-papaya   = "0.1"
-fastrand = "2"
 # The holder's signature on a published rights head (`InstallRights`).
 ed25519-dalek = "3"
 # `rt` only — the provisioner spawns a serve task per hosted capability (tokio::spawn +

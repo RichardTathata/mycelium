@@ -393,6 +393,12 @@ pub struct Provisioner {
     /// What the last round found of each trusted line that an operator should know, by catalogue key and sequence, so each is
     /// said once ([`note_lines`](Self::note_lines)).
     noted_lines: HashMap<(String, u64), LineNote>,
+    /// Which signatures of the catalogue's lines hold, by the SHA-256 of the line: those of the lines that are in it, refused ones too,
+    /// so each line is checked once while it stands ([`judge_lines`](Self::judge_lines)).
+    judged: HashMap<[u8; 32], Verdict>,
+    /// Whether an artifact's bytes are here to install, for a node that fetches them beside its rounds. `None`: the source is asked
+    /// at the install.
+    at_hand: Option<AtHand>,
     /// SR5: the namespaces (or `ns/name`s) each trusted key may provide here ([`bind_publishers`](Self::bind_publishers)).
     /// Empty = every trusted key is unbound: each provides nothing, its lines refused `namespace_not_bound` (#1060,
     /// `deprecations.md` §243).
@@ -464,6 +470,20 @@ enum StartOutcome {
     NameHeld(ArtifactId),
     /// The provisioner has shut down (ER5): nothing is reserved after it.
     Closed,
+}
+
+/// Whether an artifact's bytes are here.
+type AtHand = Arc<dyn Fn(&ArtifactId) -> bool + Send + Sync>;
+
+/// Which signatures of a line hold: its publisher's, where that key is trusted, and its reviewer's, where that one is listed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Verdict {
+    provenance: bool,
+    acceptance: bool,
+}
+
+fn digest_of(entry: &InstallableEntry) -> [u8; 32] {
+    *ArtifactId::of(&entry.encode()).as_bytes()
 }
 
 /// What [`Provisioner::note_lines`] says of a line.
@@ -552,6 +572,8 @@ impl Provisioner {
             trusted_publishers: Vec::new(),
             trusted_reviewers: Vec::new(),
             noted_lines: HashMap::new(),
+            judged: HashMap::new(),
+            at_hand: None,
             publisher_bindings: PublisherBindings::default(),
             unbound_refused: AtomicU64::new(0),
             contested: AtomicU64::new(0),
@@ -818,12 +840,45 @@ impl Provisioner {
 
     /// D20: is `entry` loadable for real here (not a proposal, or accepted by a listed reviewer for this node's fleet)?
     fn loadable(&self, entry: &InstallableEntry) -> bool {
-        entry.is_loadable(&self.trusted_reviewers, self.agent.fleet_id().as_ref())
+        matches!(self.acceptance_of(entry), AcceptanceStanding::NotAProposal | AcceptanceStanding::Accepted)
+    }
+
+    fn acceptance_of(&self, entry: &InstallableEntry) -> AcceptanceStanding {
+        let verifies = || match self.judged.get(&digest_of(entry)) {
+            Some(v) => v.acceptance,
+            None => self.provenance_ok(entry) && entry.verify_acceptance(&self.trusted_reviewers),
+        };
+        entry.standing_if(verifies, self.agent.fleet_id().as_ref())
+    }
+
+    /// Check the signatures of the lines that came since the last time, and forget those that left. Only a line under a trusted key is
+    /// checked at all, and a refused one is remembered beside the good, so what a member gossips costs a check once and takes no good
+    /// line's place.
+    pub(crate) fn judge_lines(&mut self) {
+        let mut judged = HashMap::with_capacity(self.catalog.entries().len());
+        for e in self.catalog.entries() {
+            let any = self.trusted_publishers.is_empty();
+            if !any && !e.signer_id().is_some_and(|k| self.trusted_publishers.contains(&k)) {
+                continue;
+            }
+            let digest = digest_of(e);
+            let verdict = self.judged.get(&digest).copied().unwrap_or_else(|| {
+                let provenance = any || e.verify_provenance(&self.trusted_publishers);
+                Verdict { provenance, acceptance: provenance && e.verify_acceptance(&self.trusted_reviewers) }
+            });
+            judged.insert(digest, verdict);
+        }
+        self.judged = judged;
+    }
+
+    /// Install only what `at_hand` says is here.
+    pub(crate) fn install_only(&mut self, at_hand: AtHand) {
+        self.at_hand = Some(at_hand);
     }
 
     /// D20: whether a listed reviewer accepted `entry` for other fleets and not for this node's.
     fn accepted_for_other_fleets(&self, entry: &InstallableEntry) -> bool {
-        entry.acceptance_standing(&self.trusted_reviewers, self.agent.fleet_id().as_ref()) == AcceptanceStanding::NotForThisFleet
+        self.acceptance_of(entry) == AcceptanceStanding::NotForThisFleet
     }
 
     /// Say, once a line, what an operator should know of the trusted publishers' lines: one that has expired (nothing installs
@@ -915,7 +970,13 @@ impl Provisioner {
 
     /// True if `entry` may be installed under the current provenance policy.
     pub(crate) fn provenance_ok(&self, entry: &InstallableEntry) -> bool {
-        self.trusted_publishers.is_empty() || entry.verify_provenance(&self.trusted_publishers)
+        if self.trusted_publishers.is_empty() {
+            return true;
+        }
+        if !entry.signer_id().is_some_and(|k| self.trusted_publishers.contains(&k)) {
+            return false;
+        }
+        self.judged.get(&digest_of(entry)).map_or_else(|| entry.verify_provenance(&self.trusted_publishers), |v| v.provenance)
     }
 
     /// **Bind publishers to the namespaces they may provide** (SR5, `docs/plans/external-security-review-2026-12-17.md`):
@@ -996,7 +1057,7 @@ impl Provisioner {
     /// nowhere.
     pub(crate) fn refused_by_binding(&self, entry: &InstallableEntry) -> bool {
         !self.trusted_publishers.is_empty()
-            && entry.verify_provenance(&self.trusted_publishers)
+            && self.provenance_ok(entry)
             && self.standing(entry).refuses()
     }
 
@@ -1256,6 +1317,11 @@ impl Provisioner {
                     available = avail, headroom, "disk requirement exceeds headroom — not electing");
                 return Err("disk");
             }
+        }
+        // Its bytes are being fetched beside the rounds, or their holder does not answer: another line may do meanwhile.
+        if self.at_hand.as_ref().is_some_and(|here| !here(&entry.artifact)) {
+            tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name, artifact = %entry.artifact, "the artifact is not staged yet — not electing");
+            return Err("not_staged");
         }
         Ok(())
     }
@@ -1701,6 +1767,7 @@ impl Provisioner {
         let hosted_now = self.hosted_count();
         // One reading of the clock for the whole round, so both passes and the contest agree on what has expired.
         let now_ms = mycelium::sim_seam::wall_now_ms();
+        self.judge_lines();
         self.note_lines(now_ms);
 
         // ── Probe-gated health (§4.2) ────────────────────────────────────────
@@ -1741,7 +1808,7 @@ impl Provisioner {
         // so the demand pass below can bring the accepted entry live under its own name once
         // demand is unmet. Acceptance travels as the same catalogue line, rewritten.
         for artifact in self.shadow_artifacts() {
-            let proposal = self.catalog.entries().iter().find(|e| e.artifact == artifact && e.proposed && !self.loadable(e));
+            let proposal = self.catalog.entries().iter().find(|e| e.artifact == artifact && e.proposed && self.provenance_ok(e) && !self.loadable(e));
             let still_a_proposal = proposal.is_some();
             let for_other_fleets = proposal.is_some_and(|e| self.accepted_for_other_fleets(e));
             if !still_a_proposal {
@@ -6937,11 +7004,16 @@ mod signed_line_round_tests {
     /// A blob host's provisioner over `lines`, trusting key 7 for `data` and reviewer 8, with demand or a floor on
     /// `data/pack`.
     fn provisioner(agent: &Arc<GossipAgent>, lines: Vec<InstallableEntry>, source: InMemorySource) -> Provisioner {
+        provisioner_at(agent, lines, source, std::env::temp_dir().join(format!("mycelium-line-place-{}", alloc_port())))
+    }
+
+    /// [`provisioner`], placing its blobs in `place`.
+    fn provisioner_at(agent: &Arc<GossipAgent>, lines: Vec<InstallableEntry>, source: impl ArtifactSource + Send + Sync + 'static, place: std::path::PathBuf) -> Provisioner {
         let mut catalog = InstallableCatalog::new();
         lines.into_iter().for_each(|l| catalog.add(l));
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.register_runtime(Arc::new(crate::BlobRuntime::new(std::env::temp_dir().join(format!("mycelium-line-place-{}", alloc_port())))));
+        prov.register_runtime(Arc::new(crate::BlobRuntime::new(place)));
         let publisher = PairKey::for_demo(7).id();
         let mut bindings = PublisherBindings::new();
         bindings.bind(publisher, vec![mycelium::capability::NamespacePattern::parse("data").unwrap()]).unwrap();
@@ -7130,6 +7202,138 @@ mod signed_line_round_tests {
         assert_eq!(prov.provision_round(), 1);
         prov.installs_resolved().await;
         assert_eq!(prov.hosted_count(), 0, "4 bytes, not 3");
+        prov.shutdown();
+        agent.shutdown().await;
+    }
+
+    /// The same on the other three ways to an install: a component, a source read in ranges, and a file already in its place.
+    #[tokio::test]
+    async fn another_size_is_refused_on_every_way_to_an_install() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        let echo: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        for way in ["component", "ranged", "placed"] {
+            for wrong in [0u64, 1] {
+                let dir = std::env::temp_dir().join(format!("mycelium-line-size-{}", alloc_port()));
+                let library = crate::FsLibrarySource::open(dir.join("library")).unwrap();
+                let place = dir.join("placed");
+                std::fs::create_dir_all(&place).unwrap();
+                let bytes = if way == "component" { echo } else { b"pack" };
+                let artifact = if way == "placed" { ArtifactId::of(bytes) } else { library.store(bytes).unwrap() };
+                if way == "placed" {
+                    std::fs::write(place.join(artifact.to_hex()), bytes).unwrap();
+                }
+                let e = InstallableEntry::new(Capability::new("data", "pack"), artifact)
+                    .with_kind(if way == "component" { ArtifactKind::WasmComponent } else { ArtifactKind::Blob })
+                    .with_cost(bytes.len() as u64 - wrong, 0)
+                    .with_validity(1, now + DAY_MS)
+                    .signed_by(&PairKey::for_demo(7))
+                    .unwrap();
+                let mut prov = provisioner_at(&agent, vec![e], library, place);
+                prov.supervise(CapFilter::new("data", "pack"), 1);
+                assert_eq!(prov.provision_round(), 1);
+                prov.installs_resolved().await;
+                assert_eq!(prov.hosted_count(), usize::from(wrong == 0), "{way}, {wrong} byte too few");
+                prov.shutdown();
+                let _ = std::fs::remove_dir_all(&dir);
+                // The next one's floor counts live providers, this one's too until it is gone.
+                for _ in 0..400 {
+                    if agent.capabilities().resolve(&CapFilter::new("data", "pack")).is_empty() { break; }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+        }
+        agent.shutdown().await;
+    }
+
+    /// A member's proposal of the same bytes, unsigned or under another name, does not keep an accepted proposal in the shadow lane.
+    #[tokio::test]
+    async fn a_members_proposal_of_the_same_bytes_holds_up_no_promotion() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        let mut source = InMemorySource::new();
+        let proposal = line(b"pack", &mut source, 1, now + 90 * DAY_MS, true);
+        let mut prov = provisioner(&agent, vec![proposal.clone()], source);
+        let _req = demand(&agent).await;
+        assert_eq!(prov.provision_round(), 1);
+        prov.installs_resolved().await;
+        assert_eq!(prov.shadow_count(), 1);
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("aa", "junk"), proposal.artifact).with_kind(ArtifactKind::Blob).as_proposed());
+        catalog.add(proposal.accepted_by(&PairKey::for_demo(8), Audience::any_fleet()).unwrap());
+        prov.refresh_catalog(catalog);
+        assert_eq!(prov.provision_round(), 1, "the shadow goes, and the accepted line installs");
+        prov.installs_resolved().await;
+        assert_eq!((prov.shadow_count(), prov.hosted_count()), (0, 1));
+        prov.shutdown();
+        agent.shutdown().await;
+    }
+
+    /// A line's signatures are checked once while it stands, a spoilt one's too, and one under a key this host does not trust never;
+    /// what is remembered goes when the line does.
+    #[test]
+    fn each_line_is_checked_once_and_a_spoilt_one_is_remembered_as_refused() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let id = mycelium::NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let agent = Arc::new(GossipAgent::new(id, mycelium::GossipConfig::default()));
+        let mut source = InMemorySource::new();
+        let good = line(b"pack", &mut source, 1, now + 90 * DAY_MS, true).accepted_by(&PairKey::for_demo(8), Audience::any_fleet()).unwrap();
+        let spoilt = |at: usize| { let mut e = good.clone(); e.signature[at] ^= 1; e };
+        // An acceptance, genuine or spoilt, does not make a stranger's line worth a check.
+        let stranger = line(b"pack", &mut source, 1, now + 90 * DAY_MS, true).signed_by(&PairKey::for_demo(99)).unwrap()
+            .accepted_by(&PairKey::for_demo(8), Audience::any_fleet()).unwrap();
+        let lines = vec![good.clone(), spoilt(20), spoilt(200), stranger];
+        let mut prov = provisioner(&agent, lines.clone(), source);
+        let checks = || crate::catalog::CHECKED.replace(0);
+        checks();
+        prov.provision_round();
+        assert_eq!(checks(), 4, "the good line's two, and one for each spoilt line");
+        let mut again = InstallableCatalog::new();
+        lines.iter().for_each(|l| again.add(l.clone()));
+        prov.refresh_catalog(again);
+        for _ in 0..3 {
+            prov.provision_round();
+        }
+        assert_eq!(checks(), 0);
+        assert_eq!(lines.iter().map(|l| prov.provenance_ok(l)).collect::<Vec<_>>(), [true, false, false, false]);
+        prov.refresh_catalog(InstallableCatalog::new());
+        prov.provision_round();
+        assert!(prov.judged.is_empty());
+
+        // A host that takes any publisher's line checks its acceptance, once too.
+        prov.trusted_publishers.clear();
+        let mut again = InstallableCatalog::new();
+        lines.iter().for_each(|l| again.add(l.clone()));
+        prov.refresh_catalog(again);
+        prov.provision_round();
+        assert_eq!(checks(), 4, "one acceptance each");
+        prov.provision_round();
+        assert_eq!(checks(), 0);
+    }
+
+    /// Where artifacts are fetched beside the rounds, a line waits for its bytes, by name, and a smaller one that waits does not keep
+    /// the floor from a line that is here.
+    #[tokio::test]
+    async fn a_line_whose_bytes_are_not_here_waits_and_another_may_answer() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let agent = node(false).await;
+        let mut source = InMemorySource::new();
+        let (small, here) = (line(b"a", &mut source, 1, now + 90 * DAY_MS, false), line(b"larger", &mut source, 1, now + 90 * DAY_MS, false));
+        let mut prov = provisioner(&agent, vec![small.clone()], source);
+        let sink = Arc::new(DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        let staged = here.artifact;
+        prov.install_only(Arc::new(move |id: &ArtifactId| *id == staged));
+        prov.supervise(CapFilter::new("data", "pack"), 1);
+        assert_eq!(prov.provision_round(), 0);
+        assert!(reasons(&sink, "prov.eligible").contains(&"not_staged".to_string()), "{:?}", reasons(&sink, "prov.eligible"));
+        let mut both = InstallableCatalog::new();
+        both.add(small);
+        both.add(here.clone());
+        prov.refresh_catalog(both);
+        assert_eq!(prov.provision_round(), 1);
+        prov.installs_resolved().await;
+        assert!(prov.is_hosted(&here.artifact));
         prov.shutdown();
         agent.shutdown().await;
     }

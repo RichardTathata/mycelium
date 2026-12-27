@@ -10,6 +10,7 @@ fn the_stems_defaulted_settings_are_built_by_assignment() {
     let mut opts = StemOptions::default();
     opts.self_elect_p = 1.0;
     assert_eq!(opts.max_stage_bytes, mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES);
+    assert_eq!(opts.max_stage_total_bytes, mycelium_wasm_host::DEFAULT_MAX_STAGE_TOTAL_BYTES);
     let mut fuel = FuelPolicy::default();
     fuel.agent_budget = Some(10);
     assert_eq!(fuel.budget_for(None), Some(10));

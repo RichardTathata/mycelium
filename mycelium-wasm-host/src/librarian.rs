@@ -136,7 +136,7 @@ async fn sync_once(agent: &Arc<GossipAgent>, cfg: &LibrarianConfig) {
         // counted: detection, not prevention; nothing is tombstoned on an absence. With no rows there is nothing to do.
         Ok(None) => {
             let held = agent.kv().scan_prefix(INSTALLABLE_PREFIX).into_iter()
-                .filter_map(|(_key, bytes)| InstallableEntry::decode(&bytes))
+                .filter_map(|(key, bytes)| InstallableEntry::stored_at(&key, &bytes))
                 .filter(|e| e.signer_id() == Some(cfg.publisher))
                 .count();
             if held > 0 {
@@ -163,7 +163,8 @@ async fn sync_once(agent: &Arc<GossipAgent>, cfg: &LibrarianConfig) {
     let in_kv: Vec<InstallableEntry> = kv
         .scan_prefix(INSTALLABLE_PREFIX)
         .into_iter()
-        .filter_map(|(_key, bytes)| InstallableEntry::decode(&bytes))
+        // At its own key only: a copy a member put elsewhere is not this publisher's line, and made every pass write again.
+        .filter_map(|(key, bytes)| InstallableEntry::stored_at(&key, &bytes))
         .filter(ours)
         .collect();
     let in_manifest: Vec<InstallableEntry> =
@@ -392,5 +393,35 @@ mod tests {
         a.shutdown().await;
         b.shutdown().await;
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A member's copy of this publisher's line, at a key that is not the line's, makes the librarian write nothing. A line that is
+    /// withdrawn, and one the manifest holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_copy_at_another_key_makes_the_librarian_write_nothing() {
+        let a = agent(alloc_port(), None).await;
+        let dir = scratch_library("copy-key");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = PairKey::for_demo(31);
+        let mk = |n: &str| InstallableEntry::new(Capability::new("route", n), crate::ArtifactId::of(n.as_bytes())).signed_for_test(&key);
+        let (kept, withdrawn) = (mk("kept"), mk("withdrawn"));
+        Manifest::from_entries(vec![kept.clone()]).save(&dir.join(MANIFEST_FILE)).unwrap();
+        let cfg = LibrarianConfig { manifest_path: dir.join(MANIFEST_FILE), publisher: key.id(), sync_interval: Duration::from_secs(60), manifest_source: None };
+        sync_once(&a, &cfg).await;
+        let mut spoilt = kept.clone();
+        spoilt.signature[100] ^= 1;
+        for copy in [withdrawn, spoilt] {
+            let own = copy.kv_key();
+            assert!(a.kv().set("installable/zz/other/key", copy.encode()));
+            // Counts every write in the subtree, as it is applied.
+            let wrote = a.kv().subscribe_prefix("installable/route/");
+            let before = *wrote.borrow();
+            sync_once(&a, &cfg).await;
+            sync_once(&a, &cfg).await;
+            assert_eq!(*wrote.borrow(), before, "a pass wrote for a copy of {own}");
+            assert_eq!(a.kv().get(&own).map(|b| b.to_vec()), (copy.artifact == kept.artifact).then(|| kept.encode()));
+            assert_eq!(InstallableCatalog::from_kv(&a.kv()).entries(), std::slice::from_ref(&kept));
+        }
+        a.shutdown().await;
     }
 }

@@ -230,6 +230,9 @@ fn accept(args: &[String]) -> i32 {
         Ok(a) => a,
         Err(e) => return fail(e),
     };
+    if any_fleet {
+        eprintln!("mycelium-artifact: this acceptance is good in every fleet that lists this reviewer, and cannot be taken back: it stands until the line expires. A later one, for fewer fleets, does not end it");
+    }
     let key = key.pair;
     let report = |out: mycelium_wasm_host::AcceptOutcome| {
         println!(

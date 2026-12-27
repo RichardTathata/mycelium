@@ -140,26 +140,40 @@ a host needs nothing else of the publisher.
 up to 64. `--any-fleet` accepts for every fleet that lists the reviewer, and has to be typed; with none of the three, `accept`
 refuses. A host of another fleet keeps the proposal in the shadow lane and says so (`acceptance_not_for_this_fleet`). A node with
 no `[tls]` is of no fleet: only `--any-fleet` reaches it. The same reviewer may accept a line again for other fleets, which
-replaces their acceptance.
+replaces their acceptance in the library.
 
-**A line expires.** `publish` signs it for 365 days, or for `--expires-in-days <n>`. From then on no node installs from it
+**An acceptance cannot be taken back.** Accepting again for fewer fleets, or publishing the line again, changes what the library
+announces. Any member that kept the earlier line can offer it again, and it is good until the line expires. So accept for the fleets
+you mean, use `--any-fleet` seldom, and publish a proposal for a short time if you may change your mind
+(`--expires-in-days`). To end an acceptance before that, take the reviewer or the publisher out of `[hosts]` on each host.
+
+**A line expires.** `publish` signs a new one for 365 days, or for `--expires-in-days <n>`, and a renewal for as long as the line it
+renews. From then on no node installs from it
 (`line_expired`). **What it installed goes on running** until it stops for another reason: a restart, a failed probe, a
 withdrawal. Then it does not come back, so renew lines in time:
 
 | When | What you see |
 |---|---|
-| 30 days before | each host that trusts the line warns once, naming it; `mycelium_artifact_lines_expiring` is above 0; `mycelium-artifact list` and `verify` say *publish it again* |
+| 30 days before, or halfway through a line made for less than 60 | each host that trusts the line warns once, naming it; `mycelium_artifact_lines_expiring` is above 0; `mycelium-artifact list` and `verify` say *publish it again* |
 | from the expiry on | a warning that nothing installs from it; `mycelium_artifact_lines_expired`; the trace says `line_expired`; `verify` exits 1; the publish route answers 403 |
 
-To renew, run the same `publish` again. More than 30 days before the expiry it changes nothing (*unchanged*), and a reviewer's
-acceptance stands. Within them it signs the line anew, and a proposal has to be accepted again, since the reviewer accepted the
+To renew, run the same `publish` again. Before the time in the table it changes nothing (*unchanged*), and a reviewer's
+acceptance stands. From then on it signs the line anew, and a proposal has to be accepted again, since the reviewer accepted the
 old date. So a publish job that runs every week renews by itself; one that runs
-monthly can miss the thirty days. Passing `--expires-in-days` always signs anew.
+monthly can miss the thirty days, and a line made for two weeks or less needs a job every day or two. A 14-day line stays a 14-day line;
+passing `--expires-in-days` always signs anew, for the days it says, so leave it out of the job.
+
+**One publisher and one job at a time write a library.** `publish` and `accept` read the manifest, change it and write it back, and
+nothing locks it: of two that run at once, from two machines or in two CI jobs, the last to write wins and the other's line is
+missing. Run them one after the other, and look for the line with `mycelium-artifact list`. A line is one publisher's: a second one who
+publishes the same bytes under the same name replaces the first one's line. Give two publishers a library each.
 
 **Each node reads the expiry by its own clock.** A node whose clock is behind goes on installing from an expired line for as long
 as it is behind. One whose clock is ahead refuses a good line early, by that much, and says `line_expired` with the number of
 days. Neither stops anything that runs. A host with no clock at start (1970) takes every line, expired ones too, until its time
-is set, so set the time first. A publisher whose clock is wrong writes a wrong date: `publish` prints the date it signed.
+is set, so set the time first. A publisher whose clock is wrong writes a wrong date: `publish` prints the date it signed. After one signed
+with a clock far ahead, a plain `publish` finds a line good for years and changes nothing. Put the clock right and publish once with
+`--expires-in-days`.
 
 ### Publishing through a gateway (A3)
 
@@ -297,8 +311,9 @@ mycelium-artifact verify /srv/mycelium-library --unit deploy/units/host.toml    
 line (idempotent: the same bytes are one line and one blob). Re-running a publish of the same content keeps the line it
 has, a reviewer's acceptance with it, until the line is [due for renewal](#keys-fleets-and-expiry); any change to the content drops
 the acceptance, since the review was of other content. A name every node refuses is refused here, before a byte is stored: one
-of the shadow lane's (`shadow_name`, `shadow_namespace`) or of the substrate's (`reserved_namespace`). A blob already at the address is checked — its size, then its hash, streamed — and replaced if
-damaged, at the cost of one more read of it (the publish already read and hashed the source bytes). The manifest (`manifest` in the
+of the shadow lane's (`shadow_name`, `shadow_namespace`) or of the substrate's (`reserved_namespace`). In a directory a blob already at the address is checked — its size, then its hash, streamed — and replaced if
+damaged, at the cost of one more read of it (the publish already read and hashed the source bytes). To an object store the bytes are
+put again each time. The manifest (`manifest` in the
 library directory) is **line-hex**: one signed `InstallableEntry` per line, the lowercase hex of its
 canonical encoding, signature included. A malformed line is an error, not a skip. `list` renders every line back into the
 description shape with the content address and the signer shown, as TOML a description reader parses back (keys
@@ -411,6 +426,12 @@ librarian (`StemSource::Library`, `StemSource::Mesh`); the mesh
 pull **stages to disk** through the same `DiskStagedSource` — a component in one `artifact.fetch`, a
 blob past the frame cap in `artifact.fetch_range` pieces of 4 MiB (`MeshRangedFetcher`, zero-gaps Z3)
 — under `<placement_root>/stage-<node>` (`--stage-dir`), and re-serves what it staged in ranges too.
+
+**What a stem stages.** Only what it could install: a line a trusted publisher signed, of a kind it declares, inside its publisher's
+binding and not expired. Staging runs beside the provisioning rounds, four artifacts at a time, the ones never tried first, so a
+holder that does not answer holds up no install. Until its bytes are here a line is passed over (`not_staged`). The stage has a limit in
+all, 256 GiB unless `--stage-limit-gib` says otherwise. When an artifact would not fit, files that no such line names are removed; if it
+still does not fit, it is refused (`mycelium_artifact_stage_refused_total{reason="stage_full"}`) and asked for again later.
 
 **What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest
 reconciliation reads — `--manifest-source` when given, else the library's own — so the stage holds what the catalogue

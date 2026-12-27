@@ -225,6 +225,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
+- **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after
+  another, each waiting five seconds for a holder that did not answer. It fetches beside the rounds now, four at a time, with a limit on
+  the whole stage (`--stage-limit-gib`, `StemOptions::max_stage_total_bytes`, 256 GiB).
+- **A copy of a catalogue line at another key counts for nothing** (2026-12-27): it outlived the line's withdrawal, and made its
+  librarian write on every pass.
+- **A member's unsigned proposal no longer keeps an accepted one of the same bytes in the shadow lane** (2026-12-27).
 - **A stem no longer fetches the bytes of a catalogue line no trusted publisher signed** (2026-12-27). Any member can gossip one, and
   the stem pulled and served its bytes, though it never installed them.
 - **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character

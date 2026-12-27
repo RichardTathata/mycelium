@@ -52,12 +52,15 @@ CI runs it.
 
 - **Rules:** [`prov.loadable`](../reference/rule-catalogue.md#provloadable) — `accepted` or `not_a_proposal`, refused
   `proposed_unaccepted`; [`prov.promotion`](../reference/rule-catalogue.md#provpromotion) — the shadow install of an entry
-  accepted, or no longer in the catalogue, withdrawn (`accepted_withdraw_shadow`), or `still_proposed`.
+  accepted, or no longer in the catalogue, withdrawn (`accepted_withdraw_shadow`), or `still_proposed`. An accepted line that has expired is
+  withdrawn from the lane in the same way, and does not install (`line_expired`), so nothing of it runs until it is published and accepted again.
 - **An acceptance is for the fleets it names, and no other.** The names are inside the reviewer's signature. In another fleet that
   lists the same reviewer the proposal stays in the shadow lane: traced `acceptance_not_for_this_fleet` under `prov.promotion`,
   warned of once, and counted (`mycelium_artifact_acceptances_for_other_fleets`). A node with no `[tls]` is of no fleet, and only an
   acceptance for any fleet reaches it (`an_acceptance_for_another_fleet_does_not_promote`).
-- **An acceptance is of one line, its expiry included.** When the publisher signs the line anew, a reviewer accepts it again.
+- **An acceptance is of one line, its expiry included.** When the publisher signs the line anew, a reviewer accepts it again. It cannot
+  be taken back: a member that kept the accepted line can offer it again until the line expires
+  ([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry)).
 - **One shadow per name** (ER4, R12-01): the shadow lane holds `{name}.shadow` like any name, so two proposals for one
   name load one shadow and the second waits, `capability_already_held`. A shadow never holds the incumbent's name.
 - **A shadow keeps its own state** (SR6): a shadow-lane install of `{ns}/{name}` is confined to the namespace

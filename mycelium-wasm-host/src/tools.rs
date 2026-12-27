@@ -31,7 +31,7 @@ use mycelium::{CapValue, Capability, PairKey};
 
 use crate::artifact::{verify_artifact, ArtifactId, ArtifactKind, ArtifactSource, FsLibrarySource};
 use crate::catalog::{
-    key_name, AcceptanceStanding, Audience, InstallableEntry, Manifest, PublisherBindings, PublisherStanding, DEFAULT_LINE_DAYS, MANIFEST_FILE,
+    key_name, AcceptanceStanding, Audience, InstallableEntry, Manifest, PublisherBindings, PublisherStanding, MANIFEST_FILE,
 };
 
 /// The artifact kinds by the names a description uses.
@@ -202,19 +202,16 @@ pub(crate) fn expired_problem(e: &InstallableEntry) -> String {
 
 /// The publish step on a manifest in memory, for a directory and a store alike: build the entry for bytes stored at
 /// `artifact`, and put its signed line into `m` ([`Manifest::publish_line`]). `expires_in_days` given signs the line anew
-/// whatever the manifest holds; `None` is [`DEFAULT_LINE_DAYS`], and keeps an unchanged line.
+/// whatever the manifest holds; `None` keeps an unchanged line, and the span of one it renews.
 pub(crate) fn publish_into(
     m: &mut Manifest, d: &ArtifactDescription, bytes: &[u8], artifact: ArtifactId, key: &PairKey, expires_in_days: Option<u32>,
 ) -> Result<PublishOutcome, String> {
-    let days = expires_in_days.unwrap_or(DEFAULT_LINE_DAYS);
-    if days == 0 {
+    if expires_in_days == Some(0) {
         return Err("a line good for 0 days would never install: name at least 1".into());
     }
     let entry = build_entry(d, bytes, artifact)?;
     refuse_what_every_node_refuses(&entry)?;
-    let now = mycelium::sim_seam::wall_now_ms();
-    let expires = now.saturating_add(u64::from(days) * 86_400_000);
-    let line = m.publish_line(entry, key, now, expires, expires_in_days.is_some())?;
+    let line = m.publish_line(entry, key, mycelium::sim_seam::wall_now_ms(), expires_in_days)?;
     Ok(PublishOutcome {
         artifact,
         provides: line.entry.provides,
@@ -330,7 +327,7 @@ pub fn accept(library: &Path, selector: &str, reviewer: &PairKey, audience: Audi
 }
 
 /// Store the description's bytes, build and sign the entry, append the manifest line. The line is good for
-/// `expires_in_days` from now, [`DEFAULT_LINE_DAYS`] when `None`.
+/// `expires_in_days` from now; `None`: for as long as the line it renews, and [`DEFAULT_LINE_DAYS`](crate::DEFAULT_LINE_DAYS) for a new one.
 pub fn publish(description: &Path, library: &Path, key: &PairKey, expires_in_days: Option<u32>) -> Result<PublishOutcome, String> {
     let (d, bytes) = read_description_and_bytes(description)?;
     // What refuses the line refuses it before its bytes are stored: a 2.x manifest, a shadow-lane name.
@@ -968,8 +965,7 @@ mod unit_tests {
         let (d, bytes) = read_description_and_bytes(&dir.join("c.toml")).unwrap();
         let artifact = FsLibrarySource::open(&lib).unwrap().store(&bytes).unwrap();
         let mut m = Manifest::default();
-        let now = mycelium::sim_seam::wall_now_ms();
-        m.publish_line(build_entry(&d, &bytes, artifact).unwrap(), publisher, now, now + 90 * 86_400_000, false).unwrap();
+        m.publish_line(build_entry(&d, &bytes, artifact).unwrap(), publisher, mycelium::sim_seam::wall_now_ms(), Some(90)).unwrap();
         m.save(&lib.join(MANIFEST_FILE)).unwrap();
         lib
     }
@@ -1320,7 +1316,12 @@ mod pair_line_tests {
         let asked = publish(&d, &l.library(), &key, Some(20)).unwrap();
         assert!(!asked.unchanged && asked.acceptance_dropped);
         assert!(l.manifest().entries()[0].sequence > accepted.entries()[0].sequence);
-        // Twenty days left is inside the thirty: `verify` and `list` say so, and a plain publish renews.
+        assert!(publish(&d, &l.library(), &key, None).unwrap().unchanged, "a 20-day line is good for ten days yet");
+        // Fifteen days left of a year is inside the thirty: `verify` and `list` say so, and a plain publish renews.
+        const DAY: u64 = 86_400_000;
+        let mut old = Manifest::new();
+        old.publish_line(l.manifest().entries()[0].clone(), &key, mycelium::sim_seam::wall_now_ms() - 350 * DAY, Some(365)).unwrap();
+        old.save(&l.library().join(MANIFEST_FILE)).unwrap();
         let r = verify(&l.library(), &[key.id()], &[], None, None).unwrap();
         assert!(r.problems.is_empty() && r.notes.len() == 1 && r.notes[0].contains("publish it again"), "{r:?}");
         assert!(list(&l.library()).unwrap().contains("publish it again"));

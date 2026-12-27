@@ -12871,14 +12871,17 @@ mycelium-artifact keygen --out reviewer.key --fleet-ca ca-cert.pem            # 
 Put the ids they print in each unit's `[hosts]`. Then, for each library:
 
 ```sh
-mv library/manifest library/manifest.2x                                       # 3.0 does not read it, and does not delete it
+mv library/manifest library/manifest.2x                                       # 3.0 does not read it; in a bucket, see below
 for d in artifacts/*.toml; do mycelium-artifact publish "$d" --library library --key publisher.key; done
 mycelium-artifact accept library route/optimize --key reviewer.key            # each proposal that had been accepted
 mycelium-artifact verify library --unit deploy/units/host.toml --fleet-ca ca-cert.pem
 ```
 
-The blobs stay where they are. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, every
-week: it does nothing until a line has thirty days left, and then renews it
+The blobs stay where they are. For a library in a bucket, move the manifest with the store's own tool, `aws s3 mv
+s3://bucket/prefix/manifest s3://bucket/prefix/manifest.2x` or `gcloud storage mv gs://…`, and give the
+commands the bucket's URL in place of `library`. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, every
+week and without `--expires-in-days`: it does nothing until a line has thirty days left (half its time, for one made for less than sixty),
+and then renews it for as long as before
 ([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry), with what a wrong clock does).
 
 | Rust, before | Now |
@@ -12893,10 +12896,14 @@ week: it does nothing until a line has thirty days left, and then renews it
 | `publish_artifact(d, lib, key)`, `accept_entry(lib, sel, key)`, `verify_library(..)` and their store forms | an expiry in days, an audience, a fleet; `build_entry` returns the entry unsigned |
 | `signing_key_from_hex`, `ENTRY_FORMAT_VERSION_V2`, `Manifest::upsert_republished` | `SigningFile::parse`; one format, 3; `Manifest::publish_line` |
 
-`mycelium-wasm-host` now always builds `mycelium` with `tls`, for the signing envelope; a node without `[tls]` runs as before. A line
+`mycelium-wasm-host` now always builds `mycelium` with `tls`, for the signing envelope; a node without `[tls]` runs as before. So a stem built without `compliance` accepts a `[tls]` table now, and
+runs with it, where it refused to start; its gateway tokens, `[oidc]` and `[authority]` are refused as before. A line
 takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 to 300 bytes.
 
-**Not covered.** Until it expires, a line its publisher has withdrawn can be offered again by a member
+**A stem's staging** runs beside its rounds and has a limit in all, `--stage-limit-gib` (256), and in code
+`StemOptions::max_stage_total_bytes`.
+
+**Not covered.** Until it expires, a line its publisher has withdrawn, or an acceptance its reviewer has narrowed, can be offered again by a member
 ([what-is-proven](../operations/what-is-proven.md#catalogue-line-cannot-be-replayed)). A node judges the expiry by its own clock.
 
 **Will the compiler tell me?** Yes for the Rust items. No for keys, units and manifests, each refused by name when it is read.

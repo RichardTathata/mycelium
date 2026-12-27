@@ -37,6 +37,7 @@ fn usage() -> ! {
              --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage-<node>; a\n\
                                         librarian over a store: $TMPDIR/mycelium-librarian-stage-<node>). One stage\n\
                                         directory per process: opening it removes an earlier run's half-written files\n\
+             --stage-limit-gib <n>      the most a stem's stage holds in all (default 256); a librarian's mirror is not limited\n\
              --librarian <manifest>     also take the librarian role over --library and this manifest\n\
              --publisher pair:<hex>  the manifest's publisher key (with --librarian)\n\
              --tick-ms <n>              provisioner tick (default 500)\n\
@@ -74,6 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut trace_dir: Option<String> = None;
     let mut manifest_source: Option<String> = None;
     let mut stage_dir: Option<String> = None;
+    let mut stage_limit = mycelium_wasm_host::DEFAULT_MAX_STAGE_TOTAL_BYTES;
     let mut doctor = false;
 
     let mut args = std::env::args().skip(1);
@@ -103,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--manifest-source" => manifest_source = Some(val()),
 
             "--stage-dir" => stage_dir = Some(val()),
+            "--stage-limit-gib" => stage_limit = val().parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(1 << 30)).unwrap_or_else(|| usage()),
             "--doctor" => doctor = true,
             // One line, the crate's version: what the release workflow's smoke runs (adopter-surface X0).
             "-V" | "--version" => { println!("mycelium-stem {}", env!("CARGO_PKG_VERSION")); std::process::exit(0) }
@@ -157,6 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     opts.trace = sink.clone();
     opts.stage_dir = stage_dir.as_ref().map(std::path::PathBuf::from);
     opts.max_stage_bytes = mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES;
+    opts.max_stage_total_bytes = stage_limit;
 
     // The librarian's publisher key, parsed once: the librarian owns it, and (A3) the gateway
     // publish route refuses entries under it, since the librarian's manifest would tombstone them.
