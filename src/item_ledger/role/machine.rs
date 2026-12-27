@@ -256,6 +256,15 @@ struct Owed<B> {
     leases: Vec<Lease>,
 }
 
+/// What a node that steps down tells a mirror that is not its heir, until it is answered.
+#[derive(Debug)]
+struct Telling<B> {
+    call: u64,
+    to: NodeId,
+    request: Request<B>,
+    tries: u32,
+}
+
 /// One node's role in its namespace (issues #1176 and #1181): who serves, who mirrors, and how two stores become one.
 ///
 /// **A pure function.** [`step`](Self::step) is told what happened and says what to do. It has no clock, network, log or
@@ -302,6 +311,7 @@ pub struct Machine<B> {
     /// The mirrors whose pass has ended with this life, and the look at which they were last heard.
     compared: Peers<u64>,
     owed: HashMap<u64, Owed<B>>,
+    telling: Vec<Telling<B>>,
     /// The items of each write under way, who sent them, and in which life if that is known.
     writing: HashMap<u64, (Vec<ItemId>, NodeId, Option<Term>)>,
     told: (Option<Term>, Told),
@@ -347,6 +357,7 @@ impl<B: Body> Machine<B> {
             list_numbers: 0,
             compared: Peers::default(),
             owed: HashMap::new(),
+            telling: Vec::new(),
             writing: HashMap::new(),
             told: (None, Told::default()),
             knows: Vec::new(),
@@ -599,6 +610,7 @@ impl<B: Body> Machine<B> {
     fn begin(&mut self, here: &Here<'_, B>, settled: bool, look: &Look, out: &mut Vec<Effect<B>>) {
         self.compared.clear();
         self.lists.clear();
+        self.telling.clear(); // it was said in the life before
         self.since_ms = here.now_ms;
         if self.hurt.is_none() && self.lacks.is_none() && !here.ledger.is_empty() {
             // It takes in first what is left of a damaged one that it did not know to the last: some of what it holds may be done.
@@ -723,13 +735,22 @@ impl<B: Body> Machine<B> {
             // It cannot take in work. A mirror can that holds all it holds: that one takes the role when it sees nobody serve.
             self.counters.stepped_down += 1;
             out.push(Effect::Warn(Warning::SteppedDown { for_node: heir.clone() }));
-            // What is out with a worker here must not be given to another there. Every mirror is told, once: another one than the
-            // heir may take the role. The heir is told until it answers.
-            let leases = here.leases.running();
-            for (to, list) in self.lists.iter().filter(|(n, _)| **n != heir && !leases.is_empty()) {
-                self.next += 1;
-                let request = Request::Values { to: list.to, of: term, changes: Vec::new(), leases: leases.clone() };
-                out.push(Effect::Send { call: self.next, to: to.clone(), request, wait_ms: self.config.wait_ms });
+            // What is out with a worker here must not be given to another there. Every mirror is told: another one than the
+            // heir may take the role. That one may be behind, and drops a lease of an item that it does not hold: so the items
+            // go with them. The heir holds them. Each is told until it answers, three times at most.
+            let mut leases = here.leases.running();
+            leases.sort_unstable();
+            let ids: std::collections::BTreeSet<ItemId> = leases.iter().map(|(at, _)| at.id).collect();
+            let messages = here.ledger.messages(ids.into_iter(), &self.config.limits);
+            for (to, list) in self.lists.iter().filter(|(n, _)| **n != heir) {
+                for changes in messages.iter().cloned() {
+                    let there = |at: &ItemRef| changes.iter().any(|c| matches!(c, Change::Live { at: it, .. } if it == at));
+                    let leases = leases.iter().filter(|(at, _)| there(at)).copied().collect();
+                    self.next += 1;
+                    let request = Request::Values { to: list.to, of: term, changes, leases };
+                    out.push(Effect::Send { call: self.next, to: to.clone(), request: request.clone(), wait_ms: self.config.wait_ms });
+                    self.telling.push(Telling { call: self.next, to: to.clone(), request, tries: 1 });
+                }
             }
             self.told = (life, Told::default());
             *way = Way::Leaving { call: None, to: Some(heir), serves: false, early: false, tries: 0, since: looks };
@@ -1079,6 +1100,16 @@ impl<B: Body> Machine<B> {
     // ── messages ──
 
     fn replied(&mut self, here: &Here<'_, B>, id: u64, reply: Option<Reply<B>>, out: &mut Vec<Effect<B>>) {
+        if let Some(i) = self.telling.iter().position(|t| t.call == id) {
+            let mut t = self.telling.swap_remove(i);
+            if reply.is_none() && t.tries < LEAVE_TRIES {
+                self.next += 1;
+                (t.call, t.tries) = (self.next, t.tries + 1);
+                out.push(Effect::Send { call: t.call, to: t.to.clone(), request: t.request.clone(), wait_ms: self.config.wait_ms });
+                self.telling.push(t);
+            }
+            return;
+        }
         enum To {
             Confirmed,
             Better(bool),

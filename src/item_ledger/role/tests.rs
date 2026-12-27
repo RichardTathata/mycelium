@@ -1496,6 +1496,113 @@ fn a_primary_that_steps_down_for_its_log_hands_its_leases_on() {
     }
 }
 
+/// The heir dies, and the mirror that takes over instead was behind: it did not hold the item that is out with a worker. The item
+/// comes with its lease, however many there are and however little a message takes.
+#[test]
+fn a_lease_brings_its_item_to_a_mirror_that_was_behind() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| {
+        c.start_empty = true;
+        c.limits = Limits::new(2, 1024);
+    });
+    net.run(4);
+    // nothing that changes gets to the last one
+    net.carries = Box::new(|_, to, r| to != 2 || matches!(r, Request::State { .. }));
+    let out: Vec<ItemRef> = (0..5).map(|_| net.put(0, 1)).collect();
+    let free = net.put(0, 1);
+    net.run(3);
+    out.iter().for_each(|at| net.grant(0, *at, 900_000));
+    assert_eq!((net.nodes[1].ledger.live_len(), net.nodes[2].ledger.live_len()), (6, 0));
+    net.nodes[0].log_accepts = false;
+    net.carries = Box::new(|_, _, r| !matches!(r, Request::Values { leases, .. } if leases.is_empty()));
+    net.sent.clear();
+    while net.stands()[0] == Serving {
+        net.run(1);
+    }
+    let messages: Vec<usize> = net.sent.iter().filter(|s| (s.0, s.1, s.2) == (0, 2, "values")).map(|s| s.3).collect();
+    assert!(messages.windows(3).any(|w| w == [2, 2, 1]), "five items, two to a message: {messages:?}");
+    assert!(out.iter().all(|at| net.nodes[2].ledger.body(*at).is_some() && net.nodes[2].leases.0.contains_key(at)), "{:?}", net.nodes[2].leases.0);
+    assert!(!net.nodes[2].leases.0.contains_key(&free));
+}
+
+/// What goes to the mirrors beside the heir may get lost. Each message is sent until it is answered, three times at most.
+#[test]
+fn the_other_mirrors_are_told_until_they_answer() {
+    for lost in [2, 3, usize::MAX] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(1);
+        let at = net.put(0, 1);
+        net.run(3);
+        net.grant(0, at, 9_000_000);
+        net.nodes[0].log_accepts = false;
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let sent = std::rc::Rc::clone(&count);
+        net.carries = Box::new(move |_, to, r| {
+            let told = to == 2 && matches!(r, Request::Values { leases, .. } if !leases.is_empty());
+            sent.set(sent.get() + usize::from(told));
+            !told || sent.get() > lost
+        });
+        while net.stands()[0] == Serving {
+            net.run(1);
+        }
+        assert_eq!((count.get(), net.nodes[2].leases.0.contains_key(&at)), (3, lost == 2), "{lost} lost");
+    }
+}
+
+/// The item that goes along with its lease is on its way for long. Meanwhile it is completed: by its worker at the new primary, or
+/// at the old one, in a write that began before the doors shut. It does not come back.
+#[test]
+fn an_item_that_goes_with_its_lease_does_not_undo_a_completion() {
+    for done_at_the_old_one in [false, true] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(4);
+        net.carries = Box::new(|_, to, r| to != 2 || matches!(r, Request::State { .. }));
+        let at = net.put(0, 1);
+        net.run(3);
+        net.grant(0, at, 900_000);
+        net.nodes[0].log_accepts = false;
+        let mut late = None;
+        while net.stands()[0] == Serving {
+            net.now += LOOK;
+            for i in 0..3 {
+                net.look(i);
+                let with_its_lease = |r: &Request<Blob>| matches!(r, Request::Values { changes, leases, .. } if !changes.is_empty() && !leases.is_empty());
+                if let Some(q) = net.queue.iter().position(|q| q.1 == 2 && with_its_lease(&q.3)) {
+                    late = net.queue.remove(q);
+                }
+                net.drain();
+            }
+        }
+        let (_, _, _, late, _) = late.expect("it is sent to the one that was behind");
+        let (old, term) = (net.nodes[0].id.clone(), net.nodes[2].ids.term());
+        net.nodes[0].log_accepts = true;
+        if done_at_the_old_one {
+            net.finish(0, at);
+            // it arrives before anything else does: the item is held, and leased, so nobody is given it
+            let before = net.step(2, Input::Request { token: 1, from: old.clone(), request: late.clone() });
+            assert!(matches!(before[..], [Reply::Values(_)]) && net.nodes[2].leases.0.contains_key(&at), "{before:?}");
+        }
+        net.carries = Box::new(|_, _, _| true);
+        net.run(6);
+        let new = net.stands().iter().position(|s| *s == Serving).unwrap();
+        if !done_at_the_old_one {
+            net.finish(new, at);
+            net.run(1);
+        }
+        let done = |net: &Net| net.nodes.iter().all(|n| n.ledger.live_len() == 0 && n.ledger.value(at.id).is_some());
+        assert!(net.equal() && done(&net));
+        // and however often it arrives now, at whichever node, in whichever of its lives
+        for i in 1..3 {
+            for to in [term, net.nodes[i].ids.term()] {
+                let Request::Values { of, changes, leases, .. } = late.clone() else { unreachable!() };
+                net.step(i, Input::Request { token: 1, from: old.clone(), request: Request::Values { to, of, changes, leases } });
+                assert!(done(&net) && !net.nodes[i].leases.0.contains_key(&at) || net.nodes[i].ledger.live_len() == 0, "node {i}");
+            }
+        }
+        net.run(3);
+        assert!(net.equal() && done(&net));
+    }
+}
+
 /// It steps down only for one to which nothing is on its way any more: a lease on an item that is not there yet is lost.
 #[test]
 fn a_primary_steps_down_once_its_list_for_the_heir_is_through() {

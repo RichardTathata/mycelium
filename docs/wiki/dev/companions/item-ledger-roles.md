@@ -58,8 +58,15 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   other after three looks, and what a node says in a message counts as seen, if it came after its advertisement was gone. One
   that stopped says nothing more, so a clean stop is taken over as fast as before. A mirror asks its primary before it takes
   the role from one that is out of sight.
-- **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases: the lease of
-  an item that is not there yet is dropped, and another than the heir may take the role.
+- **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases, since another
+  than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so each leased item
+  goes along, in as many messages as it takes, each sent until it is answered, three times at most.
+- **A lease is in memory, and may be lost.** Then an item is handed out again while its first worker still has it. It happens when
+  the one that takes over restarted after it was told, or when no message got through to it. It ends once the former primary
+  has made its first pass as a mirror. "No second grant" holds at rest.
+- **A mirror that is behind may take the role from the heir.** The heir is only whom the old primary waited for; the mirrors rank
+  by their own order, and one whose list was still on its way does not know that it lacks something. It offers finished items
+  again until a pass has told it.
 - **After the doors shut, the leases go once more**, before the node calls itself a mirror. They count as told only with the
   item they are on.
 - **A mirror that is behind rests as long as its last pass took**, so passes take at most half of the time.
