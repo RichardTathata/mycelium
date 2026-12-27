@@ -570,8 +570,8 @@ was held for as long as the other possible cause. A recording older than the
 numbers is refused at once, by the stream's name.
 
 **Several bounds at once** (`first_of`): the cancel-forward waits for its next attempt and for its receipt, each a `Deadline`; the first in
-the trace is the next to run out. Outside a replay it is the one due first, and of two due at the same instant the first in the list,
-the next attempt; the receipt follows at once, on the loop's next round.
+the trace is the next to run out. Outside a replay it is the one due first, and of those a late wake finds due
+together the first in the list: the receipt, so that it says what the attempts met before one more is sent.
 
 **On it:** every bounded wait on a cancel's path — `authority/cancel-confirm`, `…/cancel-answer-bound`, `…/cancel-forward-joined`,
 `…/cancel-forward-retry`, `…/cancel-forward-receipt`, `…/cancel-forwarded`, `…/cancel-answer-joined`, `…/revoke-bound`,

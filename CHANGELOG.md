@@ -218,6 +218,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A bound that runs out is the answer, in every build** (#833). The waits on a cancel's path looked at the work once more after
   the bound; they answer now. So a cancel whose work ends in the instant the provider's wait runs out is `stop_requested`, where it could be
   `stopped`: a stop asked for, which claims less. Work that has ended when the bound fires is `stopped`, as before.
+- **A cancel's receipt that is due is given before one more attempt is sent** (#833). A gateway held past both sent first, and answered
+  `delivery_unknown` where the provider had refused every attempt so far `unknown_signer`.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

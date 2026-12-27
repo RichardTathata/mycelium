@@ -1303,6 +1303,7 @@ impl Deadline {
 }
 
 /// Wait for `other`, or for the first of several bounds, those that have run out already left out. With none left, for `other`.
+/// **Of bounds that are due together**, or that a late wake finds due, the first in the list is taken.
 pub async fn first_of<T>(bounds: &mut [&mut Deadline], other: impl std::future::Future<Output = T>) -> First<T> {
     #[cfg(feature = "sim")]
     if installed::mode() == Some(mycelium_sim::Mode::Replay) {
@@ -1325,11 +1326,12 @@ pub async fn first_of<T>(bounds: &mut [&mut Deadline], other: impl std::future::
         b.passed = true;
         return First::Ran(i);
     }
-    let next = bounds.iter().enumerate().filter(|(_, b)| !b.passed).min_by_key(|(_, b)| b.due).map(|(i, b)| (i, b.due));
-    let Some((i, due)) = next else { return First::Other(other.await) };
+    let Some(due) = bounds.iter().filter(|b| !b.passed).map(|b| b.due).min() else { return First::Other(other.await) };
     tokio::select! { biased;
         v = other => First::Other(v),
         _ = tokio::time::sleep_until(due) => {
+            let now = tokio::time::Instant::now().max(due);
+            let i = bounds.iter().position(|b| !b.passed && b.due <= now).expect("one is due");
             bounds[i].passed = true;
             #[cfg(feature = "sim")]
             if installed::mode() == Some(mycelium_sim::Mode::Record) {
@@ -2560,6 +2562,23 @@ mod tests {
                 }
             }).await;
             assert_eq!(recorded, ["soon", "late", "work"]);
+            assert_eq!(replayed, recorded, "paused {paused}");
+        }
+    }
+
+    /// **Bounds that a held thread finds due together are taken in the order of the list**, though the second was due first. Seen
+    /// failing first: the one due first was taken.
+    #[tokio::test(flavor = "current_thread")]
+    async fn bounds_found_due_together_are_taken_in_the_lists_order() {
+        for paused in [true, false] {
+            let (recorded, replayed) = twice(paused, |replaying| async move {
+                let (mut first, mut second) = (deadline_ms("first", 40), deadline_ms("second", 20));
+                if !replaying { std::thread::sleep(std::time::Duration::from_millis(60)); }
+                let mut seen = Vec::new();
+                for _ in 0..2 { seen.push(first_of(&mut [&mut first, &mut second], std::future::pending::<()>()).await); }
+                seen
+            }).await;
+            assert_eq!(recorded, [super::First::Ran(0), super::First::Ran(1)]);
             assert_eq!(replayed, recorded, "paused {paused}");
         }
     }
