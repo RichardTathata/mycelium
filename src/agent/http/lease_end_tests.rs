@@ -194,8 +194,8 @@ async fn a_leaving_node_takes_no_claim_up_again() {
 }
 
 /// **A claim that is being decided when its node leaves is released too.** The listeners are held on the claim's proposal, the node begins
-/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first, each: the release was done, and
-/// the claim committed after it.
+/// to leave, and the claim is decided 300 ms later; and a renewal, the same way. Seen failing first for the claim: the release was
+/// done, and it committed after it. A renewal is of its claim's lineage, so the release that names the lineage ended it before too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_under_way_when_its_node_leaves_is_released() {
     use tokio_stream::StreamExt as _;
