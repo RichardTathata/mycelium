@@ -13,7 +13,8 @@ categories = ["asynchronous", "network-programming"]
 [dependencies]
 # Companion-crate contract: only Mycelium's PUBLIC API is used — no internal
 # access. This dependency line is itself the composability proof.
-mycelium = { path = "..", default-features = false, features = ["consensus"] }
+# `tls`: the records are signed in the signing envelope (`mycelium::sig`), under the fleet the node's CA certificate names.
+mycelium = { path = "..", default-features = false, features = ["consensus", "tls"] }
 
 bytes         = "1"
 ed25519-dalek = "3"
@@ -30,6 +31,8 @@ tokio         = { version = "1.53.3", features = ["rt"] }
 # 2026-11-12). Every test and example target of this crate now builds `mycelium` with `gateway`; the library
 # itself does not.
 mycelium = { path = "..", default-features = false, features = ["test-util", "sim", "gateway"] }
+# `test-support`: signatures the library will not make (`sig::forge`), for the tests that they are refused.
+mycelium-core = { path = "../mycelium-core", features = ["test-support"] }
 mycelium-sim = { path = "../mycelium-sim" }
 reqwest = { version = "0.12", features = ["json"] }
 tokio = { version = "1.53.3", features = ["full"] }

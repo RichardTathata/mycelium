@@ -17,7 +17,12 @@
 //! | **offer** — a participant's willingness; *not yet an obligation*; signed when the participant holds a key | `append` on a log stream | `log/cn/{requirement}/offers` |
 //! | **award** — acceptance: one participant, one requirement, once | the deterministic lowest-participant rule (the tuple-space primary election's rule), written with **`set_with_receipt`** | `cn/{requirement}/award` |
 //! | **report** — the awardee's receipt of the work: outcome, or *unknown* | `append` | `log/cn/{requirement}/reports` |
-//! | **assess** — whether the requirement was satisfied; signed | `append`, Ed25519 over the record | `log/cn/{requirement}/assessments` |
+//! | **assess** — whether the requirement was satisfied; signed | `append` | `log/cn/{requirement}/assessments` |
+//!
+//! An offer, a close, an award and an assessment are signed in Mycelium's signing envelope ([`mycelium::sig`],
+//! `docs/reference/signatures.md`), each as its own kind of record in the node's fleet: a signature made for one kind, one
+//! record or one fleet is refused as any other. **Signing and checking need a node with a `[tls]` identity**, whose CA
+//! certificate says which fleet it is of; on one without, both answer [`CommitmentRefusal::NoFleet`].
 //!
 //! ## The rules, in the plan's words
 //!
@@ -35,11 +40,11 @@
 //!
 //!   **Unsigned stays legal and keeps meaning *unproven*.** A single-tenant mesh whose members are
 //!   trusted equally has nothing to prove to itself, and [`plan_award`](ContractNet::plan_award)
-//!   behaves exactly as before. What is not legal is reading an unsigned record as proof:
+//!   takes it. What is not legal is reading an unsigned record as proof:
 //!   [`verify_offer`] and [`verify_award`] answer `false` for one, never true-by-absence.
 //!
 //!   **What a verifying signature does and does not establish** — the same care item 1 takes with a
-//!   receipt. It proves the holder of that key made the record. Whether the key belongs to the
+//!   receipt. It proves the holder of that key made the record, as this kind of record and in this fleet. Whether the key belongs to the
 //!   participant the record names is `sys/identity/{node}`'s question, and that is only as strong as
 //!   `require_identity_proofs`, which is **on by default** since the substrate's post-360 plan row S:
 //!   with proofs explicitly off an admitted node can append its own key to another node's identity
@@ -105,6 +110,18 @@
 //! no late offer gets in — but it is a member steering the checked path. **Follow-up, not built:** carry
 //! each named offer's signed bytes inside the close and award from that copy.
 //!
+//! **What a member can still do with every signature checked**, beside that deletion:
+//!
+//! - **Rewrite the announcement.** The head is not signed. A member who rewrites its terms before the close has the declarer
+//!   sign a close of the rewritten announcement: a declarer compares [`ContractNet::announcement`] with what
+//!   [`ContractNet::announce`] returned before it closes.
+//! - **Let an old offer answer a new announcement.** An offer names its requirement and not the announcement it answers, so a
+//!   signed offer still on the stream is a candidate after the requirement is announced again under the same name, with
+//!   other terms; and a member can put one back. Give each announcement a name of its own.
+//! - **Put back an old award** of a requirement announced again: the declarer did sign it. Compare its `close_sha256` with
+//!   the close you count.
+//! - **Report anything.** A [`Report`] is not signed.
+//!
 //! **The residual, stated:** the declarer decides which offers arrived in time. A signed close establishes **which offers the declarer counted** and that it bound this announcement; it does **not** establish when the declarer closed — `closed_at_ms` is the declarer's own claim, checked against nothing but the deadline it names. A declarer that closes late admits late offers; one
 //! that omits an offer excludes it; a signed close makes either attributable to the declarer, not
 //! detectable from the record alone. Unsigned, the close is like the announcement head: declarer-owned by
@@ -121,6 +138,7 @@
 
 use bytes::Bytes;
 use mycelium::mandate::{Mandate, MandateRefusal, ResourceAuthority};
+use mycelium::sig::{self, domain, FleetId, PublicKey, SecretKey, Signature};
 use mycelium::{CommitError, CommitReceipt, ConsensusConfig, GossipAgent, OperationId, ReceiptError, WriteReceipt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -158,6 +176,25 @@ fn assessments_stream(requirement: &str) -> String {
     format!("cn/{requirement}/assessments")
 }
 
+/// Sign `payload` as a record of `what` in `fleet`. Every signature this crate makes is made here.
+fn sign_as(what: &sig::Domain<sig::Fleet>, fleet: FleetId, key: &ed25519_dalek::SigningKey, payload: &[u8]) -> Signature {
+    // Its two refusals are a key of another suite, which `SecretKey::ed25519` cannot make, and a backend that Ed25519
+    // does not use.
+    sig::sign(what, fleet, &SecretKey::ed25519(key), payload).expect("an Ed25519 key signs an Ed25519 domain")
+}
+
+/// Is `signature` that of `key` over `payload`, as a record of `what` in `fleet`? Every check this crate makes is made
+/// here. `false` for none.
+fn holds(what: &sig::Domain<sig::Fleet>, fleet: FleetId, key: &PublicKey, payload: &[u8], signature: Option<&Signature>) -> bool {
+    signature.is_some_and(|s| sig::verify(what, fleet, std::slice::from_ref(key), payload, s).is_ok())
+}
+
+/// A caller's key in the form the envelope verifies with, or `None` for one that cannot be a key. Reading one costs about
+/// as much as verifying a signature, so a reader of many records reads it once.
+fn read_key(key: &[u8; 32]) -> Option<PublicKey> {
+    PublicKey::from_bytes(sig::Suite::Ed25519, key).ok()
+}
+
 /// A declared requirement: desired work, its terms, when offers close, what satisfies it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Announcement {
@@ -188,7 +225,7 @@ pub struct Offer {
     /// The offerer's own stamp — part of the signed record, **not** what decides lateness (the
     /// declarer's [`Close`] does; see the crate doc).
     pub offered_at_ms: u64,
-    /// Ed25519 over [`Offer::canonical_bytes`]; empty means unsigned.
+    /// The participant's, as a `commitment/offer` over [`Offer::canonical_bytes`]; `None` means unsigned.
     ///
     /// **Why an offer is the record that most needs one.** The crate's first rule is that *no
     /// component assigns another participant's obligation* — and an unsigned offer defeats exactly
@@ -196,31 +233,35 @@ pub struct Offer {
     /// else as `participant`, and [`AwardRule::LowestParticipant`] will duly award them work they
     /// never offered to do. A signature is what turns that rule from a convention into something a
     /// declarer can check ([`ContractNet::offers_verified`]).
-    #[serde(default)]
-    pub signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 
 impl Offer {
-    /// The bytes a signature covers: the record with its signature emptied, as canonical JSON.
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let unsigned = Offer { signature: Vec::new(), ..self.clone() };
+        let unsigned = Offer { signature: None, ..self.clone() };
         serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
+
+    /// Sign this offer as the participant, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_OFFER, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
     }
 
     /// Whether the participant signed at all. `false` means *unproven*, not *forged*.
     pub fn is_signed(&self) -> bool {
-        !self.signature.is_empty()
+        self.signature.is_some()
     }
 }
 
-/// Verify an offer against the **participant's** Ed25519 public key. `false` for an unsigned one,
+/// Verify an offer against the **participant's** Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one,
 /// and `false` for one signed by anybody else — which is the whole point: the key belongs to the
 /// participant the offer names, so a forgery fails even when it is validly signed by its forger.
-pub fn verify_offer(offer: &Offer, key: &[u8; 32]) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let Ok(vk) = VerifyingKey::from_bytes(key) else { return false };
-    let Ok(sig) = Signature::from_slice(&offer.signature) else { return false };
-    vk.verify(&offer.canonical_bytes(), &sig).is_ok()
+pub fn verify_offer(offer: &Offer, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_OFFER, fleet, &key, &offer.canonical_bytes(), offer.signature.as_ref()))
 }
 
 /// One offer as a [`Close`] names it: its log position and the SHA-256 of its encoding, so a copy of
@@ -260,21 +301,28 @@ pub struct Close {
     pub closed_at_ms: u64,
     /// Every offer the declarer's node held when it closed.
     pub offers: Vec<ClosedOffer>,
-    /// Ed25519 over [`Close::canonical_bytes`], by the declarer; empty means unsigned.
-    #[serde(default)]
-    pub signature: Vec<u8>,
+    /// The declarer's, as a `commitment/close` over [`Close::canonical_bytes`]; `None` means unsigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 
 impl Close {
-    /// The bytes a signature covers: the record with its signature emptied, as canonical JSON.
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let unsigned = Close { signature: Vec::new(), ..self.clone() };
+        let unsigned = Close { signature: None, ..self.clone() };
         serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
+
+    /// Sign this close as the declarer, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_CLOSE, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
     }
 
     /// Whether the declarer signed at all. `false` means *unproven*, not *forged*.
     pub fn is_signed(&self) -> bool {
-        !self.signature.is_empty()
+        self.signature.is_some()
     }
 
     /// Whether this close names the offer at `hlc`.
@@ -300,12 +348,13 @@ impl Close {
     }
 }
 
-/// Verify a close against the **declarer's** Ed25519 public key. `false` for an unsigned one.
-pub fn verify_close(close: &Close, key: &[u8; 32]) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let Ok(vk) = VerifyingKey::from_bytes(key) else { return false };
-    let Ok(sig) = Signature::from_slice(&close.signature) else { return false };
-    vk.verify(&close.canonical_bytes(), &sig).is_ok()
+/// Verify a close against the **declarer's** Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one.
+pub fn verify_close(close: &Close, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_CLOSE, fleet, &key, &close.canonical_bytes(), close.signature.as_ref()))
+}
+
+fn closed_by(close: &Close, (fleet, key): &(FleetId, PublicKey)) -> bool {
+    holds(&domain::COMMITMENT_CLOSE, *fleet, key, &close.canonical_bytes(), close.signature.as_ref())
 }
 
 /// The acceptance: one participant's offer, taken, once.
@@ -323,43 +372,39 @@ pub struct Award {
     /// offers that close named. Empty on an award planned before closes existed.
     #[serde(default)]
     pub close_sha256: String,
-    /// Ed25519 over [`Award::canonical_bytes`], by the **declarer**; empty means unsigned.
+    /// The **declarer's**, as a `commitment/award` over [`Award::canonical_bytes`]; `None` means unsigned.
     ///
     /// An award names a `declarer`, and without a signature that name is a claim rather than a
     /// fact: any member can write `cn/{requirement}/award` and say the announcement's declarer made
     /// it. The signature is what lets a participant check that the acceptance came from the party
     /// that announced the requirement, rather than trusting the key it was written under.
-    #[serde(default)]
-    pub signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 
 impl Award {
-    /// The bytes a signature covers: the record with its signature emptied, as canonical JSON.
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let unsigned = Award { signature: Vec::new(), ..self.clone() };
+        let unsigned = Award { signature: None, ..self.clone() };
         serde_json::to_vec(&unsigned).unwrap_or_default()
     }
 
-    /// Sign this award as the declarer. Consuming, so a signed award is built once and not
-    /// mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
-    pub fn signed(mut self, key: &ed25519_dalek::SigningKey) -> Self {
-        use ed25519_dalek::Signer;
-        self.signature = key.sign(&self.canonical_bytes()).to_bytes().to_vec();
-        self
+    /// Sign this award as the declarer, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_AWARD, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
     }
 
     /// Whether the declarer signed at all. `false` means *unproven*, not *forged*.
     pub fn is_signed(&self) -> bool {
-        !self.signature.is_empty()
+        self.signature.is_some()
     }
 }
 
-/// Verify an award against the **declarer's** Ed25519 public key. `false` for an unsigned one.
-pub fn verify_award(award: &Award, key: &[u8; 32]) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let Ok(vk) = VerifyingKey::from_bytes(key) else { return false };
-    let Ok(sig) = Signature::from_slice(&award.signature) else { return false };
-    vk.verify(&award.canonical_bytes(), &sig).is_ok()
+/// Verify an award against the **declarer's** Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one.
+pub fn verify_award(award: &Award, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_AWARD, fleet, &key, &award.canonical_bytes(), award.signature.as_ref()))
 }
 
 /// What became of the work, in the receipts vocabulary: an outcome, or *unknown* — never
@@ -384,7 +429,8 @@ pub struct Report {
 }
 
 /// Whether the requirement was satisfied, by someone with standing to say — not necessarily the
-/// declarer. `signature` is Ed25519 over [`Assessment::canonical_bytes`]; empty means unsigned.
+/// declarer. `signature` is the assessor's, as a `commitment/assessment` over [`Assessment::canonical_bytes`]; `None`
+/// means unsigned.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assessment {
     pub requirement: String,
@@ -392,29 +438,33 @@ pub struct Assessment {
     pub satisfied: bool,
     pub note: String,
     pub assessed_at_ms: u64,
-    #[serde(default)]
-    pub signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
 }
 
 impl Assessment {
-    /// The bytes a signature covers: the record with its signature emptied, as canonical JSON.
+    /// What a signature covers, as the payload of the signing envelope: the record as JSON, without its signature.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let unsigned = Assessment { signature: Vec::new(), ..self.clone() };
+        let unsigned = Assessment { signature: None, ..self.clone() };
         serde_json::to_vec(&unsigned).unwrap_or_default()
+    }
+
+    /// Sign this assessment as the assessor, in `fleet` ([`ContractNet::fleet_id`]). Consuming, so a signed record is built once and
+    /// not mutated afterwards — a mutated one would carry a signature over bytes it no longer has.
+    pub fn signed(self, fleet: FleetId, key: &ed25519_dalek::SigningKey) -> Self {
+        let signature = Some(sign_as(&domain::COMMITMENT_ASSESSMENT, fleet, key, &self.canonical_bytes()));
+        Self { signature, ..self }
     }
 
     /// Whether the assessor signed at all. `false` means *unproven*, not *forged*.
     pub fn is_signed(&self) -> bool {
-        !self.signature.is_empty()
+        self.signature.is_some()
     }
 }
 
-/// Verify an assessment against the assessor's Ed25519 public key. `false` for an unsigned one.
-pub fn verify_assessment(assessment: &Assessment, key: &[u8; 32]) -> bool {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let Ok(vk) = VerifyingKey::from_bytes(key) else { return false };
-    let Ok(sig) = Signature::from_slice(&assessment.signature) else { return false };
-    vk.verify(&assessment.canonical_bytes(), &sig).is_ok()
+/// Verify an assessment against the assessor's Ed25519 public key, in the reader's own `fleet`. `false` for an unsigned one.
+pub fn verify_assessment(assessment: &Assessment, fleet: FleetId, key: &[u8; 32]) -> bool {
+    read_key(key).is_some_and(|key| holds(&domain::COMMITMENT_ASSESSMENT, fleet, &key, &assessment.canonical_bytes(), assessment.signature.as_ref()))
 }
 
 /// An award that was written, with the receipt that says what the write established.
@@ -492,6 +542,9 @@ pub enum CommitmentRefusal {
     /// The award slot holds a record that decodes as an award **for another requirement or
     /// operation** — somebody else's, not this requirement's award.
     SlotHoldsAnotherRecord { requirement: String, operation_id: String },
+    /// This node has no `[tls]` identity, so it is of no fleet: it can neither sign a record nor check one. Nothing was
+    /// written. Records without a signature need none.
+    NoFleet,
     /// The award slot holds an award the declarer the caller trusts did not sign: the slot is taken
     /// and nothing proves by whom. A linearizable slot stays taken — visible, not repairable here.
     UnprovenAwardHolds(Box<Award>),
@@ -527,6 +580,9 @@ impl std::fmt::Display for CommitmentRefusal {
             Self::SlotHoldsAnotherRecord { requirement, operation_id } => write!(
                 f,
                 "the award slot holds a record for requirement {requirement:?} (operation {operation_id:?}), not this one's award"
+            ),
+            Self::NoFleet => f.write_str(
+                "this node has no [tls] identity, so it is of no fleet and can neither sign nor check a record: give it one, or use the unsigned path",
             ),
             Self::UnprovenAwardHolds(a) => write!(
                 f,
@@ -590,6 +646,12 @@ impl ContractNet {
             .insert(close.requirement.clone(), close.clone());
     }
 
+    /// The fleet this node is of, which every signature here is made and checked in: its CA certificate says it.
+    /// [`CommitmentRefusal::NoFleet`] without a `[tls]` identity, and before the node has started.
+    pub fn fleet_id(&self) -> Result<FleetId, CommitmentRefusal> {
+        self.agent.fleet_id().ok_or(CommitmentRefusal::NoFleet)
+    }
+
     /// Who this handle acts as.
     pub fn me(&self) -> &str {
         &self.me
@@ -624,7 +686,7 @@ impl ContractNet {
     /// **Offer** against an announced requirement. Returns the offer's log position, or `None`
     /// when the requirement was never announced — an offer needs something to offer against.
     pub fn offer(&self, requirement: &str, bid: impl Into<String>, now_ms: u64) -> Option<u64> {
-        self.offer_signed(requirement, bid, None, now_ms)
+        self.offer_signed(requirement, bid, None, now_ms).ok()
     }
 
     /// **Offer, signed** — the same verb with the participant's key, so a declarer can check that
@@ -634,6 +696,10 @@ impl ContractNet {
     /// every member is trusted equally has nothing to prove to itself. What is *not* legal is
     /// reading an unsigned offer as proof — [`verify_offer`] answers `false` for it rather than
     /// true-by-absence.
+    ///
+    /// Refused, writing nothing, when the requirement was never announced ([`CommitmentRefusal::NotAnnounced`]), or when a
+    /// key is given on a node of no fleet ([`CommitmentRefusal::NoFleet`]): an offer meant to be signed is not posted
+    /// unsigned.
     ///
     /// **What this does and does not establish.** A verifying signature proves the holder of that
     /// key made the offer. Whether the key belongs to the participant it names is
@@ -647,20 +713,19 @@ impl ContractNet {
         bid: impl Into<String>,
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
-    ) -> Option<u64> {
-        use ed25519_dalek::Signer;
-        self.announcement(requirement)?;
+    ) -> Result<u64, CommitmentRefusal> {
+        self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
         let mut o = Offer {
             requirement: requirement.to_string(),
             participant: self.me.clone(),
             bid: bid.into(),
             offered_at_ms: now_ms,
-            signature: Vec::new(),
+            signature: None,
         };
         if let Some(k) = key {
-            o.signature = k.sign(&o.canonical_bytes()).to_bytes().to_vec();
+            o = o.signed(self.fleet_id()?, k);
         }
-        Some(self.agent.kv().append(&offers_stream(requirement), encode(&o)))
+        Ok(self.agent.kv().append(&offers_stream(requirement), encode(&o)))
     }
 
     /// Every offer on the requirement, with its log position, in log order — only records that name
@@ -704,7 +769,6 @@ impl ContractNet {
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
     ) -> Result<Close, CommitmentRefusal> {
-        use ed25519_dalek::Signer;
         let announcement = self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
         if announcement.declarer != self.me {
             return Err(CommitmentRefusal::NotTheDeclarer { declarer: announcement.declarer, me: self.me.clone() });
@@ -712,15 +776,19 @@ impl ContractNet {
         if now_ms < announcement.deadline_ms {
             return Err(CommitmentRefusal::BeforeDeadline { deadline_ms: announcement.deadline_ms, now_ms });
         }
-        let own_key = key.map(|k| k.verifying_key().to_bytes());
-        if let Some(existing) = self.select_close(&announcement, own_key.as_ref()) {
+        let signer = match key {
+            Some(k) => Some((self.fleet_id()?, k)),
+            None => None,
+        };
+        let own = signer.map(|(fleet, k)| (fleet, SecretKey::ed25519(k).public().clone()));
+        if let Some(existing) = self.select_close(&announcement, own.as_ref()) {
             return Err(CommitmentRefusal::AlreadyClosed(Box::new(existing)));
         }
         // Not visible — overwritten, or never made. If this handle made it, re-assert **that** decision, byte
         // for byte: a re-close never names an offer the first close did not (#609's review, round 3).
         if let Some(original) = self.remembered_close(requirement)
             && original.closes(&announcement)
-            && own_key.is_none_or(|k| verify_close(&original, &k))
+            && own.as_ref().is_none_or(|by| closed_by(&original, by))
         {
             return self.append_close(original);
         }
@@ -731,10 +799,10 @@ impl ContractNet {
             announcement_sha256: announcement.sha256(),
             closed_at_ms: now_ms,
             offers: self.offers(requirement).iter().map(|(hlc, o)| ClosedOffer::of(*hlc, o)).collect(),
-            signature: Vec::new(),
+            signature: None,
         };
-        if let Some(k) = key {
-            close.signature = k.sign(&close.canonical_bytes()).to_bytes().to_vec();
+        if let Some((fleet, k)) = signer {
+            close = close.signed(fleet, k);
         }
         let close = self.append_close(close)?;
         self.remember_close(&close);
@@ -795,15 +863,15 @@ impl ContractNet {
     }
 
     /// The earliest close of `announcement` (by its declarer, at or after its deadline, binding it) —
-    /// and, with `key`, verifying under it. **Earliest by the close's own `closed_at_ms`**, tie-broken by
+    /// and, with `by`, signed by that key in that fleet. **Earliest by the close's own `closed_at_ms`**, tie-broken by
     /// its digest — never by stream key, which any member writes (#609's review, round 3): copying a
     /// genuine close to a backdated key changes nothing. A declarer that genuinely signs two different
     /// closes has equivocated; the earlier-dated one counts, and both are on the stream for anyone to see.
-    fn select_close(&self, announcement: &Announcement, key: Option<&[u8; 32]>) -> Option<Close> {
+    fn select_close(&self, announcement: &Announcement, by: Option<&(FleetId, PublicKey)>) -> Option<Close> {
         self.closes(&announcement.requirement)
             .into_iter()
             .map(|(_, c)| c)
-            .filter(|c| c.closes(announcement) && key.is_none_or(|k| verify_close(c, k)))
+            .filter(|c| c.closes(announcement) && by.is_none_or(|by| closed_by(c, by)))
             .min_by(|a, b| a.closed_at_ms.cmp(&b.closed_at_ms).then_with(|| a.sha256().cmp(&b.sha256())))
     }
 
@@ -829,12 +897,14 @@ impl ContractNet {
         if announcement.declarer != declarer {
             return None;
         }
-        let key = resolve(declarer)?;
-        self.select_close(&announcement, Some(&key))
+        let by = (self.fleet_id().ok()?, read_key(&resolve(declarer)?)?);
+        self.select_close(&announcement, Some(&by))
     }
 
     /// The offers whose signature verifies under the key `resolve` gives for the participant they
     /// name — **the candidate set a declarer that cares about provenance should award from**.
+    ///
+    /// Empty on a node of no fleet, which can check nothing ([`fleet_id`](Self::fleet_id)).
     ///
     /// An unsigned offer is not a candidate here, and neither is one signed by anybody but the
     /// participant it names. `resolve` returning `None` for a participant drops that participant's
@@ -849,9 +919,15 @@ impl ContractNet {
         requirement: &str,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Vec<(u64, Offer)> {
+        let Ok(fleet) = self.fleet_id() else { return Vec::new() };
+        // Each participant's key, resolved and read once however many offers name it.
+        let mut keys: std::collections::HashMap<String, Option<PublicKey>> = std::collections::HashMap::new();
         self.offers(requirement)
             .into_iter()
-            .filter(|(_, o)| resolve(&o.participant).is_some_and(|k| verify_offer(o, &k)))
+            .filter(|(_, o)| {
+                let key = keys.entry(o.participant.clone()).or_insert_with(|| resolve(&o.participant).and_then(|k| read_key(&k)));
+                key.as_ref().is_some_and(|k| holds(&domain::COMMITMENT_OFFER, fleet, k, &o.canonical_bytes(), o.signature.as_ref()))
+            })
             .collect()
     }
 
@@ -867,7 +943,7 @@ impl ContractNet {
     /// **Plan an award from a candidate set you chose** — the same rule, over offers the caller has
     /// already filtered. This is the seam that makes provenance the declarer's decision rather than
     /// this crate's policy: pass [`offers_verified`](Self::offers_verified) and a forged offer is
-    /// not a candidate; pass [`offers`](Self::offers) and you get today's behaviour, unchanged.
+    /// not a candidate; pass [`offers`](Self::offers) and every offer is.
     ///
     /// The close and the already-awarded check still apply — they are the requirement's, not the
     /// candidate set's: only offers the declarer's [`Close`] names count, and there is no award before a
@@ -913,6 +989,7 @@ impl ContractNet {
         declarer: &str,
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Result<Award, CommitmentRefusal> {
+        self.fleet_id()?;
         self.announcement(requirement).ok_or(CommitmentRefusal::NotAnnounced)?;
         if let Some(existing) = self.award_of_verified(requirement, declarer, &resolve) {
             return Err(CommitmentRefusal::AlreadyAwarded(Box::new(existing)));
@@ -947,7 +1024,7 @@ impl ContractNet {
             awarded_at_ms: now_ms,
             operation_id: award_key(requirement),
             close_sha256: close.sha256(),
-            signature: Vec::new(),
+            signature: None,
         })
     }
 
@@ -1002,14 +1079,14 @@ impl ContractNet {
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Result<AwardedLinearizable, CommitmentRefusal> {
         // The declarer is pinned, so its key is resolved once, before the round — nothing to hold across it.
-        let key = resolve(declarer);
-        self.commit_linearizable_inner(award, Some((declarer, key))).await
+        let (fleet, key) = (self.fleet_id()?, resolve(declarer));
+        self.commit_linearizable_inner(award, Some((declarer, fleet, key))).await
     }
 
     async fn commit_linearizable_inner(
         &self,
         award: Award,
-        trusted: Option<(&str, Option<[u8; 32]>)>,
+        trusted: Option<(&str, FleetId, Option<[u8; 32]>)>,
     ) -> Result<AwardedLinearizable, CommitmentRefusal> {
         let slot = award_key(&award.requirement);
         // An award is an exclusive outcome (P2, #601's review): marked safety-sensitive and decided where the
@@ -1030,8 +1107,8 @@ impl ContractNet {
                     });
                 }
                 match trusted {
-                    Some((declarer, key))
-                        if committed.declarer != declarer || !key.is_some_and(|k| verify_award(&committed, &k)) =>
+                    Some((declarer, fleet, key))
+                        if committed.declarer != declarer || !key.is_some_and(|k| verify_award(&committed, fleet, &k)) =>
                     {
                         Err(CommitmentRefusal::UnprovenAwardHolds(Box::new(committed)))
                     }
@@ -1118,7 +1195,8 @@ impl ContractNet {
         resolve: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Option<Award> {
         let award = self.award_of(requirement)?;
-        (award.declarer == declarer && resolve(declarer).is_some_and(|k| verify_award(&award, &k))).then_some(award)
+        let fleet = self.fleet_id().ok()?;
+        (award.declarer == declarer && resolve(declarer).is_some_and(|k| verify_award(&award, fleet, &k))).then_some(award)
     }
 
     /// **Report** against an award's operation: what became of the work, or that it is unknown.
@@ -1145,7 +1223,8 @@ impl ContractNet {
     }
 
     /// **Assess** whether the requirement was satisfied — by this participant, whoever it is.
-    /// Signed with `key` when one is given; unsigned means unproven.
+    /// Signed with `key` when one is given; unsigned means unproven. [`CommitmentRefusal::NoFleet`], writing nothing, when a
+    /// key is given on a node of no fleet.
     pub fn assess(
         &self,
         requirement: &str,
@@ -1153,20 +1232,19 @@ impl ContractNet {
         note: impl Into<String>,
         key: Option<&ed25519_dalek::SigningKey>,
         now_ms: u64,
-    ) -> u64 {
-        use ed25519_dalek::Signer;
+    ) -> Result<u64, CommitmentRefusal> {
         let mut a = Assessment {
             requirement: requirement.to_string(),
             assessor: self.me.clone(),
             satisfied,
             note: note.into(),
             assessed_at_ms: now_ms,
-            signature: Vec::new(),
+            signature: None,
         };
         if let Some(k) = key {
-            a.signature = k.sign(&a.canonical_bytes()).to_bytes().to_vec();
+            a = a.signed(self.fleet_id()?, k);
         }
-        self.agent.kv().append(&assessments_stream(requirement), encode(&a))
+        Ok(self.agent.kv().append(&assessments_stream(requirement), encode(&a)))
     }
 
     /// Every assessment on the requirement, in log order — only records that name this requirement.
@@ -1198,7 +1276,7 @@ mod tests {
     const FAR_DEADLINE: u64 = 4_000_000_000_000;
 
     fn offer(participant: &str) -> Offer {
-        Offer { requirement: "r".into(), participant: participant.into(), bid: "".into(), offered_at_ms: 0, signature: Vec::new() }
+        Offer { requirement: "r".into(), participant: participant.into(), bid: "".into(), offered_at_ms: 0, signature: None }
     }
 
     #[test]
@@ -1209,18 +1287,26 @@ mod tests {
         assert!(AwardRule::LowestParticipant.choose(&[]).is_none(), "nothing to award is None, not a panic");
     }
 
+    /// A node with a `[tls]` identity: a fleet of its own. Its files are read at the start and gone after it.
     async fn live() -> Arc<GossipAgent> {
         for _ in 0..16 {
             let port = mycelium::test_util::alloc_port();
+            let cert_dir = std::env::temp_dir().join(format!("myc-cn-{port}"));
+            let _ = std::fs::remove_dir_all(&cert_dir);
             let agent = Arc::new(GossipAgent::new(
                 NodeId::new("127.0.0.1", port).unwrap(),
                 {
                     let mut cfg = GossipConfig::default();
                     cfg.bind_port = port;
+                    let mut tls = mycelium::config::TlsConfig::default();
+                    tls.auto_cert_dir = cert_dir.clone();
+                    cfg.tls = Some(tls);
                     cfg
                 },
             ));
-            if agent.start().await.is_ok() {
+            let started = agent.start().await.is_ok();
+            let _ = std::fs::remove_dir_all(&cert_dir);
+            if started {
                 return agent;
             }
         }
@@ -1457,15 +1543,16 @@ mod tests {
         assert!(reports.iter().all(|r| r.operation_id == "cn/pickup-3/award"));
 
         let key = SigningKey::from_bytes(&[3u8; 32]);
-        auditor.assess("pickup-3", true, "pantry signed", Some(&key), 30);
-        hub.assess("pickup-3", true, "declarer's own view", None, 31);
+        auditor.assess("pickup-3", true, "pantry signed", Some(&key), 30).expect("signed");
+        hub.assess("pickup-3", true, "declarer's own view", None, 31).expect("written");
+        let fleet = hub.fleet_id().unwrap();
         let assessments = hub.assessments("pickup-3");
         assert_eq!(assessments.len(), 2);
         assert_eq!(assessments[0].assessor, "food-bank-auditor", "the declarer is not the only permitted assessor");
-        assert!(verify_assessment(&assessments[0], &key.verifying_key().to_bytes()));
-        assert!(!verify_assessment(&assessments[0], &[9u8; 32]), "and not under another key");
+        assert!(verify_assessment(&assessments[0], fleet, &key.verifying_key().to_bytes()));
+        assert!(!verify_assessment(&assessments[0], fleet, &[9u8; 32]), "and not under another key");
         assert!(!assessments[1].is_signed());
-        assert!(!verify_assessment(&assessments[1], &key.verifying_key().to_bytes()), "unsigned never verifies");
+        assert!(!verify_assessment(&assessments[1], fleet, &key.verifying_key().to_bytes()), "unsigned never verifies");
         agent.shutdown().await;
     }
 
@@ -1503,7 +1590,7 @@ mod tests {
         };
 
         hub.announce("pickup-9", "2 crates", "pantry signs off", FAR_DEADLINE, 0);
-        driver_b.offer_signed("pickup-9", "5 km", Some(&SigningKey::from_bytes(&[12u8; 32])), 1);
+        driver_b.offer_signed("pickup-9", "5 km", Some(&SigningKey::from_bytes(&[12u8; 32])), 1).expect("announced");
         // The forgery: an offer NAMING driver-a, signed by the attacker's own key. `driver-a`
         // sorts lowest, so the deterministic rule would award it.
         let forged = Offer {
@@ -1511,13 +1598,10 @@ mod tests {
             participant: "driver-a".into(),
             bid: "0 km".into(),
             offered_at_ms: 2,
-            signature: Vec::new(),
+            signature: None,
         };
-        let forged = {
-            use ed25519_dalek::Signer;
-            let sig = key_attacker.sign(&forged.canonical_bytes()).to_bytes().to_vec();
-            Offer { signature: sig, ..forged }
-        };
+        let forged = forged.signed(hub.fleet_id().unwrap(), &key_attacker);
+        assert!(verify_offer(&forged, hub.fleet_id().unwrap(), &key_attacker.verifying_key().to_bytes()), "the premise: only the key is wrong");
         agent.kv().append(&offers_stream("pickup-9"), encode(&forged));
         let _ = &attacker; // the attacker's own handle is not needed to write the lie
 
@@ -1547,13 +1631,185 @@ mod tests {
 
         // 4. A participant with no key in the directory is dropped, not assumed.
         let stranger = ContractNet::new(Arc::clone(&agent), "stranger");
-        stranger.offer_signed("pickup-9", "9 km", Some(&SigningKey::from_bytes(&[14u8; 32])), 4);
+        stranger.offer_signed("pickup-9", "9 km", Some(&SigningKey::from_bytes(&[14u8; 32])), 4).expect("announced");
         assert!(
             hub.offers_verified("pickup-9", &directory).iter().all(|(_, o)| o.participant != "stranger"),
             "a key we cannot find is not a key we may assume",
         );
 
         agent.shutdown().await;
+    }
+
+    /// One signed record of each kind, whose signature covers what `sign` says, and whether this crate's readers take it.
+    type Case = (&'static str, Box<dyn Fn(Option<Signature>) -> bool>, Vec<u8>);
+
+    fn one_of_each(agent: &Arc<GossipAgent>, key: &ed25519_dalek::SigningKey) -> Vec<Case> {
+        let (fleet, pk) = (agent.fleet_id().unwrap(), key.verifying_key().to_bytes());
+        let offer = offer("driver-a");
+        let close = Close {
+            requirement: "r".into(), declarer: "hub".into(), deadline_ms: 1, announcement_sha256: "ab".into(), closed_at_ms: 2,
+            offers: vec![ClosedOffer { hlc: 3, sha256: "cd".into() }], signature: None,
+        };
+        let award = Award {
+            requirement: "r".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 3, awarded_at_ms: 4,
+            operation_id: "cn/r/award".into(), close_sha256: "ef".into(), signature: None,
+        };
+        let assessment = Assessment {
+            requirement: "r".into(), assessor: "auditor".into(), satisfied: true, note: "\"signed\"".into(), assessed_at_ms: 5, signature: None,
+        };
+        let payloads = [offer.canonical_bytes(), close.canonical_bytes(), award.canonical_bytes(), assessment.canonical_bytes()];
+        let [o, c, a, s] = payloads;
+        vec![
+            ("commitment/offer", Box::new(move |signature| verify_offer(&Offer { signature, ..offer.clone() }, fleet, &pk)), o),
+            ("commitment/close", Box::new(move |signature| verify_close(&Close { signature, ..close.clone() }, fleet, &pk)), c),
+            ("commitment/award", Box::new(move |signature| verify_award(&Award { signature, ..award.clone() }, fleet, &pk)), a),
+            ("commitment/assessment", Box::new(move |signature| verify_assessment(&Assessment { signature, ..assessment.clone() }, fleet, &pk)), s),
+        ]
+    }
+
+    /// **A signature verifies as one kind of record, in one fleet** (`deprecations.md` §284): for each of the four records, the
+    /// envelope of its own kind and this fleet verifies; that of each other kind, of another fleet, or no envelope at all, does
+    /// not.
+    #[tokio::test]
+    async fn a_signature_of_another_kind_fleet_or_form_does_not_verify() {
+        use mycelium_core::sig::forge;
+        let agent = live().await;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let (fleet, elsewhere) = (agent.fleet_id().unwrap(), FleetId::from_bytes([1; 32]).unwrap());
+        let cases = one_of_each(&agent, &key);
+        agent.shutdown().await;
+        let domains = [&domain::COMMITMENT_OFFER, &domain::COMMITMENT_CLOSE, &domain::COMMITMENT_AWARD, &domain::COMMITMENT_ASSESSMENT];
+        let secret = SecretKey::ed25519(&key);
+        let mut hint = [0; 8];
+        hint.copy_from_slice(&secret.public().id().as_bytes()[..8]);
+        for (name, verifies, payload) in &cases {
+            for what in domains {
+                let same = what.info().name == *name;
+                assert_eq!(verifies(Some(sign_as(what, fleet, &key, payload))), same, "{name} signed as {}", what.info().name);
+                assert!(!verifies(Some(sign_as(what, elsewhere, &key, payload))), "{name} signed as {} in another fleet", what.info().name);
+            }
+            // The form before the envelope: Ed25519 over the bare JSON.
+            assert!(!verifies(Some(forge::carry(sig::Suite::Ed25519, hint, &forge::raw(&secret, payload)))), "{name} with no envelope");
+            assert!(!verifies(None), "{name} unsigned");
+        }
+    }
+
+    /// **An untagged offer is not a candidate**, read back from the stream it was written to. Seen failing first on 086cccdea,
+    /// where every signature here was Ed25519 over the record's bare JSON.
+    #[tokio::test]
+    async fn an_untagged_offer_is_not_a_candidate() {
+        use mycelium_core::sig::forge;
+        let agent = live().await;
+        let hub = ContractNet::new(Arc::clone(&agent), "hub");
+        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let secret = SecretKey::ed25519(&key);
+        let mut hint = [0; 8];
+        hint.copy_from_slice(&secret.public().id().as_bytes()[..8]);
+        hub.announce("r", "1 crate", "any", FAR_DEADLINE, 0);
+        let plain = offer("driver-a");
+        let plain = Offer { signature: Some(forge::carry(sig::Suite::Ed25519, hint, &forge::raw(&secret, &plain.canonical_bytes()))), ..plain };
+        agent.kv().append(&offers_stream("r"), encode(&plain));
+        // As a release before 3.0 wrote one: the signature a list of numbers. It is not an offer at all.
+        let mut old = serde_json::to_value(offer("driver-a")).unwrap();
+        old["signature"] = serde_json::json!(forge::raw(&secret, b"{}"));
+        agent.kv().append(&offers_stream("r"), serde_json::to_vec(&old).unwrap());
+        agent.kv().append(&offers_stream("r"), encode(&offer("driver-a").signed(agent.fleet_id().unwrap(), &key)));
+        let (read, verified) = (hub.offers("r").len(), hub.offers_verified("r", |_| Some(key.verifying_key().to_bytes())));
+        agent.shutdown().await;
+        assert_eq!((read, verified.len()), (2, 1), "(offers read, candidates)");
+        assert_eq!(verified[0].1, offer("driver-a").signed(agent.fleet_id().unwrap(), &key), "the signed one, unchanged by the store");
+    }
+
+    /// **The signed bytes, pinned as literals**: each record as JSON in its field order, without a `signature` member. The
+    /// envelope around them is pinned by `tests/fixtures/sig-v3/`. An unsigned record is stored as these bytes too.
+    #[tokio::test]
+    async fn the_signed_payloads_are_pinned() {
+        let agent = live().await;
+        let payloads: Vec<(&str, String)> = one_of_each(&agent, &ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]))
+            .into_iter().map(|(name, _, payload)| (name, String::from_utf8(payload).unwrap())).collect();
+        agent.shutdown().await;
+        assert_eq!(payloads, [
+            ("commitment/offer", r#"{"requirement":"r","participant":"driver-a","bid":"","offered_at_ms":0}"#.to_string()),
+            ("commitment/close", r#"{"requirement":"r","declarer":"hub","deadline_ms":1,"announcement_sha256":"ab","closed_at_ms":2,"offers":[{"hlc":3,"sha256":"cd"}]}"#.to_string()),
+            ("commitment/award", r#"{"requirement":"r","participant":"driver-a","declarer":"hub","offer_hlc":3,"awarded_at_ms":4,"operation_id":"cn/r/award","close_sha256":"ef"}"#.to_string()),
+            ("commitment/assessment", r#"{"requirement":"r","assessor":"auditor","satisfied":true,"note":"\"signed\"","assessed_at_ms":5}"#.to_string()),
+        ]);
+        assert_eq!(encode(&offer("driver-a")), offer("driver-a").canonical_bytes());
+    }
+
+    /// **A node of no fleet neither signs nor checks, and says so**: with a key each verb is refused and writes nothing, where a
+    /// silent unsigned record would read as an offer nobody proved. Without one it works as on any node.
+    #[tokio::test]
+    async fn on_a_node_without_tls_a_key_is_refused_by_name_and_nothing_is_written() {
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        agent.start().await.unwrap();
+        let hub = ContractNet::new(Arc::clone(&agent), "hub");
+        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let resolve = |_: &str| Some(key.verifying_key().to_bytes());
+        hub.announce("r", "1 crate", "any", 1, 0);
+        let refused = [
+            hub.offer_signed("r", "1 km", Some(&key), 0).err(),
+            hub.close("r", Some(&key), 1).err(),
+            hub.assess("r", true, "", Some(&key), 1).err(),
+            hub.plan_award_verified("r", AwardRule::LowestParticipant, 1, "hub", resolve).err(),
+        ];
+        let written = (hub.offers("r").len(), hub.closes("r").len(), hub.assessments("r").len());
+        hub.offer("r", "1 km", 0).expect("unsigned");
+        hub.close("r", None, 1).expect("unsigned");
+        let award = hub.award("r", AwardRule::LowestParticipant, 1).await.expect("the unsigned path").award;
+        let linearizable = hub.commit_award_linearizable_verified(award.clone(), "hub", resolve).await.err();
+        let verified = (hub.offers_verified("r", resolve).len(), hub.close_of_verified("r", "hub", resolve), hub.award_of_verified("r", "hub", resolve));
+        let decided = agent.consensus().consensus_get("cn/r/award");
+        agent.shutdown().await;
+        for refusal in refused.into_iter().chain([linearizable]) {
+            assert!(matches!(refusal, Some(CommitmentRefusal::NoFleet)), "{refusal:?}");
+        }
+        assert!(CommitmentRefusal::NoFleet.to_string().contains("[tls]"));
+        assert_eq!((written, verified, decided), ((0, 0, 0), (0, None, None), None), "(written with a key, read as verified, decided)");
+        assert_eq!(award.participant, "hub");
+    }
+
+    /// **What a member can still do with every signature checked**, pinned so that closing one is seen (the crate doc's list):
+    /// a signed offer answers a later announcement of the same name, which its participant never offered on; the declarer signs a
+    /// close of an announcement somebody rewrote; an award of the earlier announcement reads as this one's; and a report is
+    /// anybody's.
+    #[tokio::test]
+    async fn what_a_member_can_still_do_when_every_signature_is_checked() {
+        let agent = live().await;
+        let keys = keys_for(&[("hub", 91), ("driver-a", 92)]);
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        let hub = ContractNet::new(Arc::clone(&agent), "hub");
+        let driver = ContractNet::new(Arc::clone(&agent), "driver-a");
+        let mallory = ContractNet::new(Arc::clone(&agent), "mallory");
+        hub.announce("r", "1 crate", "any", 10, 0);
+        driver.offer_signed("r", "2 km", Some(&keys["driver-a"]), 1).expect("announced");
+        hub.close("r", Some(&keys["hub"]), 10).expect("closes");
+        let plan = hub.plan_award_verified("r", AwardRule::LowestParticipant, 10, "hub", resolve).expect("plans");
+        let first = hub.commit_award(plan.signed(hub.fleet_id().unwrap(), &keys["hub"])).await.expect("commits").award;
+
+        // Announced again under the same name, and rewritten by a member before the declarer closes.
+        let mine = hub.announce("r", "9 crates", "any", 20, 11);
+        let rewritten = Announcement { terms: "90 crates".into(), ..mine.clone() };
+        let _ = agent.kv().set("cn/r", encode(&rewritten));
+        let stale_award = hub.award_of_verified("r", "hub", resolve);
+        let _ = agent.kv().delete("cn/r/award");
+        let close = hub.close("r", Some(&keys["hub"]), 20).expect("closes what the head says now");
+        let again = hub.plan_award_verified("r", AwardRule::LowestParticipant, 20, "hub", resolve).expect("plans");
+        mallory.report("r", Outcome::Fulfilled, "cn/r/award", 21);
+        let forged = Report { participant: "driver-a".into(), ..hub.reports("r").remove(0) };
+        agent.kv().append("cn/r/reports", encode(&forged));
+        let reported = hub.reports("r").iter().filter(|r| r.participant == "driver-a").count();
+        agent.shutdown().await;
+
+        assert_eq!(stale_award, Some(first.clone()), "the earlier award, which the declarer did sign");
+        assert_ne!(first.close_sha256, close.sha256(), "and which its close tells apart");
+        assert_eq!(close.announcement_sha256, rewritten.sha256(), "the declarer closed what the member wrote");
+        assert_ne!(close.announcement_sha256, mine.sha256(), "which it can see, by what `announce` returned");
+        assert_eq!(again.participant, "driver-a", "an offer made on one crate answers nine");
+        assert_eq!(reported, 1, "a report the driver never made");
     }
 
     /// An award names a declarer, and a signed one proves it. The mirror of the offer case: the
@@ -1572,22 +1828,23 @@ mod tests {
         let plan = hub.plan_award("pickup-11", AwardRule::LowestParticipant, 10).expect("plans");
         assert!(!plan.is_signed(), "a planned award is unsigned until the declarer signs it");
 
-        let signed = plan.signed(&hub_key);
-        assert!(verify_award(&signed, &hub_key.verifying_key().to_bytes()));
-        assert!(!verify_award(&signed, &[9u8; 32]), "and not under another key");
+        let fleet = hub.fleet_id().unwrap();
+        let signed = plan.signed(fleet, &hub_key);
+        assert!(verify_award(&signed, fleet, &hub_key.verifying_key().to_bytes()));
+        assert!(!verify_award(&signed, fleet, &[9u8; 32]), "and not under another key");
 
         let awarded = hub.commit_award(signed.clone()).await.expect("commits");
         let read_back = hub.award_of("pickup-11").expect("the award is readable");
         assert!(
-            verify_award(&read_back, &hub_key.verifying_key().to_bytes()),
+            verify_award(&read_back, fleet, &hub_key.verifying_key().to_bytes()),
             "the signature survives the write and the read — it covers the record, not the transport",
         );
         assert_eq!(read_back.operation_id, awarded.award.operation_id);
 
         // The unsigned award is still legal and still proves nothing, which is the honest pair.
-        let unsigned = Award { signature: Vec::new(), ..read_back };
+        let unsigned = Award { signature: None, ..read_back };
         assert!(!unsigned.is_signed());
-        assert!(!verify_award(&unsigned, &hub_key.verifying_key().to_bytes()), "unsigned never verifies");
+        assert!(!verify_award(&unsigned, fleet, &hub_key.verifying_key().to_bytes()), "unsigned never verifies");
         agent.shutdown().await;
     }
 
@@ -1652,7 +1909,7 @@ mod tests {
             awarded_at_ms: now,
             operation_id: award_key("r"),
             close_sha256: String::new(),
-            signature: Vec::new(),
+            signature: None,
         };
 
         // Unsigned, naming the hub.
@@ -1660,13 +1917,13 @@ mod tests {
         assert!(hub.award_of("r").is_some(), "the unverified read reports it — unproven, as documented");
         assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "unsigned is unproven");
         // Signed by mallory, naming the hub: a valid signature under the wrong key.
-        mallory.commit_award(forged("hub").signed(&mallory_key)).await.expect("written");
+        mallory.commit_award(forged("hub").signed(hub.fleet_id().unwrap(), &mallory_key)).await.expect("written");
         assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "the declarer's key is checked, not the writer's");
         // Signed by mallory, naming mallory: a valid signature by a party that did not announce r.
-        mallory.commit_award(forged("mallory").signed(&mallory_key)).await.expect("written");
+        mallory.commit_award(forged("mallory").signed(hub.fleet_id().unwrap(), &mallory_key)).await.expect("written");
         assert!(hub.award_of_verified("r", "hub", resolve).is_none(), "the award's declarer must be the announcement's");
         // The hub's own, signed — and a directory without the hub's key still proves nothing.
-        hub.commit_award(forged("hub").signed(&hub_key)).await.expect("written");
+        hub.commit_award(forged("hub").signed(hub.fleet_id().unwrap(), &hub_key)).await.expect("written");
         let proven = hub.award_of_verified("r", "hub", resolve).expect("the announcer's signed award is reported");
         assert_eq!((proven.declarer.as_str(), proven.participant.as_str()), ("hub", "mallory"));
         assert!(hub.award_of_verified("r", "hub", |_| None).is_none(), "a key we cannot find is not a key we may assume");
@@ -1687,7 +1944,7 @@ mod tests {
         hub.announce("closed", "1 crate", "any", now + 60_000, now);
         honest.offer("closed", "3 km", now).expect("announced");
         hub.close("closed", None, now + 60_000).expect("the declarer closes at the deadline, naming the honest offer");
-        let late = Offer { requirement: "closed".into(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: 1, signature: Vec::new() };
+        let late = Offer { requirement: "closed".into(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: 1, signature: None };
         let _ = agent.kv().set("log/cn/closed/offers/0000000000010000/mallory", encode(&late));
         let award = hub.plan_award("closed", AwardRule::LowestParticipant, now + 60_000).expect("the honest offer arrived in time");
         assert_eq!(award.participant, "driver-b", "the backdated offer reached the stream late and is not a candidate");
@@ -1717,7 +1974,7 @@ mod tests {
         let r1_report = a.reports("r1").pop().expect("r1 has the report");
         agent.kv().append("cn/r2/reports", encode(&r1_report));
         assert!(a.reports("r2").is_empty(), "r1's report is not a report on r2");
-        a.assess("r1", true, "ok", Some(&key), now);
+        a.assess("r1", true, "ok", Some(&key), now).expect("signed");
         let r1_assessment = a.assessments("r1").pop().expect("r1 has the assessment");
         agent.kv().append("cn/r2/assessments", encode(&r1_assessment));
         assert!(a.assessments("r2").is_empty(), "r1's assessment is not an assessment of r2");
@@ -1741,9 +1998,9 @@ mod tests {
         mallory.announce("r", "1 crate", "any", FAR_DEADLINE, now); // write 1: the head now names mallory
         let forged = Award {
             requirement: "r".into(), participant: "mallory".into(), declarer: "mallory".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("r"), close_sha256: String::new(), signature: Vec::new(),
+            awarded_at_ms: now, operation_id: award_key("r"), close_sha256: String::new(), signature: None,
         }
-        .signed(&mallory_key);
+        .signed(hub.fleet_id().unwrap(), &mallory_key);
         mallory.commit_award(forged).await.expect("write 2");
         assert!(hub.award_of_verified("r", "hub", |p| dir.get(p).copied()).is_none(), "the hub announced r; mallory's award is not proven");
         assert!(hub.award_of_verified("r", "mallory", |p| dir.get(p).copied()).is_some(), "it proves only what it is: mallory's own");
@@ -1759,7 +2016,7 @@ mod tests {
         let now = wall_now_ms();
         let r1 = Award {
             requirement: "r1".into(), participant: "driver-a".into(), declarer: "hub".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("r1"), close_sha256: String::new(), signature: Vec::new(),
+            awarded_at_ms: now, operation_id: award_key("r1"), close_sha256: String::new(), signature: None,
         };
         agent.consensus().exclusive_propose_receipt(&award_key("r2"), encode(&r1), ConsensusConfig::default()).await.expect("r1's award committed at r2's slot");
         let r2 = Award { requirement: "r2".into(), operation_id: award_key("r2"), ..r1 };
@@ -1811,30 +2068,30 @@ mod tests {
         let ann = hub.announcement("p").unwrap();
         forge_close(&agent, "p", serde_json::json!({
             "requirement": "p", "declarer": "hub", "deadline_ms": now, "announcement_sha256": ann.sha256(),
-            "closed_at_ms": now, "offers": [], "signature": [],
+            "closed_at_ms": now, "offers": [],
         }));
         assert!(matches!(hub.plan_award_verified("p", AwardRule::LowestParticipant, now, "hub", resolve), Err(CommitmentRefusal::CloseUnproven)));
         let close = hub.close("p", Some(&hub_key), now).expect("the hub closes, signed");
-        assert!(verify_close(&close, &hub_key.verifying_key().to_bytes()));
+        assert!(verify_close(&close, hub.fleet_id().unwrap(), &hub_key.verifying_key().to_bytes()));
 
         // A forged unsigned award at the slot: blocks the unverified path for good, not the checked one.
         let forged = Award {
             requirement: "p".into(), participant: "mallory".into(), declarer: "hub".into(), offer_hlc: 0,
-            awarded_at_ms: now, operation_id: award_key("p"), close_sha256: String::new(), signature: Vec::new(),
+            awarded_at_ms: now, operation_id: award_key("p"), close_sha256: String::new(), signature: None,
         };
         mallory.commit_award(forged.clone()).await.expect("any member can write the head");
         assert!(matches!(hub.plan_award("p", AwardRule::LowestParticipant, now), Err(CommitmentRefusal::AlreadyAwarded(_))),
             "the unverified path lets any member block an award — stated, not hidden");
         let plan = hub.plan_award_verified("p", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
         assert_eq!(plan.participant, "driver-b");
-        hub.commit_award(plan.signed(&hub_key)).await.expect("the plain commit overwrites the forgery");
+        hub.commit_award(plan.signed(hub.fleet_id().unwrap(), &hub_key)).await.expect("the plain commit overwrites the forgery");
         assert_eq!(hub.award_of_verified("p", "hub", resolve).map(|a| a.participant), Some("driver-b".to_string()));
 
         // A linearizable slot a forgery took first stays taken, and says so.
         hub.announce("q", "1 crate", "any", now, now);
         d.offer_signed("q", "2 km", Some(&d_key), now).expect("announced");
         hub.close("q", Some(&hub_key), now).unwrap();
-        let plan_q = hub.plan_award_verified("q", AwardRule::LowestParticipant, now, "hub", resolve).unwrap().signed(&hub_key);
+        let plan_q = hub.plan_award_verified("q", AwardRule::LowestParticipant, now, "hub", resolve).unwrap().signed(hub.fleet_id().unwrap(), &hub_key);
         let forged_q = Award { requirement: "q".into(), operation_id: award_key("q"), ..forged };
         mallory.commit_award_linearizable(forged_q).await.expect("the forgery commits first");
         match hub.commit_award_linearizable_verified(plan_q, "hub", resolve).await {
@@ -1881,7 +2138,7 @@ mod tests {
         hub.announce("n2", "1 crate", "any", now, now);
         d.offer_signed("n2", "2 km", Some(&keys["driver-b"]), now).expect("announced");
         forge_close(&agent, "n2", serde_json::json!({
-            "requirement": "n2", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [], "signature": [],
+            "requirement": "n2", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [],
         }));
         hub.close("n2", Some(&keys["hub"]), now).expect("a forged close does not pre-empt the declarer's signed one");
         let plan = hub.plan_award_verified("n2", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
@@ -1903,7 +2160,7 @@ mod tests {
         d.offer_signed("n3", "2 km", Some(&keys["driver-b"]), now).expect("announced");
         hub.close("n3", Some(&keys["hub"]), now).expect("closes");
         overwrite_closes(&agent, "n3", serde_json::json!({
-            "requirement": "n3", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [], "signature": [],
+            "requirement": "n3", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now, "offers": [],
         }));
         hub.close("n3", Some(&keys["hub"]), now).expect("the declarer closes again: an overwrite is recoverable");
         let plan = hub.plan_award_verified("n3", AwardRule::LowestParticipant, now, "hub", resolve).expect("the checked path plans");
@@ -1931,12 +2188,12 @@ mod tests {
         let digest = hub.announcement("n1").unwrap().sha256();
         forge_close(&agent, "n1", serde_json::json!({
             "requirement": "n1", "declarer": "hub", "closed_at_ms": now, "deadline_ms": now + 60_000,
-            "announcement_sha256": digest, "offers": [named.clone()], "signature": [],
+            "announcement_sha256": digest, "offers": [named.clone()],
         }));
         assert!(hub.plan_award("n1", AwardRule::LowestParticipant, now).is_err(), "a close before the deadline is not a close");
         forge_close(&agent, "n1", serde_json::json!({
             "requirement": "n1", "declarer": "a-mallory", "closed_at_ms": now + 60_000, "deadline_ms": now + 60_000,
-            "announcement_sha256": digest, "offers": [named], "signature": [],
+            "announcement_sha256": digest, "offers": [named],
         }));
         assert!(hub.plan_award("n1", AwardRule::LowestParticipant, now + 60_000).is_err(), "a close by another declarer is not a close");
         assert!(matches!(hub.plan_award("n1", AwardRule::LowestParticipant, now + 60_000), Err(CommitmentRefusal::NotClosed)));
@@ -1951,7 +2208,7 @@ mod tests {
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let now = wall_now_ms();
         hub.announce("big", "1 crate", "any", now, now);
-        let offer = Offer { requirement: "big".into(), participant: "d".into(), bid: String::new(), offered_at_ms: now, signature: Vec::new() };
+        let offer = Offer { requirement: "big".into(), participant: "d".into(), bid: String::new(), offered_at_ms: now, signature: None };
         let encoded = encode(&offer);
         for _ in 0..115_000 {
             agent.kv().append("cn/big/offers", encoded.clone());
@@ -2020,7 +2277,6 @@ mod tests {
     /// is planted at a backdated key; the checked plan must still answer driver-a, from C1.
     #[tokio::test]
     async fn a_second_signed_close_at_a_backdated_key_does_not_change_the_award() {
-        use ed25519_dalek::Signer;
         let agent = live().await;
         let keys = keys_for(&[("hub", 84), ("driver-a", 85), ("a-mallory", 86)]);
         let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
@@ -2035,13 +2291,13 @@ mod tests {
         assert_eq!(first.participant, "driver-a");
 
         mallory.offer_signed("newb", "0 km", Some(&keys["a-mallory"]), now).expect("a later offer");
-        let mut c2 = Close {
+        let c2 = Close {
             closed_at_ms: now + 5_000,
             offers: hub.offers("newb").iter().map(|(h, o)| ClosedOffer::of(*h, o)).collect(),
-            signature: Vec::new(),
+            signature: None,
             ..c1.clone()
-        };
-        c2.signature = keys["hub"].sign(&c2.canonical_bytes()).to_bytes().to_vec();
+        }
+        .signed(hub.fleet_id().unwrap(), &keys["hub"]);
         let _ = agent.kv().set("log/cn/newb/closes/0000000000010000/backdated", encode(&c2));
 
         let again = hub.plan_award_verified("newb", AwardRule::LowestParticipant, now, "hub", resolve).expect("plans");
@@ -2077,35 +2333,5 @@ mod tests {
         assert!(matches!(restarted.reassert_close(&kept), Err(CommitmentRefusal::CloseNotForThisAnnouncement)));
         assert!(matches!(mallory.reassert_close(&kept), Err(CommitmentRefusal::NotTheDeclarer { .. })));
         agent.shutdown().await;
-    }
-}
-
-/// Ed25519 golden vector (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): an award signed from a fixed seed gives the
-/// signature ed25519-dalek 2.2.0 gave, pinned in `tests/fixtures/ed25519/vectors.json`, and verifies through
-/// [`verify_award`].
-#[cfg(test)]
-mod ed25519_golden {
-    use super::*;
-
-    #[test]
-    fn an_award_signs_the_pinned_bytes() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
-        let award = Award {
-            requirement: "meals/tuesday".into(),
-            participant: "kitchen-1".into(),
-            declarer: "foodbank".into(),
-            offer_hlc: 0x0001_0203_0405_0607,
-            awarded_at_ms: 1_794_000_000_000,
-            operation_id: "op-1".into(),
-            close_sha256: "ab".repeat(32),
-            signature: Vec::new(),
-        }
-        .signed(&key);
-        assert!(verify_award(&award, &key.verifying_key().to_bytes()));
-        let got: String = award.signature.iter().map(|b| format!("{b:02x}")).collect();
-        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
-        assert_eq!(pinned["commitment.award"].as_str(), Some(got.as_str()), "commitment.award: now {got}");
-        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("commitment.")).collect();
-        assert_eq!(mine, ["commitment.award"], "a commitment.* entry this test does not check");
     }
 }

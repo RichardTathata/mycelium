@@ -9,7 +9,9 @@ deterministic lowest-participant rule over the offers the close names; the award
 does not know; and anyone may assess whether the requirement was met. An [award](../guide/00-concepts.md#award) is a
 receipt-bearing write; a second award a node sees is refused rather than written over the first — between racing
 declarers that holds only on the linearizable commit; and offers, closes, awards and
-assessments are signed when their author holds a key — an unsigned one verifies as `false`, never true by absence. No
+assessments are signed when their author holds a key — an unsigned one verifies as `false`, never true by absence. Each is
+signed as its own kind of record in the [signing envelope](signing-envelope.md) and for one fleet, so an offer's signature
+verifies on no award, and a record made in one fleet is refused in another. No
 component assigns another participant's obligation: an award only records an offer the participant made.
 
 ## When to use it, and when not
@@ -28,6 +30,11 @@ This feature is turned on in code, from the `mycelium-commitment` crate.
   [`announce`](../../mycelium-commitment/src/lib.rs), [`offer_signed`](../../mycelium-commitment/src/lib.rs),
   [`close`](../../mycelium-commitment/src/lib.rs) and [`award`](../../mycelium-commitment/src/lib.rs); the awardee
   [`report`](../../mycelium-commitment/src/lib.rs)s and anyone [`assess`](../../mycelium-commitment/src/lib.rs)es.
+- **To sign or check, give the node a `[tls]` identity:** its CA certificate says which fleet the signature is for
+  ([`fleet_id`](../../mycelium-commitment/src/lib.rs)). A key given on a node without one is refused, `NoFleet`, and nothing is
+  written (`on_a_node_without_tls_a_key_is_refused_by_name_and_nothing_is_written`); unsigned records need none. Off the
+  node, a record is checked with [`verify_award`](../../mycelium-commitment/src/lib.rs) and its three siblings, the fleet's id
+  and the author's key; [the signed bytes](../reference/signatures.md#what-a-commitment-payload-holds) are the same in any language.
 - Award on the checked path — [`plan_award_verified`](../../mycelium-commitment/src/lib.rs) over offers verified by a key
   resolver you supply — where a forged offer must not be a candidate.
 - [`commit_award_linearizable`](../../mycelium-commitment/src/lib.rs) where two declarers may race: a consensus round on
@@ -52,6 +59,14 @@ for by drivers, each awarded exactly once, reported, and assessed by a food-bank
   it — both answer 403 `protected_slot`, whatever the token's scopes ([the gateway](http-gateway.md);
   `a_committed_award_is_not_read_or_proposed_through_the_slot_routes`). A member of the fleet still can, through
   the library: that is what the `_verified` path is for.
+- **A signature verifies as one kind of record, of one fleet**
+  (`a_signature_of_another_kind_fleet_or_form_does_not_verify`), by a key you supply.
+- **What a member can still do when every signature is checked**
+  (`what_a_member_can_still_do_when_every_signature_is_checked`, in
+  [`mycelium-commitment/src/lib.rs`](../../mycelium-commitment/src/lib.rs)): rewrite an announcement before its close, which the
+  declarer then signs a close of — compare it with what `announce` returned; let an offer or an award of an earlier
+  announcement answer a later one of the same name — give each announcement a name of its own; and post a report in
+  anybody's name, since a report is not signed.
 - **Not built:** a single award between racing declarers on the plain path — two declarers racing `award` both commit
   and last-writer-wins keeps one; only the linearizable commit refuses the second; protection on the plain path from
   forgery — any member can append a close or write an award, and the unverified readers (`close_of`, `award_of`) can be
@@ -59,11 +74,13 @@ for by drivers, each awarded exactly once, reported, and assessed by a food-bank
   which offers were in time, and `closed_at_ms` is its own claim; protection of the checked path from deletion — a
   member who deletes a named, signed offer removes it from the candidates; participant identity — a signature proves the
   key, not whose it is; exactly-once work, which is the destination's ([destination commit](destination-commit.md)).
-- **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the contract net on its own;
+- **Evidence:** the ledger row
+  [a commitment's signature names its kind and its fleet](../operations/what-is-proven.md#commitment-signature-names-kind-fleet);
   `cargo run -p mycelium-commitment --example redistribution_cn` is its CI gate.
 
 ## Go deeper
 
+- **Reference:** [what a commitment's signature covers](../reference/signatures.md#what-a-commitment-payload-holds).
 - **Guide:** [24, commitments](../guide/24-commitments.md), including
   [§ What this does not establish](../guide/24-commitments.md#what-this-does-not-establish) and
   [§ Which coordination model?](../guide/24-commitments.md#which-coordination-model).

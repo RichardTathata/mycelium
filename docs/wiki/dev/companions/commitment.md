@@ -53,6 +53,10 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   (`Award::signed`, `verify_award`), because an award names a declarer and an unsigned one makes
   that a claim.
 
+  **Signed in the envelope since 3.0** (deprecations §284): `sign_as` and `holds` are the only two places. The scope is the
+  node's own fleet, so signing and checking need `[tls]`; a key on a node without it is `NoFleet`, never a silently unsigned
+  record. A key is resolved and read once for each participant of a call.
+
   **Three things it does not establish**, and they are the reason this is `SelfImposedPrevention`
   and not more. A signature proves the holder of a key made the record. Whether that key *belongs*
   to the named participant is `sys/identity/{node}`'s question, and only as strong as
@@ -87,6 +91,11 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   presenting somebody else's valid mandate is a different mistake from presenting your own expired
   one, and the two refusals say so.
 
+- **What the signatures leave open** is pinned by one test, `what_a_member_can_still_do_when_every_signature_is_checked`: the
+  head is unsigned and the declarer's close binds whatever it reads; an offer and an award name the requirement and not the
+  announcement, so an old one counts after a re-announcement under the same name; a report is anybody's. The remedies an
+  application has today are a new name for each announcement and comparing the head with what `announce` returned.
+
 ## The gates
 
 | Claim | Test |
@@ -95,6 +104,10 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
 | an empty or late market is a visible state | `no_offers_and_late_offers_are_visible_states_not_awards` |
 | the plain path admits a race the linearizable path refuses | `two_declarers_racing_the_plain_award_both_win_but_the_linearizable_award_refuses_the_second` |
 | a stale holder is refused **before** any write | `a_stale_holders_award_is_refused_as_superseded_before_any_write` |
+| a signature verifies as its own kind, in its own fleet, and in no other form | `a_signature_of_another_kind_fleet_or_form_does_not_verify`, `an_untagged_offer_is_not_a_candidate` |
+| the signed bytes of each record are pinned | `the_signed_payloads_are_pinned` |
+| a key on a node of no fleet is refused and writes nothing | `on_a_node_without_tls_a_key_is_refused_by_name_and_nothing_is_written` |
+| what the signatures leave open | `what_a_member_can_still_do_when_every_signature_is_checked` |
 | an unsigned assessment never verifies | `reports_and_assessments_round_trip_and_an_unsigned_assessment_never_verifies` |
 | **a forged offer is not a candidate when the declarer checks** — and *is* one when it does not | `a_forged_offer_is_not_a_candidate_when_the_declarer_checks_provenance` |
 | a signed award proves its declarer; an unsigned one proves nothing | `a_signed_award_proves_its_declarer_and_an_unsigned_one_proves_nothing` |

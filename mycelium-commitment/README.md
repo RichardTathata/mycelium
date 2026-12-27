@@ -12,7 +12,7 @@ component that assigns another participant's obligation.
 | offer | `append` | `log/cn/{requirement}/offers` |
 | award | lowest-participant rule; written with `set_with_receipt` | `cn/{requirement}/award` |
 | report | `append`; outcome or *unknown*, never silence | `log/cn/{requirement}/reports` |
-| assess | `append`, Ed25519-signed; the declarer is not the only assessor | `log/cn/{requirement}/assessments` |
+| assess | `append`, signed; the declarer is not the only assessor | `log/cn/{requirement}/assessments` |
 
 **Rules.** One award per requirement — a second is *refused*, never written over the first. A requirement
 with no offers is a visible state, not a retry loop. An awardee that vanishes leaves an award with no
@@ -24,8 +24,12 @@ never true-by-absence.
 mechanism.** An offer names its participant in a field, so anyone able to append could post an offer
 naming somebody else and the deterministic rule would award them work they never offered. Sign offers
 (`offer_signed`) and award from `offers_verified(requirement, resolve)`, where an offer signed by its
-forger fails because the key checked is the *named participant's*. Unsigned stays legal and unchanged
+forger fails because the key checked is the *named participant's*. Unsigned stays legal
 (`offers()` + `plan_award`) — provenance is the declarer's decision, not this crate's policy.
+
+**A signature is for one kind of record and one fleet.** Offers, closes, awards and assessments are signed in Mycelium's
+[signing envelope](../docs/reference/signatures.md#what-a-commitment-payload-holds). Signing and checking therefore need a node
+with a `[tls]` identity (`fleet_id()`); on one without, a key is refused as `NoFleet` and nothing is written.
 
 **The declarer closes; an award counts only what the close names (post-360 row H, 2026-10-12).** No stamp an offerer
 writes decides lateness — not `offered_at_ms`, and not the HLC in its log key, which any member can write. At or after
@@ -77,7 +81,9 @@ Replaying an award under `mycelium-sim` **does** work since the scheduler seam (
 `a_whole_node_recording_of_a_linearizable_award_replays_under_the_scheduler_seam` asserts the replay
 succeeds and that only the disarmed plant diverges (an earlier version of this line said the opposite).
 A mandate revoked
-*during* the award's round is not caught by the check, which runs before it. Participants are named, not
+*during* the award's round is not caught by the check, which runs before it. The announcement is not signed, and an offer or an award names its requirement, not the announcement it answers: use a new
+name for each announcement, and compare `announcement()` with what `announce` returned before you close. A report is not
+signed. Participants are named, not
 authenticated, here: authority lives in the gateway's caller context and in mandates, not in this crate.
 
 Also stated for the adapter contract ([the table](../docs/reference/adapter-contract.md)): this crate is not a

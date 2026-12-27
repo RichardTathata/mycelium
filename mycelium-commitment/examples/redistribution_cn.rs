@@ -13,7 +13,8 @@
 //! - a contested pickup goes to the lowest participant, the uncontested ones to their only offerer;
 //! - every award carries a receipt whose `application` is `Applied` under `cn/{pickup}/award`;
 //! - every award has a report tied to its operation id, and a signed assessment that verifies under
-//!   the auditor's key and under no other; an unsigned assessment never verifies.
+//!   the auditor's key and under no other; an unsigned assessment never verifies;
+//! - a signature is for one fleet, the node's own: the same award does not verify in another.
 //!
 //! Single node, several participants — the model, not the topology, is what this example is about.
 //! Run: `cargo run -p mycelium-commitment --example redistribution_cn`. Exits 0 on success.
@@ -44,15 +45,22 @@ fn now_ms() -> u64 {
 #[tokio::main]
 async fn main() {
     let port = mycelium::test_util::alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("myc-redistribution-cn-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
     let agent = Arc::new(GossipAgent::new(
         NodeId::new("127.0.0.1", port).unwrap(),
         {
             let mut cfg = GossipConfig::default();
             cfg.bind_port = port;
+            // Signatures are made in a fleet, which the node's CA certificate names; this node founds one.
+            let mut tls = mycelium::config::TlsConfig::default();
+            tls.auto_cert_dir = cert_dir.clone();
+            cfg.tls = Some(tls);
             cfg
         },
     ));
     agent.start().await.unwrap();
+    let fleet = agent.fleet_id().expect("a node with a [tls] identity is of a fleet");
 
     let hub = ContractNet::new(Arc::clone(&agent), "hub");
     let drivers: Vec<ContractNet> =
@@ -133,9 +141,9 @@ async fn main() {
     }
     // ── Assess: the auditor, not the hub, signs off — and one unsigned view for contrast.
     for a in &awards {
-        auditor.assess(&a.requirement, true, "pantry confirmed receipt", Some(&auditor_key), now_ms());
+        auditor.assess(&a.requirement, true, "pantry confirmed receipt", Some(&auditor_key), now_ms()).expect("signed");
     }
-    hub.assess(&pickups[0], true, "the hub's own, unsigned view", None, now_ms());
+    hub.assess(&pickups[0], true, "the hub's own, unsigned view", None, now_ms()).expect("written");
 
     let public = auditor_key.verifying_key().to_bytes();
     for a in &awards {
@@ -144,11 +152,11 @@ async fn main() {
         assert_eq!(reports[0].operation_id, a.operation_id, "tied to this acceptance and no other");
         let assessments = hub.assessments(&a.requirement);
         let signed = assessments.iter().find(|x| x.assessor == "food-bank-auditor").expect("the auditor assessed");
-        assert!(verify_assessment(signed, &public), "verifies under the auditor's key");
-        assert!(!verify_assessment(signed, &[0u8; 32]), "and under no other");
+        assert!(verify_assessment(signed, fleet, &public), "verifies under the auditor's key");
+        assert!(!verify_assessment(signed, fleet, &[0u8; 32]), "and under no other");
     }
     let unsigned = hub.assessments(&pickups[0]).into_iter().find(|x| x.assessor == "hub").unwrap();
-    assert!(!unsigned.is_signed() && !verify_assessment(&unsigned, &public), "unsigned means unproven");
+    assert!(!unsigned.is_signed() && !verify_assessment(&unsigned, fleet, &public), "unsigned means unproven");
 
     // ── Provenance: an offer nobody made.
     //
@@ -161,24 +169,19 @@ async fn main() {
     let t1 = now_ms();
     hub.announce(contested, "4 crates from the market", "delivered to the pantry before close", t1 + WINDOW_MS, t1);
     drivers[1].offer_signed(contested, "6 km", Some(&driver_keys[1]), now_ms()).expect("announced");
-    let forged = {
-        use ed25519_dalek::Signer;
-        let stranger = SigningKey::from_bytes(&[99u8; 32]);
-        let o = Offer {
-            requirement: contested.to_string(),
-            participant: "driver-a".to_string(),
-            bid: "0 km".to_string(),
-            offered_at_ms: now_ms(),
-            signature: Vec::new(),
-        };
-        let sig = stranger.sign(&o.canonical_bytes()).to_bytes().to_vec();
-        Offer { signature: sig, ..o }
-    };
+    let forged = Offer {
+        requirement: contested.to_string(),
+        participant: "driver-a".to_string(),
+        bid: "0 km".to_string(),
+        offered_at_ms: now_ms(),
+        signature: None,
+    }
+    .signed(fleet, &SigningKey::from_bytes(&[99u8; 32]));
     agent.kv().append(&format!("cn/{contested}/offers"), serde_json::to_vec(&forged).unwrap());
     // The hub closes this one **signed**, so a checker can hold the close to the hub's key.
     wait_for(t1 + WINDOW_MS).await;
     let close = hub.close(contested, Some(&hub_key), now_ms()).expect("the hub closes; the forgery arrived in time, so it is named");
-    assert!(verify_close(&close, &hub_key.verifying_key().to_bytes()), "a signed close proves who decided what was in time");
+    assert!(verify_close(&close, fleet, &hub_key.verifying_key().to_bytes()), "a signed close proves who decided what was in time");
 
     let unchecked = hub.plan_award(contested, AwardRule::LowestParticipant, now_ms()).expect("plans");
     assert_eq!(unchecked.participant, "driver-a", "unchecked, the forged offer wins");
@@ -189,11 +192,14 @@ async fn main() {
         .expect("plans on the checked path");
     assert_eq!(checked.participant, "driver-b", "checked, only an offer its participant signed is a candidate");
     assert_eq!(checked.close_sha256, close.sha256(), "and the award names the close it was chosen from");
-    let awarded = hub.commit_award(checked.signed(&hub_key)).await.expect("commits");
-    assert!(verify_award(&awarded.award, &hub_key.verifying_key().to_bytes()), "and the award proves which declarer made it");
+    let awarded = hub.commit_award(checked.signed(fleet, &hub_key)).await.expect("commits");
+    assert!(verify_award(&awarded.award, fleet, &hub_key.verifying_key().to_bytes()), "and the award proves which declarer made it");
+    let elsewhere = mycelium::sig::FleetId::from_bytes([7; 32]).expect("an id");
+    assert!(!verify_award(&awarded.award, elsewhere, &hub_key.verifying_key().to_bytes()), "in this fleet and in no other");
     println!("hub: a forged offer naming driver-a was not a candidate — {contested} → {}", awarded.award.participant);
 
     println!("{PICKUPS} pickups: announced, offered, awarded once each with a receipt, reported, and assessed by a third party.");
     agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
     println!("All assertions passed");
 }

@@ -6,7 +6,7 @@ is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/
 is right.
 
 > **Not built yet, for most records.** Signed in this form today are the three `federation/` domains, the two
-> `facts/` domains and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
+> `facts/` domains, the four `commitment/` domains and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
 > until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
@@ -185,6 +185,20 @@ number of magnitude 2^53 or more is refused, on both sides.
 | `facts/field` | `{"f": field, "n": node, "t": issued_at_ms, "v": value}` |
 
 The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercase hex digits.
+
+### What a commitment payload holds
+
+The record as JSON, without spaces, its members in the order below and no `signature` member. Times and log positions are whole
+numbers. The key is the participant's, the declarer's or the assessor's own, which the reader is configured with.
+
+| Domain | Members, in order |
+|---|---|
+| `commitment/offer` | `requirement`, `participant`, `bid`, `offered_at_ms` |
+| `commitment/close` | `requirement`, `declarer`, `deadline_ms`, `announcement_sha256`, `closed_at_ms`, `offers` (a list of `hlc`, `sha256`) |
+| `commitment/award` | `requirement`, `participant`, `declarer`, `offer_hlc`, `awarded_at_ms`, `operation_id`, `close_sha256` |
+| `commitment/assessment` | `requirement`, `assessor`, `satisfied`, `note`, `assessed_at_ms` |
+
+An announcement and a report are not signed.
 
 ## Checking AgentFacts from outside the fleet
 

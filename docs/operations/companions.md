@@ -443,6 +443,15 @@ an absent section.
   everywhere re-decides — keep it. A close too large for one KV
   write is refused `CloseTooLarge` (compact the offer stream or narrow the market). The residual is the declarer's: a
   signed close shows which offers it counted, not when it closed — `closed_at_ms` is the declarer's own claim.
+- **Signing needs a `[tls]` node.** Offers, closes, awards and assessments are signed for one fleet, which the node reads from its
+  CA certificate; a key given on a node without one is refused, `NoFleet`, and nothing is written. The times inside,
+  `offered_at_ms`, `deadline_ms` and `closed_at_ms`, are their authors' claims: the signature proves who wrote them, not that
+  they are right. A record that does not verify is left out, and with `metrics` counted in
+  `mycelium_signatures_refused_total{domain="commitment/…"}`.
+- **Use a new requirement name for each announcement, and compare the head before you close.** The announcement
+  `cn/{requirement}` is not signed: any member can rewrite its terms or its `deadline_ms`, and `close` then binds what it
+  reads. Offers and awards of an earlier announcement of the same name still verify, so they count for the later one.
+  Reports are not signed: a report in a participant's name may be anybody's.
 - **Read with the check you need.** Offers, reports and assessments are read only for their own requirement.
   `award_of` reports only a record naming its requirement and operation; `award_of_verified(requirement, declarer,
   resolve)` only one the declarer *you* name signed; `plan_award_verified` / `commit_award_linearizable_verified` are

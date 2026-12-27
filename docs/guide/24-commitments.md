@@ -88,8 +88,7 @@ async fn award_pickup(
     directory: &HashMap<String, [u8; 32]>, now: u64, deadline: u64,
 ) -> Result<Awarded, CommitmentRefusal> {
     hub.announce("pickup-9", "2 crates", "delivered before 15:00", deadline, now);
-    driver.offer_signed("pickup-9", "2 km", Some(driver_key), now)   // the participant signs
-        .ok_or(CommitmentRefusal::NotAnnounced)?;
+    driver.offer_signed("pickup-9", "2 km", Some(driver_key), now)?;   // the participant signs
 
     // At or after the deadline the declarer closes, signed: the close names the offers that arrived in time.
     hub.close("pickup-9", Some(hub_key), deadline)?;
@@ -97,7 +96,8 @@ async fn award_pickup(
     // their participants signed are candidates, and only an award "hub" signed counts as already made.
     let plan = hub.plan_award_verified("pickup-9", AwardRule::LowestParticipant, deadline, "hub",
         |p| directory.get(p).copied())?;
-    hub.commit_award(plan.signed(hub_key)).await   // signed too, so `verify_award` can check the declarer
+    let fleet = hub.fleet_id()?;                        // every signature is for one fleet: this node's
+    hub.commit_award(plan.signed(fleet, hub_key)).await   // signed too, so `verify_award` can check the declarer
 }
 ```
 
@@ -107,11 +107,15 @@ for byte. `offers_verified` (which `plan_award_verified` uses) checks each offer
 one. The close must verify under the key of the declarer **you** pin, not the one a writable head names, and only an
 award that declarer signed counts as already made, so a member's unsigned close or award does not block this path
 and a forged offer is not a candidate on it. It is not unsteerable: a member who deletes or rewrites a named offer
-removes it from the candidates (the crate doc's follow-up). `plan_award` (or `plan_award_from` over `offers()`) is the unchecked path, unchanged: any member able to
+removes it from the candidates (the crate doc's follow-up). `plan_award` (or `plan_award_from` over `offers()`) is the unchecked path: any member able to
 write the award key or append a close can block or steer it there. Provenance is the declarer's decision, not the
 crate's policy. Awards sign symmetrically (`Award::signed`, `verify_award`), because an award names a declarer too.
 
-**What a verifying signature buys, precisely.** It proves the holder of that key made the record.
+**A signature needs a fleet.** Each is made and checked as one kind of record in one fleet, whose id the node reads from its CA
+certificate: `fleet_id()`. On a node without a `[tls]` identity the signing and checking verbs answer `NoFleet` and write
+nothing; the unsigned path works there. An offer, an award or a close from another fleet does not verify, even under the same key.
+
+**What a verifying signature buys, precisely.** It proves the holder of that key made the record, as that kind of record, here.
 Whether the key belongs to the participant it names is the identity layer's question: for a member, the
 fleet CA's certificate says so ([09 · Security](09-security.md)); for any other key, whoever configured it. And nothing stops the forged offer being *written*; it stops
 it being *awarded*. That is refusal at the decision point, not prevention at the medium, which is
@@ -132,6 +136,8 @@ pub enum CommitmentRefusal {
     Mandate(MandateRefusal),
     MandateNotTheAcceptors { holder, acceptor },
     Encoding(String),
+    NoFleet,                      // a key, or a check, on a node with no [tls] identity
+    // … and the close's own refusals
 }
 ```
 
@@ -219,6 +225,10 @@ offer carries information, and not merely to make a queue feel deliberate.
   from, and whether it really is that participant's, is the identity layer's question. Authority
   lives in the gateway's caller context and in mandates; the contract net records who said what, and
   now lets a declarer check that the saying was theirs.
+- **Not the announcement, and not which one an offer answers.** The announcement is not signed: a member can rewrite its
+  terms before the close, and the declarer then signs a close of the rewritten text. Compare `announcement()` with what
+  `announce` returned first. An offer and an award name the requirement, not the announcement, so one made for an earlier
+  announcement counts for a later one of the same name: use a new name each time. A report is not signed at all.
 - **Not exactly-once effect.** The award is durable to the rung its receipt names. Making the *work*
   exactly-once is the destination's job — chapter 18's rung 4.
 - **Not fairness.** `LowestParticipant` is deterministic, which is a different property from fair. It
