@@ -1179,7 +1179,7 @@ pub fn publish_connected_gauge(writers: &papaya::HashMap<NodeId, WriterEntry>) {
 ///
 /// `bucket_hashes` is the sender's per-bucket Merkle digest of its live store
 /// (`store::store_bucket_hashes`), used by the receiver to send only divergent-bucket
-/// entries (v12 Merkle anti-entropy). Pass `vec![]` for a full-dump request (the
+/// entries (Merkle anti-entropy). Pass `vec![]` for a full-dump request (the
 /// "no digest" sentinel — e.g. when the local store is empty).
 ///
 /// Returns whether the request was queued on the peer's writer. `true` is not an answer: the writer can still drop

@@ -5,8 +5,8 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains and an application's
-> own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
+> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains, `consensus/message`,
+> `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
 > until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
@@ -174,6 +174,13 @@ strings.
 | `federation/descriptor` | `mycelium.federation/descriptor/1` · the domain · its public key · issued at (ms) · policy revision · exports |
 
 A descriptor is for whoever reads it and names no reader.
+
+### What a consensus payload holds
+
+The encoded message, whose bytes `tests/fixtures/wire/13.txt` pins for each kind. A `consensus.*` signal carries it with the
+signer's address and the signature. The reader allows the keys it trusts for the signer, and refuses a vote, a promise or a
+proposal whose signer is not the node it names. The bytes hold no scope and no time, so a member can send a genuine message
+again ([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)).
 
 ## Names set aside
 

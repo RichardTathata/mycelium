@@ -207,6 +207,9 @@ re-writes its record, and its marker still ends it.
 
 ## 7. The mixed fleet (2.31.0 and older)
 
+*History: 3.0 has no older peer. The messages this section says an older proposer sends or reads, `Prepare`, `PrepareAck`,
+`Propose`, `Promise` and `Commit`, are removed ([deprecations §276](../guide/deprecations.md)). The legacy keys are still written.*
+
 | Older node as… | What happens |
 |---|---|
 | **acceptor** | ignores `PrepareTerm` / `ProposeTerm`; an upgraded proposer **times out rather than commits** until a quorum is upgraded — the 2.30.0 shape. An upgraded acceptor answers an older proposer's `Prepare` with the legacy `PrepareAck`, reporting an envelope acceptance **by digest only**, so the older proposer is blocked rather than committing envelope bytes as a value. |

@@ -27,8 +27,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
   environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
   `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
-  pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone and its number on the wire
-  is not reused. **Source break:** the `GossipConfig` field.
+  pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone. **Source break:** the `GossipConfig` field.
 - **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
   `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of
   `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in
@@ -56,6 +55,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was 0, which kept every field off the domain board and sent `max-age=0`). `PersistenceConfig::new(path)` is
   `SyncMode::Async`, as a file is: assign `SyncMode::Flush` where the last writes must survive a power failure.
 
+- **Breaking: a node speaks wire version 13 and no other: there is no rolling upgrade from 2.x** (2026-12-26,
+  `deprecations.md` §276). A peer of another version is refused at its first frame, and its failure-detector datagrams are
+  dropped; nothing of it is decoded, stored or passed on. Each is counted (`/stats` `wire_version_refused`, by door;
+  `gossip_wire_version_refused_total`) and the log names one a minute, with what to do. Stop the whole fleet, then start it on
+  3.0. Gone with 2.x's peers: the reader of version 11, six consensus messages only a 2.x node sent or read, the second
+  COMMIT of a decision, and three `/stats` fields about forms no peer signs. **Source breaks:** `PREV_WIRE_VERSION`,
+  `FrameVersion`, `decode_wire_v11`, `read_frame`'s answer, `UnsupportedWireVersion`'s `prev`, a `SystemStats` literal.
 - **Breaking: a CA, a CA key or a node key a 2.x release made is refused** (2026-12-26, `deprecations.md` §268), at a node's
   start, by `mycelium doctor` and by every `mycelium tls` command, by name and with what to type. A 3.0 fleet is founded with
   `mycelium tls ca` and everything is issued again under it; §268 has the commands in order. No file is overwritten or
@@ -120,8 +126,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
-  `sig::verify_app`. **The
-  federation's records are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  `sig::verify_app`. **The federation's records and the consensus
+  messages are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -140,6 +146,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A consensus message counts in its own fleet only** (2026-12-26, `deprecations.md` §276). Votes, promises and proposals are
+  signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
+  key and the same address. A member can still send a genuine message of its own fleet again.
+- **Every frame, datagram and consensus message has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
+  script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
+  `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
+  door; `gossip_wire_unreadable_total`) and logged at most once a minute.
 - **Breaking: a local write stops waiting, and its durability can be `unknown`** (#1152, `deprecations.md` §272). The wait for
   the write-ahead log ends at `wal_ack_timeout_ms` (5 000), the wait for room in a gossip shard at `gossip_room_timeout_ms`
   (2 000); neither had a bound, so a disk that did not answer held a write for good. Past the first a receipt says

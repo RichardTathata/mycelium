@@ -122,7 +122,7 @@ jobs:
       # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` above
       # tests only the root `mycelium` package (core is a compiled dependency there, so its
       # `#[cfg(test)]` code is invisible). Same class of gap as the mini-fuzz below (M2 Run-20).
-      # Includes the wire back-compat gate (`decode_wire_v11_*`) — the rolling-upgrade contract.
+      # Includes the bytes of every frame and datagram (`*_is_the_pinned_bytes`, `tests/fixtures/wire/13.txt`).
       - run: ./scripts/ci-retest.sh -p mycelium-core
       # mycelium-sim (item 6's replay harness). Added with the crate, not after it: a crate
       # with no gate is the "a job nobody runs never goes red" family, which this repository
@@ -799,6 +799,28 @@ jobs:
       # agent structurally stopped at the provider gate, with a tamper-evident cryptographic proof
       # reconstructed by a neutral observer node (honest framing — provable-stopping, not global).
       - run: ./mycelium-guardrails/ci_smoke.sh
+
+  wire-refusal:
+    # One wire version is spoken: this build and the released 2.46.0 binary refuse each other, and neither holds anything of
+    # the other's. In-process, on captured bytes: `src/wire_refusal_tests.rs`. A job of its own because it downloads that
+    # release (its digest is pinned in the script): when GitHub cannot serve it, this job alone fails, and says so.
+    name: Wire refusal (a released 2.46.0 beside this build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 tests/fixtures/wire/generate.py --check
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/mycelium-releases
+          key: mycelium-2.46.0-linux-x86_64-9acee6410794a2301af276001056c79f01f9d688c5d3e7f6080e7fefce5a3514
+      - run: cargo build --bin mycelium --features cli,tls,compliance,llm
+      - run: python3 scripts/test-wire-refusal.py --new target/debug/mycelium
 
   scaffold:
     # X2 (docs/plans/adopter-surface.md): `mycelium init` writes a template the binary embeds from `templates/`;

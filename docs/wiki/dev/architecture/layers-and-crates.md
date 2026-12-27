@@ -6,7 +6,7 @@
 
 | Layer | What it does | Where |
 |---|---|---|
-| **I — KV store** | Last-write-wins state propagation over TCP; anti-entropy synced (Merkle-bucketed since wire v12). | `mycelium-core/src/{store,connection,framing,writer,seen}.rs` |
+| **I — KV store** | Last-write-wins state propagation over TCP; anti-entropy synced (Merkle-bucketed). | `mycelium-core/src/{store,connection,framing,writer,seen}.rs` |
 | **II — Signal mesh** | Ephemeral scoped events; per-node admission boundaries; pheromone-style opacity. | `mycelium-core/src/{signal,mesh_handle}.rs`, `src/agent/opacity.rs` |
 | **III — Consensus** | Epidemic group/system/cross-group proposals; `GroupQuorum` + `cross_group_propose`. | `src/consensus.rs`, `src/agent/consensus_handle.rs` |
 
