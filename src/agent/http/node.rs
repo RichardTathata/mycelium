@@ -274,6 +274,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
+    // Copies of `Individual` frames (requests, replies, votes) this node dropped, by door; and the connections its peers
+    // closed, on which the last frames written may not have been read.
+    let lost = &ctx.agent_ctx.transport_bounds.individual_drops;
+    body["individual_frames_dropped"] = mycelium_core::bounds::IndividualDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(lost.at(*d))))
+        .collect::<serde_json::Map<String, serde_json::Value>>().into();
+    body["connections_closed_by_peer"] = json!(lost.closed_by_peer());
     // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
     // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
     // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).
@@ -555,6 +562,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["kv_identity_exempt_frames"] = json!(load(&b.kv_identity_exempt));
         body["kv_identity_stale_refused"] = json!(load(&b.kv_identity_stale_refused));
         body["kv_revoked_key_refused"] = json!(load(&b.kv_revoked_key_refused));
+        body["kv_retired_key_refused"] = json!(load(&b.kv_retired_key_refused));
         // Post-360 plan row Q: certificate records issued past the skew bound (ignored), records past a
         // cap (skipped), and counted revocations the journal could not take (the node saturated).
         let l = &ctx.agent_ctx.identity_ledger;
@@ -649,4 +657,88 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { [None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
+}
+
+#[cfg(feature = "tls")]
+#[derive(Deserialize)]
+pub(super) struct RevokedQuery {
+    node: Option<String>,
+    #[serde(default)]
+    records: bool,
+}
+
+/// `GET /gateway/identity/revoked` (scope `transparency:read`): the keys this fleet's nodes have ended, as this node counts
+/// them, of every node or of `?node=`. Each has the node, the key, the `kind` (`retired`, `stolen`), the cut-off, when it was
+/// written, the key that signed it (`ca` for the fleet's CA) and the reason given. With `?records=true` each also has its `record`, base64: the
+/// signed bytes with both certificates, which prove themselves, so a reader trusts this gateway only for the list being
+/// whole.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<RevokedQuery>) -> Response {
+    use base64::Engine as _;
+    let nodes = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Ok(n)) => vec![n],
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+        None => crate::agent::revocation::revocation_nodes(&ctx.agent_ctx),
+    };
+    let hex = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut out = Vec::new();
+    for signed in nodes.iter().flat_map(|n| crate::agent::revocation::counted_revocations(&ctx.agent_ctx, n)) {
+        let r = &signed.revocation;
+        let mut entry = json!({
+            "node": r.node_id.to_string(),
+            "revoked_key": hex(&r.revoked_key),
+            "kind": r.kind.as_str(),
+            "cut_off": r.cut_off,
+            "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+            "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+            "revoked_by": hex(&signed.revoker()),
+            "reason": r.reason,
+        });
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
+    for signed in nodes.iter().flat_map(|n| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
+        let mut entry = ca_revocation_json(&signed);
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
+    Json(json!({ "revocations": out })).into_response()
+}
+
+#[cfg(feature = "tls")]
+fn ca_revocation_json(signed: &crate::SignedCaRevocation) -> serde_json::Value {
+    let r = &signed.revocation;
+    json!({
+        "node": r.node_id.to_string(),
+        "revoked_key": r.revoked_key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "kind": r.kind.as_str(),
+        "cut_off": r.cut_off,
+        "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+        "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+        "revoked_by": "ca",
+        "reason": r.reason,
+    })
+}
+
+/// `POST /gateway/identity/carry` (scope `identity:write`): carry a revocation made by the fleet's CA into the fleet. The body is
+/// the file `mycelium tls revoke` wrote. It counts by its own signature, whichever node it is given to: `422` when no CA this
+/// node trusts signed it. Answers what it says, as `GET /gateway/identity/revoked` lists it.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_carry(State(ctx): State<Arc<HttpCtx>>, body: String) -> Response {
+    // Off the executor: it waits, on this thread, until a fold has run.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    match tokio::task::spawn_blocking(move || crate::agent::ca_ended::carry(&tc, &body)).await {
+        Ok(Ok(signed)) => {
+            let said = ca_revocation_json(&signed);
+            #[cfg(feature = "compliance")]
+            super::govern::audit_govern(&ctx.agent_ctx, "identity/carry", said.to_string());
+            Json(said).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the revocation did not finish: {e}")}))).into_response(),
+    }
 }

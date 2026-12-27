@@ -125,6 +125,7 @@ fleet does not compile.
 | Domain | Suite | Scope |
 |---|---|---|
 | `ca/key-endorsement` | pair | fleet |
+| `ca/key-revocation` | pair | fleet |
 | `ca/succession` | pair | fleet |
 | `identity/revocation` | pair | fleet |
 | `membership/removal` | pair | fleet |

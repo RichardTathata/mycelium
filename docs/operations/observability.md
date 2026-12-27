@@ -46,6 +46,14 @@ curl -s http://node:8080/stats | jq
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
+- `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
+  `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
+  `oversize`, `rate_limited`, `relay_late`, `left_to_relays`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
+  one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
+  or `signal_handler_drops` when the handler's queue was full.
+- `connections_closed_by_peer` — connections the peer closed under this node's writers. What was written just before may not
+  have been read; this node cannot tell, so no frame is counted lost. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
@@ -90,7 +98,7 @@ curl -s http://node:8080/stats | jq
   `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
   fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
   counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
-  key pointed at the gossip port; `revoked` = a revoked key still in use.
+  key pointed at the gossip port; `revoked` = a key its node retired or called stolen, still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out
   (identity-and-lifecycle §9 O15, #868). Above 1 = this node, or its path to a peer, is slow (CPU starvation, a
@@ -112,8 +120,8 @@ curl -s http://node:8080/stats | jq
   Remedy: pin the pair with `GossipAgent::connect_peer` — see
   [tuning §RPC-heavy pairs](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn).
   Since 2.44.0 (deprecations §226) it also counts a frame whose direct route's writer is **backing off** (logged
-  `…direct route is in its reconnect backoff; flooding via relay`: the peer is down, refusing this node, or reachable
-  only through relays, and pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
+  `…direct route is in its reconnect backoff; flooding via relay`: this node's dials to the peer time out, or it is still a member after refusing them for as long as
+  a dead one takes to be declared dead; pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
   backing-off pin's writer alone (logged `…no forwarding targets and its pin's writer is in its reconnect backoff…`),
   which floods nothing ([tuning](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)).
 - `grant_use` — what this node's doors found at a grant's use-marker key (`grant/…/used/{door}`) that was

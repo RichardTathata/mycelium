@@ -2903,7 +2903,8 @@ mod tests {
         let sent = [(1, named(&gateway, &key(1))), (2, named(&gateway, &key(2)))];
         let stand = |node: &NodeId, anchored: &[u8], revoked: &[u8]| {
             let raw = |seeds: &[u8]| seeds.iter().map(|s| key(*s).verifying_key().to_bytes()).collect::<std::collections::HashSet<_>>();
-            ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), revoked: raw(revoked), counted: Default::default() });
+            let ended = raw(revoked).into_iter().map(|k| (k, mycelium_core::removal::KeyEnd { cut_off: 1, stolen: None })).collect();
+            ctx.key_standing.set(node, mycelium_core::removal::NodeStanding { anchored: Some(raw(anchored)), ended });
         };
         /// What changed, the keys with a certificate, the revoked ones, and those whose envelope is taken.
         type Step = (&'static str, &'static [u8], &'static [u8], &'static [u8]);

@@ -68,7 +68,7 @@ asyncio.run(main())
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30.0` | Default request timeout (seconds) |
+| `timeout` | `30.0` | Default request timeout (seconds). Unless you set it, `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | `None` | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 | `ca_file` | `None` | PEM bundle of a private fleet CA to trust; verification stays on |

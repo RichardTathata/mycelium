@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "8a12ded341d4";
+pub const WIRE_DIGEST: &str = "6ec437f82019";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
@@ -173,6 +173,33 @@ pub enum WireMessage {
     /// The 64-byte Ed25519 signature is split into two `[u8; 32]` halves because
     /// serde only supports fixed arrays up to size 32.
     SignedData { update: GossipUpdate, signer: u64, signature: ([u8; 32], [u8; 32]) },
+}
+
+/// Whether an encoded frame is for the one peer it is written to, or for one node: a `Ping`, an anti-entropy request or
+/// reply, an `Individual` signal. Unlike a write or a wider signal, no other peer is handed a copy to pass on, or none
+/// need be.
+pub(crate) fn addressed_frame(frame: &[u8]) -> bool {
+    let tag = frame.get(..4).and_then(|t| t.try_into().ok()).map(u32::from_le_bytes);
+    matches!(tag, Some(1..=3)) || individual_frame(frame)
+}
+
+/// Whether an encoded `Individual` signal is another node's, relayed by one whose own frames leave with `own_ttl` hops:
+/// each relay takes at least one (`connection`'s `Signal` arm clamps the budget to its own and subtracts one).
+pub(crate) fn relayed_frame(frame: &[u8], own_ttl: u8) -> bool {
+    individual_frame(frame) && frame.get(4).is_some_and(|ttl| *ttl < own_ttl)
+}
+
+/// Whether an encoded frame is an `Individual`-scoped signal, read from its header without decoding it: the variant tag,
+/// `ttl`, `nonce`, the sender's string, then the scope's tag (`codec::put_scope`). `false` for anything else.
+pub(crate) fn individual_frame(frame: &[u8]) -> bool {
+    const SIGNAL_TAG: [u8; 4] = 4u32.to_le_bytes();
+    const SENDER_AT: usize = 4 + 1 + 8;
+    if frame.get(..4) != Some(&SIGNAL_TAG[..]) {
+        return false;
+    }
+    let Some(len) = frame.get(SENDER_AT..SENDER_AT + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return false };
+    let Some(scope_at) = usize::try_from(len).ok().and_then(|l| l.checked_add(SENDER_AT + 8)) else { return false };
+    scope_at.checked_add(4).and_then(|end| frame.get(scope_at..end)) == Some(&2u32.to_le_bytes()[..])
 }
 
 /// A single key-value record carried inside `WireMessage::StateResponse`.
@@ -417,6 +444,9 @@ pub enum ForwardHint {
     Group(Arc<str>),
     /// Forward only to the named target peer.
     Individual(crate::node_id::NodeId),
+    /// [`Individual`](Self::Individual), for a request whose caller waits until this instant (monotonic nanoseconds): a
+    /// shard that has no route for it holds it no longer than that.
+    Request(crate::node_id::NodeId, u64),
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.
@@ -532,6 +562,7 @@ pub fn make_kv_wire_msg(
 ) -> WireMessage {
     #[cfg(feature = "tls")]
     if let Some(t) = tls {
+        t.note_signed(update.timestamp);
         let canonical  = canonical_sign_bytes(&update);
         let sig_bytes  = crate::tls::sign_bytes(&t.signing_key(), &kv_signing_message(&canonical));
         let sig_lo: [u8; 32] = sig_bytes[..32].try_into().expect("signature is 64 bytes");

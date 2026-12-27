@@ -65,7 +65,7 @@ await handle.drop();
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30_000` | Default request timeout (milliseconds) |
+| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | — | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 
