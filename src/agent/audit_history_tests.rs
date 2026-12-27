@@ -178,6 +178,21 @@ fn nothing_reaches_a_record_through_a_broken_link() {
     assert_eq!(names(&judge_with(&NodeId::new("127.0.0.1", 7101).unwrap(), r, &[], &keys(), &[])), ["not_signed"; 3]);
 }
 
+/// What somebody puts between two records detaches neither from the other: a node seals past a slot that is taken, and the link goes by the hash.
+#[test]
+fn a_record_in_between_detaches_nothing() {
+    let (old, new) = (key(1), key(2));
+    let keys = signers(vec![new.signer(2, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Past, None)]);
+    let r = chain(None, &[(&old, T), (&old, T + 1)]);
+    let between = chain(end(&r), &[(&old, T + 1)]);
+    let mut link = chain(end(&r), &[(&new, T + 5)]).remove(0).record;
+    link.seq = 3;
+    let link = SignedAuditRecord::sign(link, fleet(), &new.0).unwrap();
+    let j = judge_with(&node(), [r, between, vec![link]].concat(), &[], &keys, &[]);
+    assert_eq!(names(&j), ["linked_by_current_key", "linked_by_current_key", "not_linked", "current_key"]);
+    assert_eq!(j.tips.iter().map(|t| t.seq).collect::<Vec<_>>(), [3]);
+}
+
 /// A record under a key whose certificate this node cannot check is neither forged nor unsigned, and says so. It carries nothing.
 #[test]
 fn a_record_this_node_cannot_check_has_a_name_of_its_own() {
@@ -544,4 +559,158 @@ async fn an_export_carries_the_certificates_that_check_it() {
     for d in [dir, stranger] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+// ── What a start takes on ───────────────────────────────────────────────────────────────────
+
+async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..800 {
+        if ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("{what}");
+}
+
+async fn joined(dir: &std::path::Path, port: u16, persisted: bool, peer: u16) -> crate::GossipAgent {
+    let mut cfg = config(dir, port, persisted);
+    if let Some(p) = cfg.persistence.as_mut() {
+        p.base_path = dir.join(format!("data-{port}"));
+    }
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", peer).unwrap()];
+    let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+    a
+}
+
+fn by_thief(id: &NodeId, fleet: FleetId, k: &ed25519_dalek::SigningKey, seq: u64, ms: u64, prev: [u8; 32], target: &str) -> SignedAuditRecord {
+    let r = AuditRecord { node_id: id.clone(), seq, hlc: at(ms), principal: "thief".into(), action: AuditAction::Admin, target: target.into(), outcome: AuditOutcome::Success, detail: None, prev_hash: prev };
+    SignedAuditRecord::sign(r, fleet, k).unwrap()
+}
+
+fn read_as(n: &crate::GossipAgent, id: &NodeId) -> Vec<(String, &'static str)> {
+    n.audit_history(id).iter().map(|j| (j.signed.record.target.clone(), j.standing.basis())).collect()
+}
+
+/// **A start takes on nothing an older key signed for where it stands in the stream.** The node replaced its key in the ordinary way, and somebody has the old
+/// one. Any member can write what that key signs: on top of the log, dated before the rotation; or in the slots of the newest records, so that no record under
+/// the new key is left to show the order; or a checkpoint over a log that was deleted. The node's next record must link none of it, or a peer reads it
+/// as the node's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_takes_on_nothing_a_replaced_key_signed() {
+    let mut vouched = Vec::new();
+    for how in ["on top", "in their place", "a checkpoint"] {
+        for persisted in [true, false] {
+            let (dir, port) = fresh("replaced");
+            let peer_port = crate::test_util::alloc_port();
+            let peer = joined(&dir, peer_port, false, port).await;
+            let a = joined(&dir, port, persisted, peer_port).await;
+            let id = a.node_id().clone();
+            seal(&a, "honest/0");
+            seal(&a, "honest/1");
+            let fleet = a.fleet_id().unwrap();
+            let (old, old_pair) = { let tls = a.task_ctx.tls.get().unwrap(); (tls.signing_key(), tls.identity_pair()) };
+            let when = mycelium_core::sim_seam::wall_now_ms();
+            a.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+            seal(&a, "honest/2");
+            let held = a.audit_stream(&id);
+            until("the peer has the log", || peer.audit_stream(&id).len() == held.len()).await;
+            let from = if how == "in their place" { 2 } else { held.len() };
+            let mut prev = held[from - 1].record.content_hash();
+            for (i, target) in ["FORGED/1", "FORGED/2", "FORGED/3"].iter().enumerate() {
+                let r = by_thief(&id, fleet, &old, (from + i) as u64, when, prev, target);
+                prev = r.record.content_hash();
+                assert!(peer.kv().set(crate::audit_key(&id, r.record.seq), r.encode()));
+            }
+            if how == "a checkpoint" {
+                let c = AuditCheckpoint { node_id: id.clone(), checkpoint_seq: 4 + 3, prev_hash: prev, hlc: at(when), revocation_root: [0; 32], revocations: 0 };
+                assert!(peer.kv().set(crate::checkpoint_key(&id, 7), SignedAuditCheckpoint::sign(c, fleet, &old_pair).unwrap().encode()));
+                for seq in 0..4 {
+                    assert!(peer.kv().delete(crate::audit_key(&id, seq)));
+                }
+            }
+            let forged = |n: &crate::GossipAgent| n.audit_stream(&id).iter().filter(|r| r.record.target.starts_with("FORGED")).count();
+            until("the forgeries are at the node", || forged(&a) == 3).await;
+            a.shutdown().await;
+            drop(a);
+            let a = joined(&dir, port, persisted, peer_port).await;
+            until("the node has what the peer holds of its log", || forged(&a) == 3).await;
+            seal(&a, "honest/after");
+            until("the peer has the newest record", || peer.audit_stream(&id).iter().any(|r| r.record.target == "honest/after")).await;
+            let read = read_as(&peer, &id);
+            a.shutdown().await;
+            peer.shutdown().await;
+            let _ = std::fs::remove_dir_all(&dir);
+            vouched.extend(read.iter().filter(|(t, b)| t.starts_with("FORGED") && *b != "not_linked").map(|(t, b)| format!("{how}, persisted {persisted}: {t} reads {b}")));
+            assert!(read.iter().any(|(t, b)| t == "honest/after" && *b == "current_key"), "{how}, persisted {persisted}: {read:?}");
+        }
+    }
+    assert!(vouched.is_empty(), "VOUCHED FOR A THIEF: {vouched:#?}");
+}
+
+/// A node that got a new key while it was down goes on from its own log: what it sealed last under the old key it wrote down itself. What stands on top of that
+/// it does not take on.
+#[tokio::test]
+async fn a_new_key_at_a_start_carries_the_nodes_own_log_and_nothing_on_top_of_it() {
+    let (dir, port) = fresh("offline-key");
+    let a = started(&dir, port, true).await;
+    let id = a.node_id().clone();
+    seal(&a, "honest/0");
+    seal(&a, "honest/1");
+    let (old, fleet) = (a.task_ctx.tls.get().unwrap().signing_key(), a.fleet_id().unwrap());
+    // Written by a member just before the stop, on top of the node's last, which it has not seen: the node seals no more.
+    let last = a.audit_stream(&id).last().unwrap().record.clone();
+    let r = by_thief(&id, fleet, &old, last.seq + 1, mycelium_core::sim_seam::wall_now_ms() - 1_000, last.content_hash(), "FORGED");
+    assert!(a.kv().set(crate::audit_key(&id, r.record.seq), r.encode()));
+    a.shutdown().await;
+    drop(a);
+    for f in std::fs::read_dir(dir.join("certs")).unwrap().map(|e| e.unwrap().path()) {
+        if f.is_file() && !f.file_name().unwrap().to_string_lossy().starts_with("ca") {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    let a = started(&dir, port, true).await;
+    let new = a.identity_public_key().unwrap();
+    seal(&a, "honest/2");
+    let read = read_as(&a, &id);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(new, old.verifying_key().to_bytes(), "a new key");
+    let of = |t: &str| read.iter().find(|(n, _)| n == t).map(|(_, b)| *b);
+    assert_eq!((of("honest/1"), of("FORGED"), of("honest/2")), (Some("linked_by_current_key"), Some("not_linked"), Some("current_key")), "{read:?}");
+}
+
+/// A node that rotates while it seals puts no record under the old key above one under the new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_rotation_among_seals_keeps_the_keys_in_order() {
+    let (dir, port) = fresh("order");
+    let a = Arc::new(started(&dir, port, false).await);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|w| {
+            let (a, stop) = (Arc::clone(&a), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    seal(&a, &format!("w{w}/{i}"));
+                    std::thread::sleep(std::time::Duration::from_micros(300));
+                }
+            })
+        })
+        .collect();
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        a.rotate_identity(std::time::Duration::from_millis(20)).await.unwrap();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writers.into_iter().for_each(|w| w.join().unwrap());
+    let id = a.node_id().clone();
+    let keys = super::signers(&a.task_ctx, &id);
+    let first: Vec<u64> = a.audit_stream(&id).iter().map(|r| keys.of_record(r).unwrap().first_issued_ms).collect();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(first.len() > 100 && first.first() != first.last(), "{} records", first.len());
+    assert_eq!(first.windows(2).filter(|w| w[1] < w[0]).count(), 0, "an older key above a newer");
 }

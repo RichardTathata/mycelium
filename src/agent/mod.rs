@@ -3425,6 +3425,11 @@ impl GossipAgent {
         // The first record under the new key, on top of the old key's: what carries the older history over.
         #[cfg(feature = "compliance")]
         audit::link_under_current_key(&self.task_ctx);
+        // What it sealed last, on disk now: a start under yet another key takes on nothing above it.
+        #[cfg(feature = "compliance")]
+        self.task_ctx.audit_history.note_sealed(&self.task_ctx);
+        #[cfg(feature = "compliance")]
+        self.task_ctx.audit_history.wake.notify_one();
         #[cfg(feature = "compliance")]
         if let Some(claim) = self.task_ctx.identity_ledger.role_claim.load_full() {
             // The claim this process made, never one read back: the record in the store is under the old key.

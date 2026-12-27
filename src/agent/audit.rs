@@ -558,7 +558,8 @@ pub(crate) fn seal_and_write(
     // and the free slot is found under the lock — never a refusal, never an unbounded loop.
     let mut fields = Some((principal.into(), target.into(), detail));
     let mut attempts = 0u32;
-    let (record, key, content) = loop {
+    // The key is read where the seq is taken, under the lock: so no record under an older key stands above one under a newer.
+    let (record, key, content, signing) = loop {
         let start = {
             let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
             let mut seq = guard.next_seq;
@@ -588,7 +589,7 @@ pub(crate) fn seal_and_write(
                 let content = record.content_hash();
                 guard.next_seq  = after;
                 guard.last_hash = content;
-                break (record, audit_key(&ctx.node_id, seq), content);
+                break (record, audit_key(&ctx.node_id, seq), content, tls.signing_key());
             }
             seq
         };
@@ -608,7 +609,7 @@ pub(crate) fn seal_and_write(
     };
 
     let (seq, prev_hash) = (record.seq, record.prev_hash);
-    let signed = match SignedAuditRecord::sign(record, tls.fleet(), &tls.signing_key()) {
+    let signed = match SignedAuditRecord::sign(record, tls.fleet(), &signing) {
         Ok(s) => s,
         Err(e) => {
             put_back(ctx, seq, content, prev_hash);
@@ -1171,16 +1172,38 @@ fn crossable(ctx: &TaskCtx, node: &NodeId, journaled: Option<u64>, q: u64) -> bo
     }
 }
 
+/// This node's checkpoints in the store that nobody but it can have made: under its current key, or as it remembers making them. A key it replaced
+/// can sign one with any hash in it.
+fn own_checkpoints_in_store(ctx: &TaskCtx, node: &NodeId, keys: &Signers) -> Vec<AuditCheckpoint> {
+    let mut cps: Vec<AuditCheckpoint> = stored_checkpoints(ctx, node)
+        .into_iter()
+        .filter(|c| keys.of_checkpoint(c).is_some_and(|s| {
+            s.state == super::audit_history::AuditKeyState::Current || ctx.audit_history.own_checkpoints(&s.key).iter().any(|o| (o.seq, o.prev_hash) == (c.checkpoint.checkpoint_seq, c.checkpoint.prev_hash))
+        }))
+        .map(|c| c.checkpoint)
+        .collect();
+    cps.sort_by_key(|c| c.checkpoint_seq);
+    cps
+}
+
+/// Where this node's own stream goes on from at a start: [`anchor`], by its own checkpoints alone.
+fn own_anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+    anchor_at(own_checkpoints_in_store(ctx, node, keys), records)
+}
+
 /// The anchor a node's stream verifies from: genesis, or the checkpoint at its first record.
 fn anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+    anchor_at(read_checkpoints(ctx, node, keys), records)
+}
+
+fn anchor_at(cps: Vec<AuditCheckpoint>, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     match records.first() {
-        None => read_checkpoints(ctx, node, keys).last().map(|cp| (cp.checkpoint_seq, cp.prev_hash)),
+        None => cps.last().map(|cp| (cp.checkpoint_seq, cp.prev_hash)),
         Some(first) if first.record.seq == 0 => Some((0, [0u8; 32])),
         // The checkpoint at the first record; else the newest checkpoint below it (the boundary record
         // was removed after pruning — numbering resumes at the boundary, not at genesis among exported,
         // pruned slots); else genesis.
         Some(first) => {
-            let cps = read_checkpoints(ctx, node, keys);
             let at = cps.iter().find(|c| c.checkpoint_seq == first.record.seq)
                 .or_else(|| cps.iter().filter(|c| c.checkpoint_seq <= first.record.seq).max_by_key(|c| c.checkpoint_seq));
             Some(at.map_or((0, [0u8; 32]), |cp| (cp.checkpoint_seq, cp.prev_hash)))
@@ -1360,25 +1383,38 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         return None;
     }
     let (mut records, malformed) = read_stream_checked(ctx, node);
-    // What a stolen key signed is this node's only as far as the node itself knows: before the theft, and no further than it had seen
-    // its own stream go. A thief can have written the rest, and this node's next record would vouch for it. Those records stay, unread.
-    let seen = ctx.audit_history.last_seen(node).map(|p| p.seq);
+    // **Nothing is taken on for where it stands.** Whoever has a key this node replaced can sign records on top of its log, or in the slots of its
+    // newest ones, with any date, and any member can write them; the next record would vouch for them. A record under a key that is not the current
+    // one is this node's if something under the current key links down to it, or if it is at or below what the node wrote down that it sealed last. The
+    // others stay in the store and are counted.
+    let sealed = ctx.audit_history.sealed_last();
     let mut doubtful = Vec::new();
-    records.retain(|r| {
-        let keep = keys.of_record(r).is_none_or(|s| s.may_be_own(r, seen));
-        if !keep {
-            doubtful.push(r.record.seq);
+    let mut own: std::collections::HashSet<[u8; 32]> = own_checkpoints_in_store(ctx, node, &keys).into_iter().map(|c| c.prev_hash).chain(sealed.map(|(_, hash)| hash)).collect();
+    let mut newest_own = None;
+    let mut kept: Vec<SignedAuditRecord> = Vec::with_capacity(records.len());
+    for r in records.into_iter().rev() {
+        let hash = r.record.content_hash();
+        match keys.of_record(&r) {
+            Some(s) if s.state == super::audit_history::AuditKeyState::Current || own.contains(&hash) => {
+                own.insert(r.record.prev_hash);
+                newest_own = newest_own.or(Some((r.record.seq, hash)));
+                kept.push(r);
+            }
+            Some(s) => doubtful.push((r.record.seq, if s.state == super::audit_history::AuditKeyState::Stolen { super::audit_history::AuditDoubt::KeyStolen } else { super::audit_history::AuditDoubt::NotLinked })),
+            // No key of the node signed it: the walk below says so.
+            None => kept.push(r),
         }
-        keep
-    });
+    }
+    kept.reverse();
+    let records = kept;
     // The head journal (`[persistence]` only): what this node offered to the sink, whatever the store kept. `start()`
     // refuses an unreadable journal before this runs, so an error here is read as no journal.
     let journaled = journaled_head(ctx).ok().flatten();
-    let (anchor_seq, anchor_prev) = match anchor(ctx, node, &keys, &records) {
+    let (anchor_seq, anchor_prev) = match own_anchor(ctx, node, &keys, &records) {
         Some(a) => a,
         // No record and no checkpoint — but the journal holds a head, or genesis's slot is held (#995: a seal
         // superseded at seq 0 was still offered to the sink), so there is a head to move past.
-        None if journaled.is_some() || slot(ctx, node, 0) != Slot::Free => (0, [0u8; 32]),
+        None if journaled.is_some() || sealed.is_some() || slot(ctx, node, 0) != Slot::Free => (0, [0u8; 32]),
         None => return None,
     };
     let journaled_seq = journaled.map(|(j, _)| j);
@@ -1389,6 +1425,12 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         Some((seq, hash)) => (seq.saturating_add(1), hash),
         None => (anchor_seq, anchor_prev),
     };
+    // Not below what it wrote down, nor below its newest record under the current key, though the records between are gone.
+    for (seq, hash) in sealed.into_iter().chain(newest_own) {
+        if let Some(after) = seq.checked_add(1).filter(|after| *after > head_next) {
+            (head_next, last_hash) = (after, hash);
+        }
+    }
     let mut journal_ahead = None;
     if let Some((j, hash)) = journaled
         && let Some(after) = j.checked_add(1)
@@ -1407,9 +1449,9 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     let held = held_slots(ctx, node, anchor_seq.max(newest_boundary));
     let mut held_runs = Vec::new();
     let mut runs_overflow = runs_from_sorted(&held, &mut held_runs);
-    let mut unverified: Vec<u64> = seg.unverified.iter().chain(&doubtful).copied().collect();
+    let mut unverified: Vec<u64> = seg.unverified.iter().copied().chain(doubtful.iter().map(|(seq, _)| *seq)).collect();
     unverified.sort_unstable();
-    let first_error = seg.first_error.or_else(|| doubtful.first().map(|&seq| AuditVerifyError::Unattested { seq, why: super::audit_history::AuditDoubt::KeyStolen }));
+    let first_error = seg.first_error.or_else(|| doubtful.last().map(|&(seq, why)| AuditVerifyError::Unattested { seq, why }));
     let unverified_range = unverified.first().zip(unverified.last()).map(|(a, b)| (*a, *b));
     let mut unverified_runs: Vec<(u64, u64)> = Vec::new();
     runs_overflow += runs_from_sorted(&unverified, &mut unverified_runs);

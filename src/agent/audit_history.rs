@@ -193,12 +193,6 @@ impl Signer {
     pub(crate) fn ed25519(&self) -> &PublicKey {
         &self.ed25519
     }
-
-    /// Whether `r` can be this node's own, for a node that takes up its own stream at a start: always, but under a stolen key only up to
-    /// the stated time, and no further than `seen`, the last record this node had seen of itself, where it remembers one.
-    pub(crate) fn may_be_own(&self, r: &SignedAuditRecord, seen: Option<u64>) -> bool {
-        self.end.is_none_or(|e| e.stolen.is_none() || (r.record.hlc <= e.cut_off && seen.is_none_or(|last| r.record.seq <= last)))
-    }
 }
 
 /// The keys of `node` that can have signed its history, newest first.
@@ -362,10 +356,13 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
         current: bool,
         /// The earliest time a point at or above it was seen.
         seen: Option<u64>,
+        /// The run under the current key it belongs to.
+        tip: Option<usize>,
     }
     let mut standing = vec![AuditStanding::Unattested(AuditDoubt::NotSigned); records.len()];
     let mut tips: Vec<Tip> = Vec::new();
-    let mut above: Option<([u8; 32], Support)> = None;
+    // By the hash that is linked to, not by the place: what somebody put in between detaches nothing.
+    let mut above: HashMap<[u8; 32], Support> = HashMap::new();
     for i in (0..records.len()).rev() {
         let r = &records[i].record;
         let Some(signer) = by[i] else {
@@ -374,20 +371,23 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
             }
             continue;
         };
-        let linked = above.filter(|(prev, _)| *prev == hashes[i]).map(|(_, s)| s);
-        let mut has = linked.unwrap_or_default();
+        let mut has = above.remove(&hashes[i]).unwrap_or_default();
         let own = signer.state == AuditKeyState::Current;
         has.current |= own || vouched.contains_key(&hashes[i]);
         has.seen = [has.seen, seen.get(&hashes[i]).copied()].into_iter().flatten().min();
         standing[i] = stands(r, signer, has.current, has.seen);
         if has.current {
-            if linked.is_none_or(|l| !l.current) {
+            let at = *has.tip.get_or_insert_with(|| {
                 tips.push(Tip { seq: r.seq, hash: hashes[i], key: vouched.get(&hashes[i]).copied().unwrap_or(signer.key), run: HashSet::new() });
-            }
-            let run = &mut tips.last_mut().expect("pushed above").run;
-            run.extend([hashes[i], r.prev_hash]);
+                tips.len() - 1
+            });
+            tips[at].run.extend([hashes[i], r.prev_hash]);
         }
-        above = Some((r.prev_hash, has));
+        above.entry(r.prev_hash).and_modify(|other| {
+            other.current |= has.current;
+            other.seen = [other.seen, has.seen].into_iter().flatten().min();
+            other.tip = other.tip.or(has.tip);
+        }).or_insert(has);
     }
     // A point says another record was at the seq of one that stands: two branches.
     let points: HashMap<u64, HashSet<[u8; 32]>> = chains.iter().flat_map(|c| &c.points).filter(|p| seen.contains_key(&p.hash)).fold(HashMap::new(), |mut m, p| {
@@ -486,6 +486,8 @@ enum Entry {
     Certificate { node: NodeId, record: Vec<u8> },
     Points { node: NodeId, version: u64, chains: Vec<Chain> },
     OwnCheckpoint(OwnCheckpoint),
+    /// The seq and hash of the record this node sealed last, by its own head and not by the store.
+    Sealed { seq: u64, hash: [u8; 32] },
 }
 
 #[derive(Default)]
@@ -494,6 +496,9 @@ pub(crate) struct Remembered {
     certificates: HashMap<NodeId, HashMap<[u8; 32], Arc<[u8]>>>,
     chains: HashMap<NodeId, Vec<Chain>>,
     own_checkpoints: Vec<OwnCheckpoint>,
+    sealed: Option<(u64, [u8; 32])>,
+    /// The highest seq of a record under its own key that this node did not seal, as last said.
+    strange: Option<u64>,
     /// The journal, from the start to the last look of a shutdown.
     journal: Option<Arc<super::journal::Journal>>,
     /// What the journal has not been given.
@@ -560,6 +565,7 @@ impl AuditHistory {
                     read.chains.insert(node, chains);
                 }
                 Entry::OwnCheckpoint(c) => read.own_checkpoints.push(c),
+                Entry::Sealed { seq, hash } => read.sealed = Some((seq, hash)),
             }
         }
         Ok(Opened { journal, read })
@@ -585,9 +591,35 @@ impl AuditHistory {
         self.lock().own_checkpoints.iter().filter(|c| c.key == *key).copied().collect()
     }
 
-    /// The last point of its own stream this node remembers having seen.
-    pub(crate) fn last_seen(&self, node: &NodeId) -> Option<Point> {
-        self.lock().chains.get(node)?.iter().filter_map(|c| c.points.last()).max_by_key(|p| p.at_ms).copied()
+    /// The record this node wrote down as the last it had sealed.
+    pub(crate) fn sealed_last(&self) -> Option<(u64, [u8; 32])> {
+        self.lock().sealed
+    }
+
+    /// Write down what this node has sealed last: at each look, at a rotation and at the end. A start goes on from there, whatever is in the store.
+    pub(crate) fn note_sealed(&self, ctx: &TaskCtx) {
+        let head = {
+            let chain = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+            chain.next_seq.checked_sub(1).map(|seq| (seq, chain.last_hash))
+        };
+        let mut inner = self.lock();
+        if let Some((seq, hash)) = head.filter(|h| inner.sealed != Some(*h)) {
+            inner.sealed = Some((seq, hash));
+            inner.unwritten.push(Entry::Sealed { seq, hash });
+        }
+    }
+
+    /// **A record of this node's under its current key that it did not seal**: somebody else has the key. It is not remembered as seen, and it is said.
+    fn only_what_it_sealed(&self, ctx: &TaskCtx, judged: &mut Judged) {
+        // Read after the records were, so a seal in between is no stranger's.
+        let next = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).next_seq;
+        let strange: Vec<u64> = judged.tips.iter().map(|t| t.seq).filter(|seq| *seq >= next).collect();
+        judged.tips.retain(|t| t.seq < next);
+        let new = strange.iter().max().is_some_and(|seq| self.lock().strange.replace(*seq) != Some(*seq));
+        if new {
+            tracing::error!(node = %ctx.node_id, seqs = ?&strange[..strange.len().min(8)], "audit: records signed with THIS NODE'S CURRENT KEY are in its log that it did not seal: somebody \
+                else has the key. Rotate it, and call the old one stolen (docs/operations/cert-rotation.md)");
+        }
     }
 
     /// The streams in which two branches have support, and those with a chain that found no place.
@@ -690,10 +722,12 @@ impl AuditHistory {
     /// Leave one entry a stream, a certificate and a checkpoint in the journal.
     async fn compact(&self) {
         let Some(journal) = self.lock().journal.clone() else { return };
+        let sealed;
         let (mut versions, mut certificates, mut checkpoints) = (HashMap::new(), HashSet::new(), HashSet::new());
         {
             let inner = self.lock();
             certificates.extend(inner.certificates.values().flat_map(HashMap::values).map(|r| mycelium_core::tls::sha256(r)));
+            sealed = inner.sealed;
             checkpoints.extend(inner.own_checkpoints.iter().map(|c| (c.seq, c.prev_hash)));
         }
         let entries = match super::journal::read_journal(journal.path()) {
@@ -709,6 +743,7 @@ impl AuditHistory {
             Ok(Entry::Points { node, version, .. }) => versions.get(&node).is_none_or(|v| version >= *v),
             Ok(Entry::Certificate { record, .. }) => certificates.contains(&mycelium_core::tls::sha256(&record)),
             Ok(Entry::OwnCheckpoint(c)) => checkpoints.contains(&(c.seq, c.prev_hash)),
+            Ok(Entry::Sealed { seq, hash }) => sealed.is_none_or(|s| s == (seq, hash)),
             Err(_) => true,
         });
         if let Err(e) = journal.rewrite(keep).await {
@@ -719,6 +754,7 @@ impl AuditHistory {
 
 /// Look at every stream held here, and remember what stands.
 pub(crate) fn look(ctx: &TaskCtx) {
+    ctx.audit_history.note_sealed(ctx);
     for node in super::audit::stream_nodes(ctx) {
         look_at(ctx, &node);
     }
@@ -729,7 +765,10 @@ pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) {
     let held: HashSet<[u8; 32]> = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
     let signers = signers(ctx, node);
     let chains = ctx.audit_history.lock().chains.get(node).cloned().unwrap_or_default();
-    let judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains);
+    let mut judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains);
+    if node == &ctx.node_id {
+        ctx.audit_history.only_what_it_sealed(ctx, &mut judged);
+    }
     ctx.audit_history.remember(node, &judged, &signers, &held, mycelium_core::sim_seam::wall_now_ms());
 }
 
