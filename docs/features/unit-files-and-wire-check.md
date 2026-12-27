@@ -111,9 +111,9 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
   serving](model-serving.md)'s `while_live` line stays true (it names `ns` and `name`).
 - **A key that is not a key is refused at load** ([upgrade note](../guide/deprecations.md#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-2450-1086),
   #1086): every entry of `[hosts]`' `trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and every
-  `publisher_namespaces` key ([unit-file § hosts](../reference/unit-file.md#hosts)), is `ed25519:<64 hex>` — the
+  `publisher_namespaces` key ([unit-file § hosts](../reference/unit-file.md#hosts)), is `pair:<64 hex>`, a key's id as `mycelium-artifact keygen` prints it — the
   lower-case prefix, no white space, 64 hex digits — or the unit is refused naming the field, in the stem's words. Before,
-  wire-check read `trusted_publishers = ["ed25519:coop-ci"]` beside an identical binding as a host, and a stem refused
+  wire-check read `trusted_publishers = ["pair:coop-ci"]` beside an identical binding as a host, and a stem refused
   the same file at start; now wire-check, `test --faults`, `mycelium declare`, `units/declare` (400 `invalid unit file`)
   and the stem read it one way. An operator key is compared with the trusted keys as a key, so two spellings of one key
   load; and wire-check counts no placeholder host or reviewer even in a `Unit` built in code and never validated

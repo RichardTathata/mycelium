@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! mycelium-stem --units <unit.toml> [-c <gossip.toml>] [-p <port>] [--host <ip>] [-r <peers>]
-//!               [--library <dir>] [--librarian <manifest> --publisher ed25519:<hex>]
+//!               [--library <dir>] [--librarian <manifest> --publisher pair:<hex>]
 //!               [--tick-ms <n>] [--self-elect <p>] [--trace-dir <dir>]
 //! ```
 //!
@@ -37,8 +37,10 @@ fn usage() -> ! {
              --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage-<node>; a\n\
                                         librarian over a store: $TMPDIR/mycelium-librarian-stage-<node>). One stage\n\
                                         directory per process: opening it removes an earlier run's half-written files\n\
+             --stage-limit-gib <n>      the most a stem's stage holds in all (default 256); a librarian's mirror is not limited\n\
+             --stage-least-kib-per-sec <n>  give up a pull that comes in slower (default 256); lower it on a slow line\n\
              --librarian <manifest>     also take the librarian role over --library and this manifest\n\
-             --publisher ed25519:<hex>  the manifest's publisher key (with --librarian)\n\
+             --publisher pair:<hex>  the manifest's publisher key (with --librarian)\n\
              --tick-ms <n>              provisioner tick (default 500)\n\
              --self-elect <p>           self-election probability per round (default 0.5)\n\
              --trace-dir <dir>          write the decision trace (decisions.jsonl + its counters) there on shutdown\n\
@@ -74,6 +76,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut trace_dir: Option<String> = None;
     let mut manifest_source: Option<String> = None;
     let mut stage_dir: Option<String> = None;
+    let mut stage_least = mycelium_wasm_host::DEFAULT_LEAST_PULL_BYTES_PER_SEC;
+    let mut stage_limit = mycelium_wasm_host::DEFAULT_MAX_STAGE_TOTAL_BYTES;
     let mut doctor = false;
 
     let mut args = std::env::args().skip(1);
@@ -103,6 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--manifest-source" => manifest_source = Some(val()),
 
             "--stage-dir" => stage_dir = Some(val()),
+            "--stage-least-kib-per-sec" => stage_least = val().parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(1 << 10)).unwrap_or_else(|| usage()),
+            "--stage-limit-gib" => stage_limit = val().parse::<u64>().ok().filter(|n| *n > 0).and_then(|n| n.checked_mul(1 << 30)).unwrap_or_else(|| usage()),
             "--doctor" => doctor = true,
             // One line, the crate's version: what the release workflow's smoke runs (adopter-surface X0).
             "-V" | "--version" => { println!("mycelium-stem {}", env!("CARGO_PKG_VERSION")); std::process::exit(0) }
@@ -157,21 +163,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     opts.trace = sink.clone();
     opts.stage_dir = stage_dir.as_ref().map(std::path::PathBuf::from);
     opts.max_stage_bytes = mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES;
+    opts.max_stage_total_bytes = stage_limit;
+    opts.least_pull_bytes_per_sec = stage_least;
 
     // The librarian's publisher key, parsed once: the librarian owns it, and (A3) the gateway
     // publish route refuses entries under it, since the librarian's manifest would tombstone them.
-    let librarian_publisher: Option<[u8; 32]> = match (&librarian, &publisher) {
+    let librarian_publisher: Option<mycelium::sig::KeyId> = match (&librarian, &publisher) {
         (Some(_), Some(p)) => {
-            let key = p.strip_prefix("ed25519:").ok_or("--librarian needs --publisher ed25519:<hex>")?;
-            let bytes = (0..32)
-                .map(|i| u8::from_str_radix(key.get(2 * i..2 * i + 2).unwrap_or("zz"), 16))
-                .collect::<Result<Vec<u8>, _>>()
-                .map_err(|_| "--publisher must be ed25519:<64 hex>")?;
-            let mut k = [0u8; 32];
-            k.copy_from_slice(&bytes);
-            Some(k)
+            Some(mycelium_wasm_host::publisher_from_str(p).map_err(|e| format!("--publisher: {e}"))?)
         }
-        (Some(_), None) => return Err("--librarian needs --publisher ed25519:<hex>".into()),
+        (Some(_), None) => return Err("--librarian needs --publisher pair:<hex>".into()),
         _ => None,
     };
 
@@ -228,7 +229,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::env::temp_dir().join(format!("mycelium-librarian-stage-{node}"))
                     });
                     let staged = Arc::new(mycelium_wasm_host::DiskStagedSource::open(Arc::clone(&store) as Arc<_>, &stage_dir)?
-                        .with_max_stage_bytes(mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES));
+                        .with_max_stage_bytes(mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES)
+                        .with_least_bytes_per_sec(stage_least));
                     let manifest_url = manifest_source.clone().unwrap_or_else(|| l.clone());
                     let manifest_store: Arc<dyn mycelium_wasm_host::ManifestSource> =
                         Arc::new(mycelium_wasm_host::ObjectStoreFetcher::from_url(&manifest_url, egress)?);

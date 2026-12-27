@@ -730,6 +730,69 @@ mod tests {
         assert!(r.reason.contains("no unit in"), "{}", r.reason);
     }
 
+    /// **A node whose grant journals Mycelium 2.x wrote does not start, and the doctor says so first**: the file is named, with
+    /// what to do, each of the two on its own, through both doors, and is left as it was. The same directory with 3.0's entries,
+    /// with an entry nothing understands, or empty, is no refusal of this kind.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[tokio::test]
+    async fn a_grant_journal_of_2_x_refuses_the_start_and_the_doctor_names_it() {
+        let port = crate::test_util::alloc_port();
+        let root = std::env::temp_dir().join(format!("mycelium-doctor-grant-journals-{port}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let grants = root.join(format!("127.0.0.1:{port}")).join("grants");
+        std::fs::create_dir_all(&grants).unwrap();
+        let journal = |entries: &[&str]| entries.iter().flat_map(|e| [&(e.len() as u32).to_le_bytes()[..], e.as_bytes()].concat()).collect::<Vec<u8>>();
+        let used = include_str!("../tests/fixtures/grant-use-journal/2.x.jsonl").lines().next().unwrap();
+        let answered = r#"{"e":"answered","key":"grant/node:127.0.0.1:7000/r1","answer":"issued","until_ms":1794872800000,"at_ms":1794700000000}"#;
+        let ours = include_str!("../tests/fixtures/grant-use-journal/entries.jsonl").lines().next().unwrap();
+        let path = write_cfg("grant-journals", &format!("bind_port = {port}\n[persistence]\nbase_path = \"{}\"\n", root.display()));
+        let agent = || {
+            let cfg = GossipConfig::load_from_file(&path).expect("loads");
+            GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port).expect("node"), cfg)
+        };
+        for (file, entry) in [("uses.journal", used), ("decisions.journal", answered)] {
+            // Behind an entry of 3.0's: one of 2.x anywhere in it is enough.
+            let written = journal(&[ours, entry]);
+            std::fs::write(grants.join(file), &written).unwrap();
+            let refusal = run(Some(&path)).refusal.unwrap_or_else(|| panic!("{file}: the doctor names no refusal"));
+            assert_eq!((refusal.stage, refusal.field.as_str()), ("preflight", "persistence"), "{refusal:?}");
+            for says in [grants.join(file).display().to_string().as_str(), "§280", "keep the certificates", root.join(format!("127.0.0.1:{port}")).display().to_string().as_str()] {
+                assert!(refusal.reason.contains(says), "{file}: {says:?} is not in {}", refusal.reason);
+            }
+            assert_eq!(run_attached(Some(&path), |a| a).refusal.as_ref(), Some(&refusal), "both doors say the same thing");
+            let a = agent();
+            let err = a.start().await.expect_err("STARTED over a journal of 2.x");
+            a.shutdown().await;
+            assert_eq!(refusal.reason, err.to_string());
+            assert_eq!(std::fs::read(grants.join(file)).unwrap(), written, "left as it was");
+            std::fs::remove_file(grants.join(file)).unwrap();
+        }
+        // An entry of a later form: the uses it records count, so the node is not to start without them.
+        let later = ours.replace("\"v\":3", "\"v\":4");
+        assert_ne!(later, ours);
+        std::fs::write(grants.join("uses.journal"), journal(&[ours, &later])).unwrap();
+        let refusal = run(Some(&path)).refusal.expect("the doctor names a later form");
+        assert!(refusal.reason.contains("a later version") && !refusal.reason.contains("Move "), "{refusal:?}");
+        let a = agent();
+        assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal of a later form").to_string());
+        a.shutdown().await;
+        std::fs::remove_file(grants.join("uses.journal")).unwrap();
+        // One that cannot be read: a directory in its place.
+        std::fs::create_dir(grants.join("decisions.journal")).unwrap();
+        let refusal = run(Some(&path)).refusal.expect("the doctor names a journal that cannot be read");
+        assert!(refusal.reason.contains("decisions.journal") && refusal.reason.contains("cannot be read"), "{refusal:?}");
+        let a = agent();
+        assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal that cannot be read").to_string());
+        a.shutdown().await;
+        std::fs::remove_dir(grants.join("decisions.journal")).unwrap();
+        for entries in [&[ours][..], &["not an entry"], &[]] {
+            std::fs::write(grants.join("uses.journal"), journal(entries)).unwrap();
+            let refusal = run(Some(&path)).refusal;
+            assert!(refusal.as_ref().is_none_or(|r| !r.reason.contains("§280")), "{entries:?}: {refusal:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// #1074: an audit head journal (#995) holding an entry that does not read is the refusal `start()` would give —
     /// stage `preflight`, field `persistence`, `start()`'s words — through both doors (`run`, `run_attached`), and the
     /// file is left as it was. Without `[tls]` `start()` does not read the journal, so neither does the doctor; a

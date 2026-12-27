@@ -137,7 +137,10 @@ Human-operator auth, not agent identity.
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
 messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
 own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
-`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use. The other
+`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
+revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
+member view or its configured external issuers (`knowledge::issuer::verify_record_by`); and AgentFacts' two (document, field;
+`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
@@ -160,6 +163,8 @@ sections of this page describe signatures a later change converts. The rules a c
   `federation::PartnerKeys` is the pattern where configuration holds raw keys: it reads each once and asks the
   configuration's own rule which are acceptable now, so there is one rule. A key that cannot be read gets a refusal of its
   own, never the author's *bad signature* — but only when the author has no usable key left, or every forger is told of it.
+- **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
+  id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
   `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
@@ -862,7 +867,8 @@ clear such a cache at a change of roots instead**: a judgment running across `ac
 the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
 while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
 (`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
-with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. **It is no
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. A clock that is behind makes it forget the records dated ahead of that clock, which are
+refused before it is asked: one more check of each once the clock is right. **It is no
 defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
 4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
 10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
@@ -885,7 +891,7 @@ record is refused `client_signature_required` at the gateway's doors and at the 
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
 issuance, so interleaved feeds cannot restore a superseded key). **A client key is never an issuer's:**
-`verify_signed_by` reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
+`verify_record_by` (and `verify_signed_by`, for a record not in the envelope yet) reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
 possession step (`verify_client`) — so no mandate, checkpoint, cohort declaration, head, record or removal verifies
 under one. The issue signs the resource it evaluated into the grant (`bound:resource:`); the revocation evaluates that.
 The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A2aClient` with a `ClientSigner`; the
@@ -1252,6 +1258,13 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   (`NodeCapabilityConfig::validate`) unless `accept_unsigned = true` says otherwise on purpose — the 2.18.1
   rule: a setting a node cannot be seen to mean is refused, not run silently. The provisioner's own
   predicate (`provenance_ok`) still reads an empty list as *admit all*; the refusal lives at the unit file.
+- **A catalogue line is a pair-signed record with an expiry, and an acceptance names its fleets (2026-12-27).** A key is named by its
+  id (`pair:<hex>`, `sig::KeyId`) and the line carries the key, so a reader hashes the key, asks whether the id is trusted, and only
+  then reads it (`sig::KeyCache::pair`). ML-DSA signing is randomised, so **a signature's bytes identify nothing**: an acceptance is
+  over the line's content, a republish compares content (`same_content`), and nothing compares two encodings to learn whether they
+  are one line. A round reads each line several times, so verified signatures are remembered by the digest of everything they were
+  checked over (`catalog::verified`), successes only. Expiry is read after provenance, once a round (`now_ms`), by both passes and by
+  the contest: an expired line of the first publisher must not hold a name. It stops new installs only (D9).
 - **What an install decides, and what it does not (SR4's audit, 2026-12-19).** Integrity and authenticity are
   decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
   (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
@@ -1277,7 +1290,7 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
   an availability gap while it re-installs, or on restart), which re-decides; a hand-wired install chose before it
-  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` keeps only
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers, fleet)` keeps only
   lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
   cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
   and the coop demos choose through it, the unchecked host method went at 3.0.0, and `resolve_best` is
@@ -1391,17 +1404,17 @@ deliberate where it is used:
 - **Strict**, `mycelium_core::tls::verify_bytes` → `VerifyingKey::verify_strict`: refuses a weak (small-order) key and
   a mixed-order or non-canonical `R`. Every record the core and `mycelium` read uses it: consensus payloads, owner-signed
   KV records, identity, audit, role claims, grants, decisions and knowledge records. The signing envelope, and the
-  federation's records in it, verify strictly too, by its own rule.
+  federation's records and AgentFacts in it, verify strictly too, by its own rule.
 - **Lax**, `Verifier::verify` (cofactorless, not strict) in `src/agent/revocation.rs` and in the companions' readers:
-  `mycelium-commitment`, `mycelium-agentfacts`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
+  `mycelium-commitment`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
   a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
   fixture). A reader that trusts a key only because it is *configured* is safe either way. A reader that would take the
-  key **from the record it verifies** must not use the lax mode. Of the lax readers, only `SignedFacts::verify`
-  (agentfacts) embeds its own key, and it states that trusting that key is the caller's decision.
+  key **from the record it verifies** must not use the lax mode; none of the lax readers does. `SignedFacts::verified_as_stated` (agentfacts)
+  reads its own record's key and is strict; trusting that key is the caller's decision.
 
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
 the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
-node key is written in, the records of eleven signing sites, and the strict/lax acceptance of eight edge shapes. The
+node key is written in, the records of ten signing sites, and the strict/lax acceptance of eight edge shapes. The
 other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the grant records, the knowledge heads and the wasm host's rights head) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
 to the bytes such a site builds is not caught here. Every fixture entry has an owning test, which fails on an entry it
 does not compute. The 914

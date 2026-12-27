@@ -297,8 +297,9 @@ curl -s http://node:8080/.well-known/agent-facts.json | jq
 curl -s http://node:8080/.well-known/agent-facts/domain.json | jq '.nodes[].node'
 ```
 
-The document is self-signed (Ed25519) — a fetcher verifies it against
-`public_key_b64`, the key served beside it; trust is the fetcher's decision (no issuer authority). The
+The document is self-signed — a fetcher verifies it with
+`public_key_b64` and `fleet`, served beside it
+([the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet)); trust is the fetcher's decision (no issuer authority). The
 [coop demos](../../examples/coop/) all mount the lens, so while any of them runs
 you can `curl` the printed gateway port to inspect it live.
 

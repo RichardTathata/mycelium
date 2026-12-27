@@ -13,6 +13,7 @@
 use super::*;
 use crate::mandate::grant::{SignedMandateGrant, GRANT_SCOPE_PREFIX};
 use crate::mandate::{Mandate, PrincipalId, TermId};
+use mycelium_core::sig;
 use super::super::state_machine::{bounded, grant_tool_name_too_long};
 
 /// The route's own vocabulary on a refusal.
@@ -439,7 +440,7 @@ fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
         c.checkpoint.authority.as_str() == this_node
             && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
-            && ctx.tls.get().is_some_and(|tls| own_keys(ctx, tls).iter().any(|k| mycelium_core::tls::verify_bytes(k, &c.checkpoint.canonical_bytes(), &c.signature)))
+            && ctx.tls.get().is_some_and(|tls| sig::verify(&sig::domain::MANDATE_CHECKPOINT, tls.fleet(), &own_keys(ctx, tls), &c.checkpoint.canonical_bytes(), &c.signature).is_ok())
     });
     if verified.is_none() {
         ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -949,8 +950,8 @@ async fn decide_grant_checked(
                 valid_from_ms: now_ms,
                 valid_until_ms: now_ms + ttl_ms,
             };
-            let signature = mycelium_core::tls::sign_bytes(&tls.signing_key(), &mandate.canonical_bytes()).to_vec();
-            let grant = SignedMandateGrant { mandate, signature };
+            let key_of_node = sig::SecretKey::ed25519(&tls.signing_key());
+            let grant = SignedMandateGrant::sign(mandate, &key_of_node, tls.fleet()).map_err(cannot_sign)?;
             // A grant's revocation standing must be *known* for it to be established: the issuing node is the grant's
             // authority, so it publishes the first checkpoint for the grant's scope (nothing revoked) — offered to its
             // own execution authority here, and written beside the grant for another node's authority to feed from
@@ -962,10 +963,7 @@ async fn decide_grant_checked(
                 issued_at_ms: now_ms,
                 revoked: std::collections::BTreeSet::new(),
             };
-            let signed_checkpoint = crate::mandate::authority::SignedRevocationCheckpoint {
-                signature: mycelium_core::tls::sign_bytes(&tls.signing_key(), &checkpoint.canonical_bytes()).to_vec(),
-                checkpoint,
-            };
+            let signed_checkpoint = crate::mandate::authority::SignedRevocationCheckpoint::sign(checkpoint, &key_of_node, tls.fleet()).map_err(cannot_sign)?;
             // On this node's own record before anything is offered or written (I7-S, PR 2), held while the grant
             // stands too: a re-issue under it would lower a revocation's checkpoint.
             let spent = &ctx.grant_decisions_spent;
@@ -975,7 +973,7 @@ async fn decide_grant_checked(
                 return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the issue was not recorded in this node's decision journal, so no grant is issued: {e}")));
             }
             if let Some(authority) = ctx.execution_authority.get() {
-                let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, &gateway_member_keys(ctx));
+                let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, Some(tls.fleet()), &gateway_member_keys(ctx));
             }
             // The checkpoint is on disk before the grant is: a grant whose first checkpoint a restart cannot find is
             // not established at a verifier (external review 2026-10-31, R3 — the sibling of the use marker).
@@ -1418,9 +1416,8 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     };
     // Any key this node has held counts, not only the current one: a grant issued before a `rotate_identity` is still
     // this node's to revoke (#743's review, round 2). Bytes no key of this node signed are refused.
-    let canonical = grant.mandate.canonical_bytes();
-    if !own_keys(ctx, tls).iter().any(|k| mycelium_core::tls::verify_bytes(k, &canonical, &grant.signature)) {
-        return Err(unreadable(format!("{key}/issued is not signed by any key of this node's identity")));
+    if sig::verify(&sig::domain::MANDATE_GRANT, tls.fleet(), &own_keys(ctx, tls), &grant.mandate.canonical_bytes(), &grant.signature).is_err() {
+        return Err(unreadable(format!("{key}/issued is not signed, for this fleet, by any key of this node's identity")));
     }
     if grant.mandate.holder.as_str() != holder_principal {
         return Err(unreadable(format!("{key}/issued is held by {}, not {holder_principal}", grant.mandate.holder.as_str())));
@@ -1482,12 +1479,10 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
         issued_at_ms: now_ms,
         revoked: std::iter::once(grant.mandate.term.clone()).collect(),
     };
-    let signed_checkpoint = crate::mandate::authority::SignedRevocationCheckpoint {
-        signature: mycelium_core::tls::sign_bytes(&tls.signing_key(), &checkpoint.canonical_bytes()).to_vec(),
-        checkpoint,
-    };
+    let signed_checkpoint = crate::mandate::authority::SignedRevocationCheckpoint::sign(checkpoint, &sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet())
+        .map_err(cannot_sign)?;
     if let Some(authority) = ctx.execution_authority.get() {
-        let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, &gateway_member_keys(ctx));
+        let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, Some(tls.fleet()), &gateway_member_keys(ctx));
         // Work admitted under the grant and still running is stopped now, not at the next sweep.
         authority.sweep(now_ms);
     }
@@ -1541,7 +1536,7 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
 /// Every key this node's identity has held — the current one, those its identity record carries (`peer_keys` for
 /// itself, the rotation history) and its certificate-anchored ones: the set `gateway_member_keys` holds for this node,
 /// read without the `compliance` feature that builds the rest of that map.
-fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<[u8; 32]> {
+fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<sig::PublicKey> {
     let mut keys = vec![tls.verifying_key_bytes()];
     let mut add = |k: &[u8; 32]| {
         if !keys.contains(k) {
@@ -1554,7 +1549,12 @@ fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<[u8; 32]> {
     if let Some(standing) = ctx.key_standing.get(&ctx.node_id) {
         standing.anchored.iter().flatten().for_each(&mut add);
     }
-    keys
+    keys.iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
+}
+
+/// This node's identity key did not sign: its cryptographic backend failed.
+fn cannot_sign(e: sig::SignError) -> GrantRefusal {
+    GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "not_signed", format!("nothing is written: {e}"))
 }
 
 /// [`write_record`]'s durable form: the receipt path's required-sync write — on the WAL and fsynced before it is

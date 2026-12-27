@@ -40,8 +40,8 @@ pub(crate) fn test_kv(max: usize) -> std::sync::Arc<KvState> {
 /// Envelope magic: `L1`.
 const MAGIC: [u8; 2] = [0x4C, 0x31];
 /// The slot's **sentinel** (`…/s`): written, with the same bytes, by every writer of a decision record
-/// for the slot and never collected, so a slot that has ever had a record is never read the legacy
-/// way, even after its lower records are tombstoned and swept (design §2.3, §8).
+/// for the slot and never collected, so a slot that has ever had a record is told from one
+/// never decided, even after its lower records are tombstoned and swept (design §2.3, §8).
 pub(crate) const SENTINEL: [u8; 2] = [0x4C, 0x53];
 
 /// How long a decision holds.
@@ -394,10 +394,10 @@ pub(crate) struct Top {
 /// What this node knows of a slot.
 #[derive(Clone, Debug)]
 pub(crate) enum SlotView {
-    /// No record key at all: a slot never decided under row A — the legacy reading applies (design §2.3).
+    /// No record key at all: never decided, or its decision has not reached this node. Not live.
     NoRecord,
     /// The slot has had records (its sentinel is here) but no record is held: the latest decision has
-    /// not arrived here. Reads as not live; never falls back to the legacy reading.
+    /// not arrived here. Not live.
     Unknown,
     /// The highest-ballot decision record held.
     Top(Box<Top>),

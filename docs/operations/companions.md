@@ -416,9 +416,14 @@ an absent section.
 - **Needs a `tls` identity.** The facts are self-certified, so the signing key *is* the node's Ed25519
   identity. Without one the route answers **`503`** — the node is up but has nothing to self-certify.
   A 503 here is a configuration answer, not a fault.
-- **Observe.** Fetch the routes. Two counters: `mycelium_agentfacts_records_refused_total{record}`, records that did not
-  verify (it should stay flat), and `mycelium_agentfacts_unsafe_number_total{outcome}`, numbers of 2^53 or more, and values
+- **Observe.** Fetch the routes. Two counters: `mycelium_agentfacts_records_refused_total{record,reason}`, records that did not
+  verify (it should stay flat; `another_node`, `another_field` and `another_fleet` are genuine fields out of their place), and `mycelium_agentfacts_unsafe_number_total{outcome}`, numbers of 2^53 or more, and values
   nested too deeply to be read back, met while signing.
+- **Outside readers** check a signature with what the routes serve, by
+  [these steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet). One that must know whose facts it reads needs
+  **each node's public key** from you, by a way it trusts: a copy that names your node and your fleet's id, signed by somebody
+  else's key, verifies too. Tell those readers when a node changes its key, and at once when one is stolen: they do not see your
+  revocations. The fleet id (`mycelium tls show`) is no proof.
 - **The federation runbook** is [federation.md](federation.md); this crate is only the *public
   discovery* half of chapter 17.
 

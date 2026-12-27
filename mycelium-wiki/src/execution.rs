@@ -33,6 +33,7 @@ use mycelium::mandate::authority::{
     SignedRevocationCheckpoint,
 };
 use mycelium::mandate::Mandate;
+use mycelium::sig::FleetId;
 
 use crate::mandate_fence::WriteAuthority;
 
@@ -108,13 +109,14 @@ impl ExecutionGateAuthority {
     }
 
     /// Offer a signed revocation checkpoint. Until one is accepted and while it stays fresh, every
-    /// write is refused as `RevocationUnknown`.
-    pub fn offer_checkpoint(&self, signed: &SignedRevocationCheckpoint, members: &impl MemberKeySource) -> CheckpointOffer {
+    /// write is refused as `RevocationUnknown`. It counts when it was signed for `fleet`, the curator's own
+    /// (`GossipAgent::fleet_id`).
+    pub fn offer_checkpoint(&self, signed: &SignedRevocationCheckpoint, fleet: FleetId, members: &impl MemberKeySource) -> CheckpointOffer {
         let now = (self.now_ms)();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *st;
         let (policy, clock) = (st.gate.freshness(), st.gate.clock());
-        st.revocations.offer(signed, &policy, clock, now, members, &self.external)
+        st.revocations.offer(signed, &policy, clock, now, fleet, members, &self.external)
     }
 
     /// Install a later epoch at the store. Never goes backwards. A curator whose mandate carries an

@@ -210,8 +210,7 @@ async fn an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request() {
             issued_at_ms: now,
             revoked: std::iter::once(crate::mandate::TermId::new(request).unwrap()).collect(),
         };
-        let signature = mycelium_core::tls::sign_bytes(key, &cp.canonical_bytes()).to_vec();
-        bytes::Bytes::from(serde_json::to_vec(&crate::mandate::authority::SignedRevocationCheckpoint { checkpoint: cp, signature }).unwrap())
+        bytes::Bytes::from(serde_json::to_vec(&crate::mandate::test_sign::checkpoint(key, cp, a.fleet_id().unwrap())).unwrap())
     };
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
     let own = a.task_ctx.tls.get().unwrap().signing_key();
@@ -376,8 +375,13 @@ async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restar
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while wal.sync().await.is_err() { assert!(std::time::Instant::now() < deadline, "the log never answered again"); }
         if then_refused {
-            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
-            let refused = post_decision(http_port, "relay-secret", &request, refuse).await;
+            // The node's bound of 400 ms is for the issue. The refusal first takes the issue back on the same disk, and one
+            // that needs longer is answered `not_durable`, the request still pending: the treasurer asks again, as told.
+            let refused = loop {
+                let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+                let answer = post_decision(http_port, "relay-secret", &request, refuse).await;
+                if code(&answer) != (503, Some("not_durable".into())) || std::time::Instant::now() > deadline { break answer; }
+            };
             assert_eq!(refused.0, 200, "{}", refused.1);
         }
         // A crash: what the log holds now is what the next start reads, with no snapshot of this process's store over it.

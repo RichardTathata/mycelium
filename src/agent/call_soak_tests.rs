@@ -43,7 +43,7 @@ use super::gateway_caller::{frame_minting, gateway_rpc_call_with_mandate, node_p
 use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
 use crate::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, CALL_TERM_MAX_BYTES};
+use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, CALL_TERM_MAX_BYTES};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{CancelClass, GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -160,6 +160,9 @@ impl Node {
     }
     fn now(&self) -> u64 {
         self.ctx().hlc.decision_now_ms()
+    }
+    fn fleet(&self) -> mycelium_core::sig::FleetId {
+        self.a.fleet_id().unwrap()
     }
     fn key(&self) -> Arc<ed25519_dalek::SigningKey> {
         self.ctx().tls.get().expect("a TLS identity").signing_key()
@@ -359,9 +362,9 @@ fn grant_for(g: &Node, p: &Node, resource: &str, arguments: &serde_json::Value, 
         valid_until_ms: until_ms,
     };
     let proof = mycelium_core::tls::sign_bytes(&key, &possession_message(&m, &possession_request(SKILL, resource, &digest)));
-    let first = call_mint::checkpoint(&key, &g.principal(), &m.scope, 1, g.now(), &[]);
-    let _ = p.authority.offer_checkpoint(&first, p.now(), &super::gateway_member_keys(p.ctx()));
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec(), mandate: m };
+    let first = call_mint::checkpoint((&key, g.fleet()), &g.principal(), &m.scope, 1, g.now(), &[]);
+    let _ = p.authority.offer_checkpoint(&first, p.now(), p.a.fleet_id(), &super::gateway_member_keys(p.ctx()));
+    let grant = crate::mandate::test_sign::grant(&key, m, g.fleet());
     serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
 }
 
@@ -794,6 +797,9 @@ async fn soak(s: Soak) -> Report {
     assert_eq!((p.authority.running_count(), g.authority.running_count()), (0, 0));
     // The gateway's collector (D-5): past the last window + 2·skew + `max_drain_secs` it holds nothing as issued and
     // deletes its own records; the tombstones reach the provider.
+    // The last window as the records say it: a batch whose launch took longer than the second allowed for it above ends later.
+    let ends = |(key, bytes): (Arc<str>, Bytes)| call_issuer::verified_window(g.ctx(), &key, &bytes).map(|w| w.valid_until_ms);
+    let last_until_ms = crate::store::scan_kv_prefix(&g.ctx().kv_state, "call/").into_iter().filter_map(ends).max().unwrap_or(last_until_ms);
     let floor = last_until_ms + 2 * SKEW_MS + 1_000;
     assert!(until(|| g.now() > floor, Duration::from_secs(30)).await, "the collector's floor passes");
     let (held_before, counted_before) = (g.call_keys(), c.call_records_collected.load(Ordering::Relaxed));
@@ -939,14 +945,11 @@ fn window_record(ctx: &super::TaskCtx, gateway: &str, term: &str, until_ms: u64)
 /// **Exit 18's bytes: the worst-case envelope against the 8 KiB cap.** One envelope carrying everything a call can:
 /// an OIDC user's exchanged token (`ot`, RS256, DPoP-bound by `cnf.jkt`);
 /// a client's grant in slot 1, bound to its resource and policy revision, with the client's own `cs`/`cn`; the
-/// resource claim; and the minted `call:` mandate with its base64 checkpoint in slot 2. Its size is **computed at its
-/// most** — two of its signatures are JSON arrays of decimals, whose width depends on the signature's bytes — and that
-/// fits the cap; its bytes are printed by field. The room left for the token is computed the same way: a token of
-/// that length is framed every time, held to a floor of 4 KiB, and one too long for even the shortest signatures is
+/// resource claim; and the minted `call:` mandate with its checkpoint in slot 2. It fits the cap; its bytes are printed by
+/// field. A token of the length left is framed every time, held to a floor of 4 KiB, and one a byte longer is
 /// framed by none (the dispatch's refusal by name, `caller_context_too_large`, is
 /// `an_envelope_past_the_cap_with_its_call_mandate_is_refused_by_name_and_writes_nothing`). A DPoP **proof** is not
-/// in the envelope: it goes to the IdP with the exchange. Seen failing first as it was written before #816's review
-/// (a binary search over frames whose size is not repeatable): 17 of the reviewer's 40 runs.
+/// in the envelope: it goes to the IdP with the exchange.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -981,7 +984,7 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     };
     let client_key = ed25519_dalek::SigningKey::from_bytes(&[73u8; 32]);
     let proof = mycelium_core::tls::sign_bytes(&client_key, &possession_message(&m, &possession_request("tools/call", &resource, &digest)));
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&n.key(), &m.canonical_bytes()).to_vec(), mandate: m };
+    let grant = crate::mandate::test_sign::grant(&n.key(), m, n.fleet());
     let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
     let slot1 = serde_json::to_value(PresentedMandate { grant, possession: b64(&proof) }).unwrap();
     let client = (
@@ -996,44 +999,20 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     let env: serde_json::Value = serde_json::from_slice(&framed[7..7 + len]).unwrap();
     let field = |k: &str| serde_json::to_vec(&env[k]).unwrap().len();
     assert!(["m", "cm", "ot", "cs", "cn", "r"].iter().all(|k| !env[*k].is_null()), "every slot is carried: {env}");
-    // **One sample is not the worst case** (#816's review): a `SignedMandateGrant`'s signature is a `Vec<u8>`, which
-    // JSON writes as an array of decimals — 129 to 257 bytes for 64 signature bytes — and each frame mints a fresh
-    // `cm` with fresh signatures, so the envelope's size moves by tens of bytes from one frame to the next. The
-    // bounds are therefore computed: every byte of every array-encoded signature at three digits (the most), and at
-    // one (the least). Everything else in the envelope has a fixed width.
-    let (mut arrays, mut to_most, mut to_least) = (0usize, 0usize, 0usize);
-    let mut stack = vec![&env];
-    while let Some(v) = stack.pop() {
-        match v {
-            serde_json::Value::Array(a) if a.len() == 64 && a.iter().all(|b| b.as_u64().is_some_and(|b| b < 256)) => {
-                arrays += 1;
-                for digits in a.iter().map(|b| b.to_string().len()) {
-                    to_most += 3 - digits;
-                    to_least += digits - 1;
-                }
-            }
-            serde_json::Value::Array(a) => stack.extend(a),
-            serde_json::Value::Object(o) => stack.extend(o.values()),
-            _ => {}
-        }
-    }
-    assert_eq!(arrays, 2, "the two array-encoded signatures: the client's grant (slot 1) and the call: mandate (slot 2)");
-    let (most, least) = (len + to_most, len - to_least);
-    assert!(most <= MAX_ENVELOPE_BYTES, "the envelope fits the cap whatever its signatures' bytes: at most {most} B");
-    // The room an exchanged token has beside everything else, whatever the signatures: the cap less the rest at its
-    // most. A token of that length always fits; one longer than the rest at its least allows never does.
-    let always_fits = MAX_ENVELOPE_BYTES - (most - ot.len());
-    let never_fits = MAX_ENVELOPE_BYTES - (least - ot.len()) + 1;
+    // Every field has a fixed width — each signature is one base64 string —, so one frame's size is every frame's, and the
+    // room an exchanged token has beside everything else is exact.
+    assert!(len <= MAX_ENVELOPE_BYTES, "the envelope fits the cap: {len} B");
+    let fits = MAX_ENVELOPE_BYTES - (len - ot.len());
     eprintln!(
-        "i4-pr4 exit 18, the worst-case envelope: at most {most} B of the {MAX_ENVELOPE_BYTES} B cap (this frame {len} B, at least {least} B: two signatures are JSON arrays of decimals) — ot {} B, slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, n, o, sig) {} B. An ot of up to {always_fits} B fits whatever the signatures; one of {never_fits} B never does.",
+        "i4-pr4 exit 18, the worst-case envelope: {len} B of the {MAX_ENVELOPE_BYTES} B cap — ot {} B, slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, n, o, sig) {} B. An ot of up to {fits} B fits.",
         field("ot"), field("m"), field("cs"), field("cn"), field("r"), field("cm"), serde_json::to_vec(&env["cm"]["checkpoint"]).unwrap().len(),
         len - ["ot", "m", "cs", "cn", "r", "cm"].iter().map(|k| field(k)).sum::<usize>(),
     );
     // A floor under the room an IdP's token has, so a field added to the envelope shows here before it shows in a fleet.
-    assert!(always_fits >= 4_096, "with every other slot carried, an exchanged token of 4 KiB fits whatever the signatures: {always_fits}");
+    assert!(fits >= 4_096, "with every other slot carried, an exchanged token of 4 KiB fits: {fits}");
     for _ in 0..20 {
-        assert!(frame(&"x".repeat(always_fits)).is_some(), "a token of {always_fits} B fits on every frame");
-        assert!(frame(&"x".repeat(never_fits)).is_none(), "a token of {never_fits} B is framed by none");
+        assert!(frame(&"x".repeat(fits)).is_some(), "a token of {fits} B fits on every frame");
+        assert!(frame(&"x".repeat(fits + 1)).is_none(), "a token one byte longer is framed by none");
     }
     assert!(n.ctx().call_issuer.issued_terms().is_empty() && n.call_keys() == 0, "a framed envelope that was never recorded holds and writes nothing");
     n.a.shutdown().await;
@@ -1065,7 +1044,7 @@ async fn the_call_mandates_costs_are_measured_on_the_shipped_code() {
         let now = 1_000_000 + rep as u64 * 10_000;
         let (mut call_us, mut grant_us) = (Vec::with_capacity(N), Vec::with_capacity(N));
         for i in 0..N {
-            let cm = call_mint::mint(&key, &gateway, &format!("c{rep}x{i}"), "tools/call", &resource, &args, now, now + 5_000);
+            let cm = call_mint::mint((&key, n.fleet()), &gateway, &format!("c{rep}x{i}"), "tools/call", &resource, &args, now, now + 5_000);
             let request = format!("r{rep}x{i}");
             let m = Mandate {
                 holder: PrincipalId::new(gateway.as_str()).unwrap(),
@@ -1079,15 +1058,15 @@ async fn the_call_mandates_costs_are_measured_on_the_shipped_code() {
                 valid_until_ms: now + 5_000,
             };
             let proof = mycelium_core::tls::sign_bytes(&key, &possession_message(&m, &possession_request("tools/call", &resource, &digest)));
-            let _ = authority.offer_checkpoint(&call_mint::checkpoint(&key, &gateway, &m.scope, 1, now, &[]), now, &members);
-            let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec(), mandate: m };
+            let _ = authority.offer_checkpoint(&call_mint::checkpoint((&key, n.fleet()), &gateway, &m.scope, 1, now, &[]), now, Some(n.fleet()), &members);
+            let grant = crate::mandate::test_sign::grant(&key, m, n.fleet());
             let presented = PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) };
             let t = Instant::now();
-            let a = authority.assess_call(&gateway, "tools/call", &resource, &args, &cm, now + 1, &members, |_| None);
+            let a = authority.assess_call(&gateway, "tools/call", &resource, &args, &cm, now + 1, Some(n.fleet()), &members, |_| None);
             call_us.push(us(t.elapsed()));
             assert!(established(&a), "{a:?}");
             let t = Instant::now();
-            let a = authority.assess(&gateway, "tools/call", &resource, &digest, Some(&presented), now + 1, &members);
+            let a = authority.assess(&gateway, "tools/call", &resource, &digest, Some(&presented), now + 1, Some(n.fleet()), &members);
             grant_us.push(us(t.elapsed()));
             assert!(established(&a), "{a:?}");
         }
@@ -1177,8 +1156,8 @@ async fn the_memory_a_held_call_window_takes_is_measured_on_each_node() {
     let resource = format!("tool:work@{id}");
     let args = serde_json::json!({ "aisle": 4 });
     for i in 0..H {
-        let cm = call_mint::mint(&key, &gateway, &term(i), "tools/call", &resource, &args, now, until);
-        let a = authority.assess_call(&gateway, "tools/call", &resource, &args, &cm, now + 1, &members, |_| None);
+        let cm = call_mint::mint((&key, n.fleet()), &gateway, &term(i), "tools/call", &resource, &args, now, until);
+        let a = authority.assess_call(&gateway, "tools/call", &resource, &args, &cm, now + 1, Some(n.fleet()), &members, |_| None);
         assert!(established(&a), "{a:?}");
     }
     assert_eq!(authority.view_sizes(), (H, H, H), "one checkpoint, one revoked set and one window per admitted call");

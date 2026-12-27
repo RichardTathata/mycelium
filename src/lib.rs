@@ -115,9 +115,9 @@
 //! | `consensus/electorate-cert/{group}/{epoch}` · `…/{group}/retire` · `…/{group}/carried/{predecessor}` · `…/{group}/drop/{predecessor}` | Electorate certificates (P2) — the decided envelope and the signed votes that decided a genesis `electorate/{group}/{epoch}` (every member it names), a retirement `electorate/{group}/retire` (a strict majority of the retired electorate), a migration's completion `electorate/{group}/carried/{predecessor}` or a drop `electorate/{group}/drop/{predecessor}` (a strict majority of the successor), whose values are the `ElectorateDecl` / `Retirement` / `Completion` / `PredecessorDrop` under `consensus/committed/`; written by the deciding proposer; a node adopts a record only when its certificate verifies (`src/agent/electorate.rs`, `ELECTORATE_CERT_PREFIX`) |
 //! | `consensus/ballot/{slot}`           | Consensus — ballot tracking, a liveness aid; kept across commits (2.30.0) so a proposer usually draws above the last ballot; last-writer-wins, not monotonic across nodes — the decided floor and each acceptor's promise keep a draw above what it has seen |
 //! | `consensus/decided/{slot}`          | Consensus — the ballot the slot's latest commit was decided at (u64 LE); a floor below which acceptors refuse (2.30.0) |
-//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), still written for nodes older than 2.32.0 and read by an upgraded node only for a slot with no decision record; expiry is evaluated read-side |
+//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), written beside the decision record and reported by `GET /consensus/{slot}`; no reader decides by it |
 //! | `consensus/life/{slot}/{ballot}`    | Consensus (2.32.0, row A) — the **decision record**: the decision envelope (value, window or permanent, lineage, original proposer, fencing token) decided at that ballot, the same bytes from every writer; readers take the highest ballot. `{slot}` is escaped (`%`→`%25`, `/`→`%2F`). A record below the slot's top is tombstoned by collection (`docs/design/lock-lifecycle.md`) |
-//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records never falls back to the legacy reading |
+//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records is told from one never decided |
 //! | `consensus/life/{slot}/end/{lineage}-{proposer}` | Consensus (2.32.0) — a **release marker**: ends the decision lineage it names; written by the holder, never by a record write |
 //! | `consensus/life/{slot}/v/{digest}`  | Consensus (2.32.0) — a decision value over 4 KiB, content-addressed |
 //! | `consensus/trust/{group}/{node}`    | Consensus — trust slices                                     |
@@ -334,10 +334,13 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's are signed in this form so far.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`].
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
+/// **A key pair in a file**, Ed25519 and ML-DSA-65: what a pair record of [`sig`] is signed with. `mycelium-artifact keygen`
+/// makes one for a publisher or a reviewer.
+#[cfg(feature = "tls")]
+pub use mycelium_core::tls::key_file::{KeyFileError, PairKey};
 #[cfg(feature = "tls")]
 pub use agent::SignAppError;
 /// Issue a node certificate **off-node** — on the host that holds the fleet CA's key, never on the node
@@ -353,7 +356,7 @@ pub use mycelium_core::tls::{revoke_node_key, RevokedKey, issue_node_cert, mint_
 /// certificate, `first_fleet_id` is how a first CA's keys make the id, and [`GossipAgent::fleet_id`] is this node's
 /// (`docs/reference/oid-arcs.md`).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{first_fleet_id, fleet_profile, FleetProfile, FleetProfileError};
+pub use mycelium_core::tls::{first_fleet_id, fleet_of_ca_pem, fleet_profile, FleetProfile, FleetProfileError};
 /// **The CA's commitment to its successor** (identity-and-lifecycle I2): `commit_successor` is `mycelium tls commit` —
 /// on the issuer's host, the old CA mints its successor and signs `ca-commit.pem`, the file an operator copies into
 /// each node's certificate directory; a node pins the first it is given and refuses another. The successor has new keys

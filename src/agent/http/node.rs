@@ -137,29 +137,17 @@ pub(super) async fn consensus_slot_handler(
     if let Some(refused) = refuse_owned_slot_read(&slot) {
         return refused;
     }
-    let committed_key = format!("{}{}", crate::consensus::consensus_ns::COMMITTED, slot);
     let lease_key     = format!("{}{}", crate::consensus::consensus_ns::LEASE,     slot);
     let ballot_key    = format!("{}{}", crate::consensus::consensus_ns::BALLOT,    slot);
-    let live = crate::consensus::live_committed_value(
-        &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc),
-    );
+    let live = crate::consensus::live_committed_value(&ctx.agent_ctx.kv_state, &slot);
     let store = ctx.agent_ctx.kv_state.store.pin();
-    let raw_present = store.get(committed_key.as_str())
-        .and_then(|e| e.data.as_ref())
-        .is_some();
     let committed_b64 = live
         .map(|b| base64::engine::general_purpose::STANDARD.encode(&b));
-    // Row A: a decision whose record has ended (released, or its lease past) reads `lease_expired`;
-    // the raw committed key is consulted only for a slot with no decision record.
-    // Row A: a slot with a decision record says `lease_expired` exactly when its top record has ended
-    // (released, or its lease past) — not when a live top's large value has not arrived, and not for a
-    // slot whose top is not here yet (`Unknown`). Only a slot with no record reads the raw committed key.
-    let lease_expired = match crate::consensus_life::read_slot(
-            &ctx.agent_ctx.kv_state, &slot, mycelium_core::sim_seam::wall_now_ms()) {
-        crate::consensus_life::SlotView::Top(t) => t.ended,
-        crate::consensus_life::SlotView::Unknown => false,
-        crate::consensus_life::SlotView::NoRecord => raw_present && committed_b64.is_none(),
-    };
+    // `lease_expired` exactly when the slot's top record has ended (released, or its lease past): not when a live top's large
+    // value has not arrived, and not for a slot whose record is not here.
+    let lease_expired = matches!(
+        crate::consensus_life::read_slot(&ctx.agent_ctx.kv_state, &slot, mycelium_core::sim_seam::wall_now_ms()),
+        crate::consensus_life::SlotView::Top(t) if t.ended);
     let lease_ms = store.get(lease_key.as_str())
         .and_then(|e| e.data.clone())
         .and_then(|b| crate::consensus::decode_lease_ms(&b));

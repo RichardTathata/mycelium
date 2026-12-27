@@ -68,7 +68,12 @@ pub fn mount_agent_facts(agent: &Arc<GossipAgent>, opts: FactsOptions) {
 
 /// The board's body, as `domain.json` serves it.
 pub(crate) fn domain_body(agent: &GossipAgent, ttl_ms: u64) -> String {
-    serde_json::json!({ "nodes": crate::domain_facts(agent, ttl_ms) }).to_string()
+    board(&crate::domain_facts(agent, ttl_ms)).to_string()
+}
+
+/// The board: the kind of record its fields are signed as, and each node's.
+pub(crate) fn board(nodes: &[crate::NodeFacts]) -> serde_json::Value {
+    serde_json::json!({ "domain": mycelium::sig::domain::FACTS_FIELD.info().name, "nodes": nodes })
 }
 
 /// The domain board, with `max-age={ttl_secs}` — the time a cache may keep the board, not the age of its fields:
@@ -155,8 +160,10 @@ mod tests {
 
         // Reconstruct SignedFacts from the served JSON and verify the self-signature.
         let signed = crate::SignedFacts::from_served(&body).expect("a served document");
-        assert!(body.get("signature_jcs_b64").is_none(), "served with a second signature");
-        assert!(signed.verify(), "the publicly-served document verifies");
+        let members: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(members, ["document", "domain", "fleet", "public_key_b64", "signature_b64"]);
+        assert_eq!(signed.fleet, agent.fleet_id().unwrap().to_string(), "it states its node's fleet");
+        assert!(signed.verified_as_stated().is_ok(), "the publicly-served document verifies");
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -208,10 +215,14 @@ mod tests {
         let board = board.expect("domain board serves this node's published fields");
         let node = board["nodes"].as_array().unwrap().iter().find(|n| n["node"] == me).unwrap();
         assert!(node["public_key_b64"].as_str().is_some(), "board carries the node's identity key");
-        assert!(
-            node["fields"].as_array().unwrap().iter().any(|f| f["field"] == "status"),
-            "the published field is on the board"
-        );
+        // As a puller checks it, from the board alone.
+        use base64::Engine as _;
+        let key: [u8; 32] = base64::engine::general_purpose::STANDARD.decode(node["public_key_b64"].as_str().unwrap()).unwrap().try_into().unwrap();
+        assert_eq!(board["domain"], "facts/field");
+        let field = node["fields"].as_array().unwrap().iter().find(|f| f["field"] == "status").expect("the published field is on the board");
+        let field = crate::SignedField::from_served(field).expect("a field");
+        assert_eq!(field.fleet, agent.fleet_id().unwrap().to_string());
+        assert_eq!(field.verified_as_stated(node["node"].as_str().unwrap(), &[key]), Ok(serde_json::json!("ready")));
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);

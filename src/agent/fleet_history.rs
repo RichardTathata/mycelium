@@ -42,9 +42,8 @@
 //!
 //! **Growth.** A tally entry is withdrawn once its times age out, so tallies hold only actors active within a window.
 //! A seat is not collected: its decision record and the slot's sentinel are kept for good by design
-//! (`docs/design/lock-lifecycle.md` §2 — a slot that has had a record must never fall back to the legacy reading,
-//! where a committed value with no lease reads live for ever; §8 — the top record is what later decisions and the
-//! acceptors' shrunk floor are ordered against). So each (counter, kind of point, actor) that ever claims holds, on
+//! (`docs/design/lock-lifecycle.md` §8 — the top record is what later decisions and the acceptors'
+//! shrunk floor are ordered against). So each (counter, kind of point, actor) that ever claims holds, on
 //! every member, at most `count` slots of three to five keys (sentinel, top record, its marker, the legacy committed
 //! and lease keys) plus, on every voter, `count` shrunk acceptor entries. The reference evaluator bounds the actors by
 //! the policy: an exact fleet limit must name its actor, never `*`. And every counter is bounded wherever it is used:

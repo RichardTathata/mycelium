@@ -121,8 +121,13 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
             s.bind(last.to_socket_addr()).unwrap();
             let (l, met) = (s.listen(64).unwrap(), Arc::new(AtomicUsize::new(0)));
             let count = Arc::clone(&met);
-            // For less than any gap between two dials, so it cuts no writer off twice; then its port refuses, as a stopped node's does.
+            // From the first dial on, for less than any gap between two dials, so it cuts no writer off twice; then its port refuses, as
+            // a stopped node's does. Its time does not start before that dial: the node may have cut the writer off itself while it
+            // stopped, and the writer dials again only after such a gap.
             (tokio::spawn(async move {
+                let Ok((first, _)) = l.accept().await else { return };
+                drop(first);
+                count.fetch_add(1, Ordering::SeqCst);
                 let _ = tokio::time::timeout(Duration::from_millis(1500), async {
                     while let Ok((s, _)) = l.accept().await { drop(s); count.fetch_add(1, Ordering::SeqCst); }
                 }).await;

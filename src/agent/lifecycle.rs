@@ -501,6 +501,12 @@ impl GossipAgent {
         if self.config.tls.is_some() {
             super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
         }
+        // A grant journal of Mycelium 2.x refuses here, before anything is opened or written: what it remembers is never
+        // dropped quietly.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        if let Some(p) = &self.config.persistence {
+            super::grant_journals::check(&p.base_path, &self.node_id)?;
+        }
         // External review R7: a bulk fetch from a TLS gateway verifies it, and is never retried in
         // plaintext — so a gateway on an operator certificate must name the roots its peers'
         // gateways are verified with, and a named file must hold some. Refused by name, here, where
@@ -923,7 +929,7 @@ impl GossipAgent {
             // opened here is closed by the guard if the start is refused below (#1069): it holds its file's lock.
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
+                let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -933,7 +939,7 @@ impl GossipAgent {
                 // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
-                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                let path = super::grant_journals::decisions_path(&pcfg.base_path, &self.node_id);
                 if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -985,7 +991,7 @@ impl GossipAgent {
                 match (&self.config.persistence, &audit_sink) {
                     (Some(p), Some(_)) => {
                         let path = super::audit::head_journal_path(p, &self.node_id);
-                        Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
+                        Some(super::audit::HeadJournal::open(&path, journaled).map_err(|e| GossipError::InvalidField {
                             field: "persistence",
                             reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
                         })?)
@@ -1266,6 +1272,9 @@ impl GossipAgent {
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
             super::audit::restore_chain_head(&self.task_ctx);
+            if audit_head_journal.as_ref().is_some_and(|j| j.found_empty) {
+                super::audit::name_the_never_journaled(&self.task_ctx);
+            }
         }
 
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's
@@ -1310,6 +1319,14 @@ impl GossipAgent {
                 // #1088: transient errors in a row since the journal's last acknowledgement (the chain state's copy is
                 // what `/stats` reads; this one spares the lock on every acknowledged record).
                 let mut unacked: u64 = 0;
+                // Set from a refused append to the next acknowledged one: when to start the journal anew, and what was withheld:
+                // the lowest and the highest seq, and how many. Two seals can arrive swapped, so neither is the first or the last.
+                let mut down: Option<super::audit::HeadDown> = None;
+                let mut withheld: Option<(u64, u64, u64)> = None;
+                let withhold = |w: &mut Option<(u64, u64, u64)>, seq: u64| {
+                    ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    *w = Some(w.map_or((seq, seq, 1), |(low, high, n)| (low.min(seq), high.max(seq), n + 1)));
+                };
                 loop {
                     let rec = tokio::select! {
                         _ = srx.wait_for(|v| *v) => None,
@@ -1318,9 +1335,37 @@ impl GossipAgent {
                     let Some(r) = rec else { break };
                     // #995: the record's seq is journalled, fsynced, before it is offered; a record that cannot be
                     // journalled is not offered (counted unmirrored), so a restart never signs its seq again.
+                    if let (Some(d), Some(j)) = (down, head_journal.as_mut().filter(|j| j.is_down())) {
+                        // Not on the recorder's clock: whether the disk is back is not a choice of the run.
+                        if !d.due(super::journal::clock_ns()) {
+                            withhold(&mut withheld, r.record.seq);
+                            continue;
+                        }
+                        let anew = tokio::select! {
+                            _ = srx.wait_for(|v| *v) => Err("the node is stopping".to_string()),
+                            anew = j.start_anew() => anew,
+                        };
+                        if let Err(e) = anew {
+                            down = Some(super::audit::HeadDown::again_now(down));
+                            withhold(&mut withheld, r.record.seq);
+                            tracing::warn!(error = %e, withheld = withheld.map_or(0, |(_, _, n)| n),
+                                "audit export: the head journal could not be started anew; no record is offered to the sink until it is \
+                                 (each is counted in audit_sink_unmirrored)");
+                            continue;
+                        }
+                    }
                     match head_journal.as_mut() {
                         Some(j) => match j.record(&ctx, &r).await {
                             Ok(()) => {
+                                if down.take().is_some() {
+                                    ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).head_journal_failed = false;
+                                    let (from, to, records) = withheld.unwrap_or_default();
+                                    tracing::warn!(from, to, records,
+                                        "audit export: the head journal was started anew and takes records again, so mirroring resumes \
+                                         (audit_head_journal_failed cleared). `records` of those from `from` to `to` were not offered to \
+                                         the sink: re-export them from sys/audit/");
+                                }
+                                withheld = None;
                                 if unacked > 0 {
                                     unacked = 0;
                                     let was_stalled = {
@@ -1336,12 +1381,13 @@ impl GossipAgent {
                                 sink.export(&r);
                             }
                             Err(e) => {
-                                ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                withhold(&mut withheld, r.record.seq);
                                 if super::audit::HeadJournalError::of(&e).stops_mirroring() {
-                                    // A poisoned or lost writer: every later record is refused too. Said once,
-                                    // loudly, and flagged on `/stats`. It supersedes a stall: a refusal is the
-                                    // writer answering, so the disk is not hung, and no later `Ok` would clear it.
+                                    // A poisoned or lost writer: every later record is refused too, until the journal is
+                                    // started anew. Said once for each time it goes down, loudly, and flagged on `/stats`. It
+                                    // supersedes a stall: a refusal is the writer answering, so the disk is not hung.
                                     unacked = 0;
+                                    down = Some(super::audit::HeadDown::again_now(down));
                                     let first = {
                                         let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
                                         g.head_journal_unacked_streak = 0;
@@ -1351,12 +1397,13 @@ impl GossipAgent {
                                     if first {
                                         tracing::error!(seq = r.record.seq, error = %e,
                                             "audit export: the head journal refused an append, so mirroring to the sink is stopped — \
-                                             no record is offered that the journal does not hold. Fix the disk, then restart the node \
-                                             (the journal is reopened and repaired at start) and re-export the missing seqs from \
-                                             sys/audit/ (audit_head_journal_failed on /stats)");
+                                             no record is offered that the journal does not hold. Look at the disk. The node starts the \
+                                             journal anew by itself, with a record that comes 1 s to 60 s after each failure, and then \
+                                             names the seqs to re-export from sys/audit/ (audit_head_journal_failed on /stats)");
                                     }
-                                    tracing::warn!(seq = r.record.seq, error = %e,
-                                        "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
+                                    if !first {
+                                        tracing::warn!(seq = r.record.seq, error = %e, "audit export: the head journal was started anew and refused an append again");
+                                    }
                                 } else {
                                     // #1088: a full queue or a lost acknowledgement leaves the writer running, so
                                     // only this record is withheld; `head_journal_failed` stays as it was. A run of
@@ -2117,6 +2164,8 @@ impl GossipAgent {
         for key in agent_owned_keys {
             let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
         }
+        #[cfg(all(feature = "gateway", feature = "consensus"))]
+        super::http::release_log_claims(&self.task_ctx);
         // `cap-group/{name}` definitions are gossiped by whichever node
         // currently owns the CapabilityGroupHandle. We cannot tell ownership
         // from the key alone; rely on the persist task's own tombstone path
