@@ -110,7 +110,7 @@ async fn a_log_group_consumer_stops_at_the_end_of_its_lease() {
 
 /// **A group has one active consumer, on one node or on two**, and the second takes over when the first goes, from the position
 /// the first left. Each of six entries is handed on once. Seen failing first on one node: the claim's value was the node's,
-/// so both held it, and each had all five.
+/// so both held it, and both were served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_consumer_of_a_group_waits_and_takes_over() {
     use tokio_stream::StreamExt as _;
