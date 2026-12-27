@@ -170,7 +170,7 @@ use mesh::*;
 use node::*;
 use overlay::*;
 #[cfg(feature = "consensus")]
-pub(crate) use overlay::release_log_claims;
+pub(crate) use overlay::leave_log_groups;
 use schedules::*;
 use signals::*;
 
