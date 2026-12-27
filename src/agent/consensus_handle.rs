@@ -84,6 +84,13 @@ pub(crate) fn receipt_from(proposed: crate::consensus::Proposed) -> Result<crate
     }
 }
 
+/// Why [`ConsensusHandle::acquire`] issued no guard.
+pub(crate) struct NotAcquired {
+    pub(crate) error:     ConsistencyError,
+    /// A `Timeout` that ran out of ballots to other proposers, so another try may win; never one that nobody answered.
+    pub(crate) contended: bool,
+}
+
 impl ConsensusHandle {
     // ── Signal window helper ─────────────────────────────────────────────────
 
@@ -580,6 +587,8 @@ impl ConsensusHandle {
     /// Coarse-grained by design (a consensus round per acquire, ~1 s to let the commit converge) —
     /// suited to leader election, shard/config ownership, not high-rate fine-grained locking.
     ///
+    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all.
+    ///
     /// Returns [`ConsistencyError::Superseded`] if another holder won the lock (or a live lease is
     /// held elsewhere). #164: the pre-2026-07-10 implementation returned on the *local* optimistic
     /// commit (no mutual exclusion under a race) and its release tombstoned the wrong key (locks
@@ -590,15 +599,36 @@ impl ConsensusHandle {
         name: &str,
         ttl:  Duration,
     ) -> Result<LockGuard, ConsistencyError> {
-        let slot = format!("lock/{name}");
-        // Value = `{holder}:{nonce}` (#164). Expiry is the consensus commit-*lease* below, not a
-        // JSON `expires_ms` field: the old field was never enforced (the lock never expired). The
-        // per-acquire nonce makes each guard's value unique, so release can tell this acquisition
-        // apart from any later one (even the same node re-acquiring after its lease lapsed).
-        let value = Bytes::from(
-            format!("{}:{:016x}", self.ctx.node_id, lock_nonce()).into_bytes(),
-        );
+        let mut acquiring = self.acquiring(name);
+        let guard = self.acquire(&mut acquiring, ttl, crate::consensus::SINGLE_TRY_RIVAL_WAIT).await.map_err(|refused| refused.error)?;
+        acquiring.granted();
+        Ok(guard)
+    }
+
+    /// Begin an acquire of the lock `name`: one [`Acquiring`] for all its tries.
+    pub(crate) fn acquiring(&self, name: &str) -> Acquiring {
+        self.acquiring_of(name, self.lock_value())
+    }
+
+    pub(crate) fn acquiring_of(&self, name: &str, value: Bytes) -> Acquiring {
+        Acquiring { ctx: Arc::clone(&self.ctx), name: name.to_string(), slot: format!("lock/{name}"), value, tries: Vec::new(), over: false }
+    }
+
+    /// A lock acquire's value, `{holder}:{nonce}` (#164). Expiry is the consensus commit-*lease*, not a JSON
+    /// `expires_ms` field: the old field was never enforced (the lock never expired). The per-acquire nonce makes each
+    /// guard's value unique, so release can tell this acquisition apart from any later one (even the same node
+    /// re-acquiring after its lease lapsed).
+    pub(crate) fn lock_value(&self) -> Bytes {
+        Bytes::from(format!("{}:{:016x}", self.ctx.node_id, lock_nonce()).into_bytes())
+    }
+
+    /// One try of `acquiring`, which waits at most `rival_wait` for other acquirers (`ConsensusConfig::rival_wait`). Every
+    /// try of one acquire carries its one value: a rival may still commit an earlier try's envelope, and the next try
+    /// then renews its own lock instead of waiting out its own lease as a stranger's.
+    pub(crate) async fn acquire(&self, acquiring: &mut Acquiring, ttl: Duration, rival_wait: Duration) -> Result<LockGuard, NotAcquired> {
+        let (slot, value) = (acquiring.slot.clone(), acquiring.value.clone());
         let cfg = ConsensusConfig {
+            rival_wait,
             // Rounded **up** (review D4): the lease must not end before the holder's monotonic
             // deadline (`started + ttl`), which a 1.9 s TTL leased as 1 s did by ~0.9 s.
             committed_lease_secs: Some(lease_secs_ceil(ttl)),
@@ -608,21 +638,22 @@ impl ConsensusHandle {
         let started = mycelium_core::sim_seam::mono_instant();
         // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
         let watch = crate::consensus::OwnClaimWatch::new(&self.ctx.own_claim_watch, &slot, &value);
-        match self.exclusive_propose(&slot, value.clone(), cfg).await {
-            ConsensusResult::Committed { .. } =>
-                lock_guard_after_commit(&self.ctx, name, &slot, value, started, ttl).await,
+        let result = self.exclusive_propose(&slot, value.clone(), cfg).await;
+        acquiring.tried(watch.claimed_token(), started);
+        let acquired = match result {
+            ConsensusResult::Committed { .. } => acquiring.guard_after_commit(started, ttl).await,
             // #1116: a proposal that did not commit may still have decided this acquire's own envelope — a
             // rival's phase 1 adopts what this node accepted and commits it under the rival's ballot. The
             // slot then names this node, and an `Err` here would leave the lock held by nobody for its TTL.
             ConsensusResult::Timeout { ballots_tried, .. } =>
-                match lock_guard_after_refusal(&self.ctx, name, &slot, &value, watch.claimed_token(), started, ttl).await {
+                match acquiring.guard_after_refusal(watch.claimed_token(), started, ttl).await {
                     Some(granted) => granted,
                     None => Err(ConsistencyError::Timeout { ballots_tried }),
                 },
             // ER29: the verbs read an already-decided slot as they read a superseded one (`try_lock` relies on it) —
             // unless the decision is this acquire's own (#1116).
             ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
-                match lock_guard_after_refusal(&self.ctx, name, &slot, &value, watch.claimed_token(), started, ttl).await {
+                match acquiring.guard_after_refusal(watch.claimed_token(), started, ttl).await {
                     Some(granted) => granted,
                     None => Err(ConsistencyError::Superseded),
                 },
@@ -637,7 +668,8 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
-        }
+        };
+        acquired.map_err(|error| NotAcquired { contended: matches!(error, ConsistencyError::Timeout { .. }) && watch.contended(), error })
     }
 
     /// Elect a leader for `group` via consensus.
@@ -724,7 +756,9 @@ impl ConsensusHandle {
             Some((id, hlc))
         };
 
-        let cfg = ConsensusConfig { committed_lease_secs: term.lease_secs(), ..ConsensusConfig::default() };
+        // `Decided` is this node's own count of votes (`LeadershipBasis`): a leadership another proposer carried through is
+        // read from the slot, and `Observed`.
+        let cfg = ConsensusConfig { committed_lease_secs: term.lease_secs(), counted_here: true, ..ConsensusConfig::default() };
         match self.group_propose(group, &slot, value.clone(), cfg).await {
             ConsensusResult::Committed { .. } => {
                 // #164 class: an optimistic `Committed` is NOT mutually exclusive on its own — the
@@ -743,7 +777,8 @@ impl ConsensusHandle {
                 }
             }
             ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
-                read_slot(self)
+                // Another member's acceptor can say that the slot is decided before the decision's record is here (#882).
+                self.await_converged_slot(&read_slot).await
                     .map(|(leader, epoch)| Leadership { leader, epoch, basis: LeadershipBasis::Observed })
                     .ok_or(ConsistencyError::Superseded),
             ConsensusResult::Timeout { ballots_tried, .. } =>
@@ -823,46 +858,147 @@ pub(crate) fn lease_secs_ceil(ttl: Duration) -> u64 {
     u64::try_from(ttl.as_millis().div_ceil(1000)).unwrap_or(u64::MAX).max(1)
 }
 
-/// After a lock's proposal committed: the guard, if the decision is ours (row A). Shared by
-/// [`ConsensusHandle::distributed_lock`] and the gateway's lock route, so both doors issue the same
-/// guard: polls (bounded by the old fixed second, through the replay seam's `lock/converge` stream)
-/// until this node's top decision record for the slot is a live decision of `value`; the token is
-/// the decision's; the monotonic deadline is the acquisition's start plus `ttl`, and a guard is never
-/// issued past it (review finding 4) — `Timeout` then, and the decision is released.
-pub(crate) async fn lock_guard_after_commit(
-    ctx:     &Arc<TaskCtx>,
-    name:    &str,
-    slot:    &str,
-    value:   Bytes,
-    started: std::time::Instant,
-    ttl:     Duration,
-) -> Result<LockGuard, ConsistencyError> {
-    const BUDGET_MS: u64 = 1000;
-    const STEP_MS:   u64 = 25;
-    let mut waited = 0;
-    let env = loop {
-        if let crate::consensus_life::SlotView::Top(top) = crate::consensus_life::read_slot(
-                &ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms())
-            && !top.ended && top.value.as_ref() == Some(&value) {
-                break top.env;
-            }
-        if waited >= BUDGET_MS { return Err(ConsistencyError::Superseded); }
-        mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
-        waited += STEP_MS;
-    };
-    let guard = LockGuard {
-        ctx:      Arc::clone(ctx),
-        name:     Arc::from(name),
-        token:    env.token,
-        env,
-        deadline: started + ttl,
-        released: false,
-    };
-    if guard.is_expired() {
-        drop(guard);
-        return Err(ConsistencyError::Timeout { ballots_tried: 0 });
+/// **One acquire of a lock, over all its tries.** They carry one value, so whichever try's envelope is decided, by this
+/// node or by a rival that adopted it, the lock is this acquire's. Every guard is made here
+/// ([`guard_after_commit`](Self::guard_after_commit)): for [`ConsensusHandle::distributed_lock`], `LockService::lock` and the
+/// gateway's lock route.
+///
+/// **Dropped without a guard, it releases what it won**: an acquire that gave up, or whose caller went away, may have been
+/// decided meanwhile, and the lock would be held by nobody for the whole lease. It releases what this node sees decided
+/// at that moment; an envelope a rival carries through later still holds the lock until its lease ends.
+pub(crate) struct Acquiring {
+    ctx:   Arc<TaskCtx>,
+    name:  String,
+    slot:  String,
+    value: Bytes,
+    /// The token of each envelope this node's own acceptor accepted for this acquire, and when the try that built it began.
+    tries: Vec<(u64, std::time::Instant)>,
+    /// A guard was issued, and releases the lock itself.
+    over:  bool,
+}
+
+impl Acquiring {
+    #[cfg(any(test, feature = "gateway"))]
+    pub(crate) fn value(&self) -> &Bytes { &self.value }
+
+    #[cfg(feature = "gateway")]
+    pub(crate) fn slot(&self) -> &str { &self.slot }
+
+    /// A try that began at `started` ended, its own acceptor having last accepted the envelope of `token`. A later try can
+    /// accept an earlier one's envelope again: its lease still began with the earlier.
+    pub(crate) fn tried(&mut self, token: Option<u64>, started: std::time::Instant) {
+        if let Some(token) = token && self.tries.iter().all(|(t, _)| *t != token) { self.tries.push((token, started)); }
     }
-    Ok(guard)
+
+    /// The guard is the caller's.
+    pub(crate) fn granted(&mut self) { self.over = true; }
+
+    /// This acquire's live decision, if the slot shows one.
+    fn decided(&self) -> Option<crate::consensus_life::Envelope> {
+        match crate::consensus_life::read_slot(&self.ctx.kv_state, &self.slot, mycelium_core::sim_seam::wall_now_ms()) {
+            crate::consensus_life::SlotView::Top(top)
+                if !top.ended && top.env.proposer == self.ctx.node_id && top.value.as_ref() == Some(&self.value) => Some(top.env),
+            _ => None,
+        }
+    }
+
+    /// The monotonic instant by which the holder of `env` must stop. **The lease is the decided envelope's**, and a later
+    /// try's phase 1 may have adopted and committed an earlier try's: so it is counted from the try that built it, and never
+    /// runs past the lease's end on the clock its readers judge it by.
+    fn deadline(&self, env: &crate::consensus_life::Envelope, started: std::time::Instant, ttl: Duration) -> std::time::Instant {
+        let began = self.tries.iter().find(|(token, _)| *token == env.token).map_or(started, |(_, began)| *began);
+        let lease = env.expires_at_ms().map_or(ttl, |end| Duration::from_millis(end.saturating_sub(mycelium_core::sim_seam::wall_now_ms())));
+        (began + ttl).min(mycelium_core::sim_seam::mono_instant() + lease)
+    }
+
+    /// After a lock's proposal committed: the guard, if the decision is ours (row A). Polls (bounded by the old fixed
+    /// second, through the replay seam's `lock/converge` stream) until this node's top decision record for the slot is a live
+    /// decision of this acquire; the token is the decision's; the monotonic deadline is [`deadline`](Self::deadline), and
+    /// a guard is never issued past it (review finding 4) — `Timeout` then, and the decision is released.
+    pub(crate) async fn guard_after_commit(&self, started: std::time::Instant, ttl: Duration) -> Result<LockGuard, ConsistencyError> {
+        const BUDGET_MS: u64 = 1000;
+        const STEP_MS:   u64 = 25;
+        let mut waited = 0;
+        let env = loop {
+            if let Some(env) = self.decided() { break env; }
+            if waited >= BUDGET_MS { return Err(ConsistencyError::Superseded); }
+            mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
+            waited += STEP_MS;
+        };
+        let guard = LockGuard {
+            ctx:      Arc::clone(&self.ctx),
+            name:     Arc::from(self.name.as_str()),
+            token:    env.token,
+            deadline: self.deadline(&env, started, ttl),
+            env,
+            released: false,
+        };
+        if guard.is_expired() {
+            drop(guard);
+            return Err(ConsistencyError::Timeout { ballots_tried: 0 });
+        }
+        Ok(guard)
+    }
+
+    /// After a lock's proposal ended **without** `Committed` (`Timeout`, `Superseded` or `AlreadyDecided`): the guard, if
+    /// the slot was decided for **this acquire's own envelope** after all (#1116), and `None` otherwise — the caller then
+    /// reports the result it had. 
+    ///
+    /// How a proposal that did not commit can still win: this node accepted its own envelope at some ballot, its ballots
+    /// were then spent, and a rival's phase 1 adopted that acceptance (accepted-value preservation) and committed it under
+    /// the rival's ballot. The record keeps the original proposer, value and token, so the slot names this node while its
+    /// caller would be told it failed, and every acquirer is `Superseded` until the lease ends.
+    ///
+    /// **The evidence is local first** (review round 1, M1). `own_token` is the token of the envelope **this node's own
+    /// acceptor memory** accepted for this acquire ([`OwnClaimWatch`](crate::consensus::OwnClaimWatch)) — `None` when the
+    /// proposal never reached its own phase 2, and then there is no grant and nothing is read. Only with it is the slot
+    /// read ([`read_slot`](crate::consensus_life::read_slot)), and the grant needs its live top decision to carry this
+    /// node as proposer, `value` (this acquire's nonce) and `own_token`.
+    ///
+    /// **What it does not prove.** `consensus/life/` records are not signed (`docs/wiki/dev/owner-signed-records.md`), and
+    /// the envelope this node proposed — value, token and all — travels inline in its proposal, so a member that heard it
+    /// can write a byte-identical record at a ballot above the legitimate winner's. This door then grants, and two nodes
+    /// hold the lock. Before #1116 a grant needed this node to collect a quorum (`Committed`); this door widens what a
+    /// forged record can do, narrowed to acquires whose own acceptor accepted their envelope. Exclusivity remains enforced
+    /// at the resource, by the fencing token.
+    ///
+    /// The rival's commit may land just after the ballots are spent, so with `own_token` the read is polled, bounded by
+    /// the same second [`guard_after_commit`](Self::guard_after_commit) waits, through the replay seam's `lock/converge` stream; it stops at once
+    /// when the top is a live decision that is not this acquire's.
+    pub(crate) async fn guard_after_refusal(
+        &self,
+        own_token: Option<u64>,
+        started:   std::time::Instant,
+        ttl:       Duration,
+    ) -> Option<Result<LockGuard, ConsistencyError>> {
+        const BUDGET_MS: u64 = 1000;
+        const STEP_MS:   u64 = 25;
+        // Never accepted locally: no evidence of this node's own, so no grant — and no read (`try_lock` stays immediate).
+        let own_token = own_token?;
+        let mut waited = 0;
+        loop {
+            if let crate::consensus_life::SlotView::Top(top) = crate::consensus_life::read_slot(
+                    &self.ctx.kv_state, &self.slot, mycelium_core::sim_seam::wall_now_ms())
+                && !top.ended {
+                    if top.env.proposer == self.ctx.node_id && top.value.as_ref() == Some(&self.value) && top.env.token == own_token {
+                        break;
+                    }
+                    return None; // a live decision that is not this try's: polling will not change it
+                }
+            if waited >= BUDGET_MS { return None; }
+            mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
+            waited += STEP_MS;
+        }
+        Some(self.guard_after_commit(started, ttl).await)
+    }
+}
+
+impl Drop for Acquiring {
+    fn drop(&mut self) {
+        if !self.over && let Some(env) = self.decided() {
+            crate::consensus::release_envelope_try(&self.ctx, &self.slot, &env);
+        }
+    }
 }
 
 /// A lock acquire's nonce — the `{holder}:{nonce}` value's second half, which tells this acquire's decision apart
@@ -885,61 +1021,6 @@ pub(crate) fn lock_nonce() -> u64 {
         }
     }
     mycelium_core::sim_seam::rng_u64_from("lock/nonce", 0)
-}
-
-/// After a lock's proposal ended **without** `Committed` (`Timeout`, `Superseded` or `AlreadyDecided`): the guard, if
-/// the slot was decided for **this acquire's own envelope** after all (#1116), and `None` otherwise — the caller then
-/// reports the result it had. Shared by [`ConsensusHandle::distributed_lock`] and the gateway's lock route.
-///
-/// How a proposal that did not commit can still win: this node accepted its own envelope at some ballot, its ballots
-/// were then spent, and a rival's phase 1 adopted that acceptance (accepted-value preservation) and committed it under
-/// the rival's ballot. The record keeps the original proposer, value and token, so the slot names this node while its
-/// caller would be told it failed, and every acquirer is `Superseded` until the lease ends.
-///
-/// **The evidence is local first** (review round 1, M1). `own_token` is the token of the envelope **this node's own
-/// acceptor memory** accepted for this acquire ([`OwnClaimWatch`](crate::consensus::OwnClaimWatch)) — `None` when the
-/// proposal never reached its own phase 2, and then there is no grant and nothing is read. Only with it is the slot
-/// read ([`read_slot`](crate::consensus_life::read_slot)), and the grant needs its live top decision to carry this
-/// node as proposer, `value` (this acquire's nonce) and `own_token`.
-///
-/// **What it does not prove.** `consensus/life/` records are not signed (`docs/wiki/dev/owner-signed-records.md`), and
-/// the envelope this node proposed — value, token and all — travels inline in its proposal, so a member that heard it
-/// can write a byte-identical record at a ballot above the legitimate winner's. This door then grants, and two nodes
-/// hold the lock. Before #1116 a grant needed this node to collect a quorum (`Committed`); this door widens what a
-/// forged record can do, narrowed to acquires whose own acceptor accepted their envelope. Exclusivity remains enforced
-/// at the resource, by the fencing token.
-///
-/// The rival's commit may land just after the ballots are spent, so with `own_token` the read is polled, bounded by
-/// the same second [`lock_guard_after_commit`] waits, through the replay seam's `lock/converge` stream; it stops at once
-/// when the top is a live decision that is not this acquire's.
-pub(crate) async fn lock_guard_after_refusal(
-    ctx:       &Arc<TaskCtx>,
-    name:      &str,
-    slot:      &str,
-    value:     &Bytes,
-    own_token: Option<u64>,
-    started:   std::time::Instant,
-    ttl:       Duration,
-) -> Option<Result<LockGuard, ConsistencyError>> {
-    const BUDGET_MS: u64 = 1000;
-    const STEP_MS:   u64 = 25;
-    // Never accepted locally: no evidence of this node's own, so no grant — and no read (`try_lock` stays immediate).
-    let own_token = own_token?;
-    let mut waited = 0;
-    loop {
-        if let crate::consensus_life::SlotView::Top(top) = crate::consensus_life::read_slot(
-                &ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms())
-            && !top.ended {
-                if top.env.proposer == ctx.node_id && top.value.as_ref() == Some(value) && top.env.token == own_token {
-                    break;
-                }
-                return None; // a live decision that is not this acquire's: polling will not change it
-            }
-        if waited >= BUDGET_MS { return None; }
-        mycelium_core::sim_seam::sleep_ms("lock/converge", STEP_MS).await;
-        waited += STEP_MS;
-    }
-    Some(lock_guard_after_commit(ctx, name, slot, value.clone(), started, ttl).await)
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────

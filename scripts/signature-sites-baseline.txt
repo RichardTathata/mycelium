@@ -83,10 +83,10 @@
 1 src/agent/bulk.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/agent/bulk.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 2 src/agent/call_admission_tests.rs mycelium_core::tls::sign_bytes
-4 src/agent/call_issuer.rs mycelium_core::tls::sign_bytes
+3 src/agent/call_issuer.rs mycelium_core::tls::sign_bytes
 4 src/agent/call_mint_tests.rs mycelium_core::tls::sign_bytes
 1 src/agent/call_soak_tests.rs jsonwebtoken::encode
-7 src/agent/call_soak_tests.rs mycelium_core::tls::sign_bytes
+6 src/agent/call_soak_tests.rs mycelium_core::tls::sign_bytes
 2 src/agent/capauthz.rs mycelium_core::tls::sign_bytes
 1 src/agent/client_cert_tests.rs ed25519_dalek::Signer::sign
 5 src/agent/client_grant_tests.rs mycelium_core::tls::sign_bytes
@@ -109,8 +109,6 @@
 1 src/agent/grant_decision.rs mycelium_core::tls::verify_consent_p256
 1 src/agent/grant_refusal_evidence_tests.rs mycelium_core::tls::sign_bytes
 1 src/agent/grant_spent_tests.rs mycelium_core::tls::sign_bytes
-1 src/agent/grant_use.rs mycelium_core::tls::sign_bytes
-1 src/agent/grant_use.rs mycelium_core::tls::verify_bytes
 1 src/agent/helpers.rs mycelium_core::tls::sign_bytes
 1 src/agent/helpers.rs mycelium_core::tls::verify_bytes
 3 src/agent/hosted_capability_door_tests.rs mycelium_core::tls::sign_bytes
@@ -130,9 +128,7 @@
 1 src/agent/provider_enforcement.rs mycelium_core::tls::sign_bytes
 1 src/agent/rbac.rs mycelium_core::tls::sign_bytes
 1 src/agent/rbac.rs mycelium_core::tls::verify_bytes
-1 src/agent/revocation.rs ed25519_dalek::Verifier::verify
-2 src/agent/revocation.rs mycelium_core::tls::sign_bytes
-3 src/agent/revocation.rs mycelium_core::tls::verify_bytes
+2 src/agent/revocation.rs mycelium_core::tls::verify_bytes
 1 src/agent/state_machine.rs mycelium_core::tls::sign_bytes
 1 src/control/ledger.rs mycelium_core::tls::sign_bytes
 1 src/control/ledger.rs mycelium_core::tls::verify_bytes
@@ -156,7 +152,7 @@
 1 src/knowledge/store.rs mycelium_core::tls::sign_bytes
 13 src/lib_tests.rs ed25519_dalek::Signer::sign
 9 src/lib_tests.rs mycelium::GossipAgent::sign_with_identity
-30 src/lib_tests.rs mycelium_core::tls::sign_bytes
+27 src/lib_tests.rs mycelium_core::tls::sign_bytes
 2 src/lib_tests.rs mycelium_core::tls::verify_bytes
 4 src/mandate/authority.rs mycelium_core::tls::sign_bytes
 5 src/mandate/grant.rs mycelium_core::tls::sign_bytes

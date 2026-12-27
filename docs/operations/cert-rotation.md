@@ -21,6 +21,8 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
    and **new** TLS handshakes use the new key immediately; **existing**
    connections keep their CA-trusted session (no listener restart, no dropped
    frames).
+5. **Retires the old key**: writes a record, signed by the new key pair, that the old one signs nothing more for this node
+   ([§2](#2-what-happens-to-a-replaced-key)).
 
 ```rust
 // node started with cfg.tls = Some(..)
@@ -78,11 +80,8 @@ earlier one, and only a later one can revoke an earlier one, however often a cer
   the clock first:
   - **This host's clock is behind.** Set it right, and issue again.
   - **It is right, and the entry was made while it ran ahead.** No peer believes that certificate before its date. But on that date
-    it ranks above whatever you issue now, so have its key destroyed. Then take the entry's line out of `issued.jsonl` (the
-    refusal names the key id; keep a copy of the file), and issue again.
-  - **If that key may have been stolen, destroying your copy does not help.** Revoking it has no effect either, before its date or
-    after it: the key you issue now ranks below it. Whoever has it is believed under that name from that date on. Only a new CA
-    for the whole fleet closes that ([Whose CA, and which fleet](#whose-ca-and-which-fleet)): have it in place before the date.
+    it ranks above whatever you issue now, and could then end that key. So [revoke it as the CA](#when-the-node-cannot-the-ca-revokes)
+    (the refusal names the key's id), carry the file into the fleet, and issue again. Leave the list as it is.
 - **Five minutes is fixed here.** The CA's host does not know a fleet's `max_clock_drift_ms` (300 s by default). In a fleet that
   allows less, a certificate dated up to five minutes ahead is issued, and is believed once its date is within that fleet's bound.
 - **A node refuses a certificate dated ahead** at its start, and names the date. The same two cases apply. A node that signs for itself
@@ -92,7 +91,9 @@ earlier one, and only a later one can revoke an earlier one, however often a cer
 - **One process at a time holds the list**, by a lock on `issued.lock` beside it. A command waits 30 s for another one, says so, and
   is then refused. A node that signs for itself waits 5 s at its start, and not at all at a rotation; it then goes on, with a
   warning, and puts its key on the list at its next start. The lock ends with the process that holds it: leave the file where it is.
-- `mycelium tls show` marks a certificate whose name has a newer key on the list beside it.
+- **A key the CA revoked** has a second line, with when, as what, from when and the reason you gave. It is never certified again,
+  here or by the successor. The list does not know who ran the command: say so in the reason.
+- `mycelium tls show` marks a certificate whose name has a newer key on the list beside it, or whose key the CA revoked.
 
 ### Whose CA, and which fleet
 
@@ -108,48 +109,146 @@ earlier one, and only a later one can revoke an earlier one, however often a cer
 
 ---
 
-## 2. Retained-key verification (why historical records still verify)
+## 2. What happens to a replaced key
 
-Identity keys rotate, but records signed earlier must stay verifiable. So
-`peer_keys` holds a **set** of keys per node, **accumulated** across rotations
-(option B): every verify path — inbound `SignedData`, consensus votes, role
-claims, and the audit chain — tries all keys for the signer. A node's audit
-stream therefore verifies end-to-end even though records before and after a
-rotation are signed by different keys.
+A key ends in one of two ways. Either way it ends at once for live use at every node the record has reached: a write, a vote, a
+call, a grant, a role claim, a published fact or a TLS handshake under it is refused.
 
-- The `sys/identity/{node}` value stores the **full** key history (`32 × N` bytes:
-  current first, then every prior key), so verification survives **any** number of
-  rotations and restarts — historical records always have their signing key
-  available. The entry grows 32 bytes per rotation (rotations are rare).
-- **Compromise caveat:** a retired key remains *accepted for verification* — good
-  for history, but it means rotating away from a **compromised** key does not by
-  itself stop the attacker's old signatures from verifying. Rotation is **hygiene**;
-  compromise response needs explicit **revocation**.
+| | **Retired** | **Stolen** |
+|---|---|---|
+| When | whenever a newer key replaces it. The node writes the record itself | when you say so |
+| What it signed before | stays the node's own: its audit records still verify | no longer verifies |
+| You give | nothing | **the time**: the last moment the key was certainly safe |
+| `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
-### Compromise remediation — rotate *and* revoke (SOC 2 WS-B)
+A few frames in `kv_retired_key_refused` after a rotation are its last writes, overtaken by the record. They come with the next
+state pull. A number that goes on rising is somebody still using the old key.
 
-A signed revocation of the old key is validated at every node it reaches and excluded on **every**
-verify path — KV writes, identity records, role claims, the audit chain, caller envelopes, knowledge
-records **and consensus** — so the old key stops verifying there. **Who may revoke** (post-360 plan
-row Q, [`docs/design/revocation-authority.md`](../design/revocation-authority.md)): a revocation
-counts only when signed by a key of the node that a **certificate record** anchors
-(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued and endorsed naming the node by
-`mycelium://<node>`) and that was **first certified after** the revoked key's certificate — authority flows only
-to the past, so a thief holding an old key cannot revoke the new one. A node with such a record trusts
-exactly its anchored, unrevoked keys. Two ways:
+**A node retires a replaced key at two moments:** at the end of `rotate_identity`, and at its first start with a new key, such as
+after `tls issue --force`. Nothing is asked of you.
 
-- **One call:** `agent.rotate_identity_on_compromise(propagation)` — rotates to a fresh key,
-  then revokes the outgoing one *with the new key*. Use this when the current key may be
-  compromised.
-- **Operator trigger (no code):** `POST /gateway/identity/revoke` (scope `identity:write`,
-  `compliance`), body `{"revoked_key":"<64 hex>","reason":"..."}` — after a plain
-  `rotate_identity`, revoke the old key over HTTP.
+- **With `[persistence]`** the node keeps the old key's certificate and the highest stamp it signed, in
+  `{persistence.base_path}/identity/signed-stamps.jsonl`, and needs no peer to retire it. It is written a few times a minute while the
+  node writes. Back it up with the rest of the directory.
+- **Without it** the node finds its old certificate at a peer first. Until it does, and where it never does, **the old key stays good
+  until its certificate ends**. Revoke it by hand if it matters: the same record, called stolen.
+
+**What else ends with the old key:**
+
+- **Grants and mandates this node signed.** Holders ask again.
+- **Facts it published** (AgentFacts fields). They count again when the node publishes them under its new key.
+- **Its role claim** is made again by the running node. After a restart, the application advertises it as it always does.
+- **The old key file.** A node started with a key its own records say has ended refuses to start, by name. **A rotation cannot be
+  taken back**: to undo one, issue a third key.
+
+`mycelium identity revocations --gateway <url>` lists every key the fleet's nodes have ended, as that gateway counts them:
+
+```text
+10.0.0.7:7946  3f8a…  stolen since 2026-12-20T18:00:00Z  "laptop lost on the train"
+10.0.0.7:7946  3f8a…  retired at 2026-12-26T09:31:07Z
+```
+
+It is `GET /gateway/identity/revoked` (scope `transparency:read`); `?records=true` adds each record itself, which carries both
+certificates and proves itself.
+
+### Compromise remediation — replace the key, then say when it was stolen (SOC 2 WS-B)
+
+Replacing the key stops the thief: the old key is retired. **Calling it stolen says more**: that what it signed since a certain time may
+not be the node's.
+
+1. **Replace the key.** Where the CA's key is on the node: `rotate_identity`. Otherwise `mycelium tls issue --node <ip:port> --force` on
+   the CA's host, copy both files, and restart the node.
+2. **Say since when it was stolen**, at that node's gateway:
 
 ```bash
-curl -X POST https://gateway:9443/gateway/identity/revoke \
-  -H "authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"revoked_key":"<old-verifying-key-hex>","reason":"suspected compromise"}'
+mycelium identity revoke --key <old key, 64 hex digits> --stolen-since 2026-12-20T18:00Z \
+  --reason "laptop lost on the train" --gateway https://10.0.0.7:9443
 ```
+
+The same over HTTP: `POST /gateway/identity/revoke` (scope `identity:write`, `compliance`) with
+`{"revoked_key":"<64 hex>","stolen_since_ms":1797789600000,"reason":"…"}`. In code, `rotate_identity_on_compromise(propagation,
+stolen_since_ms)` does both steps.
+
+**The time is required and has no default**, because both mistakes cost something:
+
+- **Too late**, after the theft: what a thief signed in between counts as the node's own, **and nothing can show it**.
+- **Too early:** honest records the node signed after it lose their standing. They can be made again.
+
+So in doubt give an early time: the last login or backup you are sure of, or the day before the first thing that looked wrong. An
+earlier time can be given later and then holds. A later one changes nothing.
+
+**What the time does today, and what not yet.** It is signed, kept by every node, and listed. No node yet compares the dates of
+stored values or of history with it ([what-is-proven](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)):
+
+- values the stolen key wrote into the shared store **stay**, before the time and after it. Look for them and write them again;
+- all the history the key signed stops verifying, and not only what came after the time.
+
+### When the node cannot, the CA revokes
+
+A node ends only its own **earlier** keys, and only with a key certified later. That is not enough in three cases:
+
+- the thief has the key the node signs with **now**;
+- the stolen key was certified later than the one in use, or is dated ahead by a clock that was wrong;
+- the node is gone, and nobody can sign for it.
+
+The CA certified all of these keys, and it outranks them all. On the CA's host:
+
+```bash
+mycelium tls revoke --ca-dir ./ca --node 10.0.0.7:7946 --key <64 hex digits> \
+  --stolen-since 2026-12-20T18:00Z --reason "laptop lost on the train; A. Person" --out revoked-7.pem
+```
+
+`--key` is the key id that `mycelium tls show` prints for the certificate, or the key as `mycelium identity revocations` lists it.
+For a key that is not on the CA's list, give its certificate with `--cert`. For a key nobody stole, `--replaced-at` retires it.
+
+**The file changes nothing until a member has it.** Hand it to any one of them, from any host:
+
+```bash
+mycelium identity carry revoked-7.pem --gateway https://10.0.0.3:9443
+```
+
+Over HTTP it is `POST /gateway/identity/carry` (scope `identity:write`) with the file as the body. The file holds nothing secret and
+proves itself, so carry it to a second member if you like. The members keep it, and write it back if somebody deletes it.
+
+**If it is the key the node uses now**, issue the new one first, so the node is not away for long:
+
+1. `mycelium tls issue --node <ip:port> --force`, and copy both files to the node.
+2. `mycelium tls revoke` for the old key, and `mycelium identity carry` to a member. From here on every member refuses the node.
+3. Restart the node. It starts under the new key.
+
+Members stop talking to a node as soon as its key has ended, so **the node may never hear of it from them**: it runs on alone and
+logs refused connections. Carry the file to that node as well, if it is yours and still runs. It then logs that its key was revoked,
+and refuses to start with that key again.
+
+**What it does to revocations the stolen key signed.** They stand, whatever time you give. A thief can write any date into one, so
+the node's own cannot be told from the thief's, and a key that was once called stolen must not come back. It costs little: the stolen
+key can only have ended keys certified before it, which the node had replaced already. **A key you issue afterwards is out of its reach.** If the
+thief ended an older key that was still in use, issue a new one for it.
+
+There is one exception, for **a key dated ahead** by a clock that was wrong. If the time you give is before the date in its
+certificate, nothing it ended stands, so it cannot end the key in use when its date comes. For such a key give the present time or
+an earlier one. **Do it before that date comes.** After it the CA cannot tell that the key was dated ahead, and raises the time to its date:
+if the thief has ended the key in use by then, that stays ended, and you issue a new one.
+
+**What a wrong time costs here:**
+
+- **Too early:** the history the key signed counts for nothing in any case. The earlier the time, the more honest records will be
+  dropped once [cut-offs are applied to stored values](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet). A time
+  before the key was first certified is raised to that moment, and the command says so.
+- **Too late:** what the thief signed before it will then count as the node's own, and nothing can show it.
+
+In doubt give an early time. A time given later adds a second record; the earlier time holds.
+
+**With a successor CA.** `tls commit` copies the list, so the successor does not certify the key again. The file itself is signed by
+the old CA: carry it while the fleet still trusts that CA. Members that counted it keep it. A member that trusts the successor alone
+does not count it, and does not need to: the key has no certificate it would believe.
+
+**If the CA's own key is stolen**, this gives the thief nothing new. Whoever has it can already issue a certificate for any node;
+now they can also revoke any key. Neither is repaired by a revocation: the fleet needs a new CA.
+
+**Who may revoke otherwise** ([revocation-authority.md](../design/revocation-authority.md)): only a key of the same node, which the fleet CA
+certified, and **first certified later** than the key it ends. So a thief holding an old key cannot end the new one. The record
+carries both certificates and is judged by them as they were issued: it goes on counting after they have ended.
 
 **Before restarting a node that revoked its key:** the audit chain's head is recovered at `start()`
 by verifying the persisted stream under the retained keys, and a revoked key is excluded there too —
@@ -168,28 +267,27 @@ reported as `audit_unverified`, never sealed over). Seal a checkpoint with the *
   the node.
 - **The secure posture cannot rotate** (`rotate_identity` needs the CA key). Recovery there is
   **re-issue only**: `mycelium tls issue --force` a new certificate (`--force` because it replaces the node's key and
-  every pin a partner holds for it — [deprecations § 69](../guide/deprecations.md#69-mycelium-tls-issue-refuses-to-replace-a-node-key-it-issued-before---force-replaces-it-tls-ca-and-tls-pin-are-new-2390-adopter-surface-y8); it is issued after every earlier one, so the
-  new key outranks them), restart the node with it, then `POST /gateway/identity/revoke` the old key.
-- **The node itself, for its own records.** A node goes on accepting its *current* key for itself after that key was
-  revoked, until it rotates: a call its own gateway sends to a tool on the same node is still served. Every other node refuses
-  the key once the revocation reaches it.
-- **A retired key still verifies until it is revoked.** `rotate_identity` alone is hygiene.
+  every pin a partner holds for it), restart the node with it, then call the old key stolen.
+- **A thief who has a node's current key** can end that node's older keys, with any time, and so discredit their history. The CA's
+  revocation of the current key does not undo it: what a key ended stands, whatever the time, unless the key was certified after the
+  time you give.
+- **The node itself, for its own records.** A node goes on accepting its *current* key for itself after that key was revoked, by the
+  CA too: a call its own gateway sends to a tool on the same node is still served, until the node rotates or restarts with another
+  key. Every other node refuses the key once the revocation reaches it. So restart the node with a new certificate, or stop it.
 - **Anti-entropy** entries carry no author and no signature, so a revocation cannot reach them. (An unsigned
   `Data` frame is refused at every TLS node since row F2 — `deprecations.md` §40.)
 - **A node whose certificate does not name it** (no `mycelium://<node>`; `tls issue` never makes one) is trusted for
   nothing by its peers: none of its keys signs anything they accept.
 
-**Ownership limit (by design):** only the node itself, holding its *current* key, can revoke
-its own keys — the coordinator-free trade-off. A **fully-compromised or offline** node is the
-operator's case, below; an earlier version of this paragraph said that mechanism was *not yet
-provided*, which stopped being true with member removal (C5, v2.15.0).
+**Who can end a node's keys:** the node itself, under a key it was certified for later; and the fleet's CA, for any key of any node,
+with the node running or not. No other member can, whatever it writes.
 
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation
 verifies against the new key; a partner that cached the previous document within its `ttl_secs`
-still verifies it against the key it was signed with (`SignedFacts::verified_as_stated`). Inside the fleet the domain board's
-fields verify against every key still trusted for the node. **A partner that pins a node's key needs the new one from you.** One that reads the board has only the current key: a field
-signed with the old one fails there until the node publishes it again, as it must within `ttl_secs` to stay on the board.
+still verifies it against the key it was signed with (`SignedFacts::verified_as_stated`). The domain board's fields count again once
+the node publishes them under the new key, inside the fleet and outside it. **A partner that pins a node's key needs the new one from
+you.**
 
 ### A member that goes down: restore it with its state, or retire it — never reissue it empty
 

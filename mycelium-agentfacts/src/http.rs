@@ -345,7 +345,8 @@ mod tests {
         let board = Board::new(Duration::from_secs(3_600));
         let before = board.body(&agent, 60_000).await.unwrap();
         let old = agent.identity_public_key().unwrap();
-        agent.rotate_identity_on_compromise(Duration::from_millis(50)).await.expect("rotated and revoked");
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        agent.rotate_identity_on_compromise(Duration::from_millis(50), since).await.expect("rotated and revoked");
         let me = agent.node_id().to_string();
         let mut revoked = false;
         for _ in 0..400 {

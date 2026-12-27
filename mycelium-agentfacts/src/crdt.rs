@@ -166,10 +166,8 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
 
 /// The verifying keys this node **trusts for `node` now** — `GossipAgent::trusted_public_keys`
 /// (post-360 plan row Q): for a node with a certificate record, its anchored keys it has not
-/// revoked; for a legacy node, its retained identity keys minus any revocation. Every verify path
-/// tries the whole set, so a field signed before an identity rotation still verifies while the old
-/// key is trusted. Never the raw `sys/identity/{node}` value, which any member can write and which
-/// knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
+/// ended. A rotation retires the old key, so a field signed before it counts no more, and the node publishes it again. Never the
+/// raw `sys/identity/{node}` value, which any member can write and which knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
 /// writes it: `127.0.0.1:07946` parses to `127.0.0.1:7946`, whose fields are not at that path.
 pub(crate) fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
     match node.parse() {
@@ -260,7 +258,7 @@ pub(crate) fn domain_facts_under(agent: &GossipAgent, ttl_ms: u64) -> (Vec<NodeF
         // The published key is the node's *current* identity — first in its published history, if the
         // node trusts that key (the history is a plain KV value; only its order is read from it, never
         // which keys count) — else this node's own current key for itself, else any trusted key. Fields
-        // are verified against the whole trusted set, so pre-rotation signatures still pass.
+        // are verified against the whole trusted set.
         let history_first = agent.kv().get(&format!("sys/identity/{node}"))
             .and_then(|b| (b.len() >= 32).then(|| <[u8; 32]>::try_from(&b[..32]).ok()).flatten())
             .filter(|k| keys.iter().any(|t| t.as_bytes() == k));
@@ -843,55 +841,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cert_dir);
     }
 
+    /// **A rotation retires the old key, and a field under it no longer counts**: a fact is live, and whoever kept a copy of the
+    /// key could sign one. The node says it again under the new key, and the board names that key.
     #[tokio::test]
-    async fn field_signed_before_rotation_still_verifies_after_rotation() {
-        // The retained-key-set gap (Run-26 fix): a field signed by the OLD identity key must still
-        // read back as verified after the node rotates its identity, because `sys/identity/{node}`
-        // retains `new ‖ old` and verification tries the whole set. Without the fix, only the
-        // current key is tried and the pre-rotation field silently vanishes from the board.
+    async fn a_field_counts_under_the_key_a_node_has_now() {
         let cert_dir = std::env::temp_dir().join(format!("myc-crdt-rot-{}", alloc_port()));
         let _ = std::fs::remove_dir_all(&cert_dir);
         let (agent, _p) = tls_agent(None, &cert_dir).await;
         let me = agent.node_id().to_string();
         wait_identity(&agent, &me).await;
-
-        // Publish a field under the original identity key.
         try_publish_field(&agent, "model", json!("acme-1")).unwrap();
-        assert_eq!(
-            read_verified_fields(&agent, &me, 120_000).get("model"),
-            Some(&json!("acme-1")),
-            "field verifies under the original key"
-        );
-        let old_key = agent.identity_public_key().unwrap();
-
-        // Rotate the identity. `sys/identity/{me}` becomes `new ‖ old`; the field is NOT republished.
-        let new_key = agent
-            .rotate_identity(Duration::from_millis(50))
-            .await
-            .expect("rotation succeeds");
-        assert_ne!(new_key, old_key, "rotation produced a fresh key");
-
-        // The history entry now carries both keys (current first).
-        let keys: Vec<Vec<u8>> = trusted_keys(&agent, &me).iter().map(|k| k.as_bytes().to_vec()).collect();
-        assert!(keys.contains(&new_key.to_vec()) && keys.contains(&old_key.to_vec()), "both keys trusted after a rotation");
-
-        // The pre-rotation field (still signed by the old key) must still verify against the set.
-        assert_eq!(
-            read_verified_fields(&agent, &me, 120_000).get("model"),
-            Some(&json!("acme-1")),
-            "old-key-signed field survives the rotation via the retained key set"
-        );
-        // And it appears on the assembled board, advertised under the *current* key.
+        let before = read_verified_fields(&agent, &me, 120_000);
+        let new_key = agent.rotate_identity(Duration::from_millis(50)).await.expect("rotation succeeds");
+        let mut retired = false;
+        for _ in 0..200 {
+            if trusted_keys(&agent, &me).iter().map(PublicKey::as_bytes).eq([&new_key[..]]) {
+                retired = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let after = read_verified_fields(&agent, &me, 120_000);
+        try_publish_field(&agent, "model", json!("acme-2")).unwrap();
+        let again = read_verified_fields(&agent, &me, 120_000);
         let board = domain_facts(&agent, 120_000);
-        let entry = board.iter().find(|n| n.node == me).expect("node on the board");
-        use base64::Engine as _;
-        let advertised: [u8; 32] = base64::engine::general_purpose::STANDARD
-            .decode(&entry.public_key_b64).unwrap().try_into().unwrap();
-        assert_eq!(advertised, new_key, "board advertises the current key");
-        assert!(entry.fields.iter().any(|f| f.field == "model"), "field present on the board");
-
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(before.get("model"), Some(&json!("acme-1")));
+        assert!(retired && after.is_empty(), "a field under the retired key still counts: {after:?}");
+        assert_eq!(again.get("model"), Some(&json!("acme-2")), "and the one under the new key does");
+        let entry = board.iter().find(|n| n.node == me).expect("node on the board");
+        use base64::Engine as _;
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&entry.public_key_b64).unwrap(), new_key, "the board names the current key");
     }
 
     #[tokio::test]

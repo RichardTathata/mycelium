@@ -70,7 +70,7 @@ stream whose first present record has no anchor — seq 0 deleted by hand with n
 first record — is reported the same way (`audit_verify` names the `SequenceGap`). **A node upgraded
 after a rotation on a version before row Q** reports its pre-upgrade records as unverified until its
 history is re-anchored; nothing is destroyed. **Rotate-and-revoke before a restart**
-([cert-rotation.md](cert-rotation.md) § Compromise remediation): a revoked key verifies nowhere, so
+([cert-rotation.md](cert-rotation.md) § Compromise remediation): a key called stolen verifies nowhere (one a rotation merely retired still verifies here), so
 every record it signed reads as unverified after the restart (kept, reported) — seal a checkpoint with
 the **new** key and `audit_prune_to_checkpoint()` **before** restarting, so the head anchors at that
 checkpoint and the stream verifies.
@@ -306,7 +306,7 @@ by design (the chain is meant to notice).
 ## 7. `/gateway/transparency` — revocation proofs
 
 Key **revocations** get their own tamper-evident surface: a Merkle transparency log over
-each node's validated revocation list, served at `GET /gateway/transparency` (scope
+each node's validated revocations, of keys it retired and keys it called stolen, served at `GET /gateway/transparency` (scope
 `transparency:read`; `compliance` feature). It answers a different question from §2's audit
 trail — not "what happened" but "**can I prove this key was revoked fleet-wide, without
 trusting the server that told me?**"

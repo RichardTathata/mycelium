@@ -50,8 +50,21 @@ impl GossipAgent {
     }
 }
 
-/// The member-key snapshot behind [`GossipAgent::knowledge_member_keys`], from a task context.
+/// The member-key snapshot behind [`GossipAgent::knowledge_member_keys`], from a task context: for records that **stand** and
+/// say when they were made (a knowledge record, a member's removal, a capability policy). A key its node retired still
+/// verifies one, so a routine rotation takes none of them back. One it called stolen does not.
 pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
+    keys_of(ctx, true)
+}
+
+/// The same for what takes effect **now** — a mandate, a grant, a possession proof, a revocation checkpoint — where a retired
+/// key is refused as a stolen one is: whoever kept a copy of it could sign one.
+#[cfg(feature = "gateway")]
+pub(crate) fn live_member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys> {
+    keys_of(ctx, false)
+}
+
+fn keys_of(ctx: &super::TaskCtx, past: bool) -> HashMap<NodeId, MemberKeys> {
     let mut out: HashMap<NodeId, MemberKeys> = HashMap::new();
     for (node, keys) in ctx.peer_keys.pin().iter() {
         let entry = out.entry(node.clone()).or_default();
@@ -80,11 +93,15 @@ pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys
             entry.retained.insert(0, cur);
         }
     }
-    // Post-360 plan row Q: a key is revoked *for the node that revoked it* (and a removed member's
+    // Post-360 plan row Q: a key is revoked — ended, or called stolen — *for the node that revoked it* (and a removed member's
     // keys for everyone) — the same answer every other verifier of a node's key reads.
     for (node, entry) in out.iter_mut() {
         let mut trusted = entry.retained.clone();
-        ctx.retain_trusted(node, &mut trusted);
+        trusted.retain(|k| {
+            let mut one = vec![*k];
+            ctx.retain_trusted(node, &mut one);
+            !one.is_empty() || (past && ctx.is_key_retired(node, k))
+        });
         if node == &ctx.node_id && let Some(t) = ctx.tls.get() {
             let cur = t.verifying_key_bytes();
             if !trusted.contains(&cur) { trusted.push(cur); }
