@@ -1098,7 +1098,7 @@ mod tests {
             call_mandate: None, client_signed: None, exchanged: None, misplaced_causal: false,
             principal: crate::PRINCIPAL_ANONYMOUS.to_string(), via: node.clone(), scopes: vec![], issued_at_ms: 0,
             attestation: crate::agent::gateway_caller::CallerAttestation::UnauthenticatedMesh,
-            mandate: None, resource: None, envelope_id: Some(id),
+            mandate: None, resource: None, envelope_id: id,
         };
         crate::McpCall {
             principal: crate::RequestPrincipal::Client(caller), carried_mandate: None,
