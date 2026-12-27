@@ -259,9 +259,13 @@ pub(crate) fn accept_into(m: &mut Manifest, selector: &str, reviewer: &PairKey, 
     if entry.acceptance.as_ref().is_some_and(|a| a.audience == audience && a.reviewer_id().is_some_and(|r| r == reviewer.id() && entry.verify_acceptance(&[r]))) {
         return Err(format!("{who} is already accepted by this reviewer for {audience}"));
     }
-    if let Some(other) = entry.acceptance.as_ref().filter(|a| a.reviewer_id() != Some(reviewer.id())) {
-        let by = other.reviewer_id().map(|r| key_name(&r)).unwrap_or_default();
-        return Err(format!("{who} is already accepted by {by} for {}: a line carries one acceptance", other.audience));
+    // One that does not verify is nobody's, and is replaced.
+    let other = entry.acceptance.as_ref().and_then(|a| Some((a, a.reviewer_id()?))).filter(|(_, r)| *r != reviewer.id() && entry.verify_acceptance(&[*r]));
+    if let Some((a, by)) = other {
+        return Err(format!(
+            "{who} is already accepted by {} for {}, and a line carries one acceptance: to take it off, the publisher signs the line anew (publish --expires-in-days)",
+            key_name(&by), a.audience
+        ));
     }
     let accepted = entry.accepted_by(reviewer, audience.clone())?;
     let out = AcceptOutcome {
@@ -1380,6 +1384,13 @@ mod pair_line_tests {
         accept(&l.library(), "llm/w", &reviewer, Audience::fleets([fleet(2), fleet(1)]).unwrap()).unwrap();
         assert!(problems(Some(&fleet(2))).is_empty());
         assert!(accept(&l.library(), "llm/w", &PairKey::for_demo(9), Audience::any_fleet()).unwrap_err().contains("carries one acceptance"));
+        // One that does not verify stands in nobody's way.
+        let mut m = l.manifest();
+        let mut e = m.entries()[0].clone();
+        e.acceptance.as_mut().unwrap().signature.fill(0);
+        m.upsert(e);
+        l.write(&m);
+        accept(&l.library(), "llm/w", &PairKey::for_demo(9), Audience::any_fleet()).unwrap();
     }
 
     /// A line whose size is not the artifact's is refused by the tool as by a host.
