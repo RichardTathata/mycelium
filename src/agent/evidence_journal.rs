@@ -99,13 +99,47 @@ pub struct EvidenceJournal {
     inner:   Arc<Journal>,
     profile: EvidenceProfile,
     refusals_without_room: std::sync::atomic::AtomicU64,
+    /// Refusals handed over and not yet written.
+    refusals_waiting: std::sync::atomic::AtomicUsize,
     /// One warning a minute for them, however many.
     warned: mycelium_core::bounds::SharedWarnGate,
 }
 
+/// How many refusals may wait for the disk at once (#1079). Permits and executions are not counted, and have the rest of the queue.
+///
+/// Few, because a place in the queue is not enough: a permit's record is written after those ahead of it, each with a sync of its
+/// own, and its action is refused once it has waited `evidence_ack_timeout_ms`. With 32 ahead a disk may take about 150 ms a
+/// sync at the default of 5 000, and about 15 ms at 500.
+const REFUSALS_WAITING: usize = 32;
+
+/// One of the [`REFUSALS_WAITING`] places, given back when this goes.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+struct RefusalPlace(Arc<EvidenceJournal>);
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl Drop for RefusalPlace {
+    fn drop(&mut self) {
+        self.0.refusals_waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A refusal's record on its way to the disk ([`EvidenceJournal::append_refusal`]).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) struct PendingRefusal {
+    pending: super::journal::Pending,
+    _place: RefusalPlace,
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl PendingRefusal {
+    pub(crate) async fn written(self) -> Result<Appended, JournalError> {
+        self.pending.written().await
+    }
+}
+
 impl EvidenceJournal {
     fn over(inner: Arc<Journal>, profile: EvidenceProfile) -> Arc<Self> {
-        Arc::new(Self { inner, profile, refusals_without_room: Default::default(), warned: Default::default() })
+        Arc::new(Self { inner, profile, refusals_without_room: Default::default(), refusals_waiting: Default::default(), warned: Default::default() })
     }
 }
 
@@ -171,17 +205,21 @@ impl EvidenceJournal {
         self.inner.waits().timed_out(mycelium_core::local_wait::LocalWait::JournalAppend)
     }
 
-    /// How many refusals were answered and **not recorded**, because as many as may wait for the disk already did, and the
-    /// rest of the queue is for permits and execution records (#1079). The journal and the audit chain hold no trace of them: this count is all there is.
+    /// How many refusals were answered and **not recorded for want of room**: as many as may wait for the disk already did (#1079).
+    /// The journal and the audit chain hold no trace of them. A record lost to a failed write is not among them.
     pub fn refusals_without_room(&self) -> u64 {
         self.refusals_without_room.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Append a refusal's record unless as many as may wait already do; then `None`, and counted. Nothing runs on a refusal, so its answer does not depend on its record: a flood of them must
-    /// not refuse the permits that do.
+    /// Hand over a refusal's record, which nobody waits for; `None`, counted, where as many as may wait already do.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) async fn append_refusal(&self, bytes: Vec<u8>) -> Option<Result<Appended, JournalError>> {
-        match self.inner.append_where_there_is_room(bytes).await {
+    pub(crate) fn append_refusal(self: &Arc<Self>, bytes: Vec<u8>) -> Option<Result<PendingRefusal, JournalError>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Counted before it is asked, and given back where it is not to be: callers at the same moment never pass the limit.
+        let place = RefusalPlace(Arc::clone(self));
+        let room = self.refusals_waiting.fetch_add(1, SeqCst) < REFUSALS_WAITING;
+        match self.inner.append_later(bytes, room) {
+            Ok(pending) => Some(Ok(PendingRefusal { pending, _place: place })),
             Err(JournalError::Saturated) => {
                 self.refusals_without_room.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(feature = "metrics")]
@@ -192,7 +230,7 @@ impl EvidenceJournal {
                 }
                 None
             }
-            other => Some(other),
+            Err(e) => Some(Err(e)),
         }
     }
 
@@ -208,6 +246,23 @@ impl EvidenceJournal {
 // Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`).
 #[cfg(test)]
 impl EvidenceJournal {
+    /// A journal on a disk that does not answer while `hold` says so (`Journal::open_with_held_sync`).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn held_for_test(path: &Path, profile: EvidenceProfile, hold: Arc<super::journal::HeldSync>) -> Arc<Self> {
+        Self::over(Journal::open_with_held_sync(path, STREAM, hold).unwrap(), profile)
+    }
+
+    /// A journal whose next append fails part-way when `fault` is set, and which refuses every one after it.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn failing_for_test(path: &Path, profile: EvidenceProfile, fault: Arc<std::sync::atomic::AtomicBool>) -> Arc<Self> {
+        Self::over(Journal::open_with_fault(path, STREAM, fault).unwrap(), profile)
+    }
+
+    #[cfg(feature = "compliance")]
+    pub(crate) fn refusals_waiting(&self) -> usize {
+        self.refusals_waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(crate) fn ack_timeout_for_test(&self) -> std::time::Duration {
         self.inner.ack_timeout()
     }
@@ -252,12 +307,6 @@ impl EvidenceJournal {
     /// `profile`. For tests whose verdict is decided on the journal's acknowledged records but whose subject is not
     /// durability — a real file makes such a verdict depend on fsync finishing inside the journal's 5 s, under either
     /// profile. Durability and the `Strict` refusal are tested on real files and with [`EvidenceJournal::stalled`].
-    /// A journal on a disk that does not answer while `hold` says so (`Journal::open_with_held_sync`).
-    #[cfg(feature = "compliance")]
-    pub(crate) fn held_for_test(path: &Path, profile: EvidenceProfile, hold: Arc<super::journal::HeldSync>) -> Arc<Self> {
-        Self::over(Journal::open_with_held_sync(path, STREAM, hold).unwrap(), profile)
-    }
-
     pub(crate) fn in_memory_for_test(profile: EvidenceProfile) -> Arc<Self> {
         Self::over(Journal::in_memory(STREAM), profile)
     }

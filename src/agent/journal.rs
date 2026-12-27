@@ -101,14 +101,6 @@ pub(crate) const ACK_TIMEOUT: std::time::Duration =
 /// instead of the one the operator chose.
 const QUEUE_DEPTH: usize = 1024;
 
-/// How many records nothing waits for, refusals', may wait in the queue ([`Journal::append_where_there_is_room`], #1079). The other
-/// places are for a permit's and an execution's.
-///
-/// Few, because a place is not enough: a permit's record is written after those ahead of it, each with a sync of its own, and
-/// its action is refused once it has waited [`ACK_TIMEOUT`]. A disk that takes 20 ms a sync writes these in about half that time.
-#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
-const REFUSALS_WAITING: usize = 128;
-
 /// Why an append did not establish durability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalError {
@@ -257,6 +249,26 @@ fn compact_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// What answers an append: its sequence number and durability, or why it failed.
+type AppendAck = oneshot::Receiver<Result<(u64, LocalDurability), String>>;
+
+/// A record in the writer's queue, not yet acknowledged ([`Journal::append_later`]).
+#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+pub(crate) struct Pending {
+    journal: Arc<Journal>,
+    content_hash: [u8; 32],
+    ack_rx: AppendAck,
+}
+
+impl Pending {
+    /// Wait for the record as [`Journal::append`] does.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) async fn written(self) -> Result<Appended, JournalError> {
+        let (seq, durability) = self.journal.answer(self.ack_rx).await?;
+        Ok(Appended { content_hash: self.content_hash, seq, durability })
+    }
+}
+
 /// The journal handle.
 pub struct Journal {
     tx:     mpsc::Sender<Msg>,
@@ -388,17 +400,21 @@ impl Journal {
     /// The content hash is computed here, over the exact bytes written, so a citation cannot name
     /// something other than what landed.
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
-        self.append_leaving(bytes, 0).await
+        let (content_hash, ack_rx) = self.hand_over(bytes, true)?;
+        let (seq, durability) = self.answer(ack_rx).await?;
+        Ok(Appended { content_hash, seq, durability })
     }
 
-    /// [`append`](Self::append) for a record that nothing waits on: [`Saturated`](JournalError::Saturated) once
-    /// [`REFUSALS_WAITING`] records wait, so that a flood of them leaves room for the others and does not hold them up for long.
+    /// Put one record in the writer's queue, for a caller that does not wait for it here; [`Pending::written`] does. In the queue it
+    /// has its place among the others. `room`: whether the caller's own bound, beside the queue's, lets it; `false` is
+    /// [`Saturated`](JournalError::Saturated).
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
-    pub(crate) async fn append_where_there_is_room(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
-        self.append_leaving(bytes, QUEUE_DEPTH - REFUSALS_WAITING).await
+    pub(crate) fn append_later(self: &Arc<Self>, bytes: Vec<u8>, room: bool) -> Result<Pending, JournalError> {
+        let (content_hash, ack_rx) = self.hand_over(bytes, room)?;
+        Ok(Pending { journal: Arc::clone(self), content_hash, ack_rx })
     }
 
-    async fn append_leaving(&self, bytes: Vec<u8>, leave: usize) -> Result<Appended, JournalError> {
+    fn hand_over(&self, bytes: Vec<u8>, room: bool) -> Result<([u8; 32], AppendAck), JournalError> {
         let content_hash: [u8; 32] = Sha256::digest(&bytes).into();
         let (ack_tx, ack_rx) = oneshot::channel();
 
@@ -407,19 +423,18 @@ impl Journal {
         // Routed through the replay seam (item 6 PR 3). This queue's saturation behaviour is a
         // *stated guarantee* — a full queue is refused, never silently dropped — so being able to
         // replay the saturation is how that guarantee gets tested rather than asserted.
-        match mycelium_core::sim_seam::chan_try_send_leaving(
+        match mycelium_core::sim_seam::chan_try_send_within(
             self.stream,
             &self.tx,
             Msg::Append { bytes, ack: ack_tx, owner: self.lock.clone() },
-            leave,
+            room,
         ) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
         }
 
-        let (seq, durability) = self.answer(ack_rx).await?;
-        Ok(Appended { content_hash, seq, durability })
+        Ok((content_hash, ack_rx))
     }
 
     /// **Compact the journal:** replace the file with the records `keep` answers `true` for, in their order

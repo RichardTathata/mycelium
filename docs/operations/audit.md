@@ -426,11 +426,16 @@ Three things an operator has to get right:
 - **The profile decides what a recording failure does.** `Strict` refuses the dispatch when evidence
   cannot be recorded — enforcement and attribution stand or fall together. `Lenient` proceeds and the
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
-- **Refusals can be missing, and a counter says how many.** When refusals come faster than the disk takes them, those that come
-  while 128 records wait are answered and not recorded: the journal, its export and the chain hold
-  nothing of them, and no cursor or `seq` shows a gap. `/stats` `evidence_refusals_not_recorded` counts them by why, from the
-  node's start (`mycelium_evidence_refusals_not_recorded_total{reason}`), and a `warn` says so once a minute. Read an export
-  together with that counter: while it is 0 every refusal is in it. A permit or an execution is never left out in this way.
+- **Records can be missing, and neither a cursor nor a `seq` shows it.** Three things to read beside an export, all from the
+  node's start:
+  - `/stats` `evidence_refusals_not_recorded` (`mycelium_evidence_refusals_not_recorded_total{reason}`): refusals answered
+    while 32 others waited for the disk. The journal and the chain hold nothing of them. Somebody who is refused often enough can bring
+    this about on purpose.
+  - The chain's references (`ae:…`) whose `evidence` is not `on_disk`: `unknown` where the disk did not answer in time (also
+    `/stats` `evidence_append_timeouts`), `not_established` where a write failed. The decision was made and its record may
+    not exist: a refusal's under either profile, and under `Lenient` a permit's too.
+  - The log: a `warn` `AE: …` for each record that could not be established.
+  Under `Strict` no action was dispatched without its record on disk.
 - **A gap is visible in the cursor, not inferred from silence.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical
   bodies, which is why each record carries its **own event time** rather than its read time. A

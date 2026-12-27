@@ -50,29 +50,33 @@ gateway call. Reading one record back by its hash is
 ## What it guarantees, and what it does not
 
 - **Guarantee:** [`ae.recorded_before_dispatch`](../reference/guarantee-catalogue.md#ae.recorded_before_dispatch) —
-  every decision journalled, fsynced, before dispatch. The promise holds under `EvidenceProfile::Strict`; under
+  every decision that lets an action run is journalled, fsynced, before the action is dispatched. A refusal lets none run: it
+  is answered at once, and its record follows. The promise holds under `EvidenceProfile::Strict`; under
   `Lenient` a dispatch proceeds without the acknowledged record, so the report reads the guarantee `not_configured`
-  and a profile that requires it refuses the node (rev 2,
-  [§223](../guide/deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430)).
+  and a profile that requires it refuses the node
+  ([§223](../guide/deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430),
+  [§254](../guide/deprecations.md#254-a-refusal-is-not-always-recorded-under-a-flood-it-is-answered-and-counted-300-1079)).
 - **Not built:** evidence does not survive the loss of the node's disk (the journal is node-local by design), and the
-  chain's reference proves a record matches its hash, not that every decision was exported — a gap is visible to
-  the consumer, as [audit § 10](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer)
-  describes.
+  chain's reference proves a record matches its hash, not that every decision was recorded or exported: what a consumer sees
+  of a gap, and what only the node's counters show, is in
+  [audit § 10](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer).
 - **A slow disk is seen**: an append that waited over a second is counted and logged (`/stats` `evidence_slow_appends`,
   `mycelium_journal_slow_appends_total{journal}`), and so is one the journal stopped waiting for (`evidence_append_timeouts`,
   `mycelium_journal_append_timeouts_total{journal}`), each with what held it: the disk, or a process with no thread or CPU for
   the journal (`held_by`, `evidence_waits_not_the_disk`; "disk" is the time inside the write and sync calls). The write and its sync run on a thread of the blocking pool, so a disk
   that does not answer holds no worker of the runtime, and a permit is still never answered before its record is on disk
   (`a_sync_that_waits_leaves_the_worker_free_and_the_append_unanswered`, `src/agent/journal_repair_tests.rs`).
-- **A flood of refusals does not stop the permits.** The journal takes 1,024 records waiting for the disk, and a refusal's
-  record only while fewer than 128 wait; the other places are for the records an action waits for, a permit's and an
-  execution's. So few, because a permit's record is written after those ahead of it and must be on disk within the journal's
-  bound, five seconds by default: a disk that takes more than about 39 ms for each sync can still be too slow behind them.
-  A refusal without a place is answered as it would be otherwise and is **not recorded**: no journal record, no
-  reference in the audit chain, and no attempt in the actor's history, so a rule that counts refusals counts too few then. It is
-  counted (`/stats` `evidence_refusals_not_recorded`, by why; `mycelium_evidence_refusals_not_recorded_total{reason}`) and
-  warned of once a minute. This holds at every door that records, a provider's included
-  (`a_flood_of_refusals_leaves_room_for_a_permit`, `src/agent/http/ae_seam_tests.rs`).
+- **A flood of refusals does not stop the permits.** At most 32 refusals wait for the disk at a time, at all doors together, a
+  provider's included; what else waits is not counted for that. One more is answered as it would be otherwise and is **not
+  recorded**: no journal record, no reference in the audit chain, no attempt in the actor's history, under either profile. It is
+  counted (`/stats` `evidence_refusals_not_recorded`; `mycelium_evidence_refusals_not_recorded_total{reason}`) and warned of
+  once a minute. So few, because a permit's record is written after those ahead of it, each with a sync of its own, and has to be on disk
+  within [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms).
+- **So refusals can be hidden, on purpose.** Whoever is refused often enough keeps the 32 places taken, and refusals that come then,
+  his own or another caller's, leave no record. **Nothing limits that yet for each caller**; the counter shows that it happens, not
+  who did it (#1079).
+- **A flood of permits still stops permits**, and so does a flood at a door under the `observe` profile, which lets run what it
+  records as refused: both kinds of record are waited for, and take their places like any permit.
 - **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. While the disk keeps up, every
   decision an enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
   the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the

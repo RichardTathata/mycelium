@@ -261,8 +261,8 @@ pub(super) const GRANT_DECISION_BODY_LIMIT: usize = 64 * 1024;
 /// denials, evicting its permits and leaving its history-limited rules `Indeterminate`. Under the bearer, a flood is
 /// the flooder's own, and attributed to the credential that sent it.
 ///
-/// Nothing here bounds the journal: each refusal costs one appended record, as each evaluator refusal at `/mcp` or
-/// `/a2a` does. The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
+/// Nothing here bounds the journal: each refusal is one more record, as each evaluator refusal at `/mcp` or `/a2a` is, unless as
+/// many as may wait for the disk already do ([`EvidenceJournal::append_refusal`](super::evidence_journal::EvidenceJournal)). The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
 /// (`docs/features/grants.md`).
 pub(super) async fn record_refusal(
     ctx: &Arc<TaskCtx>,

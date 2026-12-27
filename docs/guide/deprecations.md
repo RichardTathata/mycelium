@@ -199,7 +199,7 @@ the notice.
 | 248 | a fetcher of an AgentFacts edge document or domain board that verifies with `mycelium-agentfacts`; a reader that acts on `document` or a field value as presented; a dashboard on the legacy-form count; a tool joining `claim` records by id; a tool that parses a `mycelium-reason` anchor's sealed detail, or a hand-rolled anchor verifier | 2.45.0 (#933): readers accept RFC 8785 and the legacy form, counted, and return the value the verified bytes say; signers still sign legacy; the anchor hashes its records as stored; **JCS signed since 2.46.0 ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)), legacy refused since 3.0.0 ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104))** | nothing to take it; read through `read_verified_fields`, `domain_facts`, `verified_value` or `verified_document`; upgrade every AgentFacts reader before the release that signs JCS; watch the `legacy_signed` rate go flat after it (not `no_jcs_form`); check an anchor with `verify_anchor` | **No** — additions, and a change in what verifies, what a reader returns and what `anchor()` seals ([§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-2450-933)) |
 | 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | 2.45.0 (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-2450-1086)) |
 | 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | 2.45.0 (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068)) |
-| 254 | whoever reads the evidence journal, its export or the audit chain as every decision taken; a policy whose rule counts refusals over a window; a dashboard on `GET /stats` | 3.0.0 (#1079) | alert on `evidence_refusals_not_recorded` above 0; read an export of refusals together with it | **No** — a behaviour change under load, and a `/stats` field ([§254](#254-a-refusal-is-not-always-recorded-under-a-flood-it-is-answered-and-counted-300-1079)) |
+| 254 | whoever reads the evidence journal, its export or the audit chain as every decision taken; code that reads a refusal's record as soon as it has the answer; a policy whose rule counts refusals over a window; a tool that pins `ae.recorded_before_dispatch` rev 2; a dashboard on `GET /stats` | 3.0.0 (#1079) | alert on `evidence_refusals_not_recorded` above 0; read an export of refusals together with it; wait for a refusal's record | **No** — a behaviour change under load, and a `/stats` field ([§254](#254-a-refusal-is-not-always-recorded-under-a-flood-it-is-answered-and-counted-300-1079)) |
 | 256 | a caller of `distributed_lock`, `LockService::try_lock` or `LockService::lock`, or a client of `POST /gateway/overlay/lock/acquire`, that reads a failed acquire as "not held"; a dashboard or test timing an acquire that times out | 2.45.0 (#1116) | treat a granted guard as any other (hold it, fence with its token, release it); expect an acquire that accepted its own envelope and then timed out with no decision to answer up to a second later; re-record replays of such runs | **No** — a behaviour change: an acquire that answered `Err` (`504` / `409` at the gateway) now answers the guard when its own envelope was committed ([§256](#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-2450-1116)) |
 | 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | 2.45.0 (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-2450-913)) |
 | 251 | an operator who runs `mycelium doctor`, `mycelium-stem --doctor` or `doctor::run_attached` over a node with `[tls]` and `[persistence]`; a tool that reads `mycelium.doctor/1`'s `refusal`; a test or tool that asserts which of two refusals `start()` reports first | 2.45.0 (#1074) | nothing, to take the change; read a doctor `refusal` at stage `preflight`, field `persistence`, `the audit head journal cannot be read: …` as the refusal `start()` would give, and treat the file as audit.md's troubleshooting row says | **No** — a new doctor finding, and a refusal `start()` already gave now given earlier ([§251](#251-mycelium-doctor-names-an-unreadable-audit-head-journal-and-start-refuses-it-at-preflight-2450-1074)) |
@@ -11542,23 +11542,29 @@ Wire **v12** unchanged.
 
 ## 254. A refusal is not always recorded: under a flood it is answered and counted (3.0.0, #1079)
 
-**What changes.** The evidence journal takes 1,024 records waiting for the disk. Until now a refusal's record took a place as a
-permit's did, so refusals could fill the queue, and with the `Strict` profile every permit that came then was refused as
-`evidence_not_recorded`: one caller's flood stopped the others' work. Now a refusal's record takes a place only while fewer
-than 128 wait, which also bounds how long a permit's record waits behind them. A refusal without a place gets the answer it would have had, and is **not recorded**: there is no journal
-record, no reference in the audit chain, and no attempt in the actor's history. It is counted by why on `GET /stats`,
-`evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned of once a minute.
-Permits, execution records, and what a door on the shadow rung admits keep their places. This is so at every enforcement point that
-records, a provider's included.
+**What changes.**
 
-**Why.** A refusal is complete once it is answered, and nothing waits for its record. A permit is not: the action waits until its
-record is on disk.
+- **A refusal's answer does not wait for its record.** Until now it waited for the disk as a permit's does, and with the `Strict` profile
+  and a slow or broken disk it became `evidence_not_recorded`. Now it is answered as itself, at once, and the record and its
+  reference in the audit chain follow.
+- **At most 32 refusals wait for the disk**, at all doors of the node together, a provider's included. One more is answered and **not
+  recorded**, under either profile: no journal record, no reference in the chain, no attempt in the actor's history. It is counted
+  on `GET /stats`, `evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned
+  of once a minute. Until now refusals and permits shared the journal's 1,024 places, so a flood of refusals refused other
+  callers' permits.
+- **The guarantee `ae.recorded_before_dispatch` is revision 3**: every decision **that lets an action run** is journalled, fsynced, before
+  the action is dispatched. Revision 2 said every decision. Permits, and what a door under the `observe` profile lets run, are waited
+  for as before.
 
-**Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: while the counter is 0 they are;
-above 0 refusals are missing, never permits. A policy whose rule counts refusals over a window counts too few while refusals are left
-out.
+**Why.** A refusal is complete once it is answered, and nothing waits for its record. A permit is not: the action waits.
 
-- ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit`; alert on
+**Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: `docs/operations/audit.md` §10 says what
+to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**, his own or another's; no
+limit for each caller is built yet. Code or a test that reads a refusal's record as soon as it has the answer: wait for the record. A policy
+whose rule counts refusals over a window counts too few while refusals are left out. A tool that pins the guarantee at revision 2.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit
+  permits_that_wait_push_out_no_refusal a_refusal_is_answered_as_itself_whatever_becomes_of_its_record`; alert on
   `evidence_refusals_not_recorded` above 0.
 
 ## 256. A lock acquire whose own envelope a rival committed is granted, not reported failed (2.45.0, #1116)

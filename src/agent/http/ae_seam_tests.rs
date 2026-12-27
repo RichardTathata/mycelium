@@ -865,95 +865,177 @@ async fn an_unreadable_journal_is_counted_on_stats() {
     let _ = std::fs::remove_dir_all(journal_path.parent().unwrap());
 }
 
-/// **A flood of refusals takes no permit's place in the evidence journal** (#1079). The disk does not answer, and 1,100 refusals
-/// come at once: through a gateway door, through the provider's, and as grant decisions refused before the evaluator. The journal's
-/// queue holds 1,024. 128 refusals wait there; each of the others is answered with its own refusal at once, counted, and neither
-/// recorded nor chained. A permit then still finds room, behind few enough records to be written in time: it waits for the disk, is
-/// recorded, and proceeds. Seen failing first: the refusals filled the queue, and the permit was refused at once as
-/// `evidence_not_recorded`; and with 768 of them waiting it was refused too, after five seconds behind them.
+/// A node whose evidence journal's disk answers only when the test lets it, with a tool everyone may call and one nobody may.
+struct SlowDisk {
+    agent: Arc<GossipAgent>,
+    hold: Arc<super::super::journal::HeldSync>,
+    dir: std::path::PathBuf,
+}
+
+impl SlowDisk {
+    async fn up(profile: super::super::evidence_journal::EvidenceProfile, ack_ms: u64) -> Self {
+        let hold = Arc::new(super::super::journal::HeldSync::new(super::super::journal::HELD));
+        Self::over(ack_ms, Arc::clone(&hold), |path| super::super::evidence_journal::EvidenceJournal::held_for_test(path, profile, hold)).await
+    }
+    async fn over(
+        ack_ms: u64, hold: Arc<super::super::journal::HeldSync>,
+        journal: impl FnOnce(&std::path::Path) -> Arc<super::super::evidence_journal::EvidenceJournal>,
+    ) -> Self {
+        let port = alloc_port();
+        let dir = std::env::temp_dir().join(format!("ae-slow-{port}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.evidence_ack_timeout_ms = ack_ms;
+        cfg.tls = Some({
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = dir.join("certs");
+            tls
+        });
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        agent.with_evidence_journal(journal(&dir.join("evidence.log")));
+        agent.with_action_evaluator(Arc::new(
+            ReferenceEvaluator::new("rev-slow")
+                .with_catalogue("cat-test", "1")
+                .map_action("tools/call", "tool:allowed")
+                .map_action("tools/call", "tool:denied")
+                .allow(Rule::new(crate::PRINCIPAL_ANONYMOUS, "tools/call", "tool:allowed"))
+                .prohibit(Rule::new("*", "tools/call", "tool:denied")),
+        ));
+        agent.start().await.unwrap();
+        Self { agent, hold, dir }
+    }
+    /// `proceeds`, `denied`, or what else became of a call.
+    fn call(&self, resource: &'static str, point: &'static str) -> impl std::future::Future<Output = String> + Send + 'static {
+        use super::super::action_evaluator::PreflightRefusal;
+        use super::authz::{ae_preflight, Preflight};
+        let ctx = Arc::clone(&self.agent.task_ctx);
+        async move {
+            match ae_preflight(&ctx, None, "tools/call", resource, &serde_json::json!({}), &serde_json::Value::Null, point).await {
+                Preflight::Proceed { .. } => "proceeds".into(),
+                Preflight::Refuse(PreflightRefusal::Denied(_)) => "denied".into(),
+                Preflight::Refuse(r) => format!("{r:?}"),
+                Preflight::Inert => "nothing decided".into(),
+            }
+        }
+    }
+    fn left_out(&self) -> u64 {
+        self.agent.task_ctx.evidence_journal.get().unwrap().refusals_without_room()
+    }
+    /// Let the disk answer, and stop the node: `(refusals, permits)` recorded, and references chained.
+    async fn down(self) -> ((usize, usize), usize) {
+        self.hold.store(0, Ordering::SeqCst);
+        let chained = || self.agent.audit_stream(self.agent.node_id()).iter().filter(|r| crate::AeReference::from_detail(r.record.detail.as_deref()).is_some()).count();
+        let records = || super::super::evidence_journal::read_evidence_journal(&self.dir.join("evidence.log")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while chained() < records().len() || self.agent.task_ctx.evidence_journal.get().unwrap().refusals_waiting() > 0 {
+            assert!(std::time::Instant::now() < deadline, "{} chained of {}", chained(), records().len());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.agent.shutdown().await;
+        let (chained, records) = (chained(), records());
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let refusals = records.iter().filter(|b| String::from_utf8_lossy(b).contains("tool:denied") || String::from_utf8_lossy(b).contains("grant/")).count();
+        ((refusals, records.len() - refusals), chained)
+    }
+}
+
+/// **A flood of refusals takes no permit's place in the evidence journal** (#1079), at any door that records: 1,100 of them come at once
+/// through a gateway door, through the provider's, and as grant decisions refused before the evaluator, while the disk does not
+/// answer. Each is answered at once with its own refusal. 32 wait for the disk, to be recorded and chained; the others are counted, and
+/// neither. A permit finds room behind them, waits for the disk, and proceeds. Seen failing first: the refusals filled the queue, and the
+/// permit was refused as `evidence_not_recorded`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flood_of_refusals_leaves_room_for_a_permit() {
-    use super::super::action_evaluator::{PreflightRefusal, Verdict};
-    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
-    use super::super::journal::{HeldSync, HELD, REACHED};
+    use super::super::action_evaluator::Verdict;
+    use super::super::evidence_journal::EvidenceProfile;
     use super::super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
-    use super::authz::{ae_preflight, Preflight, ENFORCEMENT_POINT_MCP};
+    use super::authz::ENFORCEMENT_POINT_MCP;
     use super::grants::{record_refusal, GrantRefusal};
     const FLOOD: usize = 1_100;
-    const WAITING: usize = 128;
-    let port = alloc_port();
-    let dir = std::env::temp_dir().join(format!("ae-flood-{port}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut cfg = GossipConfig::default();
-    cfg.bind_port = port;
-    cfg.tls = Some({
-        let mut tls = crate::TlsConfig::default();
-        tls.auto_cert_dir = dir.join("certs");
-        tls
-    });
-    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
-    let hold = Arc::new(HeldSync::new(HELD));
-    let path = dir.join("evidence.log");
-    agent.with_evidence_journal(EvidenceJournal::held_for_test(&path, EvidenceProfile::Strict, Arc::clone(&hold)));
-    agent.with_action_evaluator(Arc::new(
-        ReferenceEvaluator::new("rev-flood")
-            .with_catalogue("cat-test", "1")
-            .map_action("tools/call", "tool:allowed")
-            .map_action("tools/call", "tool:denied")
-            .allow(Rule::new(crate::PRINCIPAL_ANONYMOUS, "tools/call", "tool:allowed"))
-            .prohibit(Rule::new("*", "tools/call", "tool:denied")),
-    ));
-    agent.start().await.unwrap();
-    let call = |resource: &'static str, point: &'static str| {
-        let ctx = Arc::clone(&agent.task_ctx);
-        async move { ae_preflight(&ctx, None, "tools/call", resource, &serde_json::json!({}), &serde_json::Value::Null, point).await }
-    };
-    // The first is at the disk, and no longer in the queue.
-    let first = tokio::spawn(call("tool:denied", ENFORCEMENT_POINT_MCP));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while hold.load(Ordering::SeqCst) != REACHED {
-        assert!(std::time::Instant::now() < deadline, "the first record never reached the disk");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    const WAITING: usize = 32;
+    let node = SlowDisk::up(EvidenceProfile::Strict, 5_000).await;
     let mut flood = tokio::task::JoinSet::new();
     for i in 0..FLOOD {
         match i % 3 {
-            0 => flood.spawn(call("tool:denied", ENFORCEMENT_POINT_MCP)),
-            1 => flood.spawn(call("tool:denied", ENFORCEMENT_POINT_PROVIDER)),
+            0 => flood.spawn(node.call("tool:denied", ENFORCEMENT_POINT_MCP)),
+            1 => flood.spawn(node.call("tool:denied", ENFORCEMENT_POINT_PROVIDER)),
             _ => {
-                let ctx = Arc::clone(&agent.task_ctx);
+                let ctx = Arc::clone(&node.agent.task_ctx);
                 flood.spawn(async move {
                     let refusal = GrantRefusal::authority(axum::http::StatusCode::FORBIDDEN, "not_a_decider", "a test's", Verdict::Deny);
                     record_refusal(&ctx, "relay", "issue", "127.0.0.1:1", "r1", &refusal, None).await;
-                    Preflight::Inert
+                    "denied".to_string()
                 })
             }
         };
     }
-    let (mut at_once, mut as_themselves) = (0, 0);
+    let mut denied = 0;
     while let Ok(Some(done)) = tokio::time::timeout(Duration::from_secs(1), flood.join_next()).await {
-        at_once += 1;
-        as_themselves += usize::from(matches!(done.unwrap(), Preflight::Inert | Preflight::Refuse(PreflightRefusal::Denied(_))));
+        denied += usize::from(done.unwrap() == "denied");
     }
-    let permit = tokio::spawn(call("tool:allowed", ENFORCEMENT_POINT_MCP));
+    let permit = tokio::spawn(node.call("tool:allowed", ENFORCEMENT_POINT_MCP));
     tokio::time::sleep(Duration::from_millis(100)).await;
     let answered_before_the_disk = permit.is_finished();
-    hold.store(0, Ordering::SeqCst);
+    node.hold.store(0, Ordering::SeqCst);
     let permit = permit.await.unwrap();
-    first.await.unwrap();
     while flood.join_next().await.is_some() {}
-    let counted = agent.task_ctx.evidence_journal.get().unwrap().refusals_without_room();
-    let chained = agent.audit_stream(agent.node_id()).iter().filter(|r| crate::AeReference::from_detail(r.record.detail.as_deref()).is_some()).count();
-    agent.shutdown().await;
-    let recorded = super::super::evidence_journal::read_evidence_journal(&path).unwrap().len();
-    let _ = std::fs::remove_dir_all(&dir);
-    let permit = match permit {
-        Preflight::Proceed { .. } => "proceeds".to_string(),
-        Preflight::Refuse(r) => format!("refused: {r:?}"),
-        Preflight::Inert => "nothing decided".into(),
-    };
+    let left_out = node.left_out();
+    let recorded = node.down().await;
     assert!(!answered_before_the_disk, "the permit found no room and was answered at once: {permit}");
     assert_eq!(permit, "proceeds", "it is written in time, behind the refusals that wait");
-    assert_eq!((at_once, as_themselves), (FLOOD - WAITING, FLOOD - WAITING), "past those a refusal is answered at once, as itself");
-    assert_eq!((counted, recorded, chained), ((FLOOD - WAITING) as u64, 1 + WAITING + 1, 1 + WAITING + 1));
+    assert_eq!(denied, FLOOD, "every refusal is answered as itself, and before the disk is");
+    assert_eq!((left_out, recorded), ((FLOOD - WAITING) as u64, ((WAITING, 1), WAITING + 1)));
+}
+
+/// **Permits that wait do not push out a refusal** (#1213's review): the limit is on the refusals that wait. Two hundred permits wait for
+/// a disk that does not answer, and ten refusals beside them are recorded. Seen failing first, with the limit on everything that
+/// waits: none was, so callers of a permitted tool could hide them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permits_that_wait_push_out_no_refusal() {
+    use super::super::evidence_journal::EvidenceProfile;
+    use super::authz::ENFORCEMENT_POINT_MCP;
+    let node = SlowDisk::up(EvidenceProfile::Strict, 60_000).await;
+    let mut permits = tokio::task::JoinSet::new();
+    (0..200).for_each(|_| drop(permits.spawn(node.call("tool:allowed", ENFORCEMENT_POINT_MCP))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut refusals = tokio::task::JoinSet::new();
+    (0..10).for_each(|_| drop(refusals.spawn(node.call("tool:denied", ENFORCEMENT_POINT_MCP))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    node.hold.store(0, Ordering::SeqCst);
+    while permits.join_next().await.is_some() {}
+    while refusals.join_next().await.is_some() {}
+    let left_out = node.left_out();
+    assert_eq!((left_out, node.down().await), (0, ((10, 200), 210)));
+}
+
+/// **A refusal is answered as itself whatever becomes of its record** (#1213's review): under the strict profile, with a disk that does
+/// not answer within the journal's bound, and with a journal that refuses every append. A permit is refused as `evidence_not_recorded`
+/// in both, as before. Seen failing first: so was the refusal, after the whole wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_is_answered_as_itself_whatever_becomes_of_its_record() {
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    use super::authz::ENFORCEMENT_POINT_MCP;
+    let node = SlowDisk::up(EvidenceProfile::Strict, 300).await;
+    let began = std::time::Instant::now();
+    let refused = node.call("tool:denied", ENFORCEMENT_POINT_MCP).await;
+    let waited = began.elapsed();
+    let permit = node.call("tool:allowed", ENFORCEMENT_POINT_MCP).await;
+    let left_out = node.left_out();
+    node.hold.store(0, Ordering::SeqCst);
+    node.agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&node.dir);
+    assert_eq!((refused.as_str(), left_out), ("denied", 0), "it had a place");
+    assert!(waited < Duration::from_millis(250), "and does not wait for the disk: {waited:?}");
+    assert!(permit.starts_with("NotRecorded"), "{permit}");
+
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let node = SlowDisk::over(5_000, Arc::default(), |path| EvidenceJournal::failing_for_test(path, EvidenceProfile::Strict, fault)).await;
+    let mut answers = Vec::new();
+    for resource in ["tool:denied", "tool:denied", "tool:allowed", "tool:denied"] {
+        answers.push(node.call(resource, ENFORCEMENT_POINT_MCP).await.chars().take(11).collect::<String>());
+    }
+    node.agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&node.dir);
+    assert_eq!(answers, ["denied", "denied", "NotRecorded", "denied"]);
 }
