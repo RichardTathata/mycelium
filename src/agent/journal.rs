@@ -157,7 +157,7 @@ struct DiskTime {
 /// Nanoseconds since the first reading, at least 1. Not a recorded clock, as the journal's disk is not a recorded effect: a
 /// trace holds what was handed over, and how long this host's disk took is not a choice of the run
 /// (`tests/replay-corpus/` was recorded without it).
-fn clock_ns() -> u64 {
+pub(crate) fn clock_ns() -> u64 {
     static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(mycelium_core::sim_seam::mono_instant);
     mycelium_core::sim_seam::mono_instant().saturating_duration_since(*STARTED).as_nanos() as u64 + 1
 }
@@ -302,6 +302,9 @@ pub struct Journal {
     /// evidence profile's history (gateway + tls), so unread in a build without it.
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))]
     truncated_at_open: bool,
+    /// Which file it writes to, for a new start after this handle is gone.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // the audit head journal's
+    which: Arc<Which>,
 }
 
 /// What `recover` found: how many complete frames the file holds, where the last one ends, and
@@ -331,11 +334,44 @@ impl Journal {
         Self::open_inner(path.as_ref(), stream, Hooks::default())
     }
 
+    /// **Start the journal at `path` anew, holding `records` and nothing else**, for a consumer whose writer a failed append
+    /// has poisoned and which knows what the journal must still say (the audit head journal, #1088).
+    ///
+    /// The old file is not read, not repaired and not appended to. After a failed fsync the system may have dropped the pages
+    /// it could not write and call them clean: a frame that still reads back can be gone after a power loss, and an
+    /// acknowledged one behind it with it. The records are written beside it, synced, renamed over it, and the directory is
+    /// synced, all under the journal's lock. A failure before the rename leaves the old file as it was.
+    ///
+    /// **Only over a journal that is there.** It creates no directory, and refuses where the old file is missing: a volume that
+    /// was unmounted leaves an empty mount point, and a journal begun there is another one, which the old one outlives. And refuses
+    /// where the file there is not `which`, the one the old handle wrote to ([`Journal::which`]): one that a start without the
+    /// volume left under the mount point. A volume that comes back under another device number is another one too, until a restart.
+    ///
+    /// **Blocking, and it can hang before it has the lock.** `wanted` is asked under the lock, just before the rename: a call that
+    /// wakes when nobody waits for it any more must not put its records over what a later owner has written.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn open_anew(
+        path: &Path, stream: &'static str, records: &[Vec<u8>], hooks: Hooks, wanted: &std::sync::atomic::AtomicBool, which: &Arc<Which>,
+    ) -> std::io::Result<Arc<Self>> {
+        there(path, which.get())?;
+        Self::open_with(path, stream, hooks, Some((records, wanted, which)))
+    }
+
+    /// Which file this journal writes to, through every rename of its own: for [`open_anew`](Self::open_anew).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn which(&self) -> &Arc<Which> {
+        &self.which
+    }
+
     fn open_inner(
         path: &Path,
         stream: &'static str,
         hooks: Hooks,
     ) -> Result<Arc<Self>, std::io::Error> {
+        Self::open_with(path, stream, hooks, None)
+    }
+
+    fn open_with(path: &Path, stream: &'static str, hooks: Hooks, anew: Option<Anew<'_>>) -> std::io::Result<Arc<Self>> {
         let Hooks { fault, stall, trace, crash, hold } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
@@ -343,7 +379,7 @@ impl Journal {
         // the first record acknowledged `OnDisk` has a name that survives a power loss as its bytes
         // do (the review's F7, plan row R6). Reopening syncs again: cheap, and it covers a file an
         // earlier version created without the sync on a machine that has not lost power since.
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty() && anew.is_none()) {
             mycelium_core::persistence::create_dir_all_synced_observed(parent, &mut |d| {
                 note(trace.as_ref(), "dir.sync", d)
             })?;
@@ -352,8 +388,26 @@ impl Journal {
         // A compaction that crashed before its rename left its temporary beside a journal it never touched: the journal
         // stands as it was, and the temporary — possibly half written — is removed, under the lock, before anything else.
         remove_stale_compaction(&path, trace.as_ref())?;
+        let which = anew.map_or_else(Arc::default, |(.., which)| Arc::clone(which));
+        if let Some((records, wanted, _)) = anew {
+            let (tmp, fresh) = write_beside(&path, records, trace.as_ref())?;
+            let go = if wanted.load(std::sync::atomic::Ordering::SeqCst) { there(&path, which.get()) } else { Err(std::io::Error::other("nobody waits for this start any more")) };
+            go.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+            std::fs::rename(&tmp, &path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+            // At once: what fails from here on leaves this file there, and the next try is to know it.
+            which.set(fresh);
+            note(trace.as_ref(), "anew.rename", &path);
+            if crash.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst) == 2) {
+                return Err(std::io::Error::other("a test stopped the new start after its rename"));
+            }
+        }
         let recovered = recover(&path)?;
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = std::fs::OpenOptions::new().create(anew.is_none()).append(true).open(&path)?;
+        let opened = id_of(&file.metadata()?);
+        if anew.is_some() && opened != which.get() {
+            return Err(another(&path));
+        }
+        which.set(opened);
         fsync_parent(&path, trace.as_ref())?;
         if recovered.valid_end < recovered.file_len {
             // A torn tail. Nothing in it was ever acknowledged: an append is acknowledged only after
@@ -377,7 +431,7 @@ impl Journal {
 
         let (tx, mut rx) = mpsc::channel::<Msg>(QUEUE_DEPTH);
         let disk = Arc::<DiskTime>::default();
-        let mut writer = Writer { file, path: path.clone(), seq, poisoned: None, disk: Arc::clone(&disk), fault, stall, trace, crash, hold };
+        let mut writer = Writer { file, path: path.clone(), seq, poisoned: None, disk: Arc::clone(&disk), which: Arc::clone(&which), fault, stall, trace, crash, hold };
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 // Each write and its sync run on the blocking pool, one at a time and in order (#1160): a disk that does
@@ -391,7 +445,7 @@ impl Journal {
         });
 
         let truncated_at_open = recovered.valid_end < recovered.file_len;
-        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk, not_the_disk: Default::default(), truncated_at_open }))
+        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk, which, not_the_disk: Default::default(), truncated_at_open }))
     }
 
     /// Where the journal lives.
@@ -489,6 +543,13 @@ impl Journal {
         if bound == ACK_TIMEOUT { mycelium_core::local_wait::bound_outside_one_thread_tests(bound) } else { bound }
     }
 
+    /// Wait for `call`, at most `bound`; `None` when it ran out. Outside the recorder, as [`clock_ns`] is and for its reason: what a
+    /// journal waits for here is this host's disk.
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn within<T>(bound: std::time::Duration, call: impl std::future::Future<Output = T>) -> Option<T> {
+        tokio::time::timeout(bound, call).await.ok()
+    }
+
     /// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives within
     /// [`ack_timeout`](Self::ack_timeout) or the writer dropped the acknowledgement. A wait over a second is counted and
     /// logged, answered or not, with **what held it** (#1160): it is what a caller of a node that answers only once its
@@ -559,6 +620,7 @@ struct Writer {
     /// (F02's second half).
     poisoned: Option<String>,
     disk:     Arc<DiskTime>,
+    which:    Arc<Which>,
     fault:    Option<Arc<std::sync::atomic::AtomicBool>>,
     stall:    Option<Arc<std::sync::atomic::AtomicU32>>,
     trace:    Option<Trace>,
@@ -640,8 +702,8 @@ impl Writer {
         if let Some(why) = &self.poisoned {
             return Err(format!("the journal is poisoned by an earlier failure and refuses until it is reopened and repaired: {why}"));
         }
-        let Self { path, file, disk, trace, crash, .. } = self;
-        match disk.at_the_disk(|| rewrite_file(path, file, keep, trace.as_ref(), crash.as_deref())) {
+        let Self { path, file, disk, which, trace, crash, .. } = self;
+        match disk.at_the_disk(|| rewrite_file(path, file, which, keep, trace.as_ref(), crash.as_deref())) {
             Ok(done) => {
                 self.seq = done.kept;
                 Ok(RewriteOutcome::Done(done))
@@ -666,16 +728,83 @@ struct RewriteError {
 /// `2` after the rename, before the directory sync and the reopen. Production passes none.
 type CrashAt = std::sync::atomic::AtomicU8;
 
+/// What [`Journal::open_anew`] is given beside the path: the records, whether anybody waits, and which file is to be replaced.
+type Anew<'a> = (&'a [Vec<u8>], &'a std::sync::atomic::AtomicBool, &'a Arc<Which>);
+
+/// A file's device and inode; `None` on a platform that does not say (not Unix), where a journal is known by its name only.
+type FileId = Option<(u64, u64)>;
+
+#[cfg(unix)]
+fn id_of(file: &std::fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((file.dev(), file.ino()))
+}
+#[cfg(not(unix))]
+fn id_of(_: &std::fs::Metadata) -> FileId {
+    None
+}
+
+/// Which file a journal is: the one its writer has open, set again with each rename of its own.
+#[derive(Default)]
+pub(crate) struct Which(std::sync::Mutex<FileId>);
+
+impl Which {
+    fn get(&self) -> FileId {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn set(&self, id: FileId) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+    }
+}
+
+fn another(path: &Path) -> std::io::Error {
+    std::io::Error::other(format!("another file is there, not the one this journal wrote to ({}): is its volume mounted?", path.display()))
+}
+
+/// That the journal at `path` is there to be replaced, and is `which`.
+fn there(path: &Path, which: FileId) -> std::io::Result<()> {
+    if let Ok(file) = std::fs::metadata(path)
+        && file.is_file()
+    {
+        return if which.is_none() || id_of(&file) == which { Ok(()) } else { Err(another(path)) };
+    }
+    let what = if path.parent().is_some_and(Path::is_dir) { "the journal is" } else { "the journal's directory is" };
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{what} not there ({}): is its volume mounted?", path.display())))
+}
+
+/// Write `records` as a journal beside the one at `path`, synced, for a rename over it; the file's name, and which it is. Nothing is left
+/// where it fails.
+fn write_beside(path: &Path, records: &[Vec<u8>], trace: Option<&Trace>) -> std::io::Result<(PathBuf, FileId)> {
+    use std::io::Write as _;
+    let tmp = compact_path(path);
+    let written = (|| -> std::io::Result<FileId> {
+        let mut out = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
+        for r in records {
+            let len = u32::try_from(r.len()).map_err(|_| std::io::Error::other("record too large"))?;
+            out.write_all(&len.to_le_bytes())?;
+            out.write_all(r)?;
+        }
+        // The new journal's bytes are durable before its name is: a rename of an unsynced file can survive a power
+        // loss as a name for nothing.
+        out.sync_all().map(|()| note(trace, "compact.sync", &tmp))?;
+        Ok(id_of(&out.metadata()?))
+    })();
+    let id = written.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+    Ok((tmp, id))
+}
+
 /// The compaction itself ([`Journal::rewrite`]), run by the writer between appends.
 fn rewrite_file(
     path: &Path,
     file: &mut std::fs::File,
+    which: &Which,
     keep: &mut KeepRecord,
     trace: Option<&Trace>,
     crash: Option<&CrashAt>,
 ) -> Result<Rewritten, RewriteError> {
-    use std::io::Write as _;
     let unchanged = |e: std::io::Error| RewriteError { poison: false, why: e.to_string() };
+    // Only the file this writer writes to: another of that name, under the mount point of an unmounted volume, is not its to replace.
+    there(path, which.get()).map_err(unchanged)?;
     let records = read_journal(path).map_err(unchanged)?;
     let total = records.len() as u64;
     let live: Vec<Vec<u8>> = records.into_iter().filter(|r| keep(r)).collect();
@@ -683,30 +812,16 @@ fn rewrite_file(
     if done.dropped == 0 {
         return Ok(done);
     }
-    let tmp = compact_path(path);
-    let written = (|| -> std::io::Result<()> {
-        let mut out = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
-        for r in &live {
-            let len = u32::try_from(r.len()).map_err(|_| std::io::Error::other("record too large"))?;
-            out.write_all(&len.to_le_bytes())?;
-            out.write_all(r)?;
-        }
-        // The new journal's bytes are durable before its name is: a rename of an unsynced file can survive a power
-        // loss as a name for nothing.
-        out.sync_all().map(|()| note(trace, "compact.sync", &tmp))
-    })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(unchanged(e));
-    }
+    let (tmp, fresh) = write_beside(path, &live, trace).map_err(unchanged)?;
     let stopped = |at: u8| crash.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst) == at);
     if stopped(1) {
         return Err(RewriteError { poison: true, why: "a test stopped the compaction before its rename".into() });
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = there(path, which.get()).and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(unchanged(e));
     }
+    which.set(fresh);
     note(trace, "compact.rename", path);
     // From here the journal's name is the new file and `file` is the old one: any failure poisons the writer.
     let replaced = |e: std::io::Error| RewriteError { poison: true, why: e.to_string() };
@@ -714,7 +829,10 @@ fn rewrite_file(
         return Err(RewriteError { poison: true, why: "a test stopped the compaction after its rename".into() });
     }
     fsync_parent(path, trace).map_err(replaced)?;
-    *file = std::fs::OpenOptions::new().append(true).open(path).map_err(replaced)?;
+    let opened = std::fs::OpenOptions::new().append(true).open(path).map_err(replaced)?;
+    // What the open file says: a network filesystem may give a file another inode with another name, and the journal is no less this one.
+    which.set(id_of(&opened.metadata().map_err(replaced)?));
+    *file = opened;
     Ok(done)
 }
 
@@ -759,7 +877,7 @@ impl Journal {
                 drop(ack);
             }
         });
-        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
+        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), which: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
     }
 
     /// **A journal whose disk is never slow** (#926): its writer keeps each record in memory and
@@ -799,7 +917,7 @@ impl Journal {
                 }
             }
         });
-        Arc::new(Self { tx, stream, path, lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
+        Arc::new(Self { tx, stream, path, lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), which: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
     }
 
     /// The records an [`in_memory`](Self::in_memory) journal has acknowledged, in sequence order;
@@ -885,7 +1003,7 @@ impl Journal {
 /// What a test can attach to a real journal: a fault for the next append, a count of appends to drop
 /// unanswered, and a channel the storage steps are reported on in order. Production attaches none.
 #[derive(Default)]
-struct Hooks {
+pub(crate) struct Hooks {
     fault: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Appends the writer drops unanswered, writing nothing, while it is above 0 (each decrements it): a lost
     /// acknowledgement from a writer that is not poisoned (#1088).
@@ -897,6 +1015,14 @@ struct Hooks {
     hold: Option<Arc<HeldSync>>,
 }
 
+#[cfg(all(test, feature = "compliance"))]
+impl Hooks {
+    /// The two append hooks, for a journal another module opens.
+    pub(crate) fn on_append(fault: Option<Arc<std::sync::atomic::AtomicBool>>, stall: Option<Arc<std::sync::atomic::AtomicU32>>) -> Self {
+        Self { fault, stall, ..Self::default() }
+    }
+}
+
 /// A disk that takes a frame and does not answer its sync until told to: `HELD` when set, `REACHED` once a sync waits at
 /// it, `0` to let it go. The wait blocks its thread, as the system call would, for at most ten seconds.
 pub(crate) type HeldSync = std::sync::atomic::AtomicU8;
@@ -904,7 +1030,7 @@ pub(crate) type HeldSync = std::sync::atomic::AtomicU8;
 pub(crate) const HELD: u8 = 1;
 pub(crate) const REACHED: u8 = 2;
 
-fn wait_at(hold: &HeldSync) {
+pub(crate) fn wait_at(hold: &HeldSync) {
     use std::sync::atomic::Ordering::SeqCst;
     if hold.load(SeqCst) == 0 {
         return;
@@ -1224,7 +1350,7 @@ mod tests {
         let path = temp("saturation");
         // A writer that never drains, so the queue fills and stays full.
         let (tx, _held) = mpsc::channel::<Msg>(1);
-        let j = Journal { tx, stream: "test/journal", path: path.clone(), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false };
+        let j = Journal { tx, stream: "test/journal", path: path.clone(), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), which: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false };
 
         // Fill the one slot, then the next append has nowhere to go.
         let first = j.append(b"a".to_vec());

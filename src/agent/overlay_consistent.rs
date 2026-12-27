@@ -99,7 +99,10 @@ pub enum LeadershipBasis {
 /// Replaces the bare `NodeId` that `elect_leader` returns, which could not distinguish *"a quorum
 /// chose me"* from *"this is what my replica currently says"* — a distinction that decides whether
 /// two callers can act as leader at once.
+///
+/// `#[non_exhaustive]` since 3.0.0, with the end of its lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Leadership {
     /// The node this answer names as leader.
     pub leader: crate::node_id::NodeId,
@@ -112,9 +115,34 @@ pub struct Leadership {
     pub epoch: u64,
     /// Which rung this answer reached.
     pub basis: LeadershipBasis,
+    /// The end of the lease that was decided, on the wall clock every reader judges it by (milliseconds since the epoch).
+    /// `None`: permanent. It can have begun with an earlier call of [`elect_leader`](crate::ConsensusHandle::elect_leader)
+    /// than the one this answers.
+    pub expires_at_ms: Option<u64>,
+    /// **When the leader must stop, or have renewed**: that end as a monotonic instant of this node, and for this node's own
+    /// leadership no later than the term after the call began. `None`: permanent. For another node's leadership it is when
+    /// this node will read it as over.
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl Leadership {
+    /// `decided` as this node reads it, [`LeadershipBasis::Observed`]; `began` and `term` are this node's own call's.
+    pub(crate) fn read(
+        leader: crate::node_id::NodeId, decided: &crate::consensus::LiveDecision, me: &crate::node_id::NodeId,
+        began: std::time::Instant, term: LeaderTerm,
+    ) -> Self {
+        let own = term.lease_secs().filter(|_| leader == *me).map(|secs| (began, std::time::Duration::from_secs(secs)));
+        Self {
+            leader, epoch: decided.token, basis: LeadershipBasis::Observed, expires_at_ms: decided.expires_at_ms,
+            deadline: crate::consensus::lease_deadline(own, decided.expires_at_ms),
+        }
+    }
+
+    /// Whether [`deadline`](Self::deadline) has passed. Never, for a permanent leadership.
+    pub fn is_over(&self) -> bool {
+        self.deadline.is_some_and(|at| mycelium_core::sim_seam::mono_before(&at, &mycelium_core::sim_seam::mono_instant()))
+    }
+
     /// `true` only for [`LeadershipBasis::Decided`] — a quorum chose this node's value.
     ///
     /// Deliberately not named `is_leader`: the question *"am I the leader"* has no
@@ -405,8 +433,7 @@ mod tests {
         // Drop the STALE first guard — must no-op (its value/nonce is no longer the converged one).
         drop(g1);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let held = crate::consensus::live_committed_value(
-            &a.task_ctx.kv_state, "lock/z", mycelium_core::sim_seam::wall_now_ms()).is_some();
+        let held = crate::consensus::live_committed_value(&a.task_ctx.kv_state, "lock/z").is_some();
         assert!(held, "stale guard's drop cleared the live holder's claim");
         std::mem::forget(g2);
         a.shutdown().await;

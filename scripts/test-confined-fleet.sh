@@ -147,11 +147,11 @@ phase2() {
   auth_pub="$(docker run --rm "$img" pubkey "$auth_seed")"
   holder_pub="$(docker run --rm "$img" pubkey "$holder_seed")"
   mkdir -p "$WORK/ca"
-  docker run --rm --entrypoint sh "$img" -c 'confined_fleet_node ca-init /tmp/ca >/dev/null 2>&1 && tar -C /tmp/ca -cf - ca-cert.pem ca-key.pem' \
+  docker run --rm --entrypoint sh "$img" -c 'confined_fleet_node ca-init /tmp/ca >/dev/null 2>&1 && tar -C /tmp/ca -cf - ca-cert.pem ca-key.pem fleet-id' \
     | tar -C "$WORK/ca" -xf -
   kubectl $ns create secret generic member-key --from-file="$WORK/ca/ca-cert.pem" --from-file="$WORK/ca/ca-key.pem" >/dev/null
   sed -e "s|NODE_IMAGE|$img|" -e "s|AUTHORITY_SEED_HEX|$auth_seed|" -e "s|AUTHORITY_PUB_HEX|$auth_pub|" \
-      -e "s|HOLDER_PUB_HEX|$holder_pub|" "$HERE/tests/confined-fleet/nodes.yaml" | kubectl apply -f - >/dev/null
+      -e "s|HOLDER_PUB_HEX|$holder_pub|" -e "s|FLEET_ID_HEX|$(cat "$WORK/ca/fleet-id")|" "$HERE/tests/confined-fleet/nodes.yaml" | kubectl apply -f - >/dev/null
   kubectl $ns wait --for=condition=Ready pod/authority pod/provider --timeout=180s >/dev/null
   local provider_ip; provider_ip="$(kubectl $ns get pod provider -o jsonpath='{.status.podIP}')"
   local provider="$provider_ip:57000"

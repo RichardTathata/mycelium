@@ -7,7 +7,9 @@ that records what they sent; the signatures in it are verified here, as the prov
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +37,13 @@ def test_the_possession_vector_is_rebuilt_from_its_inputs():
     request = mandate_request_bytes(VECTOR["operation"], VECTOR["resource"], arguments_digest(VECTOR["arguments"]))
     assert request.hex() == VECTOR["request_hex"]
     assert possession_message(mandate, request).hex() == VECTOR["possession_message_hex"]
-    _verify(VECTOR["issuer_key_b64"], mandate_canonical_bytes(mandate), base64.b64encode(bytes(VECTOR["grant"]["signature"])).decode())
+    # The issuer signs the mandate's bytes as `mandate/grant` for one fleet (docs/reference/signatures.md).
+    carried, issuer = base64.b64decode(VECTOR["grant"]["signature"]), base64.b64decode(VECTOR["issuer_key_b64"])
+    key_id = hashlib.sha256(b"mycelium/key/v3\0\x01" + issuer).digest()
+    head = b"mycelium/sig/v3\0\x01" + bytes([len("mandate/grant")]) + b"mandate/grant\x01" + bytes.fromhex(VECTOR["fleet_id_hex"]) + key_id
+    signed = head + struct.pack("<Q", len(mandate_canonical_bytes(mandate))) + mandate_canonical_bytes(mandate)
+    assert carried[:9] == b"\x01" + key_id[:8]
+    _verify(VECTOR["issuer_key_b64"], signed, base64.b64encode(carried[9:]).decode())
 
 
 def test_the_mandate_digest_is_rfc_8785_and_a_float_grant_is_admitted():

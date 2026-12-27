@@ -1275,21 +1275,19 @@ async fn ae_decide_verified(
     // **authenticated** caller, P2's grant checks and A1's execution gate — instead of `None`.
     let assessment = match ctx.execution_authority.get() {
         Some(authority) => {
-            let presented: Option<super::gateway_authority::PresentedMandate> =
-                serde_json::from_value(params["_meta"]["mandate"].clone()).ok();
-            // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
-            if let Some(p) = &presented {
-                super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+            let assess = |presented: Option<&super::gateway_authority::PresentedMandate>| {
+                let fleet = super::super::fleet_of(ctx);
+                authority.assess_arguments(&actor, operation, resource, arguments, presented, now_ms, fleet, &super::gateway_member_keys(ctx))
+            };
+            match super::gateway_authority::Presented::read(params, &actor) {
+                super::gateway_authority::Presented::None => assess(None),
+                super::gateway_authority::Presented::Unread(finding) => finding,
+                super::gateway_authority::Presented::Mandate(p) => {
+                    // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
+                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+                    assess(Some(&p))
+                }
             }
-            authority.assess_arguments(
-                &actor,
-                operation,
-                resource,
-                arguments,
-                presented.as_ref(),
-                now_ms,
-                &super::gateway_member_keys(ctx),
-            )
         }
         None => super::gateway_authority::Assessment { binding: None, valid_until_ms: None },
     };
@@ -1895,26 +1893,29 @@ pub(super) async fn ae_record(
 
     // A refusal is under its presenter's budget, but a provider's: a member gateway names the principal there, and could spend
     // another's. What is left out is counted by presenter at either.
+    let now = super::refusal_rate::Now::read(ctx);
+    let at_a_gateway = super::evidence_journal::point_of(&evidence.enforcement_point) == "gateway";
     let mut with_lines = None;
+    // The presenter, and at a gateway whose count it goes to with what its record is to say.
     let refused = match recording {
         Recording::Awaited => None,
+        Recording::OfRefusal { presenter } if !at_a_gateway => Some((presenter, None)),
         Recording::OfRefusal { presenter } => {
-            let point = super::evidence_journal::point_of(&evidence.enforcement_point);
-            let budget = Some(u64::from(ctx.config.evidence_refusals_per_minute)).filter(|b| *b > 0 && point == "gateway");
-            match ctx.refusal_rate.refused(&point, presenter, budget, ctx.hlc.decision_now_ms()) {
+            let budget = Some(u64::from(ctx.config.evidence_refusals_per_minute)).filter(|b| *b > 0);
+            match ctx.refusal_rate.refused(presenter, budget, now) {
                 Refused::Count => {
                     #[cfg(feature = "metrics")]
                     metrics::counter!("mycelium_evidence_refusals_not_recorded_total", "reason" => "rate").increment(1);
                     return Ok(None);
                 }
-                Refused::Record { lines, said } => {
+                Refused::Record { lines, said, entry } => {
                     if !lines.is_empty() {
                         warn!(presenter = ?presenter, ?lines, "AE: refusals are left out of the evidence journal");
                         let mut told = evidence.clone();
                         told.checked.extend(lines);
                         with_lines = Some(told);
                     }
-                    Some((point, presenter, said))
+                    Some((presenter, Some((entry, said))))
                 }
             }
         }
@@ -1923,11 +1924,14 @@ pub(super) async fn ae_record(
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
     // Nothing runs on a refusal, so its caller has its own answer at once, whatever becomes of the record.
-    if let Some((point, presenter, said)) = refused
+    if let Some((presenter, counted)) = refused
         && let Some(journal) = ctx.evidence_journal.get()
     {
         if !record_refusal_later(ctx, journal, evidence, bytes) {
-            ctx.refusal_rate.no_room(&point, presenter, said, ctx.hlc.decision_now_ms());
+            match counted {
+                Some((entry, said)) => ctx.refusal_rate.no_room(&entry, said, now),
+                None => ctx.refusal_rate.no_room_at_the_provider(presenter, now),
+            }
         }
         return Ok(None);
     }

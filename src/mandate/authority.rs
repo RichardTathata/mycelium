@@ -39,11 +39,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 
 use super::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::knowledge::issuer::{
-    verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
+    verify_record_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
 };
 use crate::knowledge::IssuerId;
 
@@ -141,7 +142,7 @@ pub struct RevocationCheckpoint {
 }
 
 impl RevocationCheckpoint {
-    /// The exact bytes the authority signs. Tagged.
+    /// What the authority signs, as `mandate/checkpoint` in the signing envelope ([`SignedRevocationCheckpoint::sign`]).
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn lp(out: &mut Vec<u8>, b: &[u8]) {
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -166,8 +167,26 @@ impl RevocationCheckpoint {
 pub struct SignedRevocationCheckpoint {
     /// The checkpoint.
     pub checkpoint: RevocationCheckpoint,
-    /// The authority's signature over [`RevocationCheckpoint::canonical_bytes`].
-    pub signature: Vec<u8>,
+    /// The authority's signature over [`RevocationCheckpoint::canonical_bytes`], as `mandate/checkpoint` in the fleet it is
+    /// for. One base64 string in JSON.
+    pub signature: sig::Signature,
+}
+
+impl SignedRevocationCheckpoint {
+    /// `checkpoint`, signed with `key` for `fleet`. An authority of several fleets signs once for each.
+    pub fn sign(checkpoint: RevocationCheckpoint, key: &sig::SecretKey, fleet: sig::FleetId) -> Result<Self, sig::SignError> {
+        let signature = sig::sign(&sig::domain::MANDATE_CHECKPOINT, fleet, key, &checkpoint.canonical_bytes())?;
+        Ok(Self { checkpoint, signature })
+    }
+
+    /// Whether, and under which key, its authority signed it for `fleet`. It says nothing of its sequence or age:
+    /// [`RevocationView::offer`] does.
+    pub fn authenticity(&self, fleet: sig::FleetId, members: &impl MemberKeySource, external: &TrustedExternalIssuers) -> Authenticity {
+        match IssuerId::new(self.checkpoint.authority.as_str()) {
+            Some(by) => verify_record_by(&by, &sig::domain::MANDATE_CHECKPOINT, fleet, &self.checkpoint.canonical_bytes(), &self.signature, members, external),
+            None => Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal),
+        }
+    }
 }
 
 /// What a reader did with an offered checkpoint.
@@ -246,21 +265,20 @@ impl RevocationView {
         Self { started_at_ms: Some(started_at_ms), ..Self::default() }
     }
 
-    /// Offer a signed checkpoint.
+    /// Offer a signed checkpoint. It counts when it was made for `fleet`, the reader's own (`GossipAgent::fleet_id`).
+    #[allow(clippy::too_many_arguments)]
     pub fn offer(
         &mut self,
         signed: &SignedRevocationCheckpoint,
         policy: &FreshnessPolicy,
         clock: ClockModel,
         now_ms: u64,
+        fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> CheckpointOffer {
         let c = &signed.checkpoint;
-        let Some(authority) = IssuerId::new(c.authority.as_str()) else {
-            return CheckpointOffer::Unverifiable(UnverifiableReason::UntrustedExternal);
-        };
-        match verify_signed_by(&authority, &c.canonical_bytes(), &signed.signature, members, external) {
+        match signed.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
             Authenticity::Revoked { .. } => return CheckpointOffer::Unverifiable(UnverifiableReason::BadSignature),
             Authenticity::Unverifiable(r) => return CheckpointOffer::Unverifiable(r),
@@ -685,6 +703,7 @@ pub fn drain_report(expiry_ms: u64, admissions_ms: &[u64], stops: &[StopRecord])
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mandate::test_sign::{self, FLEET};
     use crate::mandate::grant::tests::{mandate, world, World};
     use ed25519_dalek::SigningKey;
 
@@ -705,8 +724,7 @@ mod tests {
             issued_at_ms,
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        let signature = mycelium_core::tls::sign_bytes(&w.authority, &c.canonical_bytes()).to_vec();
-        SignedRevocationCheckpoint { checkpoint: c, signature }
+        test_sign::checkpoint(&w.authority, c, FLEET)
     }
 
     fn gate() -> ExecutionGate {
@@ -716,7 +734,7 @@ mod tests {
     fn view_with(w: &World, cps: &[SignedRevocationCheckpoint], now: u64) -> RevocationView {
         let mut v = RevocationView::new();
         for c in cps {
-            v.offer(c, &policy(), clock(), now, &w.members, &w.external);
+            v.offer(c, &policy(), clock(), now, FLEET, &w.members, &w.external);
         }
         v
     }
@@ -774,8 +792,8 @@ mod tests {
         let w = world();
         let r = 1_000_000u64;
         let mut v = RevocationView::new();
-        assert_eq!(v.offer(&checkpoint(&w, 1, r + 2 * S, &[]), &policy(), clock(), r, &w.members, &w.external), CheckpointOffer::Accepted);
-        assert_eq!(v.offer(&checkpoint(&w, 2, r + 2 * S + 1, &[]), &policy(), clock(), r, &w.members, &w.external), CheckpointOffer::FutureDated);
+        assert_eq!(v.offer(&checkpoint(&w, 1, r + 2 * S, &[]), &policy(), clock(), r, FLEET, &w.members, &w.external), CheckpointOffer::Accepted);
+        assert_eq!(v.offer(&checkpoint(&w, 2, r + 2 * S + 1, &[]), &policy(), clock(), r, FLEET, &w.members, &w.external), CheckpointOffer::FutureDated);
     }
 
     // ── revocation freshness ──
@@ -788,7 +806,7 @@ mod tests {
         let cp = checkpoint(&w, 1, 1_000, &[]);
         let mut v = view_with(&w, std::slice::from_ref(&cp), 1_000);
         assert!(gate().check(&long_work(&w), &v, 2_000).is_ok());
-        assert_eq!(v.offer(&cp, &policy(), clock(), 9_000, &w.members, &w.external), CheckpointOffer::Replayed { held: 1 });
+        assert_eq!(v.offer(&cp, &policy(), clock(), 9_000, FLEET, &w.members, &w.external), CheckpointOffer::Replayed { held: 1 });
         assert_eq!(gate().check(&long_work(&w), &v, 1_000 + F), Err(ExecutionDenial::RevocationUnknown));
     }
 
@@ -808,7 +826,7 @@ mod tests {
         let w = world();
         let mut other = checkpoint(&w, 1, 1_000, &[]);
         other.checkpoint.scope = "cap/other".into();
-        other.signature = mycelium_core::tls::sign_bytes(&w.authority, &other.checkpoint.canonical_bytes()).to_vec();
+        let other = test_sign::checkpoint(&w.authority, other.checkpoint, FLEET);
         let v = view_with(&w, &[other], 1_000);
         assert_eq!(gate().check(&work(&w), &v, 2_000), Err(ExecutionDenial::RevocationUnknown));
     }
@@ -839,8 +857,8 @@ mod tests {
     fn a_revocation_in_a_late_arriving_older_checkpoint_still_revokes() {
         let w = world();
         let mut v = RevocationView::new();
-        v.offer(&checkpoint(&w, 3, 3_000, &[]), &policy(), clock(), 3_000, &w.members, &w.external);
-        let late = v.offer(&checkpoint(&w, 2, 2_000, &["t1"]), &policy(), clock(), 3_000, &w.members, &w.external);
+        v.offer(&checkpoint(&w, 3, 3_000, &[]), &policy(), clock(), 3_000, FLEET, &w.members, &w.external);
+        let late = v.offer(&checkpoint(&w, 2, 2_000, &["t1"]), &policy(), clock(), 3_000, FLEET, &w.members, &w.external);
         assert_eq!(late, CheckpointOffer::Replayed { held: 3 }, "it refreshes nothing");
         assert_eq!(gate().check(&work(&w), &v, 3_500), Err(ExecutionDenial::Revoked), "but its revocation stands");
     }
@@ -852,14 +870,14 @@ mod tests {
         let w = world();
         let mut v = view_with(&w, &[checkpoint(&w, 1, 1_000, &[])], 1_000);
         let future = checkpoint(&w, 2, 1_000 + 10 * F, &["t1"]);
-        assert_eq!(v.offer(&future, &policy(), clock(), 2_000, &w.members, &w.external), CheckpointOffer::FutureDated);
+        assert_eq!(v.offer(&future, &policy(), clock(), 2_000, FLEET, &w.members, &w.external), CheckpointOffer::FutureDated);
         assert_eq!(gate().check(&work(&w), &v, 2_000), Err(ExecutionDenial::Revoked));
 
         let mut clean = view_with(&w, &[checkpoint(&w, 1, 1_000, &[])], 1_000);
         let mut forged = checkpoint(&w, 2, 1_500, &["t1"]);
-        forged.signature[0] ^= 0xff;
+        forged.checkpoint.issued_at_ms += 1;
         assert!(matches!(
-            clean.offer(&forged, &policy(), clock(), 2_000, &w.members, &w.external),
+            clean.offer(&forged, &policy(), clock(), 2_000, FLEET, &w.members, &w.external),
             CheckpointOffer::Unverifiable(_)
         ));
         assert!(gate().check(&work(&w), &clean, 2_000).is_ok(), "a forged revocation revokes nothing");
@@ -877,17 +895,17 @@ mod tests {
 
         let mut restarted = RevocationView::started_at(10_000);
         assert_eq!(
-            restarted.offer(&replay, &policy(), clock(), 10_500, &w.members, &w.external),
+            restarted.offer(&replay, &policy(), clock(), 10_500, FLEET, &w.members, &w.external),
             CheckpointOffer::IssuedBeforeStart { started_at_ms: 10_000 }
         );
         assert_eq!(gate().check(&long_work(&w), &restarted, 10_500), Err(ExecutionDenial::RevocationUnknown));
         let next = checkpoint(&w, 2, 10_600, &["t1"]);
-        assert_eq!(restarted.offer(&next, &policy(), clock(), 10_700, &w.members, &w.external), CheckpointOffer::Accepted);
+        assert_eq!(restarted.offer(&next, &policy(), clock(), 10_700, FLEET, &w.members, &w.external), CheckpointOffer::Accepted);
         assert_eq!(gate().check(&long_work(&w), &restarted, 10_800), Err(ExecutionDenial::Revoked));
 
         // The plant: no start rule, and the replay makes the (really revoked) term read as current.
         let mut forgetful = RevocationView::new();
-        forgetful.offer(&replay, &policy(), clock(), 10_500, &w.members, &w.external);
+        forgetful.offer(&replay, &policy(), clock(), 10_500, FLEET, &w.members, &w.external);
         assert!(gate().check(&long_work(&w), &forgetful, 10_500).is_ok(), "without the rule the replay is believed");
     }
 
@@ -902,20 +920,19 @@ mod tests {
         let grant_checkpoint = |seq: u64, issued_at_ms: u64, revoked: &[&str]| {
             let mut c = checkpoint(&w, seq, issued_at_ms, revoked).checkpoint;
             c.scope = "grant:r1".into();
-            let signature = mycelium_core::tls::sign_bytes(&w.authority, &c.canonical_bytes()).to_vec();
-            SignedRevocationCheckpoint { checkpoint: c, signature }
+            test_sign::checkpoint(&w.authority, c, FLEET)
         };
         let authority = PrincipalId::new("operator:acme").unwrap();
         let mut v = RevocationView::started_at(10_000);
-        assert_eq!(v.offer(&grant_checkpoint(1, 5_000, &[]), &policy(), clock(), 10_500, &w.members, &w.external), CheckpointOffer::Accepted);
+        assert_eq!(v.offer(&grant_checkpoint(1, 5_000, &[]), &policy(), clock(), 10_500, FLEET, &w.members, &w.external), CheckpointOffer::Accepted);
         assert_eq!(v.grant_standing(&authority, "grant:r1", &TermId::new("r1").unwrap()), RevocationStanding::NotRevoked);
         assert!(v.holds(&authority, "grant:r1", 1) && !v.holds(&authority, "grant:r1", 2));
         // The resource scope keeps the rule.
-        assert!(matches!(v.offer(&checkpoint(&w, 1, 5_000, &[]), &policy(), clock(), 10_500, &w.members, &w.external), CheckpointOffer::IssuedBeforeStart { .. }));
+        assert!(matches!(v.offer(&checkpoint(&w, 1, 5_000, &[]), &policy(), clock(), 10_500, FLEET, &w.members, &w.external), CheckpointOffer::IssuedBeforeStart { .. }));
         // A grant's revocation from before the start revokes, and a replay of the issue checkpoint is a replay.
-        assert_eq!(v.offer(&grant_checkpoint(2, 6_000, &["r1"]), &policy(), clock(), 10_500, &w.members, &w.external), CheckpointOffer::Accepted);
+        assert_eq!(v.offer(&grant_checkpoint(2, 6_000, &["r1"]), &policy(), clock(), 10_500, FLEET, &w.members, &w.external), CheckpointOffer::Accepted);
         assert_eq!(v.grant_standing(&authority, "grant:r1", &TermId::new("r1").unwrap()), RevocationStanding::Revoked);
-        assert!(matches!(v.offer(&grant_checkpoint(1, 5_000, &[]), &policy(), clock(), 10_500, &w.members, &w.external), CheckpointOffer::Replayed { .. }));
+        assert!(matches!(v.offer(&grant_checkpoint(1, 5_000, &[]), &policy(), clock(), 10_500, FLEET, &w.members, &w.external), CheckpointOffer::Replayed { .. }));
     }
 
     /// A pre-start checkpoint refreshes nothing, but an authentic revocation in it still counts.
@@ -924,7 +941,7 @@ mod tests {
         let w = world();
         let mut v = RevocationView::started_at(10_000);
         let old = checkpoint(&w, 1, 5_000, &["t1"]);
-        assert!(matches!(v.offer(&old, &policy(), clock(), 10_500, &w.members, &w.external), CheckpointOffer::IssuedBeforeStart { .. }));
+        assert!(matches!(v.offer(&old, &policy(), clock(), 10_500, FLEET, &w.members, &w.external), CheckpointOffer::IssuedBeforeStart { .. }));
         assert_eq!(gate().check(&long_work(&w), &v, 10_500), Err(ExecutionDenial::Revoked));
     }
 
@@ -961,10 +978,9 @@ mod tests {
     #[test]
     fn a_forged_checkpoint_is_not_accepted() {
         let w = world();
-        let mut cp = checkpoint(&w, 1, 1_000, &[]);
-        cp.signature = mycelium_core::tls::sign_bytes(&SigningKey::from_bytes(&[88u8; 32]), &cp.checkpoint.canonical_bytes()).to_vec();
+        let cp = test_sign::checkpoint(&SigningKey::from_bytes(&[88u8; 32]), checkpoint(&w, 1, 1_000, &[]).checkpoint, FLEET);
         let mut v = RevocationView::new();
-        assert_eq!(v.offer(&cp, &policy(), clock(), 1_000, &w.members, &w.external), CheckpointOffer::Unverifiable(UnverifiableReason::BadSignature));
+        assert_eq!(v.offer(&cp, &policy(), clock(), 1_000, FLEET, &w.members, &w.external), CheckpointOffer::Unverifiable(UnverifiableReason::BadSignature));
     }
 
     // ── the execution contract ──

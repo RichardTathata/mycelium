@@ -93,6 +93,22 @@ fn id32(v: &serde_json::Value) -> [u8; 32] {
 /// The registry and the generator's own table hold the same names, suites and scopes. A new domain without vectors
 /// fails here.
 #[test]
+fn a_kept_pair_is_the_key_its_bytes_are_and_no_other() {
+    let (one, two) = (pair_key(ED_SEED, ML_SEED), pair_key([8; 32], ML_SEED));
+    let (a, b) = (one.public(), two.public());
+    let cache = KeyCache::default();
+    let id = KeyId::of_bytes(Suite::Pair, a.as_bytes());
+    assert_eq!(id, *a.id());
+    assert_eq!(KeyId::from_bytes(*id.as_bytes()), id);
+    for _ in 0..2 {
+        assert_eq!(cache.pair(id, a.as_bytes()).as_ref(), Some(a));
+        assert_eq!(cache.pair(id, b.as_bytes()), None, "another key under the kept one's id");
+    }
+    let half = &a.as_bytes()[..ED25519_KEY];
+    assert_eq!(cache.pair(KeyId::of_bytes(Suite::Pair, half), half), None);
+}
+
+#[test]
 fn the_registry_and_the_vectors_agree() {
     let here: BTreeSet<(String, u8, u8)> = registry().iter().map(|r| (r.name.to_string(), r.suite.byte(), r.scope.byte())).collect();
     let there: BTreeSet<(String, u8, u8)> = vector_files()
@@ -884,5 +900,40 @@ mod recorded {
         let trace = take().unwrap().kernel.trace().clone();
         with(Kernel::replaying(trace));
         sign_both(b"q");
+    }
+}
+
+/// A fleet's id is read from the text it is written as, and from no other.
+#[test]
+fn a_fleets_id_reads_from_the_text_it_is_written_as() {
+    let mut bytes = [0u8; 32];
+    bytes.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 37) as u8);
+    let id = FleetId::from_bytes(bytes).unwrap();
+    let text = id.to_string();
+    assert_eq!(text.parse(), Ok(id));
+    let nearly = [String::new(), text[1..].into(), format!("{text}0"), text.to_uppercase(), format!("0x{}", &text[2..]), format!("{} ", &text[1..]), "0".repeat(64)];
+    for other in nearly {
+        assert_eq!(other.parse::<FleetId>(), Err(NotAFleetId), "{other:?}");
+    }
+}
+
+/// The kept keys have a bound: at it the cache starts again, and still answers with the key that was asked for. A string of
+/// bytes that is no key is kept as that.
+#[test]
+fn the_kept_keys_are_bounded() {
+    let cache = KeyCache::default();
+    let key = |seed: u8| SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes();
+    assert_eq!(cache.ed25519(&[0; 32]), None);
+    for n in 1..KeyCache::MAX {
+        let mut raw = [0xee; 32];
+        raw[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        cache.ed25519.pin().insert(raw, None);
+    }
+    assert_eq!(cache.ed25519.pin().len(), KeyCache::MAX, "the premise: full");
+    assert_eq!(cache.ed25519(&[0; 32]), None);
+    assert_eq!(cache.ed25519.pin().len(), KeyCache::MAX, "a key it holds makes no room");
+    for (seed, kept) in [(1, 1), (2, 2), (1, 2)] {
+        let read = cache.ed25519(&key(seed)).expect("a key");
+        assert_eq!((read.as_bytes(), cache.ed25519.pin().len()), (&key(seed)[..], kept));
     }
 }

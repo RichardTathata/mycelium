@@ -161,7 +161,8 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
 
 **The five gates** an agent-published function passes, and where each is enforced:
 
-1. **A publisher key is an identity.** The entry is signed (`mycelium-artifact publish --key`), and
+1. **A publisher key is an identity.** The entry is signed by a key pair (`mycelium-artifact keygen`, then `publish --key`),
+   until a date it states, and
    a host installs only what a key in `[hosts].trusted_publishers` vouched for — provenance, not just
    integrity (`Provisioner::require_provenance`) — and only in a namespace that key is bound to in
    `[hosts].publisher_namespaces` (`Provisioner::bind_publishers`). A trusted key no binding names provides
@@ -177,7 +178,7 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
 4. **A second signature before promotion** (D20). A description with `proposed = true` publishes an
    entry the host loads only into a **shadow lane** — advertised as `{ns}/{name}.shadow`, callable
    by name for comparison, never resolved by the requirer's filter, so it takes no demand — until a
-   key in `[hosts].trusted_reviewers` co-signs it (`mycelium-artifact accept`). A shadow keeps its state
+   key in `[hosts].trusted_reviewers` co-signs it (`mycelium-artifact accept`) for the host's fleet. A shadow keeps its state
    apart from the incumbent's: its KV subtree and signal family are those of the namespace `{ns}.shadow`,
    which no catalogue line may provide (`deprecations.md` §237). A forged acceptance
    fails `verify` and promotes nothing. *An agent proposed and a reviewer accepted* is then a fact in

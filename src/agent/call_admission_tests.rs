@@ -10,7 +10,7 @@ use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
 use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -217,6 +217,9 @@ impl Node {
     fn key(&self) -> Arc<ed25519_dalek::SigningKey> {
         self.a.task_ctx.tls.get().map(|t| t.signing_key()).unwrap_or_else(|| Arc::new(ed25519_dalek::SigningKey::from_bytes(&[61u8; 32])))
     }
+    fn fleet(&self) -> mycelium_core::sig::FleetId {
+        self.a.fleet_id().unwrap_or(crate::mandate::test_sign::FLEET)
+    }
     fn now(&self) -> u64 {
         self.a.task_ctx.hlc.decision_now_ms()
     }
@@ -250,7 +253,7 @@ impl Node {
         let (id, minted) = (std::cell::Cell::new(0u64), std::cell::RefCell::new(None));
         let honest = |gateway: &str, n: u64| {
             let now = self.now();
-            serde_json::to_value(call_mint::mint(&self.key(), gateway, &format!("c{n}"), call.operation, &call.resource, &call.arguments, now, now + LONG_WINDOW_MS)).unwrap()
+            serde_json::to_value(call_mint::mint((&self.key(), self.fleet()), gateway, &format!("c{n}"), call.operation, &call.resource, &call.arguments, now, now + LONG_WINDOW_MS)).unwrap()
         };
         let mint = |n: u64| {
             id.set(n);
@@ -259,7 +262,7 @@ impl Node {
                 Cm::Stripped => None,
                 Cm::Expired => {
                     let now = self.now();
-                    Some(serde_json::to_value(call_mint::mint(&self.key(), &self.gateway(), &format!("c{n}"), call.operation, &call.resource, &call.arguments, now - 2_000, now - 1_000)).unwrap())
+                    Some(serde_json::to_value(call_mint::mint((&self.key(), self.fleet()), &self.gateway(), &format!("c{n}"), call.operation, &call.resource, &call.arguments, now - 2_000, now - 1_000)).unwrap())
                 }
                 Cm::Lifted(other) => Some(other.clone()),
                 Cm::NoCheckpoint => {
@@ -287,7 +290,7 @@ impl Node {
     /// The gateway cancels the call of envelope `n`: the revoking checkpoint, written where a provider reads it.
     fn cancel(&self, n: u64) {
         let term = format!("c{n}");
-        let cp = call_mint::checkpoint(&self.key(), &self.gateway(), &format!("call:{term}"), 2, self.now(), &[term.as_str()]);
+        let cp = call_mint::checkpoint((&self.key(), self.fleet()), &self.gateway(), &format!("call:{term}"), 2, self.now(), &[term.as_str()]);
         super::state_machine::write_owned_kv(&self.a.task_ctx, &call_checkpoint_key(&self.gateway(), &term), serde_json::to_vec(&cp).unwrap());
     }
     /// A grant for `call` held by this node, its issuer's first checkpoint already at the authority: slot 1.
@@ -306,12 +309,12 @@ impl Node {
         };
         let proof = mycelium_core::tls::sign_bytes(&self.key(), &possession_message(&m, &possession_request(call.operation, &call.resource, &digest)));
         self.offer_grant_checkpoint(request, 1, &[]);
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.key(), &m.canonical_bytes()).to_vec(), mandate: m };
+        let grant = crate::mandate::test_sign::grant(&self.key(), m, self.fleet());
         serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
     }
     fn offer_grant_checkpoint(&self, request: &str, seq: u64, revoked: &[&str]) {
-        let cp = call_mint::checkpoint(&self.key(), &self.gateway(), &format!("grant:{request}"), seq, self.now(), revoked);
-        let _ = self.authority.offer_checkpoint(&cp, self.now(), &super::gateway_member_keys(&self.a.task_ctx));
+        let cp = call_mint::checkpoint((&self.key(), self.fleet()), &self.gateway(), &format!("grant:{request}"), seq, self.now(), revoked);
+        let _ = self.authority.offer_checkpoint(&cp, self.now(), Some(self.fleet()), &super::gateway_member_keys(&self.a.task_ctx));
     }
     fn counts(&self) -> (usize, usize) {
         (self.started.load(Ordering::SeqCst), self.finished.load(Ordering::SeqCst))
@@ -937,7 +940,7 @@ fn http() -> reqwest::Client {
 /// cancel-forward (`sys.call-cancel.v1`) — one node is the gateway and the provider here — and the class answered.
 async fn forward_cancel(n: &Node, id: u64) -> String {
     let term = format!("c{id}");
-    let cp = call_mint::checkpoint(&n.key(), &n.gateway(), &format!("call:{term}"), 2, n.now(), &[term.as_str()]);
+    let cp = call_mint::checkpoint((&n.key(), n.fleet()), &n.gateway(), &format!("call:{term}"), 2, n.now(), &[term.as_str()]);
     let payload = serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": cp })).unwrap();
     let reply = super::rpc::rpc_call_ctx(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(super::call_cancel::CANCEL_RPC_KIND), Bytes::from(payload), Duration::from_secs(10)).await.expect("the provider answers");
     let v: serde_json::Value = serde_json::from_slice(&reply).unwrap();

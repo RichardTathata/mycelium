@@ -19,6 +19,7 @@ pub mod common;
 #[cfg(feature = "wasm")]
 pub mod install {
     use mycelium::capability::NamespacePattern;
+    use mycelium::sig::KeyId;
     use mycelium::{CapFilter, KvHandle};
     use mycelium_wasm_host::{ArtifactKind, InstallableCatalog, InstallableEntry, PublisherBindings};
 
@@ -33,14 +34,16 @@ pub mod install {
     /// demo publisher may provide ([`example_bindings`]). The binding is the operator's standing promise. It is never
     /// derived from `filter`: a binding made from the request would accept a trusted key for whatever is asked, which is
     /// the pre-#1060 reading. A trusted key no binding names is refused from the release after 2.44.0 (#1060).
+    ///
+    /// The demos that use it install no proposal, so it names no fleet: an acceptance for one fleet is not read as one here.
     pub fn trusted_line(
-        kv: &KvHandle, filter: &CapFilter, kind: ArtifactKind, trusted: &[[u8; 32]], reviewers: &[[u8; 32]],
+        kv: &KvHandle, filter: &CapFilter, kind: ArtifactKind, trusted: &[KeyId], reviewers: &[KeyId],
     ) -> Option<InstallableEntry> {
         let mut of_kind = InstallableCatalog::new();
         for line in InstallableCatalog::from_kv(kv).entries().iter().filter(|e| e.kind == kind) {
             of_kind.add(line.clone());
         }
-        of_kind.resolve_bound(filter, trusted, &example_bindings(trusted), reviewers).cloned()
+        of_kind.resolve_bound(filter, trusted, &example_bindings(trusted), reviewers, None).cloned()
     }
 
     /// The `ns/name`s this example's operator binds the demo publisher to: the capabilities the `catalog`,
@@ -49,7 +52,7 @@ pub mod install {
     pub const EXAMPLE_BINDING: &[&str] = &["route/optimize", "tool/unit-convert"];
 
     /// Each of `trusted` bound to [`EXAMPLE_BINDING`].
-    pub fn example_bindings(trusted: &[[u8; 32]]) -> PublisherBindings {
+    pub fn example_bindings(trusted: &[KeyId]) -> PublisherBindings {
         let patterns: Vec<NamespacePattern> =
             EXAMPLE_BINDING.iter().map(|p| NamespacePattern::parse(p).expect("the example's binding parses")).collect();
         let mut bindings = PublisherBindings::new();
@@ -63,7 +66,7 @@ pub mod install {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use ed25519_dalek::SigningKey;
+        use mycelium::PairKey;
         use mycelium::{Capability, GossipAgent, GossipConfig, NodeId};
         use mycelium_wasm_host::{publish_installable, ArtifactId};
 
@@ -75,14 +78,14 @@ pub mod install {
         async fn a_gossiped_smaller_unsigned_line_does_not_stall_the_install() {
             let agent = GossipAgent::new(NodeId::new("127.0.0.1", 1).unwrap(), GossipConfig::default());
             let kv = agent.kv();
-            let publisher = SigningKey::from_bytes(&[0x51; 32]);
-            let trusted = [publisher.verifying_key().to_bytes()];
+            let publisher = PairKey::for_demo(0x51);
+            let trusted = [publisher.id()];
             let filter = CapFilter::new("route", "optimize");
             let line = |seed: &[u8], size: u64| {
                 InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1)
             };
             let wasm = ArtifactKind::WasmComponent;
-            let signed = line(b"the publisher's optimizer", 52_266).signed_by(&publisher);
+            let signed = line(b"the publisher's optimizer", 52_266).valid_for_days(365).signed_by(&publisher).unwrap();
             assert!(publish_installable(&kv, &signed));
             assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed), "alone, the signed line is chosen");
 
@@ -95,9 +98,9 @@ pub mod install {
             // SR8 review round 1, L4: a cheaper line the *trusted* publisher signed, of a kind this host does not run (a
             // blob), passes `resolve_bound` — kind is the caller's check — and would be chosen every time and fail to
             // instantiate every time. The helper chooses among the lines of the kind asked for.
-            let blob = line(b"the publisher's weights", 2).with_kind(ArtifactKind::Blob).signed_by(&publisher);
+            let blob = line(b"the publisher's weights", 2).with_kind(ArtifactKind::Blob).valid_for_days(365).signed_by(&publisher).unwrap();
             assert!(publish_installable(&kv, &blob));
-            assert_eq!(InstallableCatalog::from_kv(&kv).resolve_bound(&filter, &trusted, &example_bindings(&trusted), &[]), Some(&blob),
+            assert_eq!(InstallableCatalog::from_kv(&kv).resolve_bound(&filter, &trusted, &example_bindings(&trusted), &[], None), Some(&blob),
                 "the blob line is trusted and cheaper");
             assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed),
                 "a trusted line of another kind does not stall the install either");
@@ -108,7 +111,7 @@ pub mod install {
             // deriving its binding from `filter`: the line was chosen.)
             let other = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(b"outside the binding"))
                 .with_cost(1, 1)
-                .signed_by(&publisher);
+                .valid_for_days(365).signed_by(&publisher).unwrap();
             assert!(publish_installable(&kv, &other));
             assert_eq!(trusted_line(&kv, &CapFilter::new("text", "echo"), wasm, &trusted, &[]), None,
                 "a request does not widen the operator's binding");

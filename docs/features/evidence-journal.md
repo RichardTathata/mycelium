@@ -79,12 +79,17 @@ gateway call. Reading one record back by its hash is
   that minute are answered and counted by presenter, and the presenter's next record says how many were left out. So a caller
   that floods its own refusals out of the record is named in it. A permit and an execution are always recorded.
 - **Who was left out:** `GossipAgent::evidence_refusals_not_recorded`, and `refusals_not_recorded` in `GET /gateway/audit` (scope
-  `audit:read`), name each presenter with its counts, by why, for a day after its last one. `/stats` has the totals and no names.
+  `audit:read`), name each presenter with its counts, by why, for a day after its last one, **or until the node restarts: the counts are in
+  memory**. `/stats` has the totals and no names. At `point` `provider` the name is what the gateway that sent the call says, and any
+  member can be one.
 - **The table is bounded:** 4,096 presenters have a budget of their own. Those past them share one, so a flood of new names can use it
-  up for other new names, never for a presenter that has a place already; a place is free again a minute after its last use, or
-  a day where refusals were left out.
+  up for other new names, never for a presenter that has a place, which it keeps for a minute after its first refusal in it, or a day where
+  refusals were left out. A caller that comes back after its minute can find the places taken.
 - **A provider's refusals are under no budget:** the caller's name comes there from the gateway that sent the call, and one gateway
-  could spend another's. They count for the 32 places.
+  could spend another's. They count for the 32 places, and in a table of their own, so the names one gateway makes up take no place from the
+  callers of another.
+- **What a budget does not hold back:** many presenters together, 4,096 of them with 601 records a minute each; and a rule that counts
+  an actor's refusals counts recorded ones, so for a caller in the shared budget it may never reach even a low threshold.
 - **Refusals can still be hidden on purpose, for a short time.** A presenter within its budget, many of them, or a gateway that sends
   a provider what it will refuse, can keep the 32 places taken for as long as the disk needs to write them, and refusals that come then,
   another caller's too, leave no record. Whoever is **permitted** often enough can do it as well: his records are written between

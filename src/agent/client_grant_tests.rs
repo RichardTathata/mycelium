@@ -216,6 +216,39 @@ fn presented(grant: &crate::mandate::grant::SignedMandateGrant, resource: &str, 
     serde_json::json!({"mandate": {"grant": grant, "possession": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof)}})
 }
 
+/// **A mandate that is there and does not parse is refused by its form, not as missing** (§280): the forecaster's genuine
+/// grant with its signature as the array 2.x wrote, and something that is no grant at all, each at `/mcp` under a rule that
+/// requires one. Nothing runs, the answer says which form is wanted, and the grant as it was issued then runs once.
+///
+/// Seen failing first: both answers said that no mandate was presented.
+#[tokio::test]
+async fn a_mandate_in_the_old_form_is_refused_by_its_form() {
+    let dir = scratch("old-form");
+    let http_port = alloc_port();
+    let (a, ran) = started(&dir, http_port).await;
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Lyon", "days": 3});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let meta = presented(&grant, asked["resource"].as_str().unwrap(), &args, &key);
+    let mut old = meta.clone();
+    old["mandate"]["grant"]["signature"] = serde_json::json!(vec![7u8; 64]);
+    let mut said = Vec::new();
+    for meta in [old, serde_json::json!({"mandate": "a mandate"}), serde_json::json!({"mandate": null})] {
+        said.push(mcp_call(http_port, &args, Some(meta)).await.to_string());
+    }
+    let ran_before = ran.load(Ordering::SeqCst);
+    let honest = mcp_call(http_port, &args, Some(meta)).await;
+    let ran_after = ran.load(Ordering::SeqCst);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    for answer in &said[..2] {
+        assert!(answer.contains("authority_not_established") && answer.contains("the presented mandate is not in the 3.0 form") && answer.contains("§280"), "{answer}");
+    }
+    assert!(!said[2].contains("3.0 form") && said[2].contains("mandate not established"), "none presented: {}", said[2]);
+    assert_eq!(ran_before, 0, "none of them ran");
+    assert!(honest.get("result").is_some() && ran_after == 1, "the grant is unspent: {honest}");
+}
+
 /// Ask for a grant as the forecaster and have the treasurer issue it, through the SDKs' URL shape (the record's
 /// `agent` — the principal — percent-encoded). Returns the request's answer and the grant.
 async fn ask_and_issue(http_port: u16, args: &serde_json::Value) -> (serde_json::Value, crate::mandate::grant::SignedMandateGrant) {
@@ -412,7 +445,7 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
     let (asked, grant) = ask_and_issue(http_port, &args).await;
     // A second grant, its issued record overwritten by one no key of this node signed (any member can write the key).
     let (asked2, mut forged) = ask_and_issue(http_port, &serde_json::json!({"city": "Rouen"})).await;
-    forged.signature = mycelium_core::tls::sign_bytes(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]), &forged.mandate.canonical_bytes()).to_vec();
+    forged = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]), forged.mandate, a.fleet_id().unwrap());
     let forged_key = format!("{}/issued", asked2["key"].as_str().unwrap());
     assert!(a.kv().set(forged_key, bytes::Bytes::from(serde_json::to_vec(&forged).unwrap())));
     let rotated = a.rotate_identity(Duration::from_millis(50)).await;
@@ -599,7 +632,8 @@ fn the_possession_vector_is_the_gateways() {
     let b64 = base64::engine::general_purpose::STANDARD;
     assert_eq!(b64.encode(issuer.verifying_key().to_bytes()), v["issuer_key_b64"]);
     assert_eq!(b64.encode(holder.verifying_key().to_bytes()), v["holder_key_b64"]);
-    assert!(mycelium_core::tls::verify_bytes(&issuer.verifying_key().to_bytes(), &m.canonical_bytes(), &grant.signature), "the issuer's signature");
+    let fleet = crate::sig::FleetId::from_bytes(seed("fleet_id_hex")).unwrap();
+    assert_eq!(crate::mandate::test_sign::grant(&issuer, m.clone(), fleet), grant, "the issuer's signature, deterministic");
     assert_eq!(b64.encode(mycelium_core::tls::sign_bytes(&holder, &message)), v["possession_b64"], "the holder's proof, deterministic");
 
     let mut table = EntitlementTable::new();
@@ -610,7 +644,7 @@ fn the_possession_vector_is_the_gateways() {
     // The issuer is a node: its key is a member's.
     let issuer_node: NodeId = m.established_by.as_str().strip_prefix("node:").unwrap().parse().unwrap();
     let members = std::collections::HashMap::from([(issuer_node, crate::knowledge::issuer::MemberKeys { retained: vec![issuer.verifying_key().to_bytes()], ..Default::default() })]);
-    let verdict = GrantVerifier::new(table).check(&grant, &request, Some(&proof), m.valid_from_ms + 1, &members, &external);
+    let verdict = GrantVerifier::new(table).check(&grant, &request, Some(&proof), m.valid_from_ms + 1, fleet, &members, &external);
     assert_eq!(verdict, GrantVerdict::Valid, "the gateway's verifier accepts the SDKs' proof");
     // Identity-and-lifecycle I3 (§9 O1): the digest is RFC 8785 — each case's canonical text and digest, as jest and
     // pytest compute them; and arguments no digest binds exactly, refused.
@@ -633,7 +667,7 @@ fn the_possession_vector_is_the_gateways() {
     let float_proof = b64.decode(f["possession_b64"].as_str().unwrap()).unwrap();
     let mut table = EntitlementTable::new();
     table.entitle_grants(PrincipalId::new(m.established_by.as_str()).unwrap());
-    assert_eq!(GrantVerifier::new(table).check(&float_grant, &float_request, Some(&float_proof), m.valid_from_ms + 1, &members, &external), GrantVerdict::Valid, "the float grant's proof");
+    assert_eq!(GrantVerifier::new(table).check(&float_grant, &float_request, Some(&float_proof), m.valid_from_ms + 1, fleet, &members, &external), GrantVerdict::Valid, "the float grant's proof");
 }
 
 /// **The SDKs' shape: a client's own signature and its own grant on one `tools/call`** (#744's review, item 6). The
@@ -1033,8 +1067,7 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
             let mut m = grant.mandate.clone();
             m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
             assert_ne!(m.operations, grant.mandate.operations, "the copy is bound to the legacy digest");
-            let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &m.canonical_bytes()).to_vec();
-            let windowed = crate::mandate::grant::SignedMandateGrant { mandate: m, signature };
+            let windowed = crate::mandate::test_sign::grant(&a.task_ctx.tls.get().unwrap().signing_key(), m, a.fleet_id().unwrap());
             let resource = again["resource"].as_str().unwrap();
             let called_legacy = mcp_call(http_port, &args, Some(presented(&windowed, resource, &args, &key))).await;
             let ran_after_legacy = ran.load(Ordering::SeqCst);
@@ -1459,8 +1492,7 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     let mut cp = earlier.checkpoint;
     cp.scope = format!("{}{}", crate::mandate::grant::GRANT_SCOPE_PREFIX, requests[1]);
     cp.revoked = std::iter::once(crate::mandate::TermId::new(&requests[1]).unwrap()).collect();
-    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &cp.canonical_bytes()).to_vec();
-    let later = bytes::Bytes::from(serde_json::to_vec(&crate::mandate::authority::SignedRevocationCheckpoint { checkpoint: cp, signature }).unwrap());
+    let later = bytes::Bytes::from(serde_json::to_vec(&crate::mandate::test_sign::checkpoint(&a.task_ctx.tls.get().unwrap().signing_key(), cp, a.fleet_id().unwrap())).unwrap());
     let beside = format!("grant/{segment_hex}/{}/checkpoint", requests[1]);
     assert!(a.kv().set(beside.clone(), later));
     let answer = post_decision(http_port, "relay-secret", &requests[1], issue(&requests[1])).await;

@@ -2,29 +2,33 @@
 //! self-certification surface: `verify()` on hostile/malformed bytes must return `false`, never
 //! panic, and never accept a key/signature substitution. Kept as a permanent regression test.
 
-use mycelium_agentfacts::{read_verified_fields, SignedField};
+use base64::Engine as _;
+use mycelium_agentfacts::{read_verified_fields, FactsRefused, SignedField};
 use serde_json::json;
 
-/// `SignedField::verify` must reject malformed signatures and keys without panicking.
+/// A field with a malformed signature is not read, and one with a well-formed signature that nobody made verifies under no
+/// key, sound or not. Nothing panics.
 #[test]
 fn signed_field_verify_survives_hostile_inputs() {
-    // Wrong-length signature (not 64 bytes) → false, no panic.
-    let with = |signature: Vec<u8>| SignedField::new("x", json!("v"), 1, signature);
-    let f = with(vec![0u8; 7]);
-    assert!(!f.verify(&[0u8; 32]), "short signature rejected");
-
-    // Empty signature → false.
-    let f0 = with(vec![]);
-    assert!(!f0.verify(&[0u8; 32]), "empty signature rejected");
-
-    // Correct-length but all-zero signature against an all-zero (and a random) key → false.
-    let fz = with(vec![0u8; 64]);
-    assert!(!fz.verify(&[0u8; 32]), "zero signature against zero key rejected");
-    assert!(!fz.verify(&[7u8; 32]), "zero signature against arbitrary key rejected");
-
-    // Oversized signature (65 bytes) → false (try_into to [u8;64] fails cleanly).
-    let fo = with(vec![1u8; 65]);
-    assert!(!fo.verify(&[1u8; 32]), "oversized signature rejected");
+    let with = |signature: Vec<u8>| {
+        let signature = base64::engine::general_purpose::STANDARD.encode(signature);
+        SignedField::from_served(&json!({
+            "field": "x", "value": "v", "issued_at_ms": 1, "node": "127.0.0.1:9000", "fleet": "07".repeat(32), "signature": signature,
+        }))
+    };
+    // Empty, a header alone, a 2.x signature's 64 raw bytes, and one longer than any suite's.
+    for hostile in [vec![], vec![1; 9], vec![0; 64], vec![1; 10_000]] {
+        assert_eq!(with(hostile.clone()).unwrap_err(), FactsRefused::Malformed, "{} bytes", hostile.len());
+    }
+    // Suite 1 and too short, too long, or all zero, against a zero, a small-order and an arbitrary key.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    for length in [1, 63, 64, 65] {
+        let field = with([vec![1], vec![0; 8 + length]].concat()).expect("read");
+        for key in [[0u8; 32], identity, [7u8; 32]] {
+            assert!(!field.verified_as_stated("127.0.0.1:9000", &[key]).is_ok(), "{length} zero bytes verified under {key:?}");
+        }
+    }
 }
 
 /// `read_verified_fields` for an unknown node (no learned identity key) yields an empty map —

@@ -1399,8 +1399,7 @@ async fn the_agents_wait_refuses_a_grant_bound_to_other_arguments() {
     let mut m = grant.mandate.clone();
     m.operations = m.operations.iter().map(|o| o.replace(&ours, &theirs)).collect();
     assert_ne!(m.operations, grant.mandate.operations, "the binding is changed");
-    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &m.canonical_bytes()).to_vec();
-    let rebound = serde_json::to_vec(&crate::mandate::grant::SignedMandateGrant { mandate: m, signature }).unwrap();
+    let rebound = serde_json::to_vec(&crate::mandate::test_sign::grant(&a.task_ctx.tls.get().unwrap().signing_key(), m, a.fleet_id().unwrap())).unwrap();
     assert!(a.kv().set(issued_key, bytes::Bytes::from(rebound)));
     // It asks again for its own arguments: its standing request, and the re-bound grant.
     drop(sm);
@@ -1471,10 +1470,9 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
             let key = a.task_ctx.tls.get().unwrap().signing_key();
             let mut m = grant.mandate.clone();
             m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
-            let signature = mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec();
             let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
             let proof = mycelium_core::tls::sign_bytes(&key, &crate::mandate::grant::possession_message(&m, &request_bytes));
-            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::grant::SignedMandateGrant { mandate: m, signature }, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
+            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::test_sign::grant(&key, m, a.fleet_id().unwrap()), possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
         }
         _ => None,
     };

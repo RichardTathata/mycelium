@@ -48,6 +48,7 @@ use mycelium::mandate::authority::{
 };
 use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{
     arguments_digest, possession_request, ExecutionAuthority, GossipAgent, GossipConfig, NodeId, PresentedMandate,
     ReferenceEvaluator, Rule,
@@ -139,6 +140,8 @@ async fn ca_init(dir: &str) {
     });
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
     agent.start().await.expect("start");
+    let fleet = agent.fleet_id().expect("a node with [tls] is in a fleet");
+    std::fs::write(std::path::Path::new(dir).join("fleet-id"), fleet.to_string()).expect("write the fleet's id");
     agent.shutdown().await;
     for f in ["ca-cert.pem", "ca-key.pem"] {
         assert!(std::path::Path::new(dir).join(f).exists(), "{f} was not written");
@@ -153,6 +156,8 @@ use ports::alloc_port as pick_port;
 
 struct Operator {
     key: SigningKey,
+    /// The fleet it signs for: `FLEET_ID`, which `ca-init` leaves beside the CA as `fleet-id`. What it signs counts nowhere else.
+    fleet: FleetId,
     seq: AtomicU64,
     revoked_at: AtomicU64, // 0 = nothing revoked
     latest: Mutex<Option<SignedRevocationCheckpoint>>,
@@ -168,7 +173,7 @@ impl Operator {
             issued_at_ms: wall_ms(),
             revoked: if self.revoked_at.load(Ordering::SeqCst) == 0 { Default::default() } else { [TermId::new("t1").unwrap()].into() },
         };
-        let signed = SignedRevocationCheckpoint { signature: self.key.sign(&c.canonical_bytes()).to_bytes().to_vec(), checkpoint: c };
+        let signed = SignedRevocationCheckpoint::sign(c, &SecretKey::ed25519(&self.key), self.fleet).expect("an Ed25519 key signs");
         *self.latest.lock().unwrap() = Some(signed);
     }
 }
@@ -176,6 +181,7 @@ impl Operator {
 async fn operator() {
     let op = Arc::new(Operator {
         key: SigningKey::from_bytes(&key_from_hex(&env("AUTHORITY_SEED"))),
+        fleet: env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id"),
         seq: AtomicU64::new(0),
         revoked_at: AtomicU64::new(0),
         latest: Mutex::new(None),
@@ -219,7 +225,7 @@ async fn operator() {
                     valid_from_ms: 0,
                     valid_until_ms: wall_ms() + 900_000,
                 };
-                Json(SignedMandateGrant { signature: op.key.sign(&mandate.canonical_bytes()).to_bytes().to_vec(), mandate })
+                Json(SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&op.key), op.fleet).expect("an Ed25519 key signs"))
             }),
         )
         .with_state(op);

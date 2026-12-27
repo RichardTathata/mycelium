@@ -565,8 +565,7 @@ writing one is counted by the `sys/` tripwire, not refused.
 
 *Growth.* A tally entry is withdrawn once every time in it has aged out of its window, so tallies hold only the actors
 active within a window. A seat is not collected: its decision record and its slot's sentinel are kept for good, by the
-lock lifecycle's design (`docs/design/lock-lifecycle.md` §2 and §8 — a slot that has had a record must never fall back
-to the legacy reading, where a committed value with no lease reads live for ever, and the top record is what later
+lock lifecycle's design (`docs/design/lock-lifecycle.md` §2 and §8 — the top record is what later
 decisions and the acceptors' shrunk floor are ordered against). So each (counter, kind of point, actor) that ever
 claims holds, on every member, at most `count` slots of three to five keys — sentinel, top record and its marker, and
 the legacy committed and lease keys — and, on every voter, `count` shrunk acceptor entries, for good. That is why the

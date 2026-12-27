@@ -37,6 +37,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::node_id::NodeId;
+use mycelium_core::sig;
 
 use super::{IssuerId, KnowledgeRecord};
 
@@ -88,8 +89,10 @@ pub enum UnverifiableReason {
     MalformedMemberIssuer,
     /// An issuer outside the member namespace that this reader has not configured.
     UntrustedExternal,
-    /// The issuer is known, but the signature verifies under none of its keys.
+    /// The issuer is known, but the signature verifies under none of its keys — or it was made for another fleet.
     BadSignature,
+    /// This reader has no `[tls]` identity, so it is in no fleet, and a record signed for one says nothing to it.
+    NoFleet,
 }
 
 /// What a reader can say about who signed a record. **Three outcomes, and the middle one is the
@@ -411,6 +414,56 @@ pub fn verify_signed_by(
         }
     }
     Authenticity::Unverifiable(UnverifiableReason::BadSignature)
+}
+
+/// The keys read from raw bytes, each once: reading one costs about as much as verifying with it. It holds no trust; which
+/// keys count for an issuer is asked at every call.
+static KEYS_READ: std::sync::LazyLock<sig::KeyCache> = std::sync::LazyLock::new(sig::KeyCache::default);
+
+/// **The same two paths, for a record signed in the signing envelope**: `domain`'s, in `fleet`. An authority outside the fleet
+/// signs for the fleet its record is read in, too.
+///
+/// The key comes from the reader's view, as in [`verify_signed_by`]; a key of the issuer's that it has revoked is answered
+/// [`Authenticity::Revoked`].
+pub fn verify_record_by(
+    issuer: &IssuerId,
+    domain: &sig::Domain<sig::Fleet>,
+    fleet: sig::FleetId,
+    payload: &[u8],
+    signature: &sig::Signature,
+    members: &impl MemberKeySource,
+    external: &TrustedExternalIssuers,
+) -> Authenticity {
+    let by = |raw: &[[u8; 32]]| -> Option<[u8; 32]> {
+        let keys: Vec<sig::PublicKey> = raw.iter().filter_map(|k| KEYS_READ.ed25519(k)).collect();
+        sig::verify(domain, fleet, &keys, payload, signature).ok().and_then(|k| k.as_bytes().try_into().ok())
+    };
+    if issuer.claims_member_namespace() {
+        let Some(node) = issuer.member_node() else {
+            return Authenticity::Unverifiable(UnverifiableReason::MalformedMemberIssuer);
+        };
+        let keys = members.member_keys(&node);
+        if keys.retained.is_empty() {
+            return Authenticity::Unverifiable(UnverifiableReason::UnknownMember(node));
+        }
+        let (revoked, current): (Vec<_>, Vec<_>) = keys.retained.iter().copied().partition(|k| keys.revoked.contains(k));
+        // A record under a current key, as a rule: the revoked ones are tried only once none of those made it.
+        return match by(&current) {
+            Some(key) => Authenticity::Current { path: IssuerPath::Member(node), key },
+            None => match (!revoked.is_empty()).then(|| by(&revoked)).flatten() {
+                Some(key) => Authenticity::Revoked { path: IssuerPath::Member(node), key },
+                None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
+            },
+        };
+    }
+    // Configured keys only, as above.
+    let Some(configured) = external.keys_for(issuer) else {
+        return Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal);
+    };
+    match by(configured) {
+        Some(key) => Authenticity::Current { path: IssuerPath::External, key },
+        None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
+    }
 }
 
 #[cfg(test)]

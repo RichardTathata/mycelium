@@ -225,6 +225,10 @@ the notice.
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 | 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
+| 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
+| 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
+| 282 | **every publisher, every reviewer and every host with `[hosts]`**; Rust code that signs, checks or chooses a line, or builds a `Provisioner`'s lists, a `FuelPolicy` or a `LibrarianConfig` | 3.0.0 | `mycelium-artifact keygen` once a publisher and once a reviewer; name the ids it prints in the units; move each manifest aside and publish again | **Yes** for Rust; **no** for files: a 2.x key and a 2.x manifest are refused with what to do ([§282](#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)) |
+| 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11170,8 +11174,12 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
 - **The head journal.** With `[persistence]` and a sink attached, the drain appends each record's `seq` and content
   hash to `{base_path}/{node}/audit/head.journal`, fsynced, **before** it offers the record to the sink; a record the
   journal does not take is not offered (counted `audit_sink_unmirrored`). A failed append poisons the journal (as does
-  its writer being gone), so mirroring stops until a restart, said once at `error` and flagged on `/stats` as
-  `audit_head_journal_failed`; a full queue or a lost acknowledgement leaves the writer running, so only that record is
+  its writer being gone), so mirroring stops, said once at `error` and flagged on `/stats` as
+  `audit_head_journal_failed`. **Since 3.0.0 it resumes without a restart**: with the first record that comes at least 1 s after
+  the failure (doubling to 60 s while it fails again) the node starts the journal anew, a fresh file holding the last entry
+  it had acknowledged, and clears the flag when that file takes an append. It does so only over its own file:
+  not where that is missing, and not over another of that name (by device and inode; on a platform that is not Unix, by name only). The records sealed meanwhile are not offered; a `warn`
+  names their `seq`s for re-export, when mirroring resumes or at the next start. In 2.45 and 2.46 only a restart did this. A full queue or a lost acknowledgement leaves the writer running, so only that record is
   withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). A lost
   acknowledgement can hide a poisoning on the same append; the next record's refusal raises the flag. A hung disk
   answers nothing, so every error alone reads transient: the records in a row not acknowledged since the last
@@ -11206,7 +11214,8 @@ disk — hence the journal, fsynced before the offer.
 **Who is affected.**
 - A dashboard or alert on `/stats`: six new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
   `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream),
-  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring until a restart; a
+  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring, until the journal
+  has been started anew; a
   lost acknowledgement or a full queue is counted in `audit_sink_unmirrored`, warned, and mirroring continues),
   `audit_head_journal_unacknowledged_streak` and `audit_head_journal_stalled` (3 records in a row not acknowledged: the
   disk may be hung; cleared by the next acknowledged record). Alert on both booleans.
@@ -12225,7 +12234,8 @@ and [§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-nu
 RFC 8785 (JCS) is the only form an AgentFacts record is signed over, and the records as stored the only bytes a trace
 anchor covers. There is no switch and no fallback.
 
-- **One signature.** The edge document carries `signature_b64` and each field `signature`, now over the JCS bytes.
+- **One signature.** The edge document carries `signature_b64` and each field `signature`, now over the JCS bytes, in the signing
+  envelope ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)).
   `signature_jcs_b64` and `signature_jcs` are gone, and are not read from a record that has them.
 - **A record signed only over `serde_json`'s rendering does not verify** where that rendering differs from the JCS bytes:
   `verify` answers `false`, `claim` answers `BadSignature`, and `read_verified_fields` and the domain board leave the field
@@ -12269,17 +12279,8 @@ anchor covers. There is no switch and no fallback.
 | the form in what `verified_bytes`, `verified_document` and `verified_value` return | the bytes, the document or the value alone |
 | `mycelium_reason::TraceDigestForm`, `trace_digest`'s third argument, `VerifiedAnchor::form`, `AnchorVerifyError::Mismatch::form` | nothing: there is one form |
 
-**A fetcher in another domain, on another release.**
-
-| Fetcher | Reads a 3.0 document or board |
-|---|---|
-| 2.45, 2.46 | **yes**: both try the first signature over the JCS bytes (2.45.0 and 2.46.0 were run over `tests/fixtures/agentfacts/vector.json`) |
-| 2.44 or older | only where the two renderings are the same bytes |
-
-The other way, a 3.0 fetcher reads what a 2.x domain serves only where the two renderings are the same bytes: a 2.46
-signer's JCS signature is in a member 3.0 does not read. Most documents are such, since the node composes them from text
-and small integers; a capability schema holding `2.0` or `1e-6` is not. **The cost:** such a 2.46 domain reads as
-unverified, and counted, at a 3.0 fetcher until it upgrades.
+**A fetcher in another domain, on another release,** reads nothing of a 3.0 domain, and a 3.0 fetcher nothing of a 2.x one:
+both upgrade together ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)).
 
 **Why.** `serde_json`'s rendering is not a standard and changed in 1.0.157 (§201), so a signature over it holds only
 between two builds that render alike. A signer promises its own bytes; with one form, every verifier rebuilds the same
@@ -12291,9 +12292,7 @@ the other member would be kept for a release 3.0 does not otherwise support.
 
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for a record that no longer verifies, or the metric.
 
-**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 does not support
-data 2.x stored, though a 2.x field whose two renderings are the same bytes still verifies, so do not take one that reads
-as a sign that all do. Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a record
+**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 reads none that 2.x stored. Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a record
 is forged, or for one of these genuine reasons:
 
 - a signer is still on 2.x, here or in a domain you fetch from;
@@ -12306,7 +12305,7 @@ is forged, or for one of these genuine reasons:
 Move a dashboard off the removed metric. Check a trace anchor sealed by mycelium-reason 0.12.x with that
 release, or seal the run again.
 
-- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes copied too_deep naming_another counted_once golden`;
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form never_appears_in_verified_bytes copied too_deep naming_another counted_once golden`;
   `cargo test -p mycelium-reason --features compliance,knowledge --lib -- anchor trace_digest rfc_8785 unsafe_number`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
@@ -12441,7 +12440,8 @@ certificate directory or the data directory. A node never makes a CA over a `ca-
 refuses a directory that holds either. `tls issue` replaces a key and certificate it issued only with `--force`, and a file it
 cannot read as one of those, a 2.x key among them, never.
 
-**A 2.x data directory is not kept.** 3.0 reads no 2.x data: give every node an empty `[persistence]` `base_path`, and put your
+**A 2.x data directory is not kept.** 3.0 reads no 2.x data: move `{base_path}/{node}` and
+`{base_path}/identity` of every node away (`[persistence]`; `{node}` is the node's id), and put your
 application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
 the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
 counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
@@ -12467,7 +12467,8 @@ mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
 ```
 
 On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
-directory, point `[tls]` at them, point `[persistence]` at an empty directory, and ask before you start:
+directory, point `[tls]` at them, move the node's old data away as above, and ask before you start. **Keep the new certificates**, also
+where they lie under `base_path`: a node that finds none makes a CA of its own, and is in another fleet:
 
 ```bash
 mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
@@ -12887,7 +12888,7 @@ curl -s $NODE/stats | jq '{wire_version_refused, wire_version_refused_by_door}' 
 If it climbs, the log line beside it has the address:
 
 ```
-WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
+WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and without its 2.x data (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
 ```
 
 On the 2.x node the log says `Unsupported wire version 13 (expected 12 or 11; peer is running a newer version)`.
@@ -12917,6 +12918,8 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+---
 
 ## 277. A replaced key ends by itself, and a stolen one needs a time (3.0.0)
 
@@ -12994,7 +12997,7 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
-| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader |
+| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader; `Superseded` still, when it has not come by then, also while a leader is live: asking again names it |
 | a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
 | the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
 
@@ -13009,7 +13012,7 @@ config.rival_wait = deadline.saturating_duration_since(Instant::now());   // Dur
 `rival_wait` bounds the waits for other proposers, not the ballots. `elect_leader`, `consistent_set` and their gateway routes take no
 such setting. **Raise a proxy's deadline, or that of an HTTP client you wrote, to 10 s or more in front of them** where it is lower: that
 covers members that contend and all answer, whose slowest call took 7.5 s when measured on a loaded machine. To cover members that do not answer, the bound
-with the defaults is 36 s, where it was 30 s, and one more for an election: three ballots of two phases, 5 s each, then 1 s of standing
+with the defaults is 36 s, where it was 30 s, and for an election up to two more (37 s in the library, 38 s at the route): three ballots of two phases, 5 s each, then 1 s of standing
 back and the 5 s wait. A node whose own disk has stalled takes longer ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)).
 
 **Three more things to check in your code.** A leader that renews, and then does its work only after the answer, must not wait for it past
@@ -13020,7 +13023,7 @@ its lease: renew in a task of its own, or set `rival_wait` on `group_propose`. A
 An alert on `mycelium_consensus_timeouts_total{reason="contended"}` or on `504` answers fires less often; re-baseline it.
 
 **Both SDKs wait 45 s** for `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose`, and keep
-the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 37 s, or leave it out.
+the general default of 30 s. A `timeout` you gave the client stands for all of them, 30 s included: raise it above 38 s, or leave it out.
 
 Code that took `AlreadyDecided` as "my value stands" was wrong in the fourth case and is right now; give `Superseded` the branch it
 needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-consensus.md#when-several-propose-at-once)).
@@ -13031,6 +13034,233 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
   `f2_a_renewal_adopts_a_higher_foreign_acceptance`, which pinned the `Observed` of 2.46 and pins the `Timeout` now.
 - **Code:** `src/consensus.rs` (`settle`, `stand_back`, `ConsensusConfig::rival_wait`), `src/agent/lock_service.rs` (`lock`); `_CONSENSUS_TIMEOUT`
   in `mycelium-py/src/mycelium/agent.py`, `CONSENSUS_TIMEOUT_MS` in `mycelium-ts/src/agent.ts`.
+
+## 279. AgentFacts are signed in the signing envelope, and every outside reader builds it (3.0.0)
+
+**What changes.** An AgentFacts document and a stored field are signed in the [signing envelope](../reference/signatures.md), as two
+kinds of record, `facts/document` and `facts/field`. The signed bytes name the kind, the fleet and the key, and a field's also its
+node. **A plain Ed25519 check of the JSON fails**, in every language.
+
+- **A field does not verify as a document**, nor the reverse. Each was one Ed25519 signature over JSON, so a field's was also a good
+  signature on a document of the same members.
+- **A field of node X is not read at node Y**, also where both hold one key: the field names its node, and the reader takes the
+  node from the path. Both read X's value as Y's before.
+- **A record of another fleet is not read inside a fleet.** An outside reader takes the fleet the record states, which the
+  signature covers.
+
+**What is served and stored.**
+
+| | Before | Now |
+|---|---|---|
+| `agent-facts.json` | `alg`, `document`, `public_key_b64`, `signature_b64` (64 bytes) | `document`, `domain`, `fleet`, `public_key_b64`, `signature_b64` (73 bytes: suite, key hint, signature) |
+| a field | `field`, `issued_at_ms`, `value`, `signature` (a list of 64 numbers) | the same, with `fleet` and `node`; `signature` is one base64 string of 73 bytes |
+| `domain.json` | `nodes` | `domain` and `nodes` |
+
+The document itself, the routes, the cache times and the rules on numbers and depth do not change.
+
+**There is one form and no transition.** 3.0 does not read what 2.x signed, and no 2.x reader verifies what 3.0 signs. A 3.0 reader
+says of a 2.x record that it states no fleet, and to upgrade the node that made it (`FactsRefused::NotThisForm`); a 2.x reader
+answers *does not verify*, without a reason. So agree one window with everybody who reads your facts.
+
+**What an outside reader does.** Everything it needs is in what it fetched: the key in `public_key_b64`, the fleet id in `fleet`.
+[The steps, with a table for the document and the board](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet). Test
+against [`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json). **A reader that must know whose
+facts they are pins each node's key**, which the operator gives it: anybody can sign, with another key, a record that names the same node
+and the same fleet's id. That was so before, and the fleet id does not change it.
+
+| Rust, before | Now |
+|---|---|
+| `SignedFacts::from_served(&body)`: `Option` | `Result<_, FactsRefused>` |
+| `SignedFacts::verified_document`: `Option`; `verify`: `bool` | `verified_as_stated`: `Result<_, FactsRefused>` |
+| `SignedFacts::verified_bytes`: `Option` | `verified_bytes_as_stated`: `Result<_, FactsRefused>` |
+| `SignedFacts::alg` | gone; `domain` and `fleet` are new |
+| `SignedField::new(field, value, issued_at_ms, signature)` | `SignedField::from_served(&json)` |
+| `SignedField::verified_value(keys)`: `Option`; `verify(key)`, `verify_any(keys)`: `bool` | outside the fleet `verified_as_stated(node, keys)`, inside it `verified_in(own_fleet, node, name, keys)`: `Result<_, FactsRefused>` |
+| `SignedField::signature: Vec<u8>` | `mycelium::sig::Signature`; `node` and `fleet` are new |
+| `mycelium_agentfacts_records_refused_total{record}` | `{record, reason}`: sum over `reason` for the old number |
+
+*As stated* is in the name because the fleet, and for a document the key, are the record's own claim. `GossipAgent::sign_origin` is new: it
+signs these two kinds, as the node in its own fleet. `GossipAgent::trusted_public_keys` gives a node's keys for `verified_in`.
+
+**Not covered.** An older genuine value of a field, put back at its own key, is read until it is `ttl_secs` old, as before. A record
+carries no certificate for its key.
+
+**Who is affected.** Anyone in the index row.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a reader in another language or a tool that parses the JSON.
+
+**What you do.** Upgrade every node of the fleet and every outside reader in one window, then publish each field again.
+
+- ***Check:*** `cargo test -p mycelium-agentfacts`; `pytest mycelium-py/tests/test_sig_v3.py`; `npx jest tests/sig_v3.test.ts` in
+  `mycelium-ts`.
+- **Code:** `mycelium-agentfacts/src/lib.rs` (`SignedFacts::check`), `src/crdt.rs` (`SignedField::check`, `verified_in`),
+  `src/refused.rs`; `src/agent/mod.rs` (`sign_origin`).
+
+## 280. A grant and a revocation checkpoint are signed for one fleet, and a 2.x grant journal refuses the start (3.0.0)
+
+A mandate's grant and an authority's revocation checkpoint are signed in the [signing envelope](../reference/signatures.md), as
+`mandate/grant` and `mandate/checkpoint`, for **one fleet**. Before, their signatures named none, so a grant of one fleet
+counted in another where the same authority was trusted, or where a node had the same name and key.
+
+**What an operator does.**
+
+1. **Start 3.0 without the node's 2.x data, and keep the certificates.** Move `{base_path}/{node}` and `{base_path}/identity` away,
+   `{node}` being the node's id, and nothing else. Certificates may lie under the same directory (`base_path = "data"`, `auto_cert_dir =
+   "data/tls"`): a node that finds none makes a new CA, which is another fleet, and every grant signed for the first one stops
+   counting. A node that finds `grants/uses.journal` or `grants/decisions.journal` with entries of
+   2.x does not start, and `mycelium doctor` says so before: *"… was written by Mycelium 2.x and records which grants were used, in a
+   form 3.0 does not read"*. Those files are why a grant is used once. Read as empty, with no word, they would let one be used
+   again. Moving them away forgets the same uses and is safe, because no grant of 2.x verifies in 3.0: none is left that could be
+   used again. Whoever still needs one asks for it again. A journal that cannot be read, or that a later version of Mycelium wrote,
+   refuses the start too, and there the uses do count: do not move that one away.
+2. **An authority outside the fleet signs for the fleet's id**: 64 hex digits, on the line `fleet` of `mycelium tls show` over the
+   fleet's CA certificate, which is public. One that serves two fleets signs once for each.
+3. **A node that takes mandates has `[tls]`.** Without it a node is in no fleet: a mandate presented there is not established, and
+   the finding says *"this node has no [tls] identity, so it is in no fleet"*. This meets whoever tries mandates in development
+   before certificates: a node with an execution authority, an outside authority's key, and no `[tls]`. The shortest way is one
+   setting, with which the node makes its own CA and certificate at its first start, for development only:
+
+   ```toml
+   [tls]
+   auto_cert_dir = "data/tls"
+   ```
+
+   Then sign for the id that `mycelium tls show data/tls/ca-cert.pem` gives, or `GossipAgent::fleet_id()` after the start. Nodes that are to be one
+   fleet share that CA ([certificates](../operations/cert-rotation.md)).
+
+| Rust, before | Now |
+|---|---|
+| `SignedMandateGrant { mandate, signature: key.sign(&mandate.canonical_bytes()).to_bytes().to_vec() }` | `SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&key), fleet)?` |
+| `SignedRevocationCheckpoint { checkpoint, signature: … }` | `SignedRevocationCheckpoint::sign(checkpoint, &SecretKey::ed25519(&key), fleet)?` |
+| `signature: Vec<u8>` of both | `sig::Signature`; one base64 string in JSON, not an array of numbers |
+| `GrantVerifier::check(.., now_ms, members, external)`, `check_call_mandate`, `RevocationView::offer`, `filter_protected` | the reader's `FleetId` before `members` |
+| `ExecutionAuthority::{assess, assess_arguments, assess_call, offer_checkpoint}(.., now_ms, members)` | `agent.fleet_id()`, an `Option`, before `members`; `None` establishes nothing |
+| `ExecutionGateAuthority::offer_checkpoint(&signed, &members)` (`mycelium-wiki`) | `offer_checkpoint(&signed, fleet, &members)` |
+| a `match` on `UnverifiableReason` | one more: `NoFleet` |
+
+A caller that presents a mandate in the form of 2.x is answered *"the presented mandate is not in the 3.0 form"*, not that it
+presented none.
+
+`GossipAgent::offer_revocation_checkpoint` is unchanged. In TypeScript, `SignedMandateGrant.signature` is a `string` where it was
+`number[]`; both SDKs pass the grant on as the gateway gave it, and the possession proof a holder signs is what it was.
+
+**Will the compiler tell me?** Yes for the items in the table and the TypeScript type. No for the journals, for an authority's own signing code in another
+language, or for a node without `[tls]`.
+
+- ***Check:*** `mycelium doctor` names no refusal. In this repository, `cargo test --lib --features compliance,a2a --
+  a_grant_and_a_checkpoint_of_another_fleet a_grant_journal_of_2_x a_grants_and_a_checkpoints_payload`.
+- **Code:** `src/mandate/grant.rs` (`SignedMandateGrant::{sign, authenticity}`), `src/mandate/authority.rs`
+  (`SignedRevocationCheckpoint`), `src/knowledge/issuer.rs` (`verify_record_by`), `src/agent/grant_journals.rs` (`check`).
+
+## 282. A catalogue line is signed by a key pair and expires, and an acceptance names its fleets (3.0.0)
+
+**What changed.**
+
+- **A line and an acceptance are signed by a key pair**, Ed25519 and ML-DSA-65, in the signing envelope
+  ([signatures.md](../reference/signatures.md#what-a-catalogue-payload-holds)). Both halves must verify. A line of 2.x, signed with
+  Ed25519 alone, is not read.
+- **A key is named by its id**, `pair:<64 hex>`, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers`,
+  `publisher_namespaces`, and the options `--trusted`, `--reviewer` and `--publisher`. An `ed25519:` key is refused at load, with this
+  section's number. The line carries the key.
+- **The size is signed, and held to:** bytes of another size do not install.
+- **A line expires**, a year after it was published unless `--expires-in-days` says otherwise. An expired line installs nowhere
+  (`line_expired`). What it installed stays. It says when it was issued, from which a renewal
+  takes how long it is for, and carries a sequence number, which nothing compares yet.
+- **An acceptance names the fleets it is for.** Elsewhere the proposal stays in the shadow lane, `acceptance_not_for_this_fleet`.
+- **`publish` refuses a name every node refuses** (#1128), with the reasons a node gives: `shadow_name`, `shadow_namespace`,
+  `reserved_namespace`. The gateway's publish route refuses the first two as well, and `line_expired`, with 403.
+- **One parser reads a key** wherever one is named (#1130): white space, a sign before a digit and a character that is not hex are
+  refused everywhere. `mycelium-artifact --trusted` stopped with a panic on one of them.
+
+**Why.** A signature by one algorithm falls with it. A line without a date could be offered again for ever after its
+publisher withdrew it. And one fleet's review promoted a proposal in every fleet that listed the reviewer.
+
+**Who is affected.** Everyone who publishes, reviews or hosts.
+
+**What you do.** One command each, once:
+
+```sh
+mycelium-artifact keygen --out publisher.key                                  # each publisher
+mycelium-artifact keygen --out reviewer.key --fleet-ca ca-cert.pem            # each reviewer, with their fleet's CA certificate
+```
+
+Put the ids they print in each unit's `[hosts]`. Then, for each library:
+
+```sh
+mv library/manifest library/manifest.2x                                       # 3.0 does not read it; in a bucket, see below
+for d in artifacts/*.toml; do mycelium-artifact publish "$d" --library library --key publisher.key; done
+mycelium-artifact accept library route/optimize --key reviewer.key            # each proposal that had been accepted
+mycelium-artifact verify library --unit deploy/units/host.toml --fleet-ca ca-cert.pem
+```
+
+The blobs stay where they are. For a library in a bucket, move the manifest with the store's own tool, `aws s3 mv
+s3://bucket/prefix/manifest s3://bucket/prefix/manifest.2x` or `gcloud storage mv gs://…`, and give the
+commands the bucket's URL in place of `library`. A librarian's `--publisher` takes the publisher's new id. Run `publish` again on a schedule, every
+week and without `--expires-in-days`: it does nothing until a line has thirty days left (half its time, for one made for less than sixty),
+and then renews it for as long as before
+([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry), with what a wrong clock does).
+
+| Rust, before | Now |
+|---|---|
+| `entry.signed_by(&SigningKey) -> Self` | `entry.valid_for_days(365).signed_by(&PairKey) -> Result<Self, String>`; `PairKey` is `mycelium::PairKey` |
+| `entry.accepted_by(&SigningKey)` | `entry.accepted_by(&PairKey, Audience)`: `Audience::fleets([..])` or `Audience::any_fleet()` |
+| `[u8; 32]` for a publisher or a reviewer: `require_provenance`, `require_reviewers`, `PublisherBindings`, `LibrarianConfig::new`, `FuelPolicy::operator_publishers`, `verify_provenance`, `artifact_router_with_bindings` | `sig::KeyId`: `PairKey::id()`, or `publisher_from_str("pair:…")` |
+| `is_loadable(reviewers)`, `resolve_bound(filter, trusted, bindings, reviewers)` | one more argument, the node's fleet: `agent.fleet_id().as_ref()` |
+| `FuelPolicy::budget_for(&[u8])`, `ArtifactRuntime::fuel_budget_for(&[u8])` | `Option<&KeyId>`: `entry.signer_id()` |
+| `InvocationRecord::signer: Vec<u8>` | `Option<KeyId>` |
+| `Acceptance { reviewer: [u8; 32], signature: [u8; 64] }` | `audience`, `reviewer` (the public key) and `signature` as `Vec<u8>`; `reviewer_id()` |
+| `publish_artifact(d, lib, key)`, `accept_entry(lib, sel, key)`, `verify_library(..)` and their store forms | an expiry in days, an audience, a fleet; `build_entry` returns the entry unsigned |
+| `signing_key_from_hex`, `ENTRY_FORMAT_VERSION_V2`, `Manifest::upsert_republished` | `SigningFile::parse`; one format, 3; `Manifest::publish_line` |
+
+`mycelium-wasm-host` now always builds `mycelium` with `tls`, for the signing envelope; a node without `[tls]` runs as before. So a stem built without `compliance` accepts a `[tls]` table now, and
+runs with it, where it refused to start; its gateway tokens, `[oidc]` and `[authority]` are refused as before. A line
+takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 to 300 bytes.
+
+**A stem's staging** runs beside its rounds and has a limit in all, `--stage-limit-gib` (256), and a least speed,
+`--stage-least-kib-per-sec` (256): **lower that one on a site with a slow line.** In code, `StemOptions::max_stage_total_bytes` and `least_pull_bytes_per_sec`.
+
+**Not covered.** Until it expires, a line its publisher has withdrawn, or an acceptance its reviewer has narrowed, can be offered again by a member
+([what-is-proven](../operations/what-is-proven.md#catalogue-line-cannot-be-replayed)). A node judges the expiry by its own clock.
+
+**Will the compiler tell me?** Yes for the Rust items. No for keys, units and manifests, each refused by name when it is read.
+
+- ***Check:*** `mycelium-artifact verify <library> --unit <unit.toml> --fleet-ca <ca-cert.pem>` exits 0 for each host's unit;
+  `cargo test -p mycelium-wasm-host --lib --features stem,gateway -- signed_line pair_line pinned_line`.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`InstallableEntry`, `Audience`), `mycelium-wasm-host/src/tools.rs` (`keygen`,
+  `publish`, `accept`), `mycelium-wasm-host/src/provisioner.rs` (`provision_round`), `src/capability_config.rs` (`key_id_from_str`).
+
+## 286. A leadership says when its lease ends (3.0.0)
+
+**What changes.** `elect_leader` can commit what an earlier call of the same node proposed, and the lease then began with that call.
+A leader that counts from its own call leads past the end every other node reads. `Leadership` now carries `expires_at_ms` and
+`deadline`, and `is_over()`. `POST /gateway/overlay/elect` answers `epoch`, `basis`, `expires_at_ms` and `lease_ends_in_ms` beside
+`leader`, and the SDKs have `elect_leader_receipt` and `electLeaderReceipt`.
+
+The gateway's log-group consumer ends its stream at the end of its lease. Before, a renewal that took longer than the lease could win
+the claim again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
+of a group at one node are two now: the second waits, where both had every entry.
+
+**A slot whose decision record is not here is undecided**, for every reader: `consensus_get`, `consistent_get`, `GET /consensus/{slot}`,
+the locks, the elections and a release. The reading of `consensus/committed/{slot}` and `consensus/lease/{slot}` that served decisions
+of nodes before 2.32.0 is gone, as 3.0 reads no 2.x data. It took a committed key that came before its record for a permanent decision.
+Both keys are still written.
+
+**`consensus_rx` holds what `consensus_get` reads.** It watched the raw committed key, which can come before the record: a reader it woke
+found nothing, and was not woken again. It fires on a decision, a renewal and a release, not at a lease's end, and needs a tokio runtime.
+
+**What you do.**
+
+- A leader does its work until `deadline`, and renews well before it. Fence on `epoch` all the same.
+- Over HTTP without an SDK: add `lease_ends_in_ms` to the moment you **sent** the request. `null` is a permanent leadership.
+- A client of the log-group stream reconnects when it ends, as after a lost claim.
+- Code that wrote `consensus/committed/{slot}` itself to have a slot read as decided proposes instead.
+- `Leadership` is `#[non_exhaustive]`: a pattern ends in `..`, and no code outside the crate builds one.
+
+**Will the compiler tell me?** For a literal or a full pattern, yes. For a leader that counts from its own call, no.
+
+- ***Check:*** `cargo test --lib --features tls -- lease_end_tests`; `pytest mycelium-py/tests/test_leadership.py`.
+- **Code:** `src/consensus.rs` (`lease_deadline`, `live_decision`), `src/agent/overlay_consistent.rs` (`Leadership`),
+  `src/agent/http/overlay.rs` (`gw_overlay_elect`, `log_group_task`), `src/agent/consensus_handle.rs` (`consensus_rx`).
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

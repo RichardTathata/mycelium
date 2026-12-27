@@ -756,7 +756,7 @@ fn admits_publisher_for(h: &crate::capability_config::HostsDecl, a: &ArtifactDes
         // #1086: only a binding that is a key counts. A `Unit` built in code is never validated, and two equal non-keys
         // compare equal as `PublisherKey::Unparsed`; the stem would refuse such a unit at start, so it hosts nothing.
         let key = PublisherKey::parse(k);
-        matches!(key, PublisherKey::Ed25519(_))
+        matches!(key, PublisherKey::Pair(_))
             && trusted.contains(&key)
             && patterns.iter().filter_map(|p| crate::capability::NamespacePattern::parse(p).ok()).any(|p| p.covers(&a.provides.ns, &a.provides.name))
     })
@@ -766,7 +766,7 @@ fn admits_publisher_for(h: &crate::capability_config::HostsDecl, a: &ArtifactDes
 /// never validated, is one no stem would start with, so it accepts nothing).
 fn names_a_reviewer(h: &crate::capability_config::HostsDecl) -> bool {
     use crate::agent::host_policy::PublisherKey;
-    h.trusted_reviewers.iter().any(|k| matches!(PublisherKey::parse(k), PublisherKey::Ed25519(_)))
+    h.trusted_reviewers.iter().any(|k| matches!(PublisherKey::parse(k), PublisherKey::Pair(_)))
 }
 
 /// Everything one resolution needs to see.
@@ -1659,7 +1659,7 @@ mod tests {
         assert!(NodeCapabilityConfig::from_toml_str("runtime = \"\"\n").is_err(), "an empty runtime is refused by the loader, as an empty principal is");
 
         // A runtime unit with a stem section describes what no SDK can declare: a finding by name (#676's review).
-        let hosting = Unit { name: "hoster".into(), config: NodeCapabilityConfig::from_toml_str("principal = \"hoster\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n").unwrap() };
+        let hosting = Unit { name: "hoster".into(), config: NodeCapabilityConfig::from_toml_str("principal = \"hoster\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n").unwrap() };
         let r = check(std::slice::from_ref(&hosting), &[], &CheckOptions::default());
         let f = r.findings.iter().find(|f| f.kind == "runtime with a stem section").expect("the finding");
         assert!(f.message.contains("[hosts]") && f.message.contains("422"), "{}", f.message);
@@ -1836,7 +1836,7 @@ mod tests {
         };
         let r = check(&[offers.clone(), wants.clone(), host], std::slice::from_ref(&proposed), &CheckOptions::default());
         assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "no reviewer: {}", r.render_text());
-        let reviewed = unit("reviewed", &format!("[hosts]\nkinds=[\"blob\"]\naccept_unsigned=true\ntrusted_reviewers=[\"ed25519:{}\"]\n", "ab".repeat(32)));
+        let reviewed = unit("reviewed", &format!("[hosts]\nkinds=[\"blob\"]\naccept_unsigned=true\ntrusted_reviewers=[\"pair:{}\"]\n", "ab".repeat(32)));
         let r = check(&[offers, wants, reviewed], std::slice::from_ref(&proposed), &CheckOptions::default());
         assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Warning), "a reviewer: {}", r.render_text());
     }
@@ -1895,7 +1895,7 @@ mod tests {
         let plain = unit("plain", "[hosts]\nkinds=[\"wasm-component\"]\naccept_unsigned=true\n");
         let reviewing = unit(
             "reviewing",
-            &format!("[hosts]\nkinds=[\"wasm-component\"]\naccept_unsigned=true\ntrusted_reviewers=[\"ed25519:{}\"]\n", "ab".repeat(32)),
+            &format!("[hosts]\nkinds=[\"wasm-component\"]\naccept_unsigned=true\ntrusted_reviewers=[\"pair:{}\"]\n", "ab".repeat(32)),
         );
         (("route-optimizer".to_string(), art), plain, reviewing)
     }
@@ -1946,17 +1946,17 @@ mod tests {
             };
             Unit { name: name.into(), config: NodeCapabilityConfig { hosts: Some(hosts), ..NodeCapabilityConfig::default() } }
         };
-        let real = format!("ed25519:{}", "ab".repeat(32));
+        let real = format!("pair:{}", "ab".repeat(32));
         let accepted = ("v1".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
         let proposed = ("v2".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\nproposed=true\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
 
-        let r = check(&[worker.clone(), host("placeholder", "ed25519:x", &real)], std::slice::from_ref(&accepted), &CheckOptions::default());
+        let r = check(&[worker.clone(), host("placeholder", "pair:x", &real)], std::slice::from_ref(&accepted), &CheckOptions::default());
         assert!(kinds(&r).contains(&("unhostable entry", Severity::Error)), "{}", r.render_text());
         assert!(!kinds(&r).iter().any(|(k, _)| *k == "would bind by provisioning"), "{}", r.render_text());
         let r = check(&[worker.clone(), host("real", &real, &real)], std::slice::from_ref(&accepted), &CheckOptions::default());
         assert!(kinds(&r).iter().any(|(k, _)| *k == "would bind by provisioning"), "{}", r.render_text());
 
-        let r = check(&[worker.clone(), host("placeholder", &real, "ed25519:y")], std::slice::from_ref(&proposed), &CheckOptions::default());
+        let r = check(&[worker.clone(), host("placeholder", &real, "pair:y")], std::slice::from_ref(&proposed), &CheckOptions::default());
         assert!(kinds(&r).contains(&("unacceptable proposal", Severity::Error)), "{}", r.render_text());
         assert!(!kinds(&r).iter().any(|(k, _)| *k == "would bind after acceptance"), "{}", r.render_text());
         let r = check(&[worker, host("real", &real, &real)], std::slice::from_ref(&proposed), &CheckOptions::default());
@@ -2020,7 +2020,7 @@ mod tests {
     /// counts. Seen failing first: the unbound host was counted, and the edge read `would bind by provisioning`.
     #[test]
     fn a_host_whose_trusted_keys_bind_nothing_hosts_nothing() {
-        let key = "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12";
+        let key = "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449";
         let art = ("route-optimizer".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
         let worker = unit("worker", "[[requirement]]\nns=\"route\"\nname=\"optimize\"\n");
         let host = |binding: &str| unit("depot", &format!("[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"{key}\"]\n{binding}"));

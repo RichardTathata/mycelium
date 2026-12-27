@@ -65,7 +65,7 @@ await handle.drop();
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
+| `timeout` | `30_000` | Default request timeout (milliseconds). Unless you set it, `consistentSet`, `distributedLock`, `electLeader` and `crossGroupPropose` wait 45 s: the gateway answers them within 38 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | — | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 
@@ -498,8 +498,25 @@ One-shot election for `group`. Returns the elected node's `"ip:port"` string. A 
 is refused (`electorate_unavailable`, thrown): absence is not authority.
 Since substrate 2.32.0 the leadership is **leased** (30 s): the leader keeps it by calling again (every
 ~10 s); a leader that stops — or dies — is no longer reported once the lease lapses. The gateway route
-also takes `ttl_secs` or `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
+also takes `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
 this SDK does not wrap either yet.
+
+#### `electLeaderReceipt(group, options?) → Promise<Leadership>`
+
+The same election, and **until when** it holds; `options.ttlSecs` is the lease asked for (30). The lease that was decided can
+have begun with an earlier call, so a leader that counts from its own call can outlast it. `Leadership.deadline` is on
+`performance.now()` and not past the lease's end, unless the gateway node's clock was set back while it answered, or your machine
+slept since; `msLeft()` and `isOver()` read it. `epoch` (`bigint`) is the fencing
+token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0 gateway. With an older one it rejects, after the
+election: the gateway's node may have become the leader all the same.
+
+```ts
+let l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });
+while (l.leader === (await agent.nodeId) && !l.isOver()) {
+  await serveOne({ fence: l.epoch });
+  if (l.msLeft() < 20_000) l = await agent.electLeaderReceipt("shard-0", { ttlSecs: 30 });   // renew
+}
+```
 
 #### `append(stream, value?) → Promise<bigint>`
 
@@ -536,6 +553,37 @@ gateway ignores, so every resume replayed the stream from the beginning.
 #### `subscribeLogGroup(stream, group) → AsyncGenerator<LogEntry>`
 
 Consumer-group subscription: at most one consumer per group per entry.
+
+**The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
+claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
+and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
+not sent again. An error of your
+handler, or a refusal such as a 401, leaves the loop below; the entry in hand is not sent again either.
+
+A client that vanishes without closing its connection holds the claim until the gateway's system gives the connection up, on Linux
+about 15 minutes by default, and the position moves past what is sent to it meanwhile.
+
+```ts
+for (;;) {
+  const entries = agent.subscribeLogGroup("events", "workers");
+  try {
+    for (;;) {
+      let next;
+      try {
+        next = await entries.next();
+      } catch (e) {
+        if ((e as Error).name === "TypeError") break; // fetch's, for a connection that failed; a refusal goes out
+        throw e;
+      }
+      if (next.done) break;
+      await handle(next.value); // outside the try: its errors go out
+    }
+  } finally {
+    await entries.return(undefined);
+  }
+  await new Promise((r) => setTimeout(r, 1000));
+}
+```
 
 #### `emitReliable(target, kind, payload?, options?) → Promise<"acknowledged" | "timeout">`
 
@@ -851,7 +899,7 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 | `consistentGet` | `GET /gateway/overlay/consistent/get` | |
 | `distributedLock` | `POST /gateway/overlay/lock/acquire` | |
 | *(lock release)* | `DELETE /gateway/overlay/lock/{id}` | |
-| `electLeader` | `POST /gateway/overlay/elect` | |
+| `electLeader`, `electLeaderReceipt` | `POST /gateway/overlay/elect` | |
 | `append` | `POST /gateway/overlay/log/append` | |
 | `scanLog` | `GET /gateway/overlay/log/scan` | |
 | `compactLog` | `POST /gateway/overlay/log/compact` | |

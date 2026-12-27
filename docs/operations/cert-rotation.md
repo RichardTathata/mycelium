@@ -285,8 +285,9 @@ with the node running or not. No other member can, whatever it writes.
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation
 verifies against the new key; a partner that cached the previous document within its `ttl_secs`
-still verifies it against the key it was signed with (`SignedFacts::verify`). The domain board's
-fields count again once the node publishes them under the new key.
+still verifies it against the key it was signed with (`SignedFacts::verified_as_stated`). The domain board's fields count again once
+the node publishes them under the new key, inside the fleet and outside it. **A partner that pins a node's key needs the new one from
+you.**
 
 ### A member that goes down: restore it with its state, or retire it — never reissue it empty
 

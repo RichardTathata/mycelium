@@ -23,6 +23,7 @@ use mycelium::mandate::authority::{
 };
 use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{
     mandate_operation, possession_request, ExecutionAuthority, GossipAgent, GossipConfig, MandateState, NodeId,
     PresentedMandate,
@@ -56,6 +57,8 @@ async fn an_operator_can_build_attach_and_use_an_execution_authority() {
     // Everything below is dated *after* the attach, which is when the revocation view started (C8).
     let t = now_ms();
 
+    // The fleet the operator signs for: a node says its own (`GossipAgent::fleet_id`).
+    let (signer, fleet) = (SecretKey::ed25519(&authority_key), FleetId::from_bytes([1; 32]).unwrap());
     let no_members: HashMap<NodeId, MemberKeys> = HashMap::new();
     let c = RevocationCheckpoint {
         authority: PrincipalId::new("operator:acme").unwrap(),
@@ -64,9 +67,9 @@ async fn an_operator_can_build_attach_and_use_an_execution_authority() {
         issued_at_ms: t + 1_000,
         revoked: Default::default(),
     };
-    let signed = SignedRevocationCheckpoint { signature: sign(&authority_key, &c.canonical_bytes()), checkpoint: c };
+    let signed = SignedRevocationCheckpoint::sign(c, &signer, fleet).unwrap();
     assert_eq!(
-        authority.offer_checkpoint(&signed, t + 1_000, &no_members),
+        authority.offer_checkpoint(&signed, t + 1_000, Some(fleet), &no_members),
         mycelium::mandate::authority::CheckpointOffer::Accepted,
         "a checkpoint issued after the authority started must refresh its revocation view"
     );
@@ -82,12 +85,12 @@ async fn an_operator_can_build_attach_and_use_an_execution_authority() {
         valid_from_ms: 0,
         valid_until_ms: t + 50_000,
     };
-    let grant = SignedMandateGrant { signature: sign(&authority_key, &mandate.canonical_bytes()), mandate };
+    let grant = SignedMandateGrant::sign(mandate, &signer, fleet).unwrap();
     let digest = [5u8; 32];
     let proof = sign(&holder_key, &possession_message(&grant.mandate, &possession_request(op, res, &digest)));
     let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
 
-    let a = authority.assess(CALLER, op, res, &digest, Some(&presented), t + 2_000, &no_members);
+    let a = authority.assess(CALLER, op, res, &digest, Some(&presented), t + 2_000, Some(fleet), &no_members);
     assert_eq!(a.binding.map(|b| b.state), Some(MandateState::Established));
 }
 

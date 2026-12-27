@@ -433,7 +433,7 @@ async fn a_tap_never_carries_a_peers_proposed_value() {
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_emitted_commit_writes_no_decision_record() {
-    use crate::consensus::{encode_consensus_msg, live_committed_value, causal_now_ms, ConsensusMsg};
+    use crate::consensus::{encode_consensus_msg, live_committed_value, ConsensusMsg};
     use crate::consensus_life::{Envelope, Term};
     let mut token = TOKEN;
     let (gw, peer, base, client) = pair(|c| token = scoped(c, &["mesh:write"])).await;
@@ -449,7 +449,7 @@ async fn an_emitted_commit_writes_no_decision_record() {
         .send().await.unwrap();
     let status = r.status().as_u16();
     // Long enough for the frame to be delivered here and gossiped to the peer, had it been sent.
-    let read = |a: &GossipAgent| live_committed_value(&a.task_ctx.kv_state, slot, causal_now_ms(&a.task_ctx.hlc));
+    let read = |a: &GossipAgent| live_committed_value(&a.task_ctx.kv_state, slot);
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
     while tokio::time::Instant::now() < until && (read(&gw).is_none() || read(&peer).is_none()) {
         tokio::time::sleep(Duration::from_millis(50)).await;

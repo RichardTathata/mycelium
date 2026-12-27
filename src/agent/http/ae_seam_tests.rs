@@ -1127,11 +1127,14 @@ async fn a_presenters_flood_is_recorded_up_to_its_budget() {
     assert_eq!(journal().await.len(), 33 + 7, "the decider's refusals and the relay's own are the relay's");
     let left_out: Vec<_> = agent.evidence_refusals_not_recorded().into_iter().map(|p| (p.point, p.presenter, p.rate, p.queue_room)).collect();
     assert_eq!(left_out, [("gateway".to_string(), Some("loud".to_string()), 33, 0), ("gateway".to_string(), Some("relay".to_string()), 13, 0)]);
-    mycelium_core::sim_seam::step_wall_clock_for_test(60_000);
+    mycelium_core::sim_seam::step_wall_clock_for_test(3_600_000);
     calls("loud", "tool:denied", ENFORCEMENT_POINT_MCP, 1).await;
     mycelium_core::sim_seam::step_wall_clock_for_test(0);
+    assert_eq!(journal().await.len(), 33 + 7, "a wall clock that moved is no minute gone");
+    ctx.refusal_rate.a_minute_later_for_test();
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_MCP, 1).await;
     let last = journal().await.pop().unwrap();
-    assert!(last.checked.iter().any(|l| l.contains("refusals of loud at gateway answered and not recorded since its last record: 33 past its budget")), "{:?}", last.checked);
+    assert!(last.checked.iter().any(|l| l.contains("refusals of loud at gateway answered and not recorded since its last record: 34 past its budget")), "{:?}", last.checked);
 }
 
 /// **The counts reach who has to see them** (#1079): `GET /stats` has the totals and no name, `GET /gateway/audit` names the
