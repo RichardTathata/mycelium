@@ -34,7 +34,7 @@ pub struct Status {
     pub needs_a_whole_store: bool,
     /// Serving: these nodes came back with a damaged log, and may have served before. **They may have lost their last changes:** work
     /// that was accepted, and completions, so that some items may be offered again. Nobody can say whether there were any. One that
-    /// was this node's mirror, and had given it all it had, is not among them.
+    /// was this node's mirror, and had given it all it had, is not among them, even if it served since on the far side of a cut.
     pub lost_at: Vec<NodeId>,
     pub log_accepts: bool,
     /// This node does not find its own advertisement: it cannot tell "nobody is there" from "I see nobody", and takes no role

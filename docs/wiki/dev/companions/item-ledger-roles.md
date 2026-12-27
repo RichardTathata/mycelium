@@ -39,7 +39,8 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 - **What is lost then.** It takes in the salvage first, up to the fill limit. It still lacks what the other accepted after the last
   change that got here, and lost with the file: items that callers were told are accepted, and completions, so some items may be
   offered again. Whether there was any, nobody can say, so `Status::lost_at` and `Warning::Lost` name every damaged node that may
-  have served. One that was a mirror of this node, and had given it all it had, is not named: what it lost is here.
+  have served. One that was a mirror of this node, and had given it all it had, is not named: what it lost is here. Unless it served
+  since, on the far side of a cut: this node cannot know that, and says nothing.
 - **Nobody copies from a damaged store that fills.** An empty node would hold the salvage, look whole, serve, and hide the loss.
   Where only empty or damaged nodes are left, the operator names the file. The others then follow that one.
 - **A node that comes back makes one pass before it opens**, whatever its log holds, if a node is in sight that may know more: a
@@ -47,6 +48,8 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
   their pass on that message, so it costs messages and no looks. One that does not answer is waited for up to the fill limit, and
   named. One that it has not heard of it cannot wait for.
+- **A mirror rests as long as its pass took, but not beside one that fills.** The rest is for callers, and one that fills has none. A
+  long pass that could not give all, since that log refused for a while, would otherwise go again after the fill limit.
 - **What that pass costs.** Each question covers up to 4,096 entries and waits for the answer to the one before. Stores in step with
   100,000 items take 25 round trips, 4.7 MB and about 10 ms of computing: some 25 ms at 1 ms a round trip, and **1.3 s at 50 ms, plus
   the time to carry the bytes, at every restart**; ten times that with a million items. Nobody serves meanwhile. Questions of one pass

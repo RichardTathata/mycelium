@@ -2247,6 +2247,97 @@ fn a_damaged_former_primary_is_named_though_it_gave_what_was_left() {
     }
 }
 
+/// Its advertisement is all that is seen of it: it is named by that.
+#[test]
+fn a_damaged_node_that_sends_nothing_is_named_too() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.carries = Box::new(|_, _, _| false);
+    let first = Claim { stand: Stand::Opening, ..net.here(1, |m, h| m.claim(h)) };
+    net.says.insert(1, first);
+    net.run(12);
+    assert_eq!((net.stands()[0], net.status(0).lost_at), (Serving, vec![]));
+    let damaged = Claim { stand: Filling, whole: false, ..net.here(1, |m, h| m.claim(h)) };
+    net.says.insert(1, damaged);
+    net.run(1);
+    assert_eq!(net.status(0).lost_at, [net.nodes[1].id.clone()]);
+}
+
+/// It had given all it had to this node, and then served by itself for a while: what it took in then may be lost.
+#[test]
+fn one_that_served_after_it_gave_all_is_named_when_it_is_damaged() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    let serves = Claim { stand: Serving, follows: None, ended: None, ..net.here(1, |m, h| m.claim(h)) };
+    net.says.insert(1, serves);
+    net.now += LOOK;
+    net.look(0);
+    net.says.clear();
+    net.queue.clear();
+    net.reopen(1, Part::Mirror, Some("damaged-0000000000000003"), |_| {});
+    net.run(8);
+    assert_eq!((net.stands(), net.status(0).lost_at), (vec![Serving, Mirrors], vec![net.nodes[1].id.clone()]));
+}
+
+/// The log of the one that fills refuses for a while, so a long pass of its mirror ends without having given all. The mirror goes
+/// again at the next look. It rests as long as its pass took only beside one that serves: here that is longer than the fill limit.
+#[test]
+fn a_long_pass_that_could_not_give_all_to_one_that_fills_goes_again_soon() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| {
+        c.start_empty = true;
+        c.limits = Limits::new(1, 1024);
+    });
+    net.run(1);
+    for _ in 0..8 {
+        net.put(0, 1);
+    }
+    net.run(4);
+    assert!(net.equal());
+    net.nodes[0].ledger = Ledger::new();
+    net.reopen(0, Part::Primary, None, |c| c.start_empty = false);
+    net.nodes[0].log_accepts = false;
+    net.page_ms = 2 * LOOK;
+    let (start, mut asked) = (net.now, false);
+    loop {
+        net.sent.clear();
+        net.run(1);
+        let goes_on = net.sent.iter().any(|s| s.0 == 1 && s.2 != "state");
+        if asked && !goes_on || net.now - start > 40 * LOOK {
+            break; // the pass is over, or they follow each other
+        }
+        asked |= goes_on;
+    }
+    assert!(net.now - start > FILL_LOOKS * LOOK, "a long pass: {} ms", net.now - start);
+    assert_eq!((net.stands()[0], net.nodes[0].ledger.live_len()), (Filling, 0));
+    net.nodes[0].log_accepts = true;
+    net.page_ms = 0;
+    net.run(4);
+    assert_eq!((net.stands()[0], net.nodes[0].ledger.live_len(), net.status(0).counters.fill_limit_reached), (Serving, 8, 0));
+}
+
+/// It comes back, copies from the one that serves and is whole again, all between two looks of that one. It is named all the same.
+#[test]
+fn a_damaged_former_primary_that_is_whole_before_the_next_look_is_named() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    net.nodes[0].gone = true;
+    net.run(8);
+    assert_eq!((net.stands()[1], net.status(1).lost_at), (Serving, vec![]));
+    net.nodes[0].gone = false;
+    net.reopen(0, Part::Mirror, Some("damaged-0000000000000003"), |_| {});
+    for _ in 0..6 {
+        net.now += 10;
+        net.look(0);
+        net.drain();
+    }
+    assert!(net.here(0, |m, h| m.claim(h)).whole, "it is whole again");
+    net.run(3);
+    assert_eq!(net.status(1).lost_at, [net.nodes[0].id.clone()]);
+}
+
 /// Many large items are out with workers when a primary steps down. A mirror that holds them gets the leases alone; one that is
 /// behind gets the items it lacks, a message at a time.
 #[test]

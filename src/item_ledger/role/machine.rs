@@ -656,7 +656,8 @@ impl<B: Body> Machine<B> {
     }
 
     /// A damaged node that served may have taken in something in its last moments, and lost it, however well this one knew it. Not
-    /// one that was this node's mirror and had given it all.
+    /// one that was this node's mirror and had given it all, unless it was seen to serve since. One that served unseen, across a cut,
+    /// and was damaged there, is not named: nobody here can know.
     fn count_the_lost(&mut self, out: &mut Vec<Effect<B>>) {
         let lost = self.view.iter().filter(|(n, c)| !c.whole && c.stand != Stand::Opening && !self.gave_all.contains(n) && !self.lost_at.contains(n));
         let lost: Vec<NodeId> = lost.map(|(n, _)| n.clone()).collect();
@@ -761,12 +762,15 @@ impl<B: Body> Machine<B> {
         let term = here.ids.term();
         let node = self.config.node.clone();
         let looks = self.looks;
+        self.count_the_lost(out); // first: a damaged one that has ended gave what was left, and not all
         for (n, c) in self.view.iter() {
             if c.has_ended(&node, term) {
                 self.compared.set(n, looks);
-                if c.whole && !self.gave_all.contains(n) {
+                if !self.gave_all.contains(n) {
                     self.gave_all.push(n.clone());
                 }
+            } else if c.stand == Stand::Serving {
+                self.gave_all.retain(|g| g != n); // what it takes in now is not here
             } else if c.stand == Stand::Mirror {
                 self.compared.remove(n); // it has taken that back
             }
@@ -776,7 +780,6 @@ impl<B: Body> Machine<B> {
         if !rivals.is_empty() {
             out.push(Effect::Warn(Warning::Rivals { others: rivals }));
         }
-        self.count_the_lost(out);
         let mine = self.claim(here);
         self.tell_the_lower(&mine, out);
         let better = first(&self.config.ring, self.view.iter(), |c| c.stand == Stand::Serving)
@@ -1011,7 +1014,10 @@ impl<B: Body> Machine<B> {
                 // each direction by itself: a log that refuses stops only what would be written to it
                 f.ended = f.term.filter(|_| copy.gave && !f.foreign);
                 f.needs_pass = !(copy.gave && copy.took) || f.foreign;
-                f.due_ms = if f.foreign { 0 } else { here.now_ms + f.took_ms.max(COMPARE_LOOKS * self.config.look_ms) };
+                // The rest is for the callers of one that serves. One that fills has none, and waits for this pass.
+                let fills = f.of.as_ref().and_then(|of| self.view.get(of)).is_some_and(|c| c.stand == Stand::Filling);
+                let rest = if fills { self.config.look_ms } else { f.took_ms.max(COMPARE_LOOKS * self.config.look_ms) };
+                f.due_ms = if f.foreign { 0 } else { here.now_ms + rest };
                 f.took = copy.took;
                 self.remember(&copy);
                 self.ask_primary(here, out); // and so tell it
@@ -1310,6 +1316,9 @@ impl<B: Body> Machine<B> {
                 if may(&from, Act::Claim) && claim.term.is_some() {
                     self.said_to_me.set(&from, (claim.clone(), looks));
                     self.view.set(&from, claim.clone()); // newer than its advertisement
+                    if primary && matches!(self.role, Role::Serving { .. }) {
+                        self.count_the_lost(out); // by the next look it may be whole again
+                    }
                     if matches!(claim.stand, Stand::Serving | Stand::Filling) {
                         self.told_who_leads(here, &from, &claim, out);
                     } else if claim.has_ended(&self.config.node, here.ids.term()) {
