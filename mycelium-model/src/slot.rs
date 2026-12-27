@@ -359,7 +359,7 @@ impl SlotModel {
         if self.quorum() <= 1 { self.commit(s, p); }
     }
 
-    /// `try_commit_if_ready` and `commit_decision`, then `lock_guard_after_commit`.
+    /// `try_commit_if_ready` and `commit_decision`, then `Acquiring::guard_after_commit`.
     fn commit(&self, s: &mut SlotState, p: Node) {
         let node = &mut s.nodes[usize::from(p)];
         let Phase::Proposing { own, value, ballot, .. } = node.phase else { return };

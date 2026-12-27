@@ -45,7 +45,7 @@
 //! | a member's refusal moving a proposal (`shared::counted` again) | `ElectorateTag::sent_by_member` (`src/consensus.rs:453`) |
 //! | an acceptor's answer to a prepare and to a proposal, with "a live decision of another value refuses" | `answer_prepare`, `run_consensus_listener` (`src/consensus.rs:5006`, `5205`) |
 //! | the floor and the live decision, from one read of the slot (`slot`'s `view`) | `ConsensusEngine::floor`, `ended`, `live_digest` (`src/consensus.rs:1419`, `1377`, `1262`) |
-//! | a call that decided another's value is not the caller's; the guard is issued on a live top record of the caller's value | `own_or_superseded` (`src/consensus.rs:4231`), `lock_guard_after_commit` (`src/agent/consensus_handle.rs:796`) |
+//! | a call that decided another's value is not the caller's; the guard is issued on a live top record of the caller's value | `own_or_superseded` (`src/consensus.rs:4231`), `Acquiring::guard_after_commit` (`src/agent/consensus_handle.rs:917`) |
 //! | **the holder's margin** — it stops δ before its deadline (`slot::holding`) | **nothing: CR11 is not built.** Today's deadline is `started + ttl` (`src/agent/consensus_handle.rs:822`) |
 //! | where a predecessor stands, and what a successor may then decide (`migration`'s `admits`) | `predecessor_state`, `successor_ready`, `incomplete_carry`, `migration_complete`, `carry_admissible`, `completion_acceptable` (`src/consensus.rs:2400`–`2590`), reached through `electorate_door` and `electorate_admits` (`2920`, `3129`) |
 //! | closing a group at its retirement's promise and before a manifest (`migration`'s `RetireVote`, `Manifest`) | `claim_gated` (`GateKind::Retire`), `close_for_carry` (`src/consensus.rs:2699`, `2762`) |

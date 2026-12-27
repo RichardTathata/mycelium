@@ -11549,7 +11549,7 @@ plus `ttl`. Past the deadline, the decision is released and the answer is `Timeo
 `504`, `Err(Superseded)` / `409 superseded`.
 
 - **Where:** `ConsensusHandle::distributed_lock`, and so `LockService::try_lock` and `LockService::lock`, which call
-  it; and `POST /gateway/overlay/lock/acquire`. Both doors use one helper, `lock_guard_after_refusal`
+  it; and `POST /gateway/overlay/lock/acquire`. Both doors use one helper, `Acquiring::guard_after_refusal`
   (`src/agent/consensus_handle.rs`).
 - **Latency, exactly.**
   - When this node's own acceptor never accepted the acquire's envelope, the refusal path reads nothing and adds
@@ -11586,7 +11586,7 @@ door's `Timeout` poll largely redundant, and that PR should shrink or remove the
   does not replay.** The `lock/converge` timer stream now has a second consumer, and the nonce is a recorded input.
 
 **The read and owner-signed records.** The slot is read with `consensus_life::read_slot`, the read
-`lock_guard_after_commit` makes after a `Committed`. `consensus/life/` records are not signed
+`Acquiring::guard_after_commit` makes after a `Committed`. `consensus/life/` records are not signed
 ([owner-signed-records](../wiki/dev/owner-signed-records.md), the `consensus/life/` row says *does not hold*), and the
 envelope this node proposed travels inline in its proposal, value and token included. So the record alone proves
 nothing: any member that heard the proposal can write it. That is why the grant also needs this node's own acceptance
