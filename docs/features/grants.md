@@ -83,7 +83,8 @@ This feature is turned on in code.
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record
-  is checked against every key the node has held; the resource is carried,
+  is checked against every key the node has held. The grant itself ends with the key that signed it: a rotation retires that key, a
+  provider then refuses the grant (`SignedUnderRevokedKey`), and its holder asks again; the resource is carried,
   not checked against a call's. A principal without a certificate on record is refused (`not_a_client_holder`,
   `not_a_member`). From the SDKs: `McpClient.request_grant` / `requestGrant`, `grant_status` / `grantStatus`,
   `wait_for_grant` / `waitForGrant`, and `call_tool(…, grant=…)` / `callTool(…, { grant })`, which proves possession

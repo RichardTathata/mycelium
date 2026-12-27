@@ -221,6 +221,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
+| 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
 | 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
 | 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement` and the `Close` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
@@ -12829,6 +12830,66 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+## 277. A replaced key ends by itself, and a stolen one needs a time (3.0.0)
+
+**What changes.**
+
+- **A node retires a key it replaced**, at the end of `rotate_identity` and at its first start under a new key. From then on the old
+  key signs nothing more for the node at any peer that has the record: no write, vote, call, grant, role claim, published fact or TLS
+  handshake. It verified for all of these until its certificate ended, so a copy of it was as good as the new one. What it signed
+  into the audit log still verifies.
+- **Calling a key stolen needs the time**: the last moment it was certainly safe. There is no default.
+  `mycelium identity revoke --key <hex> --stolen-since <time>` says what a wrong time costs and asks before it acts;
+  [cert-rotation.md](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)
+  has the steps.
+- **A revocation is signed by the node's key pair**, says which of the two kinds it is and from when, and carries both keys'
+  certificates. It goes on counting after those certificates end. One without the ended key's certificate is not read.
+- `GET /gateway/identity/revoked` and `mycelium identity revocations` list them.
+- **The fleet's CA can end any key it certified**: `mycelium tls revoke` on its host makes a file, and `mycelium identity carry` hands
+  it to a member. It is for what a node cannot end itself: the key it signs with now, or one certified later
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+
+**What to do.** For the upgrade itself, nothing: §268's steps found the fleet anew. Then:
+
+- **Give the time** wherever you revoke. Over HTTP a call without `stolen_since_ms` is refused with `422`,
+  `stolen_since_ms_required`.
+- **After a rotation**, publish the node's AgentFacts fields again, and expect holders of its grants to ask again. The running node makes
+  its role claim again itself.
+- **Do not keep an old key file to go back to.** A node started with a key its own records say has ended refuses to start.
+- **Alarm on `kv_revoked_key_refused` as before.** Frames under a key that was only retired are in `kv_retired_key_refused`: a few
+  after a rotation are its last writes.
+
+| Before | Now |
+|---|---|
+| `revoke_identity_key(key)` | `revoke_identity_key(key, stolen_since_ms) -> Result<u64, _>`: the time that holds, an earlier one if one was given before |
+| `rotate_identity_on_compromise(propagation)` | `rotate_identity_on_compromise(propagation, stolen_since_ms)` |
+| `RevocationEvent`, `SignedRevocation { event, sig }`, `SignedRevocation::verify(&key)` | `Revocation`, `RevocationKind`, `SignedRevocation { revocation, revoker_record, revoked_record, signature }`, `verify_signature(fleet)` |
+| `trusted_identity_keys` for a record kept as history | `past_identity_keys`: with the keys the node retired, never one it called stolen |
+| `NodeStanding { revoked, counted }`, `is_counted_revoked`, `counted_revoker_of` | `NodeStanding { ended }`, `KeyEnd`, `is_revoked`, `end_of`, `revoker_of` |
+| `sys/revocation/{node}/{key}/{revoker}` | `sys/revocation/{node}/{key}/{revoker}/{retired or stolen}` |
+| a transparency leaf commits to the signed event | to the whole record, with both certificates; a rotation adds one |
+
+**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader compares a record's date with it:
+[what-is-proven.md](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet).
+
+**A retired key can still sign two standing records**, a member's removal and a capability policy, where an authority or a policy names a
+**member** as its signer. They are read under the keys the member has now and those it retired, or a rotation would take back every one it had
+signed. So whoever holds a copy of a key that was only replaced can remove a member, and a removal cannot be undone. Call the
+key stolen if a copy may exist: it then signs neither. An authority with a key of its own, outside the member keys, is not affected
+([what-is-proven.md](../operations/what-is-proven.md#a-retired-key-signs-no-new-standing-record)).
+
+**Who is affected.** Whoever rotates or revokes a node's key, in code or over HTTP.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the route, which refuses by name, and **no** for what ends with a
+replaced key.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --lib a_key_the_ca_revokes`;
+  `cargo test --lib --features tls,compliance,gateway -- revocation_tests signed_stamps a_replaced_key_signs_no_more_live_writes`;
+  `cargo test --features cli,tls,compliance,gateway --test cli_json identity`.
+- **Code:** `src/agent/revocation_record.rs` (`SignedRevocation`), `src/agent/revocation.rs` (`EndedKeys`, `retire_replaced`,
+  `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`; for the CA's
+  `mycelium-core/src/tls/ca_revocation.rs`, `revoke_node_key` (`mycelium-core/src/tls.rs`) and `src/agent/ca_ended.rs`.
 
 ## 279. AgentFacts are signed in the signing envelope, and every outside reader builds it (3.0.0)
 

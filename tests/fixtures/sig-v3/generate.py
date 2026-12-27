@@ -33,8 +33,8 @@ ED, P256, PAIR = 1, 2, 3
 NONE, FLEET, ORIGIN = 0, 1, 2
 
 DOMAINS = [
-    ('ca/key-endorsement', PAIR, FLEET), ('ca/succession', PAIR, FLEET), ('identity/revocation', PAIR, FLEET),
-    ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
+    ('ca/key-endorsement', PAIR, FLEET), ('ca/key-revocation', PAIR, FLEET), ('ca/succession', PAIR, FLEET),
+    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),

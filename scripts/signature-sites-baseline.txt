@@ -120,9 +120,7 @@
 1 src/agent/provider_enforcement.rs mycelium_core::tls::sign_bytes
 1 src/agent/rbac.rs mycelium_core::tls::sign_bytes
 1 src/agent/rbac.rs mycelium_core::tls::verify_bytes
-1 src/agent/revocation.rs ed25519_dalek::Verifier::verify
-2 src/agent/revocation.rs mycelium_core::tls::sign_bytes
-3 src/agent/revocation.rs mycelium_core::tls::verify_bytes
+2 src/agent/revocation.rs mycelium_core::tls::verify_bytes
 1 src/agent/state_machine.rs mycelium_core::tls::sign_bytes
 1 src/control/ledger.rs mycelium_core::tls::sign_bytes
 1 src/control/ledger.rs mycelium_core::tls::verify_bytes
@@ -146,7 +144,7 @@
 1 src/knowledge/store.rs mycelium_core::tls::sign_bytes
 13 src/lib_tests.rs ed25519_dalek::Signer::sign
 9 src/lib_tests.rs mycelium::GossipAgent::sign_with_identity
-12 src/lib_tests.rs mycelium_core::tls::sign_bytes
+9 src/lib_tests.rs mycelium_core::tls::sign_bytes
 2 src/lib_tests.rs mycelium_core::tls::verify_bytes
 3 src/mandate/grant.rs mycelium_core::tls::sign_bytes
 2 src/mandate/history_source.rs mycelium_core::tls::sign_bytes

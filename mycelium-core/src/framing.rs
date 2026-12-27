@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "a737e095d2db";
+pub const WIRE_DIGEST: &str = "ebf20545115c";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
@@ -532,6 +532,7 @@ pub fn make_kv_wire_msg(
 ) -> WireMessage {
     #[cfg(feature = "tls")]
     if let Some(t) = tls {
+        t.note_signed(update.timestamp);
         let canonical  = canonical_sign_bytes(&update);
         let sig_bytes  = crate::tls::sign_bytes(&t.signing_key(), &kv_signing_message(&canonical));
         let sig_lo: [u8; 32] = sig_bytes[..32].try_into().expect("signature is 64 bytes");

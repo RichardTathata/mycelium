@@ -1315,6 +1315,47 @@ async fn a_change_of_roots_checks_no_endorsement_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// **Nor a revocation.** What a node's key signed is known for good, whether it holds or not; the certificates beside it are judged
+/// again and their endorsements are not. A record that no CA here signed is tried again only when the CA keys changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_roots_checks_no_revocation_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let base = fresh_dir("revoked-once");
+    let (ctx, t, _, [(ca1, der1), (_, der2)], _) = quiet_node_with_members(&base, 0).await;
+    let n = NodeId::new("10.0.0.9", 7000).unwrap();
+    let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let record = |seed: u8| crate::test_util::certified(&ca1, &n, key(seed).verifying_key().to_bytes());
+    let old = record(1);
+    std::thread::sleep(Duration::from_millis(5));
+    let next = record(2);
+    let ended = key(1).verifying_key().to_bytes();
+    let by_next = |kind| crate::test_util::revocation_by(&n, t.fleet(), (&crate::test_util::secret_pair(&key(2)), &next), (ended, &old), kind, 1);
+    let (path, genuine) = by_next(crate::RevocationKind::Stolen);
+    put(&ctx, &path, &genuine);
+    let (path, not_signed) = by_next(crate::RevocationKind::Retired);
+    let mut not_signed = crate::SignedRevocation::decode(&not_signed).unwrap();
+    not_signed.revocation.stamp += 1;
+    put(&ctx, &path, &not_signed.encode());
+    let pem = mycelium_core::tls::node_record::to_pem(&old).unwrap();
+    let mut by_no_ca = crate::revoke_node_key(&ca1, &n, crate::RevokedKey::Certificate(&pem), crate::RevocationKind::Stolen, 1, None).unwrap();
+    by_no_ca.revocation.reason = Some("changed".into());
+    put(&ctx, &by_no_ca.path(), &by_no_ca.encode());
+
+    let ledger = &ctx.identity_ledger;
+    let seen = || (ledger.revocations_checked.load(SeqCst), ledger.endorsements_checked.load(SeqCst), ctx.key_standing.end_of(&n, &ended).is_some());
+    refold(&ctx);
+    let (_, endorsements, _) = seen();
+    let mut found = vec![seen()];
+    for ders in [vec![der1.clone(), der2.clone()], vec![der1.clone()], vec![der1, der2]] {
+        t.activate(t.reroot_material(t.node_record(), ders).unwrap()).unwrap();
+        refold(&ctx);
+        refold(&ctx);
+        found.push(seen());
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(found, [3, 4, 5, 6].map(|checks| (checks, endorsements, true)), "(revocations checked, endorsements checked, the key ended): the CA's once for each change of its keys, the node's own two never again");
+}
+
 /// **A fold cut short keeps the endorsements it checked.** The roots change inside the first node's merge, after its record was
 /// checked: the fold that follows checks the two others and not that one again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
