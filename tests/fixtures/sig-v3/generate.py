@@ -30,8 +30,8 @@ ED, P256, PAIR = 1, 2, 3
 NONE, FLEET, ORIGIN = 0, 1, 2
 
 DOMAINS = [
-    ('ca/key-endorsement', PAIR, FLEET), ('ca/succession', PAIR, FLEET), ('identity/revocation', PAIR, FLEET),
-    ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
+    ('ca/key-endorsement', PAIR, FLEET), ('ca/key-revocation', PAIR, FLEET), ('ca/succession', PAIR, FLEET),
+    ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
     ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
@@ -227,8 +227,30 @@ def caller_envelope(c: dict) -> bytes:
             + bytes([resource is not None]) + text(resource or '') + hashlib.sha256(beside(c)).digest())
 
 
+# The end of a `call:` mandate's window, as its gateway wrote it.
+CALL_WINDOW = {'gateway': 'node:10.0.0.1:7946', 'term': 'c113718690000000001', 'valid_until_ms': 1735214700123}
+
+
+def call_window(w: dict) -> bytes:
+    return text(w['gateway']) + text(w['term']) + struct.pack('<Q', w['valid_until_ms'])
+
+
+# A door's use of a grant, or its release. `grant` is the holder and the term as the record's key names them.
+GRANT_USE = {'kind': 'use', 'grant': 'bm9kZToxMC4wLjAuMzo3OTQ2/r1', 'door': 'gateway', 'node': '10.0.0.1:7946',
+             'use': '00112233445566778899aabbccddeeff', 'at_ms': 1735214400123, 'until_ms': 1735218000000}
+
+
+def grant_use(u: dict) -> bytes:
+    return (bytes([{'use': 1, 'release': 2}[u['kind']]]) + b''.join(text(u[k]) for k in ('grant', 'door', 'node', 'use'))
+            + struct.pack('<QQ', u['at_ms'], u['until_ms']))
+
+
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
-STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}])}
+STATED = {
+    'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}]),
+    'call/window': (call_window, [CALL_WINDOW, {**CALL_WINDOW, 'term': 'c7', 'valid_until_ms': 0}]),
+    'grant/use': (grant_use, [GRANT_USE, {**GRANT_USE, 'kind': 'release', 'door': 'provider'}]),
+}
 
 
 def flipped(carried: bytes, at: int) -> dict:

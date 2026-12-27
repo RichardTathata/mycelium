@@ -99,7 +99,7 @@ pub struct EvidenceJournal {
     inner:   Arc<Journal>,
     profile: EvidenceProfile,
     refusals_without_room: std::sync::atomic::AtomicU64,
-    /// Refusals handed over and not yet written.
+    /// Refusals handed over, and not yet written and chained.
     refusals_waiting: std::sync::atomic::AtomicUsize,
     /// One warning a minute for them, however many.
     warned: mycelium_core::bounds::SharedWarnGate,
@@ -127,13 +127,16 @@ impl Drop for RefusalPlace {
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) struct PendingRefusal {
     pending: super::journal::Pending,
-    _place: RefusalPlace,
+    place: RefusalPlace,
 }
 
 #[cfg(all(feature = "gateway", feature = "tls"))]
 impl PendingRefusal {
-    pub(crate) async fn written(self) -> Result<Appended, JournalError> {
-        self.pending.written().await
+    /// Wait for the record, and let `settle` do what follows from it. The place is given back after that.
+    pub(crate) async fn settled(self, settle: impl FnOnce(Result<Appended, JournalError>)) {
+        let Self { pending, place } = self;
+        settle(pending.written().await);
+        drop(place);
     }
 }
 
@@ -219,7 +222,7 @@ impl EvidenceJournal {
         let place = RefusalPlace(Arc::clone(self));
         let room = self.refusals_waiting.fetch_add(1, SeqCst) < REFUSALS_WAITING;
         match self.inner.append_later(bytes, room) {
-            Ok(pending) => Some(Ok(PendingRefusal { pending, _place: place })),
+            Ok(pending) => Some(Ok(PendingRefusal { pending, place })),
             Err(JournalError::Saturated) => {
                 self.refusals_without_room.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(feature = "metrics")]
@@ -258,9 +261,16 @@ impl EvidenceJournal {
         Self::over(Journal::open_with_fault(path, STREAM, fault).unwrap(), profile)
     }
 
-    #[cfg(feature = "compliance")]
-    pub(crate) fn refusals_waiting(&self) -> usize {
-        self.refusals_waiting.load(std::sync::atomic::Ordering::SeqCst)
+    /// Wait until no refusal is on its way to the disk or the chain: a refusal's record follows its answer, so a test that reads
+    /// it waits here first.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[allow(dead_code)] // its callers are gated on features this module is not
+    pub(crate) async fn refusals_recorded(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.refusals_waiting.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            assert!(std::time::Instant::now() < deadline, "a refusal's record never came");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
     }
 
     pub(crate) fn ack_timeout_for_test(&self) -> std::time::Duration {

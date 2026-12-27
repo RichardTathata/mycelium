@@ -128,6 +128,32 @@ quorums over different views of a plain group's roster are outside what the mode
 deliver a ballot's votes to its own proposer already and do not read the flag. CI keeps the over-approximation; the
 ledger row says why.
 
+## A proposer that stands back (#882, 2026-12-27)
+
+After a refused ballot a proposer waits before it draws the next, while its own acceptor is promised to a rival, at most
+500 ms (`ConsensusEngine::stand_back`). It moves only when a ballot is drawn, and the model draws ballots at any moment, so
+every schedule with the wait is one of `SlotModel::acceptor`'s, and safety needed no run. What did need one is that nobody
+waits for ever. `SlotModel::with_standing_back` gives `Phase::Between` a wait that ends with the rival's decision or a
+`StopWaiting` step: 9,938,235 states, one value, and `MAY_PROPOSE_AGAIN` everywhere. Its planted twin has no `StopWaiting`:
+a rival is promised a ballot, nothing of it arrives, and the other proposer has a ballot it can never draw, in seven steps.
+The model waits after every failed ballot, the engine after a refused one; the engine also waits for a rival whose prepare
+it heard at the same ballot, which the model does not say. Both waits end the same way. 500 ms is a step here, not a length.
+
+## What a spent proposal is told (#877, #882, 2026-12-26)
+
+Once its ballots are spent a proposer reads the slot, and may wait for a rival's decision, before it answers its caller
+(`ConsensusEngine::settle`). It promises, accepts, proposes and commits nothing there, so no step of the model changes and
+no pin moved. What a caller is **told** is held by the engine's own tests (`src/consensus_settle_tests.rs`): "committed"
+only for this proposal's own envelope, accepted by its own acceptor, while it is the slot's live top record and not the
+decision that stood before it.
+
+What a caller **holds** by it is in the model. The review of #1199 found a lock's guard that outlived its lease, in the gap
+between the two: one `lock` call makes several tries with one value, and a later try can commit an earlier one's envelope.
+`SlotModel::two_tries` has two tries to a call, a ballot that a quorum accepts and nobody hears (`Action::Stall`), and the
+read after a try (`Action::Settle`): 520,647 states in a second, one holder at a time and `GUARD_INSIDE_LEASE`. Its planted
+twin counts the deadline from the last try and grants a second holder. **Not modelled:** the renewal of a live decision
+(a try is not begun beside one), and the wait before the read.
+
 ## How the model stays tied to the code
 
 - **It calls the engine.** `mycelium`'s cargo feature `model-internals` (off by default; only this crate

@@ -1779,6 +1779,7 @@ mod refusal_bound_tests {
         };
         let status = answer.err().map(|r| r.status().as_u16());
         assert_eq!(status, Some(403), "refused decision_grade_mismatch");
+        a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let records = crate::read_evidence_journal(&dir.join("evidence.log")).unwrap();
         drop(a);
         let _ = std::fs::remove_dir_all(&dir);

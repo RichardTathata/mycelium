@@ -97,6 +97,14 @@ def evidence(journal: Path) -> list[dict]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+def refusals(journal: Path, subject: str, resource: str, want: int) -> list[dict]:
+    """The records of ``subject``'s decisions on ``resource``, once there are ``want``: a refusal is answered at once, and its record follows."""
+    def there():
+        found = [r for r in evidence(journal) if r.get("subject") == subject and r.get("resource", "").startswith(resource)]
+        return found if len(found) >= want else None
+    return until(there, within=20.0, what=f"{want} record(s) of {subject} on {resource}")
+
+
 def texts(agent: Agent) -> list[str]:
     out = []
     for m in agent.messages:
@@ -267,13 +275,12 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     step("2. the planner tries to dispatch: it holds no dispatch mandate")
     refusal = callers["planner"].calls[0]
     check("refused" in refusal, f"the gateway refused the planner's depot/dispatch: {refusal.get('refused')}")
-    records = evidence(work / "hub" / "evidence.log")
+    refused = refusals(work / "hub" / "evidence.log", "token:fleet/planner", "skill:depot/dispatch@", 1)
     if os.environ.get("STRANDS_FLEET_SHOW_EVIDENCE"):
-        for r in records:
+        for r in evidence(work / "hub" / "evidence.log"):
             print("     ", json.dumps(r)[:400])
     # Not `deny`: the policy allows dispatch to anyone *with* a mandate, and the planner could not establish one —
     # so the decision is `indeterminate`, and an indeterminate decision runs nothing.
-    refused = [r for r in records if r.get("subject") == "token:fleet/planner" and r.get("resource", "").startswith("skill:depot/dispatch@")]
     check(len(refused) == 1 and refused[0]["decision"] == "indeterminate" and refused[0]["execution"] == "none",
           "the refusal is in the hub's evidence journal: token:fleet/planner, depot/dispatch, indeterminate, nothing executed")
     print(f"     {json.dumps({k: refused[0].get(k) for k in ('subject', 'resource', 'decision', 'execution', 'reason', 'checked')})}")
@@ -285,8 +292,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     errors = json.dumps(borrowed.calls[-1].get("refused", {}).get("data", {}).get("errors", []))
     check("refused" in borrowed.calls[-1] and "holder" in errors,
           f"the planner presenting the courier's grant is refused, on the holder: {errors[:160]}")
-    refused = [r for r in evidence(work / "hub" / "evidence.log")
-               if r.get("subject") == "token:fleet/planner" and r.get("resource", "").startswith("skill:depot/dispatch@")]
+    refused = refusals(work / "hub" / "evidence.log", "token:fleet/planner", "skill:depot/dispatch@", 2)
     check(len(refused) == 2 and all(r["execution"] == "none" for r in refused), "both refusals in the hub's journal, nothing executed")
 
     # ── 3. the courier sends the first van through the hub ───────────────────

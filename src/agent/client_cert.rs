@@ -74,6 +74,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use mycelium_core::tls::CertSpan;
 
 use super::TaskCtx;
 
@@ -238,9 +239,9 @@ pub(crate) struct ClientCertLedger {
     /// The parse and chain verdict per distinct certificate (by SHA-256), bounded by [`CERT_CACHE_MAX`],
     /// each tagged with the roots generation it was judged under (identity-and-lifecycle I2, R4): a
     /// verdict of an older generation is a miss.
-    /// Each verdict also carries the certificate's `notAfter` (ms): a verdict is a miss once the wall clock reaches
-    /// it, so a certificate's expiry is judged in-process as a restart judges it (I2, #805's review F3).
-    cert_cache: papaya::HashMap<[u8; 32], (u64, u64, Option<Facts>)>,
+    /// Each verdict also stands only while the clock is on the same side of the certificate's dates ([`CertSpan`]): an expiry is
+    /// judged in-process as a restart judges it (I2, #805's review F3), and a clock that was wrong leaves no refusal behind.
+    cert_cache: papaya::HashMap<[u8; 32], (u64, CertSpan, Option<Facts>)>,
     /// The records this gateway published, newest per principal, `(path, der)`: republished when missing or
     /// overwritten, as `revocation.rs` republishes a node's own records.
     published: papaya::HashMap<String, (String, Vec<u8>)>,
@@ -497,16 +498,17 @@ pub(super) fn client_verdict_for_test(ledger: &ClientCertLedger, tls: &mycelium_
 
 fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], between: impl FnOnce()) -> Option<Facts> {
     let digest: [u8; 32] = Sha256::digest(der).into();
-    if let Some((generation, expires, hit)) = ledger.cert_cache.pin().get(&digest)
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    if let Some((generation, span, hit)) = ledger.cert_cache.pin().get(&digest)
         && *generation == tls.roots_generation()
-        && mycelium_core::sim_seam::wall_now_ms() < *expires
+        && span.holds(now)
     {
         return hit.clone();
     }
     let (generation, found) = match named(der) {
         Some(id) => {
             ledger.chain_checks.fetch_add(1, Ordering::Relaxed);
-            let (generation, verified) = tls.verify_member_cert_tagged(der);
+            let (generation, verified) = tls.verify_member_cert_at(der, now);
             (generation, verified.then(|| Facts { mark: id.mark(), key: id.key, principal: id.principal }))
         }
         None => {
@@ -514,7 +516,7 @@ fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der:
             // self-signed, must not move the counter an operator reads as "a certificate of ours to re-issue".
             if mycelium_core::tls::consent_identity_closed_by_provisional_oid(der) {
                 ledger.chain_checks.fetch_add(1, Ordering::Relaxed);
-                let (generation, verified) = tls.verify_member_cert_tagged(der);
+                let (generation, verified) = tls.verify_member_cert_at(der, now);
                 if verified {
                     ledger.provisional_grade.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!("consent certificate whose grade this build does not read (the retired documentation-PEN arc, or a closed gate): ignored");
@@ -530,7 +532,7 @@ fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der:
     if cache.len() >= CERT_CACHE_MAX {
         cache.clear();
     }
-    cache.insert(digest, (generation, mycelium_core::tls::cert_not_after_ms(der).unwrap_or(u64::MAX), found.clone()));
+    cache.insert(digest, (generation, CertSpan::of(der, now), found.clone()));
     found
 }
 

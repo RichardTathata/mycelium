@@ -336,6 +336,7 @@ async fn evidence_goes_to_the_journal_and_only_a_reference_gossips() {
     assert_eq!(refused["error"]["code"], -32030);
 
     // ── The journal holds the evidence, in full ──────────────────────────────────────────
+    agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     let journalled: Vec<AeEvidence> = super::super::evidence_journal::read_evidence_journal(&journal_path)
         .unwrap()
         .iter()
@@ -925,10 +926,11 @@ impl SlowDisk {
     /// Let the disk answer, and stop the node: `(refusals, permits)` recorded, and references chained.
     async fn down(self) -> ((usize, usize), usize) {
         self.hold.store(0, Ordering::SeqCst);
+        self.agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let chained = || self.agent.audit_stream(self.agent.node_id()).iter().filter(|r| crate::AeReference::from_detail(r.record.detail.as_deref()).is_some()).count();
         let records = || super::super::evidence_journal::read_evidence_journal(&self.dir.join("evidence.log")).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while chained() < records().len() || self.agent.task_ctx.evidence_journal.get().unwrap().refusals_waiting() > 0 {
+        while chained() < records().len() {
             assert!(std::time::Instant::now() < deadline, "{} chained of {}", chained(), records().len());
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -943,8 +945,8 @@ impl SlowDisk {
 /// **A flood of refusals takes no permit's place in the evidence journal** (#1079), at any door that records: 1,100 of them come at once
 /// through a gateway door, through the provider's, and as grant decisions refused before the evaluator, while the disk does not
 /// answer. Each is answered at once with its own refusal. 32 wait for the disk, to be recorded and chained; the others are counted, and
-/// neither. A permit finds room behind them, waits for the disk, and proceeds. Seen failing first: the refusals filled the queue, and the
-/// permit was refused as `evidence_not_recorded`.
+/// neither. A permit finds room behind them, waits for the disk, and proceeds. Seen failing first, before there was a limit: the refusals filled the queue, and
+/// the permit was refused as `evidence_not_recorded`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flood_of_refusals_leaves_room_for_a_permit() {
     use super::super::action_evaluator::Verdict;
@@ -989,7 +991,7 @@ async fn a_flood_of_refusals_leaves_room_for_a_permit() {
 }
 
 /// **Permits that wait do not push out a refusal** (#1213's review): the limit is on the refusals that wait. Two hundred permits wait for
-/// a disk that does not answer, and ten refusals beside them are recorded. Seen failing first, with the limit on everything that
+/// a disk that does not answer, and ten refusals beside them are recorded. Seen failing with the limit on everything that
 /// waits: none was, so callers of a permitted tool could hide them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn permits_that_wait_push_out_no_refusal() {
@@ -1011,7 +1013,7 @@ async fn permits_that_wait_push_out_no_refusal() {
 
 /// **A refusal is answered as itself whatever becomes of its record** (#1213's review): under the strict profile, with a disk that does
 /// not answer within the journal's bound, and with a journal that refuses every append. A permit is refused as `evidence_not_recorded`
-/// in both, as before. Seen failing first: so was the refusal, after the whole wait.
+/// in both, as before. Seen failing where a refusal waits for its record: so was the refusal, after the whole wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_is_answered_as_itself_whatever_becomes_of_its_record() {
     use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};

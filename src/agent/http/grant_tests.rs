@@ -518,6 +518,7 @@ async fn a_grant_admits_one_call_at_each_door() {
     // evidence record it cites carries the reason.
     #[cfg(feature = "compliance")]
     {
+        a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let denied: Vec<String> = a.audit_stream(a.node_id()).into_iter()
             .filter(|r| r.record.action == crate::AuditAction::Invoke && r.record.outcome == crate::AuditOutcome::Denied && r.record.principal == agent_principal)
             .filter_map(|r| serde_json::from_str::<serde_json::Value>(r.record.detail.as_deref()?).ok()?["operation_id"].as_str().map(str::to_string))
