@@ -174,6 +174,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
   key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
   `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
+- **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). A refusal is
+  answered at once and its record follows; while 32 refusals wait for the disk, a further one is counted and not recorded. New on
+  `/stats`: `evidence_refusals_not_recorded`. The guarantee `ae.recorded_before_dispatch` (rev 3) speaks of the decisions that let
+  an action run.
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing

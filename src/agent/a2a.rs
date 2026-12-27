@@ -2418,6 +2418,7 @@ mod tests {
         assert_eq!(refusal.reason(), "action_denied");
 
         // The evidence is in the node-local journal, in full.
+        agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         let journalled: Vec<AeEvidence> = evidence_journal::read_evidence_journal(&journal_path)
             .unwrap()
             .iter()

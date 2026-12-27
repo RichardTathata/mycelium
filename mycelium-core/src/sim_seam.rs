@@ -1554,10 +1554,25 @@ impl ChanVerdict {
 #[cfg(not(feature = "sim"))]
 #[inline]
 pub fn chan_try_send<T>(
-    _stream: &str,
+    stream: &str,
     tx: &tokio::sync::mpsc::Sender<T>,
     msg: T,
 ) -> ChanVerdict {
+    chan_try_send_within(stream, tx, msg, true)
+}
+
+/// [`chan_try_send`] for a sender with a bound of its own beside the channel's: without `room` the channel is `Full` to it.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub fn chan_try_send_within<T>(_stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
+    send_within(tx, msg, room)
+}
+
+fn send_within<T>(tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
+    // A closed channel says so, whoever asks.
+    if !room && !tx.is_closed() {
+        return ChanVerdict::Full;
+    }
     verdict_of(tx.try_send(msg))
 }
 
@@ -1570,11 +1585,18 @@ pub fn chan_try_send<T>(
 /// frame the recording delivered.
 #[cfg(feature = "sim")]
 pub fn chan_try_send<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T) -> ChanVerdict {
+    chan_try_send_within(stream, tx, msg, true)
+}
+
+/// [`chan_try_send`] for a sender with a bound of its own beside the channel's: without `room` the channel is `Full` to it. Whether
+/// it had room is not the inputs' to say, so the verdict is recorded and replayed as any other send's.
+#[cfg(feature = "sim")]
+pub fn chan_try_send_within<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
     match installed::chan_mode() {
         // No kernel: the real send, unchanged.
-        None => verdict_of(tx.try_send(msg)),
+        None => send_within(tx, msg, room),
         Some(mycelium_sim::Mode::Record) => {
-            let verdict = verdict_of(tx.try_send(msg));
+            let verdict = send_within(tx, msg, room);
             installed::chan_record(stream, &verdict.encode());
             verdict
         }
@@ -3081,6 +3103,24 @@ mod tests {
         assert_eq!(chan_try_send("gossip/shard2", &tx2, 2), ChanVerdict::Full);
         installed::take();
         assert_eq!(tx2.capacity(), 8, "the replayed drop did not consume a slot");
+    }
+
+    /// **A sender past a bound of its own is told `Full` though the channel has room, and a replay tells it the same** (#1079),
+    /// whatever its bound says then. A closed channel is closed to it.
+    #[test]
+    fn a_sender_past_its_own_bound_is_recorded_as_any_other() {
+        let run = |kernel: Kernel, rooms: [bool; 3]| {
+            let (tx, rx) = chan(64);
+            installed::install(SimContext { kernel, sources: Sources::seeded(2, 0), node: "n1".into(), offsets: Default::default() });
+            let said = rooms.map(|room| chan_try_send_within("journal", &tx, 1, room));
+            drop(rx);
+            (said, chan_try_send_within("journal", &tx, 9, false), installed::take().expect("installed"))
+        };
+        use ChanVerdict::{Closed, Full, Sent};
+        let recorded = run(Kernel::recording(), [true, false, true]);
+        assert_eq!((recorded.0, recorded.1), ([Sent, Full, Sent], Closed));
+        let replayed = run(Kernel::replaying(recorded.2.kernel.trace().clone()), [true, true, true]);
+        assert_eq!((replayed.0, replayed.1), (recorded.0, recorded.1));
     }
 
     /// A recorded send really delivers on replay — a channel's effect is in-process, and the replay

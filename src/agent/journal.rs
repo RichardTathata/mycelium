@@ -249,6 +249,36 @@ fn compact_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// What answers an append: its sequence number and durability, or why it failed.
+type AppendAck = oneshot::Receiver<Result<(u64, LocalDurability), String>>;
+
+/// A record in the writer's queue, not yet acknowledged ([`Journal::append_later`]).
+#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+pub(crate) struct Pending {
+    journal: Arc<Journal>,
+    content_hash: [u8; 32],
+    ack_rx: AppendAck,
+}
+
+impl Pending {
+    /// Wait for the record as [`Journal::append`] does, and no longer.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) async fn written(&mut self) -> Result<Appended, JournalError> {
+        let (seq, durability) = self.journal.answer(&mut self.ack_rx).await?;
+        Ok(Appended { content_hash: self.content_hash, seq, durability })
+    }
+
+    /// Wait until the writer is done with the record: written, refused, or dropped. After [`written`](Self::written) has
+    /// stopped waiting the record is still in the queue.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) async fn left_the_queue(mut self) {
+        // An answer already taken reads as closed here, and asking such a receiver again would panic.
+        if matches!(self.ack_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            let _ = self.ack_rx.await;
+        }
+    }
+}
+
 /// The journal handle.
 pub struct Journal {
     tx:     mpsc::Sender<Msg>,
@@ -434,6 +464,21 @@ impl Journal {
     /// The content hash is computed here, over the exact bytes written, so a citation cannot name
     /// something other than what landed.
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
+        let (content_hash, mut ack_rx) = self.hand_over(bytes, true)?;
+        let (seq, durability) = self.answer(&mut ack_rx).await?;
+        Ok(Appended { content_hash, seq, durability })
+    }
+
+    /// Put one record in the writer's queue, for a caller that does not wait for it here; [`Pending::written`] does. In the queue it
+    /// has its place among the others. `room`: whether the caller's own bound, beside the queue's, lets it; `false` is
+    /// [`Saturated`](JournalError::Saturated).
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) fn append_later(self: &Arc<Self>, bytes: Vec<u8>, room: bool) -> Result<Pending, JournalError> {
+        let (content_hash, ack_rx) = self.hand_over(bytes, room)?;
+        Ok(Pending { journal: Arc::clone(self), content_hash, ack_rx })
+    }
+
+    fn hand_over(&self, bytes: Vec<u8>, room: bool) -> Result<([u8; 32], AppendAck), JournalError> {
         let content_hash: [u8; 32] = Sha256::digest(&bytes).into();
         let (ack_tx, ack_rx) = oneshot::channel();
 
@@ -442,18 +487,18 @@ impl Journal {
         // Routed through the replay seam (item 6 PR 3). This queue's saturation behaviour is a
         // *stated guarantee* — a full queue is refused, never silently dropped — so being able to
         // replay the saturation is how that guarantee gets tested rather than asserted.
-        match mycelium_core::sim_seam::chan_try_send(
+        match mycelium_core::sim_seam::chan_try_send_within(
             self.stream,
             &self.tx,
             Msg::Append { bytes, ack: ack_tx, owner: self.lock.clone() },
+            room,
         ) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
         }
 
-        let (seq, durability) = self.answer(ack_rx).await?;
-        Ok(Appended { content_hash, seq, durability })
+        Ok((content_hash, ack_rx))
     }
 
     /// **Compact the journal:** replace the file with the records `keep` answers `true` for, in their order
@@ -477,13 +522,13 @@ impl Journal {
     /// journal (`grant_spent`, identity-and-lifecycle I7-S), both folded as sets.
     #[cfg_attr(not(feature = "tls"), allow(dead_code))] // both callers, the identity ledger and the decision memory, are under `tls`
     pub(crate) async fn rewrite(&self, keep: KeepRecord) -> Result<RewriteOutcome, JournalError> {
-        let (ack_tx, ack_rx) = oneshot::channel();
+        let (ack_tx, mut ack_rx) = oneshot::channel();
         match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx, owner: self.lock.clone() }) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
         }
-        self.answer(ack_rx).await
+        self.answer(&mut ack_rx).await
     }
 
     /// How long an append of this journal waits, from here on.
@@ -509,7 +554,7 @@ impl Journal {
     /// [`ack_timeout`](Self::ack_timeout) or the writer dropped the acknowledgement. A wait over a second is counted and
     /// logged, answered or not, with **what held it** (#1160): it is what a caller of a node that answers only once its
     /// record is on disk sees as a slow call.
-    async fn answer<T>(&self, ack_rx: oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
+    async fn answer<T>(&self, ack_rx: &mut oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
         let (started, disk_before) = (clock_ns(), self.disk.so_far_ns());
         let bound = self.ack_timeout();
         let answered = tokio::time::timeout(bound, ack_rx).await;

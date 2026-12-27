@@ -351,6 +351,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["evidence_append_timeouts"] = json!(journal.map_or(0, |j| j.append_timeouts()));
         // Of the two, those the disk does not explain: the process had no thread or CPU for the journal.
         body["evidence_waits_not_the_disk"] = json!(journal.map_or(0, |j| j.waits_not_the_disk()));
+        // #1079: refusals answered and not recorded, by why. What a gap in the refusals is seen by.
+        body["evidence_refusals_not_recorded"] = json!({ "queue_room": journal.map_or(0, |j| j.refusals_without_room()) });
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.

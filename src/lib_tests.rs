@@ -19172,7 +19172,8 @@ struct C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
     /// This node's evidence records, as [`decided_in`] reads them.
-    fn decided(&self) -> (usize, usize, usize) {
+    async fn decided(&self) -> (usize, usize, usize) {
+        self.agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
@@ -19507,23 +19508,22 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         let mut answers: Vec<(String, String)> = Vec::new();
         let mut decided_by: Vec<(String, (usize, usize, usize))> = Vec::new();
         let before = (c.counts(), m.counts());
-        let mut mark = c.decided();
-        let mut note = |door: &str, mark: &mut (usize, usize, usize)| {
-            let now = c.decided();
+        let mut mark = c.decided().await;
+        let mut note = |door: &str, now: (usize, usize, usize), mark: &mut (usize, usize, usize)| {
             decided_by.push((door.to_string(), (now.0 - mark.0, now.1 - mark.1, now.2 - mark.2)));
             *mark = now;
         };
         answers.push(("/mcp tools/call".into(), mcp_call().await));
-        note("/mcp tools/call", &mut mark);
+        note("/mcp tools/call", c.decided().await, &mut mark);
         for method in A2A_SENDS {
             answers.push((format!("/a2a {method}"), a2a(method).await));
-            note(&format!("/a2a {method}"), &mut mark);
+            note(&format!("/a2a {method}"), c.decided().await, &mut mark);
         }
         let (status, body) = federation_call().await;
         answers.push(("/gateway/federation/call".into(), format!("{status} {body}")));
-        note("/gateway/federation/call", &mut mark);
+        note("/gateway/federation/call", c.decided().await, &mut mark);
         answers.push(("client envelope at C's provider".into(), client_envelope().await));
-        note("client envelope at C's provider", &mut mark);
+        note("client envelope at C's provider", c.decided().await, &mut mark);
         answers.push(("member mcp.invoke".into(), member_tool().await));
         answers.push(("member skill.invoke".into(), member_skill().await));
         answers.push(("member depot.custom (SDK serve)".into(), member_custom().await));
