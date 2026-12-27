@@ -983,11 +983,38 @@ async fn a_flood_of_refusals_leaves_room_for_a_permit() {
     let permit = permit.await.unwrap();
     while flood.join_next().await.is_some() {}
     let left_out = node.left_out();
+    let by_presenter: u64 = node.agent.evidence_refusals_not_recorded().iter().map(|p| p.queue_room).sum();
+    assert_eq!(by_presenter, left_out, "each is counted for whoever sent it");
     let recorded = node.down().await;
     assert!(!answered_before_the_disk, "the permit found no room and was answered at once: {permit}");
     assert_eq!(permit, "proceeds", "it is written in time, behind the refusals that wait");
     assert_eq!(denied, FLOOD, "every refusal is answered as itself, and before the disk is");
     assert_eq!((left_out, recorded), ((FLOOD - WAITING) as u64, ((WAITING, 1), WAITING + 1)));
+}
+
+/// **A refusal keeps its place until the writer is done with its record**, not until the wait for it is over (#1213's second review). The
+/// disk stands still for six waits of 200 ms while refusals keep coming: 32 are in the queue at the end of it, and a permit goes
+/// ahead once the disk is back. Seen failing first: each wait that ran out let 32 more in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_stands_still_holds_no_more_refusals_than_may_wait() {
+    use super::super::evidence_journal::EvidenceProfile;
+    use super::authz::ENFORCEMENT_POINT_MCP;
+    let node = SlowDisk::up(EvidenceProfile::Strict, 200).await;
+    let began = std::time::Instant::now();
+    let mut asked = 0;
+    while began.elapsed() < Duration::from_millis(1_300) {
+        assert_eq!(node.call("tool:denied", ENFORCEMENT_POINT_MCP).await, "denied");
+        asked += 1;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let left_out = node.left_out();
+    node.agent.task_ctx.evidence_journal.get().unwrap().set_ack_timeout_ms(10_000);
+    let permit = tokio::spawn(node.call("tool:allowed", ENFORCEMENT_POINT_MCP));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    node.hold.store(0, Ordering::SeqCst);
+    let permit = permit.await.unwrap();
+    let (recorded, _) = node.down().await;
+    assert_eq!((permit.as_str(), recorded, left_out), ("proceeds", (32, 1), asked - 32));
 }
 
 /// **Permits that wait do not push out a refusal** (#1213's review): the limit is on the refusals that wait. Two hundred permits wait for
@@ -1105,4 +1132,32 @@ async fn a_presenters_flood_is_recorded_up_to_its_budget() {
     mycelium_core::sim_seam::step_wall_clock_for_test(0);
     let last = journal().await.pop().unwrap();
     assert!(last.checked.iter().any(|l| l.contains("refusals of loud at gateway answered and not recorded since its last record: 33 past its budget")), "{:?}", last.checked);
+}
+
+/// **The counts reach who has to see them** (#1079): `GET /stats` has the totals and no name, `GET /gateway/audit` names the
+/// presenters.
+#[tokio::test]
+async fn the_refusals_left_out_are_on_stats_and_the_audit_route() {
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    let (port, http) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    (cfg.bind_port, cfg.http_port, cfg.evidence_refusals_per_minute) = (port, Some(http), 1);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
+    let tool = format!("tool:forbidden@{}", agent.node_id());
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-shown").with_catalogue("cat-test", "1").map_action("tools/call", tool.clone()).prohibit(Rule::new("*", "tools/call", tool)),
+    ));
+    agent.start().await.unwrap();
+    let _tool = agent.mcp().register_mcp_tool("forbidden", serde_json::json!({"type": "object"}), |_| async { Ok(serde_json::json!("ran")) });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..5 {
+        assert_eq!(tools_call(http, "forbidden", serde_json::json!({})).await["error"]["code"], -32030);
+    }
+    let get = |path: &'static str| async move { reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().json::<serde_json::Value>().await.unwrap() };
+    let (stats, audit) = (get("/stats").await, get("/gateway/audit").await);
+    agent.shutdown().await;
+    assert_eq!(stats["evidence_refusals_not_recorded"], serde_json::json!({"queue_room": 0, "rate": 3}));
+    let shown = &audit["refusals_not_recorded"];
+    assert_eq!((&shown["presenters"], &shown["most"][0]["presenter"], &shown["most"][0]["rate"]), (&1.into(), &crate::PRINCIPAL_ANONYMOUS.into(), &3.into()), "{shown}");
 }

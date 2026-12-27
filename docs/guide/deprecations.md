@@ -11550,7 +11550,7 @@ Wire **v12** unchanged.
 
 - **A refusal's answer does not wait for its record.** Until now it waited for the disk as a permit's does, and with the `Strict` profile
   and a slow or broken disk it became `evidence_not_recorded`. Now it is answered as itself, at once, and the record and its
-  reference in the audit chain follow.
+  reference in the audit chain follow. A place is taken until the writer is done with the record, however long the disk stands still.
 - **At most 32 refusals wait for the disk**, at all doors of the node together, a provider's included. One more is answered and **not
   recorded**, under either profile: no journal record, no reference in the chain, no attempt in the actor's history. It is counted
   on `GET /stats`, `evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned
@@ -11568,7 +11568,11 @@ Wire **v12** unchanged.
 
 **Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: `docs/operations/audit.md` §10 says what
 to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**: his own past the budget,
-and for a short time another's, while his take the 32 places. The counts by presenter show it. Code or a test that reads a refusal's record as soon as it has the answer: wait for the record. A policy
+and for a short time another's, while his take the 32 places; one
+who is permitted often enough can do the latter too. The counts by presenter show whose were left out. **Up to 32 refusals just answered
+can be missing after a crash**, or a shutdown that ran out of time, and nothing shows it. While
+the evidence disk does not answer, a stop takes its full bound (5 s by default). Code or a test that reads a refusal's record
+as soon as it has the answer: wait for the record. A policy
 whose rule counts refusals over a window counts too few while refusals are left out: keep its
 threshold below the budget. A tool that pins the guarantee at revision 2.
 

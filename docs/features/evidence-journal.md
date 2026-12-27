@@ -87,7 +87,14 @@ gateway call. Reading one record back by its hash is
   could spend another's. They count for the 32 places.
 - **Refusals can still be hidden on purpose, for a short time.** A presenter within its budget, many of them, or a gateway that sends
   a provider what it will refuse, can keep the 32 places taken for as long as the disk needs to write them, and refusals that come then,
-  another caller's too, leave no record. The counts say whose were left out, and the journal whose took the places.
+  another caller's too, leave no record. Whoever is **permitted** often enough can do it as well: his records are written between
+  the refusals', so their places come free more slowly (32 of 100 refusals were recorded beside 600 such callers, 12 beside 1,100,
+  on a disk of 5 ms a sync),
+  and no budget is on permits. The counts say whose were left out, and the journal whose took the places.
+- **A refusal just answered can be missing after a crash**, or after a shutdown that ran out of time: up to 32, whose records had not
+  reached the disk. Nothing shows it. A permit is never missing so: its action waits for the record.
+- **While the evidence disk does not answer, a stop takes its full bound** (5 s by default): it waits for the refusals whose records are
+  still to be written.
 - **A flood of permits still stops permits**, and so does a flood at a door under the `observe` profile, which lets run what it
   records as refused: both kinds of record are waited for, and take their places like any permit.
 - **Not bounded:** the size of the journal. Permits and executions are always recorded, a provider's refusals as fast as its disk
