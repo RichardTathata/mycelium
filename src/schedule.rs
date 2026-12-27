@@ -543,6 +543,7 @@ where
         let mut stop_rx = stop_rx;
         loop {
             tokio::select! {
+                biased;
                 _ = &mut stop_rx => break,
                 _ = shutdown_rx.changed() => break,
                 _ = ticker.tick() => runner.tick(&work).await,

@@ -735,14 +735,17 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                 Some(done) = attempts.join_next(), if !attempts.is_empty() => Event::Attempt(done),
             }
         };
-        let retries = retry.is_some();
-        let mut bounds: Vec<&mut Deadline> = retry.iter_mut().collect();
-        if settle.is_some() { bounds.push(&mut receipt); }
+        // The receipt first: a loop that was held past both would send once more, and an attempt without an answer turns the refusal
+        // that every attempt so far met into `delivery_unknown`.
+        let receipts = settle.is_some();
+        let mut bounds: Vec<&mut Deadline> = Vec::with_capacity(2);
+        if receipts { bounds.push(&mut receipt); }
+        bounds.extend(retry.as_mut());
         match first_of(&mut bounds, event).await {
-            First::Ran(0) if retries => due = true,
-            First::Ran(_) => {
+            First::Ran(0) if receipts => {
                 if let Some(settle) = settle.take() { settle(unanswered(&refused, &refusal, sent)); }
             }
+            First::Ran(_) => due = true,
             First::Other(Event::Shutdown) => break,
             First::Other(Event::Superseded) => {
                 superseded = true;

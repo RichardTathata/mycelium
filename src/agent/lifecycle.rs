@@ -1922,8 +1922,9 @@ impl GossipAgent {
             tick.tick().await;
             loop {
                 tokio::select! {
-                    _ = tick.tick() => {}
+                    biased;
                     _ = shutdown_rx.wait_for(|v| *v) => break,
+                    _ = tick.tick() => {}
                 }
                 super::renewal::round(&ctx);
                 super::ca_ended::republish(&ctx);
@@ -2086,15 +2087,12 @@ impl GossipAgent {
     /// Tasks that have not exited within the timeout are logged as warnings and abandoned.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
-        // The tally heartbeat's stop, before this shutdown's first recorded choice (#913): a recorded stop point at the
-        // ask, so whether the heartbeat took one more step first is in the trace. No await while recording or in a
-        // shipped build — one here would let any task's overdue choice be recorded inside this section; only a replay
-        // waits, for the heartbeat to take the waits its recording took before the ask, and that wait records nothing.
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
         #[cfg(all(feature = "sim", feature = "test-util"))]
         crate::test_util::before_shutdown().await;
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.ae_tally_heartbeat_stop.stop().await;
+        // This shutdown's place among the loops' recorded waits, before its own first recorded choice (#913, #1107). Nothing in a
+        // shipped build, and no turn for another task while recording: only a replay waits here.
+        mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_BEGIN).await;
         // Close the soft-state gate before the sweep: from here no task re-asserts a key, and a
         // re-assert already under way finishes first — so each tombstone below is the newest write of
         // its key, and the flush delivers it rather than a re-assert landing in between (#627's
@@ -2185,6 +2183,7 @@ impl GossipAgent {
         self.flush_outbound_before_shutdown(Duration::from_millis(250)).await;
         // Before the signal: a shard the signal stops is then not counted as a loss by whoever finds it closed (#953's
         // review) — a clean shutdown raises none of #953's doors (a peer writer still counts what it holds at its stop, #867).
+        mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_STOP).await;
         self.task_ctx.gossip_txs.mark_stopping();
         let _ = self.shutdown_tx.send(true);
         // Signal all peer writer tasks to exit. They run as detached tasks and exit
