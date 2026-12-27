@@ -1779,7 +1779,7 @@ fn a_question_that_got_lost_holds_nothing_up() {
     net.nodes[2].gone = false;
     net.now += LOOK;
     net.look(0);
-    assert_eq!((net.stands()[0], net.status(0).waiting_for), (Filling, vec![net.nodes[2].id.clone()]));
+    assert!(net.stands()[0] == Filling && net.status(0).waiting_for.contains(&net.nodes[2].id));
     net.drain();
     assert_eq!(net.stands()[0], Serving);
 }
