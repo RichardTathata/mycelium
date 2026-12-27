@@ -150,11 +150,25 @@ What a node saw it keeps for itself, and somebody outside the fleet has to be to
 - **Who.** Nobody appoints witnesses, and there is nothing to set. For each stream every member has a rank, from a hash of both names, and the first three note it. Where
   one is down, or is built without `compliance`, the next one steps in, a quarter of the interval later.
 - **How often.** Every six hours (`audit_witness_secs`), where the stream has something new. **That is the stretch of a node's log that nobody but the node can vouch for
-  after its key is stolen.** With one hour instead it is one hour, and in a fleet of 100 nodes the notes take about 1.5 MB a day on every node instead of about 0.3 MB.
+  after its key is stolen.** With one hour instead it is one hour, and in a fleet of 100 nodes the notes take about 1.7 MB a day on every node instead of about 0.3 MB.
 - **A small fleet has fewer.** Three nodes: each stream has two witnesses. Two nodes: one. A node alone has none, and after a theft its log is its own word. With one or two witnesses,
   whoever takes one more node can take the witness: send the log to a [sink](#4-export-to-an-external-siem--worm-soc-2-ws-c) outside the fleet as well.
-- **What a witness is worth.** It is a member's word. A member that helps a thief can say that it saw what was not there. So the answer says how many there are, `notes` in `GET /gateway/audit` says who,
-  and one that saw *another* record at a seq is shown with `agrees: false`. That alone makes no conflict, or any member could make every stream one.
+- **What a witness is worth.** It is a member's word, and a member can choose its name, and with it to be a witness of a stream. **Without the node's key, three witnesses of one hand can only say nothing, or
+  that they saw something else:** a record the node did not sign stands on nobody's word. **With a key stolen from the node, one lying witness is enough** to make a forged record read `witnessed`. So the answer says how many
+  there are, and `notes` in `GET /gateway/audit` says who: look at them before you rest a case on the word. One that saw *another* record at a seq is shown with `agrees: false`. That alone makes no conflict, or any member
+  could make every stream one.
+- **Their clocks.** The time in a note is by the witness's hybrid clock, which every message from another node pushes on, so a witness whose own clock is behind does not vouch for what was written after a theft. One dated more than
+  five minutes ahead of the reader counts when its time has come, and one from before the record's own date counts for nothing. A witness that was away notes what it finds when it is back, with that time.
+- **What they cost.** A note is one record and one signature, about 0.7 KB for three streams, on every node like any audit record. For six hours in which every node's log grew, where what a node
+  notes falls due together, as it soon does (up to three times as many records until then):
+
+  | Nodes | Notes | Bytes on each node | Signatures made by a node | Signatures each node checks |
+  |---|---|---|---|---|
+  | 100 | 100 | 70 KB | 1 | 100 |
+  | 1,000 | 1,000 | 0.7 MB | 1 | 1,000 |
+
+- **How old ones go.** They are records of the witness's log, and go when the witness [prunes](#5-retention--checkpoint-export-prune-soc-2-ws-d) it. It then says them again in one or a few new records, at most sixteen for each stream and
+  further apart the older they are, as it does after a rotation of its own key, for the records that are still held. **A node that never prunes keeps every note.**
 
 **Before planned work, ask for a note now:**
 

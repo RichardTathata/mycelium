@@ -431,7 +431,9 @@ pub(crate) fn judge_with(
         .collect();
     // What each witness says it saw, by the record. A node is no witness of itself.
     let mut noted: HashMap<(u64, [u8; 32]), Vec<&WitnessNote>> = HashMap::new();
-    for n in notes.iter().filter(|n| &n.witness != node) {
+    // Nor did anybody see a record well before its own date.
+    let dated: HashMap<u64, u64> = records.iter().map(|r| (r.record.seq, mycelium_core::hlc::physical_ms(r.record.hlc))).collect();
+    for n in notes.iter().filter(|n| &n.witness != node && dated.get(&n.seq).is_some_and(|ms| *ms <= n.at_ms.saturating_add(THEFT_MARGIN_MS))) {
         noted.entry((n.seq, n.content_hash)).or_default().push(n);
     }
     // The witnesses of this record or of one above it, each with the earliest time it gave.
@@ -865,11 +867,12 @@ impl AuditHistory {
 
 /// Look at every stream held here, remember what stands, take in what witnesses say, and note what is due.
 pub(crate) fn look(ctx: &TaskCtx) {
-    let now = mycelium_core::sim_seam::wall_now_ms();
+    let now = super::audit_witness::fleet_now(ctx);
     let before = ctx.audit_history.notes.load_full();
-    let (mut notes, mut owed): (Notes, Vec<_>) = Default::default();
+    let (mut notes, mut owed, mut lowest): (Notes, Vec<_>, HashMap<NodeId, u64>) = Default::default();
     for node in super::audit::stream_nodes(ctx) {
         let (judged, said) = look_at(ctx, &node);
+        lowest.extend(judged.records.first().map(|r| (node.clone(), r.signed.record.seq)));
         for (stream, note) in said {
             notes.entry(stream).or_default().push(note);
         }
@@ -878,7 +881,7 @@ pub(crate) fn look(ctx: &TaskCtx) {
             owed.extend(super::audit_witness::owed(ctx, &node, &judged, &ctx.audit_history.notes_on(ctx, &node), now));
         }
     }
-    let wrote = super::audit_witness::round(ctx, owed, &mut notes, now);
+    let wrote = super::audit_witness::round(ctx, owed, before.as_deref().unwrap_or(&Notes::new()), &mut notes, &lowest, now);
     ctx.audit_history.notes.store(Some(Arc::new(notes)));
     if wrote {
         ctx.audit_history.look_again_soon();
@@ -914,6 +917,8 @@ pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) -> (Judged, Vec<(NodeId, Wit
         .filter(|r| matches!(r.standing, AuditStanding::Attested { basis, .. } if basis != AuditBasis::OwnWord))
         .filter_map(|r| Some(super::audit_witness::read(&r.signed.record, signers.of_record(&r.signed)?.key)))
         .flatten()
+        // A note dated ahead of this node's clock counts when its time has come.
+        .filter(|(_, n)| n.at_ms <= mycelium_core::sim_seam::wall_now_ms().saturating_add(THEFT_MARGIN_MS))
         .collect();
     (judged, said)
 }

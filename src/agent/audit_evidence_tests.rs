@@ -171,3 +171,54 @@ fn a_file_that_was_touched_does_not_hold() {
     assert!(cut.is_err_and(|e| e.contains("cut short")) && missing_line.is_err_and(|e| e.contains("parts")));
     assert!(forged_note.notes.is_empty() && twice.is_err() && !no_cert.holds() && !empty.holds());
 }
+
+/// **Whose word counts in a file.** A node's later key can call its earlier one stolen, and a thief's earlier one cannot do it to the later. A revocation in the
+/// CA's name that the CA did not sign says nothing. A witness speaks with the newest key of its in the file, and signs for nobody but itself.
+#[test]
+fn nobody_speaks_for_another_in_a_file() {
+    use crate::agent::revocation_record::Ending;
+    use mycelium_core::removal::RevocationKind::Stolen;
+    let (ca, other_ca) = (ca_dir("ev-word"), ca_dir("ev-word-2"));
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let apart = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let (old, w_old) = (certified(&ca, &n, "old"), certified(&ca, &w, "w-old"));
+    apart();
+    let (new, w_new) = (certified(&ca, &n, "new"), certified(&ca, &w, "w-new"));
+    let since = mycelium_core::sim_seam::wall_now_ms() - 60_000;
+    let r = stream(fleet, &n, &[(&old, since - 9_000_000), (&new, since + 1)]);
+    let cas = [ca_der(&ca)];
+    let of = |extra: Vec<Part>, r: &[SignedAuditRecord]| standing_owned(&verify_evidence(&file(&n, [vec![cert(&old), cert(&new), cert(&w_old), cert(&w_new)], extra, records_of(r)].concat()), &cas).unwrap());
+    let ending = |by: &Certified, of: &Certified| {
+        let e = Ending { node: &n, kind: Stolen, cut_off: at(since), stamp: at(since + 9), reason: None, revoker_record: by.record.clone(), revoked_record: of.record.clone() };
+        Part::Revocation(B64.encode(SignedRevocation::sign(fleet, by.key.secret(), e).unwrap().encode()))
+    };
+    let seen = |k: &Certified| Part::Note(B64.encode(noted(fleet, &w, k, &r[0], since - 8_000_000).encode()));
+    let plain = of(vec![], &r);
+    let by_the_later = of(vec![ending(&new, &old)], &r);
+    let by_the_earlier = of(vec![ending(&old, &new)], &r);
+    let with_note = of(vec![ending(&new, &old), seen(&w_new)], &r);
+    let with_an_old_note = of(vec![ending(&new, &old), seen(&w_old)], &r);
+    // Signed by another CA, for this node's key.
+    let theirs = certified(&other_ca, &n, "n");
+    let pem = mycelium_core::tls::node_record::to_pem(&theirs.record).unwrap();
+    let foreign = mycelium_core::tls::revoke_node_key(&other_ca, &n, mycelium_core::tls::RevokedKey::Certificate(&pem), Stolen, since, None).unwrap();
+    let foreign = SignedCaRevocation { revocation: mycelium_core::tls::ca_revocation::CaRevocation { revoked_key: new.key.ed25519().verifying_key().to_bytes(), ..foreign.revocation }, ..foreign };
+    let by_no_ca = of(vec![Part::CaRevocation(B64.encode(foreign.encode()))], &r);
+    // The witness signs a record of the node's.
+    let next = SignedAuditRecord::sign(record(&n, 2, since + 2, r[1].record.content_hash(), "x", None), fleet, w_new.key.ed25519()).unwrap();
+    let by_the_witness = of(vec![seen(&w_new)], &[r.clone(), vec![next]].concat());
+    for d in [ca, other_ca] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    let of = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let good = of(&["attested:current_key", "attested:linked_by_current_key"]);
+    assert_eq!((plain, by_the_earlier, by_no_ca), (good.clone(), good.clone(), good));
+    assert_eq!(by_the_later, of(&["attested:current_key", "attested:own_word"]));
+    assert_eq!(with_note, of(&["attested:current_key", "attested:witnessed"]));
+    assert_eq!(with_an_old_note, of(&["attested:current_key", "attested:own_word"]), "a thief of the witness's old key could have written it");
+    assert_eq!(by_the_witness, of(&["attested:current_key", "attested:linked_by_current_key", "unattested:not_signed"]));
+}
+
+fn standing_owned(r: &EvidenceReport) -> Vec<String> {
+    r.standing.keys().cloned().collect()
+}

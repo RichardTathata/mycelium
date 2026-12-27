@@ -52,6 +52,97 @@ fn a_departed_nodes_records_stand_on_the_word_of_others() {
     assert_eq!(of(&[WitnessNote { witness: node(), ..says(1, &r[1], T + 5) }]), ["not_linked"; 2], "its own word is no witness");
 }
 
+/// What a witness saw reaches down through the links and stops where one is broken.
+#[test]
+fn a_note_reaches_no_record_across_a_broken_link() {
+    let k = key(1);
+    let mut r = chain(None, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
+    r[1] = chain(end(&r[..1]), &[(&k, T + 7)]).remove(0);
+    let keys = signers(vec![k.signer(1, AuditKeyState::Past, None)]);
+    let j = judge_with(&node(), r.clone(), &[], &keys, &[], &[says(1, &r[2], T + 9)]);
+    assert_eq!(names(&j), ["not_linked", "not_linked", "witnessed"]);
+}
+
+/// A stream is owed a note until this node has noted it, or three others have; and only for records that are not notes. A note on another history does
+/// not count.
+#[tokio::test]
+async fn a_stream_three_have_noted_is_owed_no_more() {
+    let (dir, port) = fresh("owed");
+    let a = started(&dir, port, false).await;
+    let (k, me) = (key(1), a.node_id().clone());
+    let now = T + 10_000;
+    let r = chain(None, &[(&k, T), (&k, T + 1_000)]);
+    let keys = || signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let of = |r: &[SignedAuditRecord], notes: &[WitnessNote]| owed(&a.task_ctx, &node(), &judge_with(&node(), r.to_vec(), &[], &keys(), &[], &[]), notes, now).map(|o| (o.tip.0, o.age_ms));
+    let by = |n: u16, i: usize| says(n, &r[i], T);
+    let none = of(&r, &[]);
+    let two_and_a_half = of(&r, &[by(1, 1), by(2, 1), by(3, 0)]);
+    let three = of(&r, &[by(1, 1), by(2, 1), by(3, 1)]);
+    let one_of_another = of(&r, &[by(1, 1), by(2, 1), WitnessNote { content_hash: [9; 32], ..by(3, 1) }]);
+    let mine = of(&r, &[WitnessNote { witness: me, ..by(1, 1) }]);
+    // A note on top is no news.
+    let mut noted = r.clone();
+    let (seq, prev) = end(&r).unwrap();
+    let mut n = note(WITNESS_TARGET, "mycelium", AuditAction::Admin, "10.0.0.1:2", T);
+    (n.node_id, n.seq, n.prev_hash) = (node(), seq + 1, prev);
+    noted.push(SignedAuditRecord::sign(n, crate::agent::audit_history::tests::fleet(), &k.0).unwrap());
+    let only_a_note = of(&noted, &[by(1, 1), by(2, 1), by(3, 1)]);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((none, two_and_a_half, three), (Some((1, 10_000)), Some((1, 9_000)), None));
+    assert_eq!((one_of_another, mine, only_a_note), (Some((1, 10_000)), None, None));
+}
+
+/// **Three witnesses of one hand.** Without the node's key they make nothing stand: not a record nobody signed, not one signed with another key, and
+/// not the end of the log going another way. They can only say nothing, or that they saw something else. **With a stolen key one of them is enough**: a forged record it says
+/// it saw before the theft reads `witnessed`. The number and the names are all a reader has against that, and the honest witnesses' word beside it.
+#[test]
+fn what_lying_witnesses_can_and_cannot_do() {
+    let (k, new, stranger) = (key(1), key(2), key(3));
+    let honest = chain(None, &[(&k, T - 9_000_000), (&k, T - 8_000_000)]);
+    let all_three = |r: &SignedAuditRecord| [says(1, r, T - 7_000_000), says(2, r, T - 7_000_000), says(3, r, T - 7_000_000)];
+    // The key is not stolen, and they have none.
+    let good = || signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let mut planted = honest.clone();
+    planted.extend(chain(end(&honest), &[(&stranger, T - 7_500_000)]));
+    let j = judge_with(&node(), planted.clone(), &[], &good(), &[], &all_three(&planted[2]));
+    assert_eq!(names(&j), ["current_key", "current_key", "not_signed"], "a record the node did not sign stands on nobody's word");
+    let j = judge_with(&node(), honest.clone(), &[], &good(), &[], &all_three(&planted[2]));
+    assert_eq!((names(&j), j.conflict), (vec!["current_key"; 2], None));
+    // The key is stolen, and the thief has it: what it wrote on top, dated back.
+    let stolen = || signers(vec![new.signer(2, AuditKeyState::Current, None), k.signer(1, AuditKeyState::Stolen, Some(KeyEnd::stolen(at(T))))]);
+    let mut forged = honest.clone();
+    forged.extend(chain(end(&honest), &[(&k, T - 7_500_000)]));
+    let truth = says(4, &honest[1], T - 1_000_000);
+    assert_eq!(names(&judge_with(&node(), forged.clone(), &[], &stolen(), &[], std::slice::from_ref(&truth))), ["witnessed", "witnessed", "key_stolen"]);
+    let j = judge_with(&node(), forged.clone(), &[], &stolen(), &[], &[truth, says(1, &forged[2], T - 7_000_000)]);
+    assert_eq!(names(&j), ["witnessed"; 3], "one lying witness and the key are enough: the page says so");
+    assert_eq!(j.records[2].standing, AuditStanding::Attested { basis: AuditBasis::Witnessed { witnesses: 1, at_ms: T - 7_000_000 }, key: AuditKeyState::Stolen }, "and the answer says that it was one");
+}
+
+/// A witness's clock. Ahead, its note is later than it should be and shows less. A note from before the record's own date shows nothing.
+#[test]
+fn a_witness_with_a_wrong_clock_shows_less_and_not_more() {
+    let (k, new) = (key(1), key(2));
+    let mut r = chain(None, &[(&k, T - 9_000_000)]);
+    r.extend(chain(end(&r), &[(&new, T + 5)]));
+    let keys = || signers(vec![new.signer(2, AuditKeyState::Current, None), k.signer(1, AuditKeyState::Stolen, Some(KeyEnd::stolen(at(T))))]);
+    let of = |ms| names(&judge_with(&node(), r.clone(), &[], &keys(), &[], &[says(1, &r[0], ms)]))[0];
+    assert_eq!(of(T - 8_000_000), "witnessed");
+    assert_eq!(of(T + 86_400_000), "own_word", "a day ahead");
+    assert_eq!(of(T - 9_000_000 - THEFT_MARGIN_MS), "witnessed");
+    assert_eq!(of(T - 9_000_000 - THEFT_MARGIN_MS - 1), "own_word", "before the record was written");
+}
+
+/// What the notes cost, from the encoding: one record for all the streams a witness notes at a time.
+#[test]
+fn a_note_of_three_streams_is_small() {
+    let saw: Vec<Saw> = (0..3).map(|i| Saw { node: format!("10.0.0.10{i}:8080"), seq: 1_421, content_hash: "ab".repeat(32), at_ms: T }).collect();
+    let r = AuditRecord { node_id: who(1), seq: 1_421, hlc: at(T), principal: "mycelium".into(), action: AuditAction::Admin, target: WITNESS_TARGET.into(), outcome: AuditOutcome::Success, detail: Some(serde_json::to_string(&Note { saw }).unwrap()), prev_hash: [1; 32] };
+    let bytes = SignedAuditRecord::sign(r, crate::agent::audit_history::tests::fleet(), &key(1).0).unwrap().encode().len() + crate::audit_key(&who(1), 1_421).len();
+    assert!((600..800).contains(&bytes), "{bytes} bytes a note, which the page multiplies out");
+}
+
 /// One member that says it saw another record makes no conflict, or any member could make every stream one. It is shown.
 #[test]
 fn a_witness_that_disagrees_is_shown_and_decides_nothing() {
@@ -164,19 +255,37 @@ async fn the_others_note_a_stream_once_and_idle_nodes_write_nothing() {
     let mut both = vec![(b.node_id().clone(), 0), (c.node_id().clone(), 0)];
     both.sort_by_key(|(n, _)| port_of(n));
     let known = (said(&a), said(&b), said(&c));
+    // A witness whose key is called stolen is believed no more, by whoever has heard.
+    let ended = |key| mycelium_core::removal::NodeStanding { anchored: None, ended: [(key, KeyEnd::stolen(1))].into() };
+    a.task_ctx.key_standing.set(c.node_id(), ended(c.identity_public_key().unwrap()));
+    let without = said(&a);
     // The witness rotates: what it said is said again under the new key, with the time it gave.
+    let b_id = b.node_id().clone();
     let gave = b.audit_notes(&id).into_iter().find(|n| n.witness == *b.node_id()).unwrap();
     b.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
     look(&b.task_ctx);
     look(&b.task_ctx);
     let new_key = b.identity_public_key().unwrap();
     let again: Vec<_> = b.audit_notes(&id).into_iter().filter(|n| n.key == new_key).collect();
+    // It prunes its own log, and the notes go with it: it says them again.
+    b.audit_checkpoint().unwrap();
+    let pruned = b.audit_prune_to_checkpoint();
+    let between = notes_in(&b);
+    look(&b.task_ctx);
+    look(&b.task_ctx);
+    let after_pruning: Vec<_> = b.audit_notes(&id).into_iter().filter(|n| n.witness == b_id).map(|n| (n.seq, n.content_hash, n.at_ms)).collect();
+    let once = notes_in(&b);
+    look(&b.task_ctx);
+    let settled = notes_in(&b);
     for n in [a, b, c] {
         n.shutdown().await;
     }
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((pruned > 0, between, once, settled), (true, 0, 1, 1));
+    assert_eq!(after_pruning, [(gave.seq, gave.content_hash, gave.at_ms)]);
     assert_eq!((first, later), ([0, 1, 1], [0, 1, 1]), "one note each, and none for a note");
     assert_eq!(known, (both.clone(), both.clone(), both));
+    assert_eq!(without, [(b_id, 0)]);
     assert_eq!(again.iter().map(|n| (n.seq, n.content_hash, n.at_ms)).collect::<Vec<_>>(), [(gave.seq, gave.content_hash, gave.at_ms)]);
 }
 

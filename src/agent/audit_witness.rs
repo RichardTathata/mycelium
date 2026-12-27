@@ -11,14 +11,22 @@
 //! **A note is not news.** A stream that grew by notes alone is not noted again, or idle nodes would write for ever.
 //!
 //! **After its own rotation** a witness says again, under its new key, what it had said under the old one, with the times it had given: a
-//! reader outside the fleet believes a witness under the newest key it is shown.
+//! reader outside the fleet believes a witness under the newest key it is shown. And after it pruned its own log, whose old notes went with the
+//! rest: at most sixteen a stream, further apart the older they are.
+//!
+//! **The time in a note is the fleet's**, by the witness's hybrid clock, which every message it takes in pushes on. By its own clock alone a
+//! witness whose clock is behind would vouch for what was written after a theft.
+//!
+//! **What lying witnesses can do.** A member can choose its name, and so its rank. Without the node's key a witness can say nothing of a record that the
+//! node did not sign, so three of one hand can withhold their notes, or say they saw something else. **With a key stolen from the node, one lying
+//! witness is enough to make a forged record read `witnessed`.** That is why the answer has the number of the witnesses, and their names.
 
 use super::audit::{AuditAction, AuditOutcome, AuditRecord};
 use super::audit_history::{Chain, Judged, Point};
 use super::TaskCtx;
 use crate::node_id::NodeId;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The target of a note, an [`AuditAction::Admin`] record of the principal `mycelium`.
@@ -97,6 +105,11 @@ pub(crate) fn read(r: &AuditRecord, key: [u8; 32]) -> Vec<(NodeId, WitnessNote)>
         .collect()
 }
 
+/// The time by the fleet's clock as this node has it: never behind what it has heard.
+pub(crate) fn fleet_now(ctx: &TaskCtx) -> u64 {
+    mycelium_core::hlc::physical_ms(ctx.hlc.tick())
+}
+
 /// The members a stream's notes may come from, the first to note it first.
 fn ranked(ctx: &TaskCtx, stream: &NodeId) -> Vec<NodeId> {
     let mut members: Vec<NodeId> = ctx.peers.pin().keys().cloned().chain([ctx.node_id.clone()]).filter(|m| m != stream).collect();
@@ -169,25 +182,26 @@ impl Saw {
     }
 }
 
-/// Note what is due, and say again what this node noted under an earlier key. What it wrote goes into `notes` at once, or the next look would
-/// write it again.
-pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, notes: &mut Notes, now: u64) -> bool {
+/// Note what is due, and say again what this node had noted and its log no longer holds under its current key: after a rotation, and after it
+/// pruned. `before` are the notes of the look before, `lowest` the first seq held of each stream. What it wrote goes into `notes` at once, or the next
+/// look would write it again.
+pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut Notes, lowest: &HashMap<NodeId, u64>, now: u64) -> bool {
     let every_ms = ctx.config.audit_witness_secs.saturating_mul(1_000);
     let Some(tls) = ctx.tls.get().filter(|_| every_ms > 0) else { return false };
     let current = tls.verifying_key_bytes();
     let mut saw: Vec<Saw> = Vec::new();
-    let mine = || notes.iter().flat_map(|(node, n)| n.iter().map(move |n| (node, n))).filter(|(_, n)| n.witness == ctx.node_id);
-    if mine().next().is_some() && mine().all(|(_, n)| n.key != current) {
-        let mut by_node: BTreeMap<String, Vec<&WitnessNote>> = BTreeMap::new();
-        mine().for_each(|(node, n)| by_node.entry(node.to_string()).or_default().push(n));
-        for (node, mut said) in by_node {
-            said.sort_by_key(|n| (n.at_ms, n.seq));
-            said.dedup_by_key(|n| (n.seq, n.content_hash));
-            let mut kept = Chain::default();
-            said.iter().for_each(|n| kept.push(Point::new(n.seq, n.content_hash, n.key, n.at_ms)));
-            saw.extend(kept.points.iter().map(|p| Saw { node: node.clone(), seq: p.seq, content_hash: hex32(&p.hash), at_ms: p.at_ms }));
-        }
+    for (node, lowest) in lowest {
+        let mine = |of: &Notes| of.get(node).into_iter().flatten().filter(|n| n.witness == ctx.node_id && n.seq >= *lowest).cloned().collect::<Vec<_>>();
+        let held = mine(notes);
+        let mut said = [mine(before), held.clone()].concat();
+        said.sort_by_key(|n| (n.at_ms, n.seq));
+        said.dedup_by_key(|n| (n.seq, n.content_hash));
+        let mut kept = Chain::default();
+        said.iter().for_each(|n| kept.push(Point::new(n.seq, n.content_hash, n.key, n.at_ms)));
+        let gone = kept.points.iter().filter(|p| !held.iter().any(|n| n.key == current && (n.seq, n.content_hash) == (p.seq, p.hash)));
+        saw.extend(gone.map(|p| Saw { node: node.to_string(), seq: p.seq, content_hash: hex32(&p.hash), at_ms: p.at_ms }));
     }
+    saw.sort_by(|a, b| (&a.node, a.seq).cmp(&(&b.node, b.seq)));
     saw.extend(due(owed, every_ms).into_iter().map(|o| Saw { node: o.node.to_string(), seq: o.tip.0, content_hash: hex32(&o.tip.1), at_ms: now }));
     let written = seal(ctx, saw);
     for (node, note) in written.iter().filter_map(|s| s.own(ctx, current)) {
@@ -298,7 +312,7 @@ async fn note_now(ctx: &Arc<TaskCtx>, owner: &NodeId, ask: &Ask) -> Answer {
     let (at, owner, wanted) = (Arc::clone(ctx), owner.clone(), ask.seq);
     let looked = tokio::task::spawn_blocking(move || {
         let judged = super::audit::judged_stream(&at, &owner);
-        let now = mycelium_core::sim_seam::wall_now_ms();
+        let now = fleet_now(&at);
         if !judged.has(wanted, &hash) {
             return no("the record asked about does not stand there");
         }
