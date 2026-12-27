@@ -855,6 +855,20 @@ pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>) {
         tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
     }
     fence(FENCE_GIVEN_BACK).await;
+    release_log_claims(ctx);
+}
+
+/// Releases what is still decided for a consumer of this node: one consumer's proposal can carry another's value through after that
+/// other has ended, and then nobody else gives it back.
+#[cfg(feature = "consensus")]
+fn release_log_claims(ctx: &Arc<TaskCtx>) {
+    let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
+    let mut claims: Vec<_> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")).into_iter()
+        .filter(|(key, value)| key.ends_with("/claim") && value.starts_with(own.as_bytes())).collect();
+    claims.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (key, consumer) in claims {
+        drop(LogClaim::new(ctx, key[kept.len()..].to_string(), consumer));
+    }
 }
 
 /// The lease of a log group's claim, renewed every third of it.
