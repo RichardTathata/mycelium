@@ -1413,10 +1413,6 @@ pub(crate) struct TaskCtx {
     /// [`HistoryScope::FleetTally`] rule, stopped at shutdown.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) ae_tally_heartbeat: std::sync::atomic::AtomicBool,
-    /// The heartbeat's stop (#913): shutdown records its ask as the stop point; the heartbeat takes no wait after the
-    /// ask, and says when it has decided.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) ae_tally_heartbeat_stop: fleet_history::HeartbeatStop,
     /// Orders this node's tally writes (row K2, #642's review N7): a permit's read-modify-write and an aged entry's
     /// read-then-delete. A leaf: nothing is taken under it but the KV store's own apply (lock-order row 67).
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2221,8 +2217,6 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            ae_tally_heartbeat_stop: fleet_history::HeartbeatStop::default(),
-            #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_lock: std::sync::Mutex::new(()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             execution_authority: std::sync::OnceLock::new(),
@@ -2636,6 +2630,7 @@ impl GossipAgent {
                 loop {
                     let interval = sweeper.sweep_interval_ms();
                     tokio::select! {
+                        biased;
                         _ = capability_ops::await_shutdown(&mut shutdown) => break,
                         _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
                     }

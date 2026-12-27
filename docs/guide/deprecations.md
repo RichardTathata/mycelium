@@ -11650,19 +11650,18 @@ divergence there. It fails cleanly; it does not replay wrongly.
 choice. When another loop's recorded wait sits just ahead of the stop in the trace but falls due on the replay's paused
 clock later than the arbiter holds a choice, the replay diverges *at the heartbeat's stop point*: seen when the run's
 own unrecorded wait before shutdown is longer than about 600 ms (`health/tick tick(1000ms)` recorded, `stop(0ms)`
-replayed). The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too. The
-cure is the other loops' recorded stops (#1107).
+replayed). The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too.
+**Closed in 3.0.0 (#1107):** shutdown records two fences for every loop (`sim_seam::fence`), and `stop_point`, `step_or_stop`, `tick_or_stop`
+and `Waited` are gone from `sim_seam`. A bundle with a shutdown in it is recorded again.
 
 **Will the compiler tell me?** **No.** A run-time divergence in a replay; no API changes.
 
 **What you do.** Re-record the bundle with the new build. The checked-in y2 corpus (`tests/replay-corpus/y2-schedule-run`)
 is re-recorded in this change.
 
-- ***Check:*** `cargo test --features sim,test-util --test schedule_replay -- shutdown_records_the_tally_heartbeats_stop_once_and_last`;
-  `cargo test --features sim,test-util --test faults_replay` (the replay class's recording, a stop in the ticker's
-  phase, two shutdowns at once).
-- **Code:** `mycelium-core/src/sim_seam.rs` (`stop_point`, `SleepGrid::step_or_stop`, `Ticker::tick_or_stop`),
-  `src/agent/fleet_history.rs` (`HeartbeatStop`, `start_heartbeat`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).
+- ***Check:*** `cargo test --features sim,test-util --test schedule_replay -- the_checked_in_recording_holds_the_shutdowns_fences`;
+  `cargo test --features sim,test-util --test faults_replay`.
+- **Code:** `mycelium-core/src/sim_seam.rs` (`fence`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).
 
 ## 257. A split decision under `consensus/life/` is detected, counted and kept (2.45.0, #1133)
 

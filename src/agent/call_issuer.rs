@@ -785,6 +785,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
     ctx.spawn_task(async move {
         loop {
             tokio::select! {
+                biased;
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }

@@ -141,8 +141,9 @@ impl GossipAgent {
             );
             loop {
                 tokio::select! {
-                    _ = tick.tick() => {}
+                    biased;
                     _ = shutdown.wait_for(|v| *v) => break,
+                    _ = tick.tick() => {}
                 }
                 // N = known peers + self (a live lower bound, same basis as M8 startup).
                 let n = core.peers.pin().len() + 1;

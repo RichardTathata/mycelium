@@ -48,12 +48,12 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
   anchored at its creation and, after a late tick, moves its deadline by its missed-tick behaviour (`Burst`, `Delay`,
   `Skip`) as `tokio::time::Interval` does — `a_replayed_ticker_keeps_tokios_next_deadline_rules`, in
   [`mycelium-core/src/sim_seam.rs`](../../mycelium-core/src/sim_seam.rs).
-- **A loop's last wait before its stop replays as recorded** (#913): the stopper records a `stop(0ms)` where it asks
-  (`sim_seam::stop_point`), and a replayed `SleepGrid::step_or_stop` or `Ticker::tick_or_stop` takes a wait only when its
-  stream's next recorded choice is one. The tally heartbeat's grace is stopped this way at shutdown —
-  `a_wait_and_a_stop_that_tie_replay_as_recorded`, in the same file. A recording made before #913 of a node with
-  `gateway` and `tls` diverges at that stop: re-record it. **Not built:** the other recorded loops that race shutdown
-  ([inventory §3.1.6](../design/replay-nondeterminism-inventory.md), #1107).
+- **A shutdown replays as recorded, whatever each loop was doing when it came**: waiting, in the middle of a pass, not started yet, or
+  ended by itself. The shutdown records its place among the loops' waits twice (`sim_seam::fence`), and a replay's shutdown waits for that
+  place. Tests: `a_shutdown_replays_whatever_a_loop_was_doing`, in the same file, and `tests/faults_replay.rs` on a whole node. A loop must
+  look at its stop first, which `scripts/check-stop-races.py` checks
+  ([inventory §3.1.6](../design/replay-nondeterminism-inventory.md)). A wait inside a pass is not cut by the stop. An agent that is dropped
+  without a shutdown stops its loops unrecorded.
 - **A named random stream advances with every draw of a recording** (#891), per node, so its loops do not all wait the same
   jitter and its messages do not all carry the same nonce. A replay reads the recorded values, so an older recording replays as
   before, but for one of a node with a membership governor: its draws have a stream of their own now, and it is recorded again. Two tasks that draw from one stream depend on the order they draw in: the health monitor's jitter and the

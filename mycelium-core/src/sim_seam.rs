@@ -853,11 +853,28 @@ pub(crate) async fn after_a_timeout() {
 /// [`ARBITER_STALL_ROUNDS`] rounds the recorded next choice is one this run will never make, and the
 /// ordinary check runs to panic with both sides named. Every few rounds the wait is a 1 ms paused
 /// sleep rather than a yield, so a runtime whose only other tasks are asleep can auto-advance.
+///
+/// The recorded next choice can also be another loop's wait that falls due later on the paused clock, by whatever the
+/// recording's run spent in waits nobody recorded. So the stalled wait goes on in longer paused sleeps, up to
+/// [`ARBITER_PATIENCE_MS`] with nothing moving, before it asks out of turn.
 #[cfg(feature = "sim")]
 const ARBITER_STALL_ROUNDS: u32 = 4_096;
 
+/// How much paused time a replayed wait stands behind a choice that does not come: longer than any loop's period.
+#[cfg(feature = "sim")]
+const ARBITER_PATIENCE_MS: u32 = 600_000;
+
+/// Hold a wait whose stream has no choice left: the recording completed no further wait here, so the loop was stopped, cut off
+/// or cancelled in it, and so is this one. Ends only when no choice was made for [`WORK_GIVE_UP`]: the caller then asks for a wait the
+/// recording never took, and diverges by name.
+#[cfg(feature = "sim")]
+async fn hold_past_the_last(stream: &str) {
+    if installed::next_own_timer(stream).is_none() { nothing_moves().await; }
+}
+
 #[cfg(feature = "sim")]
 async fn wait_turn(op: &'static str, stream: &str, nominal_ms: u64) {
+    hold_past_the_last(stream).await;
     let mut last = installed::position();
     let mut stalled = 0u32;
     loop {
@@ -871,12 +888,14 @@ async fn wait_turn(op: &'static str, stream: &str, nominal_ms: u64) {
         } else {
             stalled += 1;
         }
-        if stalled > ARBITER_STALL_ROUNDS {
+        if stalled > ARBITER_STALL_ROUNDS + ARBITER_PATIENCE_MS / 25 {
             // Not next, and nothing else is moving: the recorded choice is not coming. Diverge.
             let _ = installed::timer_replay(op, stream, nominal_ms);
             return;
         }
-        if stalled % 64 == 63 {
+        if stalled > ARBITER_STALL_ROUNDS {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        } else if stalled % 64 == 63 {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         } else {
             tokio::task::yield_now().await;
@@ -1151,41 +1170,50 @@ impl SleepGrid {
     }
 }
 
-// ── A wait a stop races (#913) ───────────────────────────────────────────────────────────────
+// ── The fence at shutdown (#913, #1107) ──────────────────────────────────────────────────────
 //
-// A loop that waits `select! { biased; stop, step }` decides "one more step, or stop" by which of the
-// two is ready when it is polled — on a recording's wall. The decision was not recorded: a step that
-// won was written down, a stop that won left nothing, and a replay on the paused clock ran the same
-// race on a different timeline. The tally heartbeat's grace was the case (#913, #892's second
-// symptom): a step recorded just before shutdown was dropped by the replay's stop (the trace not
-// exhausted), or needed more paused time than the arbiter holds a choice for (a divergence at
-// `shutdown-flush`), or met the sweep's strict reads (a divergence at once).
+// A recorded loop waits `select! { biased; stop, wait }`, and which of the two is ready when it is polled is a fact of the
+// recording's wall. A wait that won is written down; a stop that won leaves nothing. So a replay ran the race again on its
+// paused clock: it stopped a loop before a wait the recording had taken, or met the shutdown's first strict choice with that
+// wait still to come.
 //
-// So the stop is a recorded choice, and it is recorded **where it is asked**. The stopper calls
-// [`stop_point`] with the loop's stream at the instant it asks, with no await between the two: the
-// loop is suspended at its wait then (one thread per node), and its wait races the stop first, so no
-// wait of the loop's is taken after that point and every one taken before it is already recorded.
-// The point is a fact of the stopper's synchronous section, so it falls at one place in the trace.
-// (It was first recorded by the loop, when next polled after the ask: that put it among whatever
-// other tasks ran in the same scheduler hop, and a replay whose loop waited its turn behind another
-// task's strict read diverged — the replay class of `mycelium test --faults`, a `swim/probe` tick's
-// wall read.)
+// Shutdown therefore records where it stands among the loops' waits, twice: where it begins ([`FENCE_BEGIN`], before its first
+// recorded choice) and where it stops the loops ([`FENCE_STOP`], with the signal sent right after). Recording, a fence is written
+// with no await, so it adds no turn in which another task could record. In a replay it **waits for its place**: every loop
+// takes the waits its recording took before it, however late they fall due on the paused clock.
 //
-// `step_or_stop` and `tick_or_stop` race as before with no kernel and while recording. A replay does
-// not race: it asks the trace what the loop's stream holds next. A wait is taken, whatever the stop
-// says, because the recording took it. A recorded stop, or nothing (a recording cut off before the
-// loop was stopped), means the loop takes no more waits: it calls `decided` and awaits its stop. A
-// replay's stopper waits for that `decided` before its stop point, so the waits the recording took
-// before the ask are consumed first; the wait records nothing, and in the usual case — the loop
-// decided at its previous wait — it is ready at once and does not yield.
+// The three cases a stop can meet follow from the order of the trace, with nothing registered:
+//
+// - **a loop waiting at the fence** has no later choice on its stream, or none before its stop: its wait is held
+//   ([`hold_past_the_last`]) and the stop ends it. It looks at the stop first, so it takes no wait after the signal;
+// - **a loop in the middle of a pass** finishes the pass: what the pass recorded after the fence is in the trace after the fence, and
+//   the replay's pass asks for the same choices there. It then meets the stop;
+// - **a loop started during the shutdown** finds the signal already sent at its first wait, and one that had **ended** has nothing left.
+//
+// What a loop must do is look at its stop **first**, `biased`: `scripts/check-stop-races.py` refuses a recorded wait that races
+// a stop in any other order, and one that races something else unless its line in the baseline says what.
 
-/// How a wait that a stop raced ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Waited {
-    /// The wait elapsed: the loop takes its step.
-    Elapsed,
-    /// The stop won: the loop ends.
-    Stopped,
+/// Where a shutdown begins, before its first recorded choice.
+pub const FENCE_BEGIN: &str = "shutdown/begin";
+/// Where a shutdown stops the loops: the signal is sent right after, with no await between.
+pub const FENCE_STOP: &str = "shutdown/stop";
+
+/// Record that a shutdown stands here among the node's recorded choices; see the section comment above. Nothing without the
+/// kernel.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub async fn fence(_stream: &'static str) {}
+
+/// Record that a shutdown stands here among the node's recorded choices, or in a replay wait for that place; see the section
+/// comment above. A recording does not suspend here. A replay of a trace without the fence passes at once.
+#[cfg(feature = "sim")]
+pub async fn fence(stream: &'static str) {
+    match installed::mode() {
+        None => {}
+        Some(mycelium_sim::Mode::Record) => installed::timer_record("stop", stream, 0),
+        Some(mycelium_sim::Mode::Replay) if installed::next_own_timer(stream).is_some() => wait_turn("stop", stream, 0).await,
+        Some(mycelium_sim::Mode::Replay) => {}
+    }
 }
 
 /// Is this thread's kernel replaying? `false` with none installed, and in every build without `sim`.
@@ -1199,113 +1227,6 @@ pub fn is_replaying() -> bool {
 #[cfg(feature = "sim")]
 pub fn is_replaying() -> bool {
     installed::mode() == Some(mycelium_sim::Mode::Replay)
-}
-
-/// The stopper's record that it stopped the loop on `stream` here — see the section comment above
-/// [`Waited`]. Nothing without the kernel.
-#[cfg(not(feature = "sim"))]
-#[inline]
-pub fn stop_point(_stream: &str) {}
-
-/// The stopper's record that it stopped the loop on `stream` here, as `stop(0ms)` on that stream: written
-/// while recording, checked strictly in a replay (the recorded next choice must be this stop). Call it at
-/// the ask, with no await between the two, and in a replay only once the loop has decided.
-#[cfg(feature = "sim")]
-pub fn stop_point(stream: &str) {
-    match installed::mode() {
-        None => {}
-        Some(mycelium_sim::Mode::Record) => installed::timer_record("stop", stream, 0),
-        Some(mycelium_sim::Mode::Replay) => {
-            let _ = installed::timer_replay("stop", stream, 0);
-        }
-    }
-}
-
-/// Did the recording take another wait on `stream`? Its next recorded choice there is a wait, not a stop
-/// and not nothing.
-#[cfg(feature = "sim")]
-fn recorded_another_wait(stream: &str) -> bool {
-    installed::next_own_timer(stream).is_some_and(|r| r != "stop(0ms)")
-}
-
-#[cfg(not(feature = "sim"))]
-impl SleepGrid {
-    /// The next step, unless `stop` is ready first — see the section comment above [`Waited`].
-    pub async fn step_or_stop(&mut self, stop: impl std::future::Future<Output = ()>, decided: impl FnOnce()) -> Waited {
-        let won = tokio::select! { biased;
-            _ = stop => Waited::Stopped,
-            _ = self.step() => Waited::Elapsed,
-        };
-        if won == Waited::Stopped {
-            decided();
-        }
-        won
-    }
-}
-
-#[cfg(feature = "sim")]
-impl SleepGrid {
-    /// The next step, unless `stop` is ready first; in a replay, the step if the recording took it — see the
-    /// section comment above [`Waited`]. Cancel-safe as [`Self::step`] is.
-    pub async fn step_or_stop(&mut self, stop: impl std::future::Future<Output = ()>, decided: impl FnOnce()) -> Waited {
-        if installed::mode() == Some(mycelium_sim::Mode::Replay) {
-            if recorded_another_wait(&self.stream) {
-                self.step().await;
-                return Waited::Elapsed;
-            }
-            decided();
-            stop.await;
-            return Waited::Stopped;
-        }
-        let won = tokio::select! { biased;
-            _ = stop => Waited::Stopped,
-            _ = self.step() => Waited::Elapsed,
-        };
-        if won == Waited::Stopped {
-            decided();
-        }
-        won
-    }
-}
-
-#[cfg(not(feature = "sim"))]
-impl Ticker {
-    /// The next tick, unless `stop` is ready first — see the section comment above [`Waited`].
-    pub async fn tick_or_stop(&mut self, stop: impl std::future::Future<Output = ()>, decided: impl FnOnce()) -> Waited {
-        let won = tokio::select! { biased;
-            _ = stop => Waited::Stopped,
-            _ = self.tick() => Waited::Elapsed,
-        };
-        if won == Waited::Stopped {
-            decided();
-        }
-        won
-    }
-}
-
-#[cfg(feature = "sim")]
-impl Ticker {
-    /// The next tick, unless `stop` is ready first; in a replay, the tick if the recording took it — see the
-    /// section comment above [`Waited`]. Cancel-safe as [`Self::tick`] is.
-    pub async fn tick_or_stop(&mut self, stop: impl std::future::Future<Output = ()>, decided: impl FnOnce()) -> Waited {
-        if installed::mode() == Some(mycelium_sim::Mode::Replay) {
-            if recorded_another_wait(&self.stream) {
-                self.tick().await;
-                return Waited::Elapsed;
-            }
-            decided();
-            stop.await;
-            return Waited::Stopped;
-        }
-        let won = tokio::select! { biased;
-            _ = stop => Waited::Stopped,
-            _ = self.tick() => Waited::Elapsed,
-        };
-        if won == Waited::Stopped {
-            decided();
-        }
-        won
-    }
 }
 
 // ── A bounded wait for something else (#833) ──────────────────────────────────────────────────
@@ -1431,8 +1352,7 @@ thread_local! {
 }
 
 /// The other side of `bounds`, which the recording says came first. Work that does not come, because the build departed or the
-/// recording stops here, diverges by the first bound's name. The machine's time and a thread of its own, not a timer: a timer would
-/// let a paused clock run ahead of work that another thread does.
+/// recording stops here, diverges by the first bound's name.
 #[cfg(feature = "sim")]
 async fn as_recorded<T>(bounds: &[(String, u64)], other: impl std::future::Future<Output = T>) -> T {
     let Some((stream, ms)) = bounds.first() else { return other.await };
@@ -1442,28 +1362,34 @@ async fn as_recorded<T>(bounds: &[(String, u64)], other: impl std::future::Futur
             panic!("replay diverged: the recording has waits on `{site}` with no number, so it is older than `{stream}`: record it again");
         }
     }
-    let mut other = std::pin::pin!(other);
-    loop {
-        let at = installed::position();
-        let (still_waiting, ended) = std::sync::mpsc::channel::<()>();
-        let (give_up, given_up) = tokio::sync::oneshot::channel::<()>();
-        let after = GIVE_UP_AFTER.with(|g| g.get());
-        std::thread::spawn(move || {
-            if ended.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) { let _ = give_up.send(()); }
-        });
-        tokio::select! { biased;
-            v = &mut other => return v,
-            _ = given_up => {}
-        }
-        drop(still_waiting);
-        if installed::position() == at {
+    tokio::select! { biased;
+        v = other => v,
+        after = nothing_moves() => {
             panic!(
                 "replay diverged: the recording has no sleep({ms}ms) on `{stream}`, so what it bounds ended first; here it has not, in {after:?} of \
                  the machine's time with no choice made. Another build, a recording that stops here, or a machine that was held for as long. \
                  Recorded next: {}",
                 installed::next_line().unwrap_or_else(|| "nothing".into()),
-            );
+            )
         }
+    }
+}
+
+/// Resolves when no choice was made for [`WORK_GIVE_UP`] of the machine's time, with that time. The machine's and a thread of its own,
+/// not a timer: a timer would let a paused clock run ahead of work that another thread does.
+#[cfg(feature = "sim")]
+async fn nothing_moves() -> std::time::Duration {
+    let after = GIVE_UP_AFTER.with(|g| g.get());
+    loop {
+        let at = installed::position();
+        let (still_waiting, ended) = std::sync::mpsc::channel::<()>();
+        let (give_up, given_up) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            if ended.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) { let _ = give_up.send(()); }
+        });
+        let _ = given_up.await;
+        drop(still_waiting);
+        if installed::position() == at { return after; }
     }
 }
 
@@ -2322,7 +2248,7 @@ mod tests {
 
     /// **#892: a chain of fixed waits replays as it was recorded however late its steps ran.** Each step held
     /// 10 ms: a chain that counted from each step's end would reach its 23rd step only after the long wait in the
-    /// recording, 200 ms before it on the replay's paused clock — the sibling below. On a grid the 25th step and
+    /// recording, 200 ms before it on the replay's paused clock — the sibling below, which only the arbiter's patience saves. On a grid the 25th step and
     /// the long wait fall due at one paused instant, and the arbiter orders them as the recording did, whichever
     /// that was. Written against the chained form first, and seen diverging.
     #[tokio::test(flavor = "current_thread")]
@@ -2339,12 +2265,10 @@ mod tests {
         assert!(ctx.kernel.is_exhausted(), "every recorded choice was consumed");
     }
 
-    /// The plant for the test above: the same chain as one `sleep_ms` after another, the form the tally heartbeat's
-    /// grace had. The recording's steps drift 10 ms each against the long wait, the replay's do not, and the replay
-    /// takes a step the recording had not reached when the long wait ended.
+    /// The same chain as one `sleep_ms` after another, which drifts in the recording and not in the replay: the replay takes a step 230 ms
+    /// of paused time after the wait that follows it asked, and the arbiter is that patient. It diverged while the arbiter gave up at 64.
     #[tokio::test(flavor = "current_thread")]
-    #[should_panic(expected = "replay diverged")]
-    async fn a_chain_of_waits_counted_from_each_end_diverges_once_lateness_adds_up_to_a_step() {
+    async fn a_chain_of_waits_counted_from_each_end_replays_though_its_recording_drifted() {
         install_recording();
         chain_against_one_wait(false, 10).await;
         let trace = installed::take().expect("installed").kernel.trace().clone();
@@ -2352,236 +2276,160 @@ mod tests {
         install_replaying_trace(trace);
         pause_clock_for_replay();
         chain_against_one_wait(false, 10).await;
+        let ctx = installed::take().expect("installed");
+        assert!(ctx.kernel.is_exhausted(), "every recorded choice was consumed");
     }
 
-    /// Which side of #913 a run takes.
+    /// What the loop of [`a_loop_and_its_shutdown`] is doing when the stop is sent.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum StopForm {
-        /// Before #913: the loop races `select! { biased; stop, wait }`, and the stopper signals after its first
-        /// recorded choice — the tally heartbeat and `shutdown_with_timeout` as they were.
-        Raced,
-        /// #913: the stopper asks, and records its [`stop_point`] there, before its first recorded choice and with
-        /// no await; only a replay's stopper waits, for the loop to decide, before the point.
-        Recorded,
-        /// The scoping plan's first form, refused in review: as `Recorded`, but the stopper waits in every mode,
-        /// between its ask and its stop point.
-        /// An await in the stopper's synchronous section is a scheduler hop in which a recording's other overdue
-        /// tasks record first. Under load the runtime's driver runs in that hop; an unrecorded 1 ms sleep before
-        /// the answer stands for it, so it runs every time.
-        WaitedEverywhere,
+    enum At {
+        /// Waiting, having taken one wait more than the replay's clock has reached.
+        Waiting,
+        /// In a pass, whose own recorded choices fall on both sides of the stop.
+        InAPass,
+        /// Not started: it starts while the shutdown runs.
+        NotStarted,
+        /// Ended by itself.
+        Ended,
     }
 
-    /// The stopper's first recorded choice after its stop.
+    /// The shutdown's first recorded choice.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum First {
-        /// None: the shutdown that had no frames to flush.
-        Nothing,
-        /// A seamed wait the arbiter holds — `shutdown-flush`.
-        Flush,
-        /// A strict read the arbiter does not hold — the sweep's wall reads and channel sends.
-        WallRead,
-    }
+    enum First { Nothing, Flush, WallRead }
 
-    /// The loop's period in [`a_loop_and_its_stopper`]: its waits fall due at 300, 600 and 900 ms.
+    /// The loop's period: its waits fall due at 0, 300, 600 and 900 ms.
     const LOOP_MS: u64 = 300;
-    /// The stopper's seamed wait, just after the loop's second.
-    const ONE_MS: u64 = 610;
-    /// The recording's thread hold after it, to 940 ms on the wall: past the loop's third deadline.
-    const HOLD_MS: u64 = 330;
-    /// A third task's seamed wait, due in the recording while the thread is held.
-    const OTHER_MS: u64 = 700;
 
-    /// **#913's race, made deterministic.** A loop of [`LOOP_MS`] waits (a [`SleepGrid`], or a `Skip` [`Ticker`])
-    /// and a stopper. The stopper's seamed [`ONE_MS`] wait is followed, in the recording only, by a [`HOLD_MS`]
-    /// thread hold — a loaded runner; it moves the recording's wall past the loop's 900 ms deadline and leaves the
-    /// replay's paused clock at 610 ms. With `poll_before_ask` an unrecorded 5 ms wait follows (the y2 driver's
-    /// 25 ms poll), in which the recording's loop takes its overdue third wait and records it; the replay's stopper
-    /// is then at 615 ms, 285 ms before that wait falls due on the paused clock — more than the arbiter holds a
-    /// choice (4,096 rounds with a 1 ms paused sleep every 64: about 64 sleeps, which measured over 83 ms of paused
-    /// time here). Then the stop, and the stopper's first recorded choice. `other` adds a seamed [`OTHER_MS`] wait
-    /// in a third task.
-    ///
-    /// **The recording reaches its case every run** (#913's review: two plants missed it under load). A loaded
-    /// runner can wake the stopper's [`ONE_MS`] wait in the same turn as the loop's wait 10 ms before it, and the
-    /// hold then runs before the loop took that wait; with `Skip` the loop's next deadline moves past the hold and
-    /// no tie is left. So the recording's stopper waits, unrecorded, until the loop has taken every wait due by
-    /// [`ONE_MS`], and, where the case needs it, until the loop has taken its overdue wait in the poll or the other
-    /// task has recorded its wait in the hop. Each wait stands for what the runner does in that turn, and only the
-    /// recording takes it; [`record_and_replay_a_loop_and_its_stopper`] checks the trace for the case.
-    async fn a_loop_and_its_stopper(ticker: bool, form: StopForm, first: First, poll_before_ask: bool, other: bool) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        /// The recording's turn until `reached`: unrecorded 1 ms waits, which only the recording takes.
+    /// **A stop raced by a loop, made deterministic.** The recording's thread is held at 610 ms for 330 ms, a loaded runner, and
+    /// then waits, unrecorded, until the loop has taken its overdue wait of 900 ms. The replay's paused clock stands at 610 ms then,
+    /// 290 ms before that wait falls due. `fenced`: with the two fences, or without. Answers how many waits the loop took.
+    async fn a_loop_and_its_shutdown(at: At, first: First, fenced: bool) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         async fn until(reached: impl Fn() -> bool) {
-            while !reached() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
+            while !reached() { tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
         }
         let replaying = is_replaying();
         let waits = std::sync::Arc::new(AtomicUsize::new(0));
-        let other_done = std::sync::Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-        let (decided_tx, mut decided_rx) = tokio::sync::watch::channel(false);
-        let loop_waits = waits.clone();
-        let the_loop = tokio::spawn(async move {
-            let mut grid = sleep_grid_ms("loop", LOOP_MS);
-            let mut tick = interval_ms("loop", LOOP_MS, tokio::time::MissedTickBehavior::Skip);
-            for _ in 0..10 {
-                let mut rx = stop_rx.clone();
-                let stop = async move { let _ = rx.wait_for(|v| *v).await; };
-                let decided = || { decided_tx.send_replace(true); };
-                let waited = match form {
-                    StopForm::Raced => tokio::select! { biased;
-                        _ = stop => Waited::Stopped,
-                        _ = async { if ticker { tick.tick().await } else { grid.step().await } } => Waited::Elapsed,
-                    },
-                    _ if ticker => tick.tick_or_stop(stop, decided).await,
-                    _ => grid.step_or_stop(stop, decided).await,
-                };
-                if waited == Waited::Stopped {
-                    break;
+        let (stop_tx, _) = tokio::sync::watch::channel(false);
+        let start = |ends_after: usize| {
+            let (waits, mut stop) = (waits.clone(), stop_tx.subscribe());
+            tokio::spawn(async move {
+                let mut tick = interval_ms("loop", LOOP_MS, tokio::time::MissedTickBehavior::Skip);
+                for _ in 0..ends_after {
+                    tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|v| *v) => break,
+                        _ = tick.tick() => {}
+                    }
+                    if waits.fetch_add(1, Ordering::SeqCst) == 3 && at == At::InAPass {
+                        let _ = wall_now_ms();
+                        sleep_ms("loop/pass", 40).await;
+                        let _ = rng_u64_below("loop/draw", 1_000);
+                        sleep_ms("loop/pass", 40).await;
+                    }
                 }
-                loop_waits.fetch_add(1, Ordering::SeqCst);
-            }
-            // The loop's exit answers too, as the heartbeat's drop guard does.
-            decided_tx.send_replace(true);
-        });
-        let other_recorded = other_done.clone();
-        let other = other.then(|| tokio::spawn(async move {
-            sleep_ms("other", OTHER_MS).await;
-            other_recorded.store(true, Ordering::SeqCst);
-        }));
-        sleep_ms("one", ONE_MS).await;
-        let due = loop_waits_due_by(ticker, ONE_MS);
-        if !replaying {
-            until(|| waits.load(Ordering::SeqCst) >= due).await;
-            std::thread::sleep(std::time::Duration::from_millis(HOLD_MS));
-        }
-        if poll_before_ask {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            if !replaying {
-                until(|| waits.load(Ordering::SeqCst) > due).await;
-            }
-        }
-        let first_choice = || async move {
-            match first {
-                First::Nothing => {}
-                First::Flush => sleep_ms("flush", 2).await,
-                First::WallRead => { let _ = wall_now_ms(); }
-            }
+            })
         };
-        match form {
-            StopForm::Raced => {
-                first_choice().await;
-                stop_tx.send_replace(true);
-            }
-            StopForm::Recorded => {
-                if replaying {
-                    let _ = decided_rx.wait_for(|d| *d).await;
-                }
-                stop_point("loop");
-                stop_tx.send_replace(true);
-                first_choice().await;
-            }
-            StopForm::WaitedEverywhere => {
-                stop_tx.send_replace(true);
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                if !replaying && other.is_some() {
-                    until(|| other_done.load(Ordering::SeqCst)).await;
-                }
-                let _ = decided_rx.wait_for(|d| *d).await;
-                stop_point("loop");
-                first_choice().await;
-            }
+        let mut the_loop = (at != At::NotStarted).then(|| start(if at == At::Ended { 2 } else { 10 }));
+        sleep_ms("one", 610).await;
+        if !replaying {
+            std::thread::sleep(std::time::Duration::from_millis(330));
+            if matches!(at, At::Waiting | At::InAPass) { until(|| waits.load(Ordering::SeqCst) == 4).await; }
         }
-        for h in std::iter::once(the_loop).chain(other) {
-            if let Err(e) = h.await {
-                std::panic::resume_unwind(e.into_panic());
-            }
+        if fenced { fence(FENCE_BEGIN).await; }
+        match first {
+            First::Nothing => {}
+            First::Flush => sleep_ms("flush", 2).await,
+            First::WallRead => { let _ = wall_now_ms(); }
         }
+        if at == At::NotStarted { the_loop = Some(start(10)); }
+        if fenced { fence(FENCE_STOP).await; }
+        stop_tx.send_replace(true);
+        if let Err(e) = the_loop.expect("started").await { std::panic::resume_unwind(e.into_panic()); }
+        waits.load(Ordering::SeqCst)
     }
 
-    /// How many of the loop's waits fall due by `ms`: a grid's first is one period in, a ticker's is immediate.
-    fn loop_waits_due_by(ticker: bool, ms: u64) -> usize {
-        (ms / LOOP_MS) as usize + usize::from(ticker)
-    }
-
-    /// Record [`a_loop_and_its_stopper`], check the recording reached its case, replay it on the paused clock, and
-    /// require the whole trace consumed. The case: with `poll_before_ask` the loop took the wait that ties with the
-    /// stop (one more than were due by [`ONE_MS`]); with `WaitedEverywhere` and `other`, the other task's wait sits
-    /// before the stop point. A plant that missed its case would pass for the wrong reason, or fail to fail.
-    async fn record_and_replay_a_loop_and_its_stopper(ticker: bool, form: StopForm, first: First, poll_before_ask: bool, other: bool) {
+    async fn record_and_replay_a_shutdown(at: At, first: First, fenced: bool) {
         install_recording();
-        a_loop_and_its_stopper(ticker, form, first, poll_before_ask, other).await;
+        let took = a_loop_and_its_shutdown(at, first, fenced).await;
         let trace = installed::take().expect("installed").kernel.trace().clone();
         let text = trace.to_text();
-        let lines: Vec<&str> = text.lines().collect();
-        let at = |stream: &str, op: &str| lines.iter().position(|l| l.contains(&format!("\t{stream}\t{op}(")));
-        if poll_before_ask {
-            let loop_waits = lines.iter().filter(|l| l.contains("\tloop\t") && !l.contains("\tstop(")).count();
-            assert_eq!(loop_waits, loop_waits_due_by(ticker, ONE_MS) + 1, "the recording's loop took the wait that ties with the stop:\n{text}");
-        }
-        if form == StopForm::WaitedEverywhere && other {
-            let (other_at, stop_at) = (at("other", "sleep"), at("loop", "stop"));
-            assert!(other_at.is_some() && other_at < stop_at, "the other task's wait was recorded inside the stopper's section:\n{text}");
+        let waits = match at { At::Waiting | At::InAPass => 4, At::Ended => 2, At::NotStarted => 0 };
+        assert_eq!(took, waits, "the recording is not the case meant:\n{text}");
+        if at == At::InAPass && fenced {
+            let line = |of: &str| text.lines().enumerate().filter(|(_, l)| l.contains(of)).last().expect("recorded").0;
+            assert!(line("\tloop/pass\t") > line(FENCE_STOP), "the pass did not outlast the stop:\n{text}");
         }
         install_replaying_trace(trace.clone());
         pause_clock_for_replay();
-        a_loop_and_its_stopper(ticker, form, first, poll_before_ask, other).await;
+        let again = a_loop_and_its_shutdown(at, first, fenced).await;
         let ctx = installed::take().expect("installed");
         resume_clock_after_replay();
-        assert!(ctx.kernel.is_exhausted(), "the replay stopped at {} of {} recorded choices:\n{}", ctx.kernel.position(), trace.len(), trace.to_text());
+        assert!(ctx.kernel.is_exhausted(), "the replay stopped at {} of {} recorded choices:\n{text}", ctx.kernel.position(), trace.len());
+        assert_eq!(again, took, "{at:?}, {first:?}: the replay's loop took another number of waits");
     }
 
-    /// **#913: a wait and a stop that tie replay as recorded.** The recording's loop took its third wait in the
-    /// stopper's unrecorded poll, the replay's would reach it 285 ms after the stop — every first choice the
-    /// stopper can have, on a grid and on a ticker. The trace says the loop waited and was then stopped; the
-    /// replay takes the wait whatever the stop says, and the replay's stopper waits for the loop to decide before
-    /// its stop point. Each `Raced` sibling below is the same run before #913, and fails.
+    /// **A stop replays as recorded, whatever the loop was doing when it came** (#913, #1107): waiting, in the middle of a pass that
+    /// ends after the stop, not started yet, or ended by itself; and whatever the shutdown records first.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_wait_and_a_stop_that_tie_replay_as_recorded() {
-        for ticker in [false, true] {
+    async fn a_shutdown_replays_whatever_a_loop_was_doing() {
+        for at in [At::Waiting, At::InAPass, At::NotStarted, At::Ended] {
             for first in [First::Nothing, First::Flush, First::WallRead] {
-                record_and_replay_a_loop_and_its_stopper(ticker, StopForm::Recorded, first, true, false).await;
+                record_and_replay_a_shutdown(at, first, true).await;
             }
         }
     }
 
-    /// Before #913, the stopper's flush first (F2): its seamed 2 ms wait is the replay's next request, the
-    /// recording's next choice is the loop's wait 283 ms away on the paused clock, and the arbiter gives up.
-    #[tokio::test(flavor = "current_thread")]
-    #[should_panic(expected = "replay diverged")]
-    async fn before_913_a_raced_grid_step_stalls_the_stoppers_flush() {
-        record_and_replay_a_loop_and_its_stopper(false, StopForm::Raced, First::Flush, true, false).await;
-    }
-
-    /// The same, on a ticker.
-    #[tokio::test(flavor = "current_thread")]
-    #[should_panic(expected = "replay diverged")]
-    async fn before_913_a_raced_tick_stalls_the_stoppers_flush() {
-        record_and_replay_a_loop_and_its_stopper(true, StopForm::Raced, First::Flush, true, false).await;
-    }
-
-    /// Before #913, nothing recorded after the stop (F1): the replay's stop wins the race the recording's wait
-    /// won, and the recorded wait is never consumed.
+    /// Without the fences the replay's stop comes before the wait the recording took, and that wait is never consumed.
     #[tokio::test(flavor = "current_thread")]
     #[should_panic(expected = "the replay stopped at")]
-    async fn before_913_a_raced_grid_step_is_dropped_by_the_stop() {
-        record_and_replay_a_loop_and_its_stopper(false, StopForm::Raced, First::Nothing, true, false).await;
+    async fn without_a_fence_the_stop_drops_a_recorded_wait() {
+        record_and_replay_a_shutdown(At::Waiting, First::Nothing, false).await;
     }
 
-    /// The same, on a ticker.
-    #[tokio::test(flavor = "current_thread")]
-    #[should_panic(expected = "the replay stopped at")]
-    async fn before_913_a_raced_tick_is_dropped_by_the_stop() {
-        record_and_replay_a_loop_and_its_stopper(true, StopForm::Raced, First::Nothing, true, false).await;
-    }
-
-    /// Before #913, a strict read first (F3): the arbiter does not hold it, so it meets the loop's recorded wait
-    /// at once.
+    /// Without the fences the shutdown's strict read meets the loop's recorded wait.
     #[tokio::test(flavor = "current_thread")]
     #[should_panic(expected = "replay diverged")]
-    async fn before_913_a_raced_grid_step_meets_the_stoppers_strict_read() {
-        record_and_replay_a_loop_and_its_stopper(false, StopForm::Raced, First::WallRead, true, false).await;
+    async fn without_a_fence_a_strict_read_meets_a_recorded_wait() {
+        record_and_replay_a_shutdown(At::Waiting, First::WallRead, false).await;
+    }
+
+    /// A loop that takes a wait the recording did not take diverges by name, after the arbiter's patience: it is held, not
+    /// let pass, and not held for ever.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "replay diverged")]
+    async fn a_wait_past_the_recordings_last_still_diverges() {
+        install_recording();
+        sleep_ms("loop", 5).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        install_replaying_trace(trace);
+        pause_clock_for_replay();
+        GIVE_UP_AFTER.with(|g| g.set(std::time::Duration::from_millis(300)));
+        sleep_ms("loop", 5).await;
+        sleep_ms("loop", 5).await;
+    }
+
+    /// A node cut off, its loops aborted with no shutdown: the replay's loop is held at the wait the recording never completed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_loop_cut_off_replays_without_a_fence() {
+        async fn cut() {
+            let the_loop = tokio::spawn(async {
+                let mut tick = interval_ms("loop", LOOP_MS, tokio::time::MissedTickBehavior::Skip);
+                loop { tick.tick().await; }
+            });
+            sleep_ms("one", 610).await;
+            the_loop.abort();
+            if let Err(e) = the_loop.await && e.is_panic() { std::panic::resume_unwind(e.into_panic()); }
+        }
+        install_recording();
+        cut().await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        install_replaying_trace(trace);
+        pause_clock_for_replay();
+        cut().await;
+        let ctx = installed::take().expect("installed");
+        resume_clock_after_replay();
+        assert!(ctx.kernel.is_exhausted(), "every recorded choice was consumed");
     }
 
     /// A bound of 60 ms on work that ends after `ends_after` ms, waking its waiter `wakes` times before; a recorded read of
@@ -2763,69 +2611,6 @@ mod tests {
     #[should_panic(expected = "replay diverged")]
     async fn before_833_a_bound_that_ran_out_asks_for_another_span() {
         record_and_replay_work_under_a_bound(120, 3, true, true).await;
-    }
-
-    /// **The stopper's wait is replay-only** (#913's review). The recording's thread is held while the loop's wait
-    /// and another task's fall due, and the stopper asks with no poll in between, so neither ran. With the ask
-    /// synchronous, its stop point and its strict read are recorded first and the other wait after; the replay's
-    /// stopper waits for the loop
-    /// (decided at its previous wait, so at once), and the arbiter orders the rest. The sibling waits in the
-    /// recording too.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_stopper_that_asks_without_an_await_keeps_its_section_whole() {
-        for ticker in [false, true] {
-            record_and_replay_a_loop_and_its_stopper(ticker, StopForm::Recorded, First::WallRead, false, true).await;
-        }
-    }
-
-    /// The plant for the test above, the scoping plan's first form: a stopper that waits for the loop's answer in
-    /// the recording as well hands the scheduler a turn inside what was its synchronous section, the other task's
-    /// overdue wait is recorded in it, and the replay's strict read — the other wait 89 ms away on the paused
-    /// clock — meets it.
-    #[tokio::test(flavor = "current_thread")]
-    #[should_panic(expected = "replay diverged")]
-    async fn a_stopper_that_waits_while_recording_opens_its_section_to_other_tasks() {
-        record_and_replay_a_loop_and_its_stopper(false, StopForm::WaitedEverywhere, First::WallRead, false, true).await;
-    }
-
-    /// A loop cut off before it decided — its task aborted, as a cut node's runtime is dropped, with no stop
-    /// recorded. A replay's loop finds nothing more of its stream, waits for a stop, and consumes nothing; it does
-    /// not panic. Grid and ticker.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_loop_cut_off_before_its_stop_replays_without_a_stop() {
-        async fn cut(ticker: bool) {
-            let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-            let the_loop = tokio::spawn(async move {
-                let mut grid = sleep_grid_ms("loop", LOOP_MS);
-                let mut tick = interval_ms("loop", LOOP_MS, tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    let mut rx = stop_rx.clone();
-                    let stop = async move { let _ = rx.wait_for(|v| *v).await; };
-                    let waited = if ticker { tick.tick_or_stop(stop, || {}).await } else { grid.step_or_stop(stop, || {}).await };
-                    if waited == Waited::Stopped {
-                        break;
-                    }
-                }
-            });
-            sleep_ms("one", ONE_MS).await;
-            the_loop.abort();
-            match the_loop.await {
-                Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-                _ => {}
-            }
-        }
-        for ticker in [false, true] {
-            install_recording();
-            cut(ticker).await;
-            let trace = installed::take().expect("installed").kernel.trace().clone();
-            assert!(!trace.to_text().contains("stop("), "no stop recorded: {}", trace.to_text());
-            install_replaying_trace(trace);
-            pause_clock_for_replay();
-            cut(ticker).await;
-            let ctx = installed::take().expect("installed");
-            resume_clock_after_replay();
-            assert!(ctx.kernel.is_exhausted(), "every recorded choice was consumed");
-        }
     }
 
     fn install_replaying_trace(trace: mycelium_sim::trace::Trace) {
