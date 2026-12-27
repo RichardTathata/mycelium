@@ -169,7 +169,8 @@ async fn of_two_proposers_at_one_ballot_the_one_that_sorts_lower_stands_back() {
     let me = a.node_id().id_hash();
     let slot: Arc<str> = Arc::from(SLOT);
     a.task_ctx.consensus_accepted.pin().insert(Arc::clone(&slot), AcceptorSlot { promised: 5, promised_to: Some(me), ..AcceptorSlot::default() });
-    let other = |above: bool| (15_700..15_799).map(|p| NodeId::new("127.0.0.1", p).unwrap()).find(|n| (n.id_hash() > me) == above).unwrap();
+    // Every port: this node's own hash can sort above, or below, all of a hundred (CI on #1199).
+    let other = |above: bool| (1..=65_535).map(|p| NodeId::new("127.0.0.1", p).unwrap()).find(|n| (n.id_hash() > me) == above).unwrap();
     for (rival, ballot, waits) in [(other(true), 5, true), (other(false), 5, false), (other(false), 6, true), (other(true), 4, false)] {
         let mut rivals = Rivals::listen(&a.task_ctx);
         let prepare = ConsensusMsg::PrepareTerm { slot: Arc::clone(&slot), ballot, proposer: rival.clone() };
