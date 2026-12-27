@@ -219,6 +219,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The public AgentFacts board is rendered at most about once a second** (#1206). `GET /.well-known/agent-facts/domain.json` verified
+  every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
+  requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second. It
+  is dropped when a key it was judged by is no longer trusted. A new field can show a second later.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

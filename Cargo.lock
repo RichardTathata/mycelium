@@ -2418,6 +2418,7 @@ version = "2.46.0"
 dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
+ "bytes",
  "ed25519-dalek",
  "metrics",
  "mycelium",

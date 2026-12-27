@@ -332,7 +332,7 @@ pub(crate) fn count_refused(record: Refused, why: FactsRefused) {
 
 /// How many times this process read an AgentFacts record as absent because it did not verify, for any reason
 /// [`FactsRefused`] names, or because it was too deep for the board's puller to parse. Process-wide, since start, and
-/// a rate of reads, not a number of records: a refused field on the board counts at every pull. Not counted: a stale
+/// a rate of reads, not a number of records: a refused field counts at each rendering of the board, at most about one a second. Not counted: a stale
 /// field, and a field of a node whose keys this node does not know, which is not judged.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

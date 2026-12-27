@@ -171,7 +171,7 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
 /// key is trusted. Never the raw `sys/identity/{node}` value, which any member can write and which
 /// knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
 /// writes it: `127.0.0.1:07946` parses to `127.0.0.1:7946`, whose fields are not at that path.
-fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
+pub(crate) fn trusted_keys(agent: &GossipAgent, node: &str) -> Vec<PublicKey> {
     match node.parse() {
         Ok(n) if is_canonical(&n, node) => agent.trusted_public_keys(&n),
         _ => Vec::new(),
@@ -227,8 +227,17 @@ pub struct NodeFacts {
 /// to parse the board with it. A field is served with the value its
 /// verified bytes say, so a member's rewrite of a signed `2` to `2.0` is not passed on.
 pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
+    domain_facts_under(agent, ttl_ms).0
+}
+
+/// The keys each node with facts was judged by, as [`trusted_keys`] gave them; none for a node this one does not know.
+pub(crate) type JudgedBy = Vec<(String, Vec<PublicKey>)>;
+
+/// [`domain_facts`], and the keys it judged them by: the board is as good as those.
+pub(crate) fn domain_facts_under(agent: &GossipAgent, ttl_ms: u64) -> (Vec<NodeFacts>, JudgedBy) {
     use base64::Engine as _;
-    let Some(fleet) = agent.fleet_id() else { return Vec::new() };
+    let mut judged_by = Vec::new();
+    let Some(fleet) = agent.fleet_id() else { return (Vec::new(), judged_by) };
     let now = now_ms();
     let mut by_node: BTreeMap<String, Vec<(String, SignedField)>> = BTreeMap::new();
     for (key, bytes) in agent.kv().scan_prefix(FACTS_PREFIX) {
@@ -247,6 +256,7 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
     let mut out = Vec::new();
     for (node, fields) in by_node {
         let keys = trusted_keys(agent, &node);
+        judged_by.push((node.clone(), keys.clone()));
         // The published key is the node's *current* identity — first in its published history, if the
         // node trusts that key (the history is a plain KV value; only its order is read from it, never
         // which keys count) — else this node's own current key for itself, else any trusted key. Fields
@@ -276,7 +286,7 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
             fields: verified,
         });
     }
-    out
+    (out, judged_by)
 }
 
 #[cfg(test)]

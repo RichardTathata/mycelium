@@ -38,6 +38,11 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   **What an anonymous caller learns:** `domain.json` discloses every publishing node's gossip address (its node id)
   and Ed25519 identity key, as it did before SR1. That is opt-in — nothing is served until the routes are mounted — and
   is now declared.
+- **The board is rendered at most about once a second** however many ask, off the async workers, since rendering verifies every
+  field (about 80 ms for 2,000). A field published in that second shows after it; a key no longer trusted takes its fields off with
+  the next request (`requests_within_the_window_share_one_rendering`,
+  `a_revoked_keys_field_leaves_the_kept_board_with_the_next_request`, in
+  [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs)).
 - `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer` and
   `every_route_is_declared_public_with_a_reason`, in [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs).
 - [`try_publish_field`](../../mycelium-agentfacts/src/crdt.rs) to add a signed field to the domain board — republish it within
@@ -89,7 +94,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   `mycelium_agentfacts_records_refused_total{record,reason}` count a document or a field read as absent, by the reason's
   [`code`](../../mycelium-agentfacts/src/refused.rs): forged or altered, another node's or another fleet's, in another form.
   It is a rate of reads: one bad field on the board counts at every
-  pull. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
+  rendering, about one a second under load. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
   [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs):
   `a_field_does_not_verify_as_a_document`, `a_document_in_another_form_is_refused_by_name`,
   `a_field_in_another_form_is_refused_by_name`, `every_changed_vector_is_refused_by_name`,
