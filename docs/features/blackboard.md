@@ -54,8 +54,9 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   presence), and two different equalities on one key match nothing (engineering review ER29).
 
 - No guarantee or rule id of its own; a claim door can hold work under the [exposure policy](exposure-policy.md).
-- **Not built:** exactly-once processing — one claimer wins, but a re-queued claim can be processed again, so the effect
-  should be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts; durability of the
+- **Not built:** exactly-once processing — one claimer wins, but a re-queued claim can be processed again, and after a change
+  of the primary a fact can be claimed twice, also while its first claimer still has it, so the effect
+  must be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts; durability of the
   last ~1 s at a clean shutdown, which does not fsync the WAL ([companions § mycelium-blackboard](../operations/companions.md#mycelium-blackboard--shared-fact-pool)).
 - **A fact's id is not reissued, under one assumption** (ER3): a board with no id history (transient, or a missing or
   empty WAL) starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, a WAL with history at its

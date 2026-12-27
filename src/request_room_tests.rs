@@ -497,3 +497,39 @@ async fn disconnect_peer_ends_a_pinned_writer_that_is_backing_off() {
     b.shutdown().await;
     assert!(stopped, "disconnect_peer told the backing-off writer to stop");
 }
+
+/// **A copy that never left is no answer to the call** (#753). B refuses A's call `unknown_signer`; by then A's writer to B is
+/// held and full, so the next copy finds no room until the call's timeout. The answer is B's refusal, by which nothing
+/// ran, and not `NotSent`, which would say that nothing was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_found_no_room_leaves_the_refusal_as_the_answer() {
+    const REFUSAL: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
+    let (a, b, nb, _served) = pair().await;
+    let (came, comes) = tokio::sync::oneshot::channel::<()>();
+    let (full, is_full) = tokio::sync::oneshot::channel::<()>();
+    {
+        let (b2, mut rx) = (Arc::clone(&b), b.service().rpc_rx("room.refused"));
+        tokio::spawn(async move {
+            let first = rx.recv().await.expect("the call");
+            let _ = came.send(());
+            let _ = is_full.await;
+            b2.service().rpc_respond(&first, REFUSAL.to_vec());
+        });
+    }
+    let (a2, nb2) = (Arc::clone(&a), nb.clone());
+    let call = tokio::spawn(async move {
+        crate::agent::gateway_caller::call_until_known(&a2.task_ctx, nb2, "room.refused".into(), Bytes::from_static(b"go"), Duration::from_secs(25), || false).await
+    });
+    tokio::time::timeout(Duration::from_secs(20), comes).await.expect("B has the call").unwrap();
+    let mut hooks = Hooks(Vec::new());
+    let hold = hold_and_fill(&a, &nb, &mut hooks).await;
+    full.send(()).unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(40), call).await.expect("answered").unwrap();
+    let not_sent = a.task_ctx.request_sends.not_sent.load(Ordering::Relaxed);
+    hold.release();
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(not_sent, 1, "the second copy found no room");
+    assert_eq!(reply, Ok(Bytes::from_static(REFUSAL)));
+}

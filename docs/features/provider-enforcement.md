@@ -167,8 +167,8 @@ confirmed stop, checked against the class's bound. CI runs it.
   `rpc_rx` receiver is refused one (`rpc_rx`) unless it declares that it stops when its call's authority lapses
   ([`stops_when_authority_lapses`](../../src/agent/rpc.rs)), and a declared receiver's late answers are counted
   (`rpc_rx_answered_after_lapse`), not refused ([ledger](../operations/what-is-proven.md#rpc-rx-cancellable-not-refused)); a
-  revoked term under a rule that is not cancellable is best effort, since a relay that strips
-  `cm` makes the call run; a broader allowance listed first makes a cancellable rule inert ([§104](../guide/deprecations.md#104-a-cancellable-rule-requires-the-calls-call-mandate-at-the-provider-cm-in-the-caller-envelope-2410-identity-and-lifecycle-i4-pr-1b)).
+  revoked term under a rule that is not cancellable is best effort: a gateway
+  that mints no `cm` for it cannot cancel it (a relay that takes `cm` out is refused `bad_signature`); a broader allowance listed first makes a cancellable rule inert ([§104](../guide/deprecations.md#104-a-cancellable-rule-requires-the-calls-call-mandate-at-the-provider-cm-in-the-caller-envelope-2410-identity-and-lifecycle-i4-pr-1b)).
 - **Not built:** on the deferred-check path (a check settling a seat claim), a `withdrawn` refusal (the serve loop
   ended with the check in flight) and the *authority not established* answer to a check whose task panicked can follow
   a permit, and leave its `execution: attempted` alone in the journal: neither has the permit where it is made.

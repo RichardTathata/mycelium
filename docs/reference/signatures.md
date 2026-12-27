@@ -5,9 +5,10 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains, `consensus/message`,
-> `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
-> until then is signed as before. The
+> **Not built yet, for most records.** Signed in this form today are a gateway's
+> [caller envelope](#what-a-caller-envelope-signs), the three `federation/` domains, `consensus/message`,
+> `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
+> in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
@@ -133,7 +134,6 @@ fleet does not compile.
 | `capability/policy` | pair | fleet |
 | `consensus/message` | Ed25519 | fleet |
 | `call/envelope` | Ed25519 | fleet |
-| `call/exchanged-token` | Ed25519 | fleet |
 | `call/client` | Ed25519 | fleet |
 | `call/window` | Ed25519 | fleet |
 | `grant/decision-service` | Ed25519 | fleet |
@@ -188,6 +188,27 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 `mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,
 `audit/anchor`.
 
+## What a caller envelope signs
+
+A gateway's statement of whose call it carries. `text` is a `u32` length and UTF-8 bytes; integers are little-endian.
+
+`call/envelope`: `text` principal ‖ `text` gateway node ‖ `u32` count of scopes ‖ each scope as `text` ‖ `u64` issue time in
+ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node ‖ `text` kind of call ‖ one byte, `1` where the
+call names the resource it acts on and `0` where it does not ‖ `text` that resource, empty where there is none ‖ SHA-256 of
+what travels beside the statement (32).
+
+What travels beside it is the mandate (`m`), the gateway's `call:` mandate (`cm`), the client's signature (`cs`), its nonce
+(`cn`) and an OIDC user's exchanged token (`ot`), in that order: for each, one byte, `1` where the envelope has it and `0`
+where it has not or holds `null`, ‖ `text`, empty where there is none. The text of the token is the token; of the others, their
+canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). So the digest binds that each is there, and what it says as RFC
+8785 writes it: two numbers beyond 2^53 that round alike, or a name given twice with the same last value, read the same. The
+records inside are signed themselves.
+
+The verifier takes the keys it trusts for the gateway node, which must be the frame's sender, its own fleet, and **the kind the
+call came under**: the envelope does not carry a kind, so a call moved to another one does not verify. It refuses a
+target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. A
+mandate, the client's own signature and an exchanged token prove themselves; what this adds is that they were there, or were not.
+
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
@@ -202,7 +223,8 @@ it takes the key itself, and whoever holds the key could sign without it.
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The Rust, Python and TypeScript tests read the same files.
+signatures, from a script that uses no Mycelium code. The payloads of `call/envelope` are of the record's own layout, with what
+they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does
 not list, in Rust, Python, TypeScript and shell, examples and templates included; on a listed one that is gone; and on a

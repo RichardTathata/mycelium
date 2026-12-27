@@ -65,6 +65,16 @@ impl Term {
 pub struct ItemId(u128); // the term, then the counter: as one number, 16 bytes in every map, where two fields take 32
 
 impl ItemId {
+    /// The id that follows, for the end of a range: of the next term where this is the last of one.
+    pub(super) fn following(self) -> Option<ItemId> {
+        self.0.checked_add(1).and_then(ItemId::from_u128).or_else(|| (self.0 >> 32).checked_add(1).filter(|t| *t < 1 << 96).and_then(|t| ItemId::from_u128(t << 32)))
+    }
+
+    /// The first id that there can be after all of `term`.
+    pub(super) fn after_term(term: Term) -> Option<ItemId> {
+        term.0.checked_add(1).filter(|t| *t < 1 << 96).and_then(|t| ItemId::from_u128(t << 32))
+    }
+
     /// Before every id.
     pub const FIRST: ItemId = ItemId(0);
 
@@ -178,6 +188,11 @@ impl IdSource {
 
     pub fn term(&self) -> Term {
         self.term
+    }
+
+    /// The id that [`issue`](Self::issue) gives next, unless the term is used up. No item of this term stands at it or after it.
+    pub fn upcoming(&self) -> Option<ItemId> {
+        ItemId::new(self.term, self.next)
     }
 
     /// The next id. `None` when the term is used up: [`open`](Self::open) another.
