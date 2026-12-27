@@ -843,6 +843,12 @@ pub struct SystemStats {
     /// stays until the peer closes it). `0` without the `tls` feature.
     pub sessions_closed_by_removal: u64,
 
+    /// Cumulative peers of another wire version refused: a connection closed at its first frame, or a failure-detector
+    /// datagram dropped, before anything of it was decoded. A 2.x node keeps dialling and probing, so the figure climbs
+    /// while one is configured to reach this node; the log names one a minute. On a TLS mesh its handshake is refused first.
+    /// By door on `GET /stats` `wire_version_refused_by_door`.
+    pub wire_version_refused: u64,
+
     /// Cumulative identity-anchor conflicts (identity-auth Phase 1b): a `sys/identity/{V}` KV
     /// entry introduced a key differing from `V`'s CA-anchored (mTLS-cert) key. A poisoning
     /// signal; may briefly rise on a legitimate rotation until the new key is re-anchored.
@@ -1999,6 +2005,8 @@ impl GossipAgent {
         let rpc_pending: RpcPending = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let rpc_reply_sender_mismatches = Arc::new(AtomicU64::new(0));
         let core_ctx = Arc::new(CoreCtx {
+            #[cfg(feature = "tls")]
+            sig_keys: Default::default(),
             node_id:         node_id.clone(),
             // WS-C M9: snapshot the hot-tunable subset from the (M8-derived) config.
             hot:             Arc::new(mycelium_core::context::HotConfig::from_config(&config)),
@@ -3145,7 +3153,8 @@ impl GossipAgent {
     /// Sign `payload` with this node's identity key as a record that **states the fleet it comes from**, for readers that
     /// may be in none: AgentFacts' two kinds, [`FACTS_DOCUMENT`](crate::sig::domain::FACTS_DOCUMENT) and
     /// [`FACTS_FIELD`](crate::sig::domain::FACTS_FIELD), are the only ones [`Origin`](crate::sig::Origin) allows. The fleet
-    /// is this node's ([`fleet_id`](Self::fleet_id)), and the record must carry it. `None` without a `tls` identity. For the
+    /// is this node's ([`fleet_id`](Self::fleet_id)), and the record must carry it. **`payload` is signed as given**: nothing
+    /// here checks that it is AgentFacts, or that it is about this node. `None` without a `tls` identity. For the
     /// `mycelium-agentfacts` companion, which builds and reads the payloads.
     #[cfg(feature = "tls")]
     pub fn sign_origin(&self, domain: &crate::sig::Domain<crate::sig::Origin>, payload: &[u8]) -> Option<crate::sig::Signature> {
@@ -3187,6 +3196,13 @@ impl GossipAgent {
             }
         }
         keys
+    }
+
+    /// [`trusted_identity_keys`](Self::trusted_identity_keys) as the signing envelope's verifier takes them
+    /// ([`sig::verify`](crate::sig::verify)), each read once and kept.
+    #[cfg(feature = "tls")]
+    pub fn trusted_public_keys(&self, node: &NodeId) -> Vec<crate::sig::PublicKey> {
+        self.trusted_identity_keys(node).iter().filter_map(|raw| self.task_ctx.sig_keys.ed25519(raw)).collect()
     }
 
     /// **A change of roots** (identity-and-lifecycle I2): this node changes **its own** trust to `roots` and presents

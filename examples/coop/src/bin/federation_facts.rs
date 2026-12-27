@@ -90,7 +90,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let signed = signed.expect("coop-b fetched coop-a's AgentFacts (with its capability)");
     // Act on the document the verified bytes say, not the one presented beside the signature (#933).
-    let doc = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify with the key and the fleet served beside it");
+    let doc = signed.verified_as_stated().expect("[coop-b] A's self-signed AgentFacts must verify with the key and the fleet served beside it");
+    // The document says which key signed it, not whose key that is: anyone can sign one that names coop-a's node and fleet. So
+    // coop-b holds coop-a's key from the people who run it, and compares. Here both run in one process.
+    use base64::Engine as _;
+    let pinned = base64::engine::general_purpose::STANDARD.encode(coop_a.agent.identity_public_key().expect("coop-a's key"));
+    assert_eq!(signed.public_key_b64, pinned, "[coop-b] signed by the key coop-a's operator gave us");
     println!("[coop-b] fetched coop-a's AgentFacts and verified the self-signature ✓ (no shared CA)");
     assert_eq!(Some(&signed.fleet), coop_a.agent.fleet_id().map(|f| f.to_string()).as_ref(), "it states coop-a's fleet");
     assert_ne!(Some(&signed.fleet), coop_b.agent.fleet_id().map(|f| f.to_string()).as_ref(), "which is not coop-b's");
@@ -107,10 +112,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── a tampered document must fail verification (detection-not-prevention) ───
     let mut forged = signed.clone();
     forged.document["jurisdiction"] = serde_json::json!("forged-zone");
-    assert!(!forged.verify(), "a tampered AgentFacts document must fail verification");
+    assert!(!forged.verified_as_stated().is_ok(), "a tampered AgentFacts document must fail verification");
     let mut elsewhere = signed.clone();
     elsewhere.fleet = coop_b.agent.fleet_id().expect("coop-b's fleet").to_string();
-    assert!(!elsewhere.verify(), "a document said to be of another fleet must fail verification");
+    assert!(!elsewhere.verified_as_stated().is_ok(), "a document said to be of another fleet must fail verification");
     println!("[coop-b] a tampered copy of the document fails verification ✓, and so does one said to be of another fleet ✓");
 
     println!("\nAll assertions passed — cross-domain capability discovery via self-certified AgentFacts, no shared trust authority.");

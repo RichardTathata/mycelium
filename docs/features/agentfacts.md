@@ -45,9 +45,11 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   [`read_verified_fields`](../../mycelium-agentfacts/src/crdt.rs) and [`domain_facts`](../../mycelium-agentfacts/src/crdt.rs)
   to read it verified.
 - **On the fetching side, in Rust,** [`SignedFacts::from_served`](../../mycelium-agentfacts/src/lib.rs) then
-  [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs); for a board,
-  [`SignedField::from_served`](../../mycelium-agentfacts/src/crdt.rs) then `verified_value`, with the `node` and the key of the
-  entry that lists the field. What is refused says why and what to do ([`FactsRefused`](../../mycelium-agentfacts/src/refused.rs)):
+  [`SignedFacts::verified_as_stated`](../../mycelium-agentfacts/src/lib.rs); for a board,
+  [`SignedField::from_served`](../../mycelium-agentfacts/src/crdt.rs) then `SignedField::verified_as_stated`, with the entry's `node` and
+  the key you trust for it. *As stated* means the fleet and the key are the record's own claim. Inside a fleet,
+  [`SignedField::verified_in`](../../mycelium-agentfacts/src/crdt.rs) takes your own fleet, the place the field stood at and the keys you
+  trust for the node. What is refused says why and what to do ([`FactsRefused`](../../mycelium-agentfacts/src/refused.rs)):
   a record without `fleet` is one no 3.x node made: its node must be upgraded. [`claim`](../../mycelium-agentfacts/src/knowledge.rs)
   turns a verified document into a [knowledge-layer](knowledge-layer.md) claim issued by its key.
 - `a_tampered_document_produces_no_record`, in [`mycelium-agentfacts/src/knowledge.rs`](../../mycelium-agentfacts/src/knowledge.rs).
@@ -56,8 +58,12 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   signed bytes are the envelope's, around the RFC 8785 form (JCS) of the document or the field
   ([upgrade note](../guide/deprecations.md#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)). The Python and TypeScript suites check
   [one shared file](../../tests/fixtures/agentfacts/vector.json) by those steps.
-- **To know whose facts they are,** get the key or the fleet id another way, once, and compare: both are the record's own claim.
-  `mycelium tls show` prints a fleet's id from its CA certificate.
+- **To know whose facts they are,** get each node's public key from the fleet's operator beforehand, and compare it with
+  `public_key_b64`. Anybody can sign, with a key of their own, a document or a board that names your node and your fleet's id, and it
+  verifies (`only_a_pinned_key_tells_whose_a_record_is`): the fleet id is a filter, not a proof. The operator reads a node's key
+  with [`identity_public_key`](../../src/agent/mod.rs), or from its own `agent-facts.json` inside the fleet.
+- **Judge the age by your own clock:** a document is good for `ttl` seconds from `issuedAt`; for a field, set a bound on
+  `issued_at_ms`.
 - **One form is read:** a record signed over anything else does not verify.
 - **Send a number of 2^53 or more as a string.** JCS cannot bind one exactly, so a verifier refuses a record holding one, and
   [`try_publish_field`](../../mycelium-agentfacts/src/crdt.rs) refuses the field, saying so in its
@@ -71,8 +77,8 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   `a_schema_too_deep_to_be_read_back_is_carried_as_text`).
 - **Read the value the verified bytes say:** JCS writes `2` and `2.0` alike, so
   [`read_verified_fields`](../../mycelium-agentfacts/src/crdt.rs) and
-  [`SignedField::verified_value`](../../mycelium-agentfacts/src/crdt.rs) return the value parsed from them, and
-  [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs) the document: `2` for either, so
+  `SignedField::verified_as_stated` and `verified_in` return the value parsed from them, and
+  `SignedFacts::verified_as_stated` the document: `2` for either, so
   read a number with `as_f64`. The board serves that value too.
 - **A field is read only at its own key:** `facts/{node}/{field}`, where `{field}` is the signed name and `{node}` the
   node whose trusted keys sign it and which the field names. A genuine field copied to another key is read as absent
@@ -105,8 +111,10 @@ the other pulls, verifies, routes its overflow there, and a tampered copy fails.
 
 - No guarantee or rule id of its own.
 - **A signature verifies as one kind of record, of one fleet**; for a field, of one node and one name.
-- **Not built:** trust — a valid signature says which key wrote the facts, not that the key or the fleet id belongs to who you think,
-  nor that the capabilities work; revocation for an outside fetcher of a single node's document, beyond the optional
+- **Not built:** a certificate for the key inside the record, so an outside reader has the CA's word for whose key it is — a valid
+  signature says which key wrote the facts, not that the key, the node or the fleet id belongs to who you think,
+  nor that the capabilities work; revocation for an outside fetcher, for whom a stolen key goes on signing until it stops
+  trusting that key, beyond the optional
   revocation head it can check against the node's transparency endpoint; a document is a snapshot, re-pulled after
   `ttl_secs`. On `domain.json` the `Cache-Control: max-age={ttl_secs}` bounds how long a cache keeps the board, not
   how old its fields are: a field is admitted while under `ttl_secs` old at the request, so a cached board can hold

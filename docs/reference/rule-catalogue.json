@@ -567,7 +567,7 @@
         "lww_equal_timestamp_concurrent_data_converges",
         "an_unsigned_data_frame_is_refused",
         "a_bare_2_32_kv_signature_is_refused",
-        "codec_matches_golden_wire_bytes"
+        "every_frame_is_the_pinned_bytes"
       ],
       "trace": "catalogue_only",
       "summary": "Every update converges by last-writer-wins on the HLC; propagation is unconditional and never taught a higher-layer law (detection, not prevention). A TLS node refuses an unsigned KV write frame and one signed in the bare pre-2.33 form, a self-authenticating identity or certificate record excepted (`mesh.signed_writes`); anti-entropy state replies are not authenticated."

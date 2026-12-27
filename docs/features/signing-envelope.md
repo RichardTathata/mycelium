@@ -7,9 +7,10 @@ so a signature made for one purpose is refused for every other. An application c
 identity key in this form, under a name of its own.
 
 **Signed in it today:** the [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's
-descriptor — [AgentFacts](agentfacts.md) — a node's document and each field — the
-[contract net's](contract-net.md) offers, closes, awards and assessments, and an application's own data. **Not built yet:** every other record of the substrate. Each kind moves over
-in a change of its own.
+descriptor —, the [consensus](consensus-electorates.md) messages, the CA's
+endorsement of a node's key, [AgentFacts](agentfacts.md) (a node's document and each field), the
+[contract net's](contract-net.md) offers, closes, awards and assessments, and an application's own data. **Not built yet:** every
+other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not
 

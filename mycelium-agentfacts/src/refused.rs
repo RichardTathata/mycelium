@@ -104,7 +104,7 @@ mod tests {
             let _ = crate::SignedFacts::from_served(&vector["document_of_2x"]);
             let _ = crate::SignedField::from_served(&vector["field_of_2x"]);
             let changed = vector["refused"].as_array().unwrap().iter().find(|c| c["name"] == "a changed document").unwrap();
-            let _ = crate::SignedFacts::from_served(&changed["body"]).unwrap().verified_document();
+            let _ = crate::SignedFacts::from_served(&changed["body"]).unwrap().verified_as_stated();
         });
         let name = "mycelium_agentfacts_records_refused_total";
         let seen = recorder.0.into_inner().unwrap();

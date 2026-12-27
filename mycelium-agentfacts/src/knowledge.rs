@@ -61,7 +61,7 @@ pub fn subject_for(public_key_b64: &str) -> String {
 /// **A verified AgentFacts document as a claim.**
 ///
 /// The signature is checked first; a document that does not verify produces no record. The body is
-/// the document's RFC 8785 bytes, which the signature covers ([`SignedFacts::verified_bytes`]), so the
+/// the document's RFC 8785 bytes, which the signature covers ([`SignedFacts::verified_bytes_as_stated`]), so the
 /// record digests exactly what the node put its name to.
 ///
 /// `at_ms` is the caller's: pass the document's issuance time if you have the [`AgentFacts`] it was
@@ -71,7 +71,7 @@ pub fn subject_for(public_key_b64: &str) -> String {
 ///
 /// [`AgentFacts`]: crate::AgentFacts
 pub fn claim(signed: &SignedFacts, at_ms: u64) -> Result<KnowledgeRecord, ClaimError> {
-    let Ok(body) = signed.verified_bytes() else {
+    let Ok(body) = signed.verified_bytes_as_stated() else {
         return Err(ClaimError::BadSignature);
     };
     let issuer = IssuerId::new(&signed.public_key_b64).ok_or(ClaimError::EmptyKey)?;

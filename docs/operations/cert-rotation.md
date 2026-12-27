@@ -184,8 +184,8 @@ provided*, which stopped being true with member removal (C5, v2.15.0).
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation
 verifies against the new key; a partner that cached the previous document within its `ttl_secs`
-still verifies it against the key it was signed with (`SignedFacts::verify`). Inside the fleet the domain board's
-fields verify against every key still trusted for the node. **A partner that reads the board has only the current key:** a field
+still verifies it against the key it was signed with (`SignedFacts::verified_as_stated`). Inside the fleet the domain board's
+fields verify against every key still trusted for the node. **A partner that pins a node's key needs the new one from you.** One that reads the board has only the current key: a field
 signed with the old one fails there until the node publishes it again, as it must within `ttl_secs` to stay on the board.
 
 ### A member that goes down: restore it with its state, or retire it — never reissue it empty

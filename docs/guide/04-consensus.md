@@ -39,8 +39,8 @@ sequenceDiagram
     P->>B: Prepare(slot=42, ballot=b)
     P->>C: Prepare(slot=42, ballot=b)
     Note over A,C: Prepare goes to the whole scope;<br/>each answer goes back to P alone
-    A-->>P: PrepareAck(promised b; accepted: none)
-    B-->>P: PrepareAck(promised b; accepted: none)
+    A-->>P: promise(ballot=b; accepted so far: none)
+    B-->>P: promise(ballot=b; accepted so far: none)
     Note over P: P counts itself — with A and B a quorum (3 of 4) promised;<br/>nothing accepted, so P may carry its own value "x"<br/>(else the highest-ballot accepted value)
     P->>A: Propose(slot=42, ballot=b, value="x")
     P->>B: Propose(slot=42, ballot=b, value="x")

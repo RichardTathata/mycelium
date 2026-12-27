@@ -246,7 +246,7 @@ pub struct SignedFacts {
     /// The kind of record the signature is for: `facts/document`.
     pub domain:         &'static str,
     /// The id of the fleet the signer says it is of, 64 lowercase hex digits. The signature covers it: a document presented
-    /// with another does not verify. A reader **inside** a fleet compares it with its own ([`GossipAgent::fleet_id`]).
+    /// with another does not verify. **It is the signer's claim**, which anyone with a key of its own can make.
     pub fleet:          String,
     pub public_key_b64: String,
     /// The envelope's carried signature, base64: suite, key hint, signature (`docs/reference/signatures.md`).
@@ -292,8 +292,8 @@ impl std::error::Error for FactsSignError {}
 /// holding one, so JCS bytes that verified never write a bare integer that large: how one would read does not arise.
 ///
 /// Two values can still share these bytes (JCS writes `2` and `2.0` alike), so whoever reads a verified record acts on
-/// the value **parsed from the bytes that verified** ([`SignedFacts::verified_document`],
-/// [`SignedField::verified_value`]), never on the value presented beside the signature.
+/// the value **parsed from the bytes that verified** ([`SignedFacts::verified_as_stated`],
+/// [`SignedField::verified_as_stated`]), never on the value presented beside the signature.
 pub(crate) fn jcs_canonical(value: &Value) -> Option<Vec<u8>> {
     (!mycelium::holds_unsafe_integer(value)).then(|| mycelium::canonical_json(value).into_bytes())
 }
@@ -337,9 +337,9 @@ pub(crate) fn count_refused(record: Refused, why: FactsRefused) {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RefusedRecords {
-    /// Edge documents ([`SignedFacts::from_served`], [`verify`](SignedFacts::verify), [`verified_document`](SignedFacts::verified_document), [`claim`]).
+    /// Edge documents ([`SignedFacts::from_served`], [`verified_as_stated`](SignedFacts::verified_as_stated), [`claim`]).
     pub documents: u64,
-    /// CRDT fields ([`SignedField::verify`], [`read_verified_fields`], [`domain_facts`]).
+    /// CRDT fields ([`SignedField::verified_as_stated`], [`verified_in`](SignedField::verified_in), [`read_verified_fields`], [`domain_facts`]).
     pub fields: u64,
 }
 
@@ -425,7 +425,7 @@ pub(crate) fn fleet_of(text: &str) -> Option<FleetId> {
 }
 
 impl SignedFacts {
-    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). Refused, saying
+    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [verify](Self::verified_as_stated). Refused, saying
     /// what to do, when a member is missing or is not a string, when it is another kind of record, and when it is in the form
     /// a 2.x node signs. A body with a `document` that is refused is counted ([`refused_records`]); one without is not a
     /// record.
@@ -446,20 +446,23 @@ impl SignedFacts {
         read().inspect_err(|why| count_refused(Refused::Document, *why))
     }
 
-    /// Verify the self-signature: `facts/document`, of the fleet the document is served with, by `public_key_b64`, the key
-    /// served beside it. (Whether to *trust* that key, and that fleet, is the caller's.) The document's own
-    /// `certification.publicKey`, where present, must be that key. A document that does not verify, or whose bytes do not
-    /// parse, is counted once a call ([`refused_records`]).
+    /// The document, if `public_key_b64`, the key served beside it, signed it **in the fleet it states**. The document's own
+    /// `certification.publicKey`, where present, must be that key. Counted once a call if refused ([`refused_records`]).
     ///
-    /// `true` says the bytes verified, not that `document` is them: JCS writes `2` and `2.0` alike, so a document
-    /// rewritten from `2` to `2.0` still verifies. Act on [`verified_document`](Self::verified_document), the document
-    /// parsed from the bytes that verified.
-    pub fn verify(&self) -> bool {
-        self.verified().is_ok()
+    /// **It says that a holder of that key signed this, and no more.** Whoever makes a key can write any node and any fleet, so
+    /// a reader that must know whose document this is compares `public_key_b64` with the key its operator gave it. The fleet id
+    /// is not such a check. The document's age is the reader's to judge: `issuedAt`, in milliseconds, and `ttl`, in seconds.
+    ///
+    /// What comes back is parsed from the bytes the signature covers (#933's review), which is what a reader acts on. It equals
+    /// `document` except where two values share those bytes: JCS writes `2` and `2.0` alike, so a signed `2` presented as `2.0`
+    /// comes back `2`.
+    pub fn verified_as_stated(&self) -> Result<Value, FactsRefused> {
+        self.verified().map(|(_, document)| document)
     }
 
-    /// The document's RFC 8785 bytes, once the self-signature over them holds — what [`claim`] files as the record's body.
-    pub fn verified_bytes(&self) -> Result<Vec<u8>, FactsRefused> {
+    /// The document's RFC 8785 bytes, once the signature over them holds as
+    /// [`verified_as_stated`](Self::verified_as_stated) has it — what [`claim`] files as the record's body.
+    pub fn verified_bytes_as_stated(&self) -> Result<Vec<u8>, FactsRefused> {
         self.verified().map(|(bytes, _)| bytes)
     }
 
@@ -482,13 +485,6 @@ impl SignedFacts {
             return Err(FactsRefused::AnotherKeyNamed);
         }
         Ok((bytes, document))
-    }
-
-    /// The document parsed from the bytes the self-signature covers (#933's review): what a reader acts on. It equals
-    /// `document` except where two values share those bytes — a signed `2` presented as `2.0` comes back `2`. Refused as
-    /// [`verify`](Self::verify) refuses, with the reason.
-    pub fn verified_document(&self) -> Result<Value, FactsRefused> {
-        self.verified().map(|(_, document)| document)
     }
 
     /// The document serialised as a JSON string (what an edge endpoint serves).
@@ -600,7 +596,7 @@ mod tests {
         ] {
             for value in presented {
                 let facts = signed_over(0x07, json!({ "n": value }), format!(r#"{{"n":{written}}}"#).as_bytes());
-                assert_eq!(facts.verified_document(), Err(FactsRefused::UnsafeNumber), "bytes writing {written} verified for {}", facts.document);
+                assert_eq!(facts.verified_as_stated(), Err(FactsRefused::UnsafeNumber), "bytes writing {written} verified for {}", facts.document);
             }
         }
     }
@@ -645,10 +641,10 @@ mod tests {
         let doc = divergent_document();
         assert_ne!(serde_json::to_string(&doc).unwrap(), DIVERGENT_DOCUMENT_JCS, "the two forms differ for this document");
         let facts = signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes());
-        assert!(facts.verify(), "a JCS-signed document did not verify");
+        assert!(facts.verified_as_stated().is_ok(), "a JCS-signed document did not verify");
         let mut tampered = facts.clone();
         tampered.document["n"]["x"] = json!(3.0);
-        assert!(!tampered.verify(), "a tampered JCS-signed document verified");
+        assert!(!tampered.verified_as_stated().is_ok(), "a tampered JCS-signed document verified");
     }
 
     /// **A document signed over `serde_json`'s rendering alone does not verify** (#1104, `deprecations.md` §265). RFC 8785
@@ -659,32 +655,32 @@ mod tests {
         let doc = divergent_document();
         let facts = signed_over(0x07, doc.clone(), &serde_json::to_vec(&doc).unwrap());
         let before = thread_refused_counts();
-        assert!(!facts.verify(), "a legacy-signed document verified");
+        assert!(!facts.verified_as_stated().is_ok(), "a legacy-signed document verified");
         assert_eq!(thread_refused_counts(), [before[0] + 1, before[1]], "a refused document was not counted once");
         // An integer beyond 2^53 has no RFC 8785 form: the exact bytes under the signer's own key are refused too.
         let bound = json!({"capabilities": [{"inputSchema": {"maximum": u64::MAX}}]});
         let facts = signed_over(0x07, bound.clone(), &serde_json::to_vec(&bound).unwrap());
-        assert!(!facts.verify(), "a document holding a number with no RFC 8785 form verified");
+        assert!(!facts.verified_as_stated().is_ok(), "a document holding a number with no RFC 8785 form verified");
         let before = thread_refused_counts();
-        assert!(signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes()).verify());
+        assert!(signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes()).verified_as_stated().is_ok());
         assert_eq!(thread_refused_counts(), before, "a verified document was counted as refused");
     }
 
     /// **A signed integer rewritten as a float is read as the integer that was signed** (#933's review, M1). JCS writes
     /// `2` and `2.0` alike, so a document the owner signed as `{"slots":2}` and a member rewrote to `{"slots":2.0}`
     /// still verifies; the reader acts on the document parsed from the bytes that verified, and what a reader got still
-    /// verifies. Seen failing with `verified_document` planted to return `document` as presented.
+    /// verifies. Seen failing with the verifier planted to return `document` as presented.
     #[test]
     fn a_rewritten_document_is_read_as_the_bytes_that_verified() {
         let signed = signed_over(0x07, json!({"slots": 2.0, "zero": -0.0}), br#"{"slots":2,"zero":0}"#);
-        assert!(signed.verify(), "the rewritten document verifies over the bytes the owner signed");
-        let doc = signed.verified_document().expect("verifies");
+        assert!(signed.verified_as_stated().is_ok(), "the rewritten document verifies over the bytes the owner signed");
+        let doc = signed.verified_as_stated().expect("verifies");
         assert_eq!((doc["slots"].as_u64(), doc["zero"].as_u64()), (Some(2), Some(0)), "read the rewritten floats: {doc}");
         let jcs = signed_over(0x07, divergent_document(), DIVERGENT_DOCUMENT_JCS.as_bytes());
-        let doc = jcs.verified_document().expect("verifies");
+        let doc = jcs.verified_as_stated().expect("verifies");
         assert_eq!(doc["big"].as_u64(), Some(9_000_000_000_000_000), "read as the integer the verified bytes write");
         let served = SignedFacts { document: doc, ..jcs };
-        assert!(served.verify(), "what a reader got does not re-verify");
+        assert!(served.verified_as_stated().is_ok(), "what a reader got does not re-verify");
     }
 
     /// **A forged document fails** (#933): signed by another key, or over other bytes.
@@ -693,8 +689,8 @@ mod tests {
         let doc = divergent_document();
         let mut other_key = signed_over(0x07, doc.clone(), DIVERGENT_DOCUMENT_JCS.as_bytes());
         other_key.public_key_b64 = signed_over(0x08, doc.clone(), b"").public_key_b64;
-        assert!(!other_key.verify(), "another key's document verified");
-        assert!(!signed_over(0x07, doc, br#"{"a":3}"#).verify(), "a signature over other bytes verified");
+        assert!(!other_key.verified_as_stated().is_ok(), "another key's document verified");
+        assert!(!signed_over(0x07, doc, br#"{"a":3}"#).verified_as_stated().is_ok(), "a signature over other bytes verified");
     }
 
     /// **A JCS signature does not verify a swapped integer beyond 2^53** (#933). RFC 8785 writes `9007199254740993` as
@@ -703,7 +699,7 @@ mod tests {
     #[test]
     fn a_jcs_signature_does_not_verify_a_swapped_unsafe_integer() {
         let facts = signed_over(0x07, json!({"id": 9007199254740993u64}), br#"{"id":9007199254740992}"#);
-        assert!(!facts.verify(), "a JCS signature verified a swapped integer");
+        assert!(!facts.verified_as_stated().is_ok(), "a JCS signature verified a swapped integer");
     }
 
     /// **A document is read in one form, and what is not in it says what to do** (`deprecations.md` §279): the fleet it states
@@ -718,7 +714,7 @@ mod tests {
         let read = |edit: &dyn Fn(&mut Value)| {
             let mut body = body.clone();
             edit(&mut body);
-            SignedFacts::from_served(&body).and_then(|f| f.verified_document()).err().map(FactsRefused::code)
+            SignedFacts::from_served(&body).and_then(|f| f.verified_as_stated()).err().map(FactsRefused::code)
         };
         assert_eq!(read(&|_| ()), None);
         assert_eq!(read(&|b| b["fleet"] = json!("ab".repeat(32))), Some("signature"), "the fleet is not signed");
@@ -742,7 +738,7 @@ mod tests {
     /// **A schema too deep to be read back is carried as its source text, counted, and the served document parses and
     /// verifies** (`deprecations.md` §265). At the exact boundary: `serde_json` parses 127 levels, and a schema sits four
     /// below the top of the served body, so 123 is embedded parsed and 124 as text; one it cannot parse at all (128) is
-    /// counted too. Seen failing first on b57ef057: at 124 the body did not parse, at 125 `verified_document` was `None`.
+    /// counted too. Seen failing first on b57ef057: at 124 the body did not parse, at 125 it did not verify.
     #[tokio::test]
     async fn a_schema_too_deep_to_be_read_back_is_carried_as_text() {
         let (agent, cert_dir) = tls_agent().await;
@@ -763,7 +759,7 @@ mod tests {
             drop(reg);
             let (facts, counted) = found.expect("advertised");
             let as_text = facts.document["capabilities"][0]["inputSchema"] == json!(schema);
-            let served = serde_json::from_str::<Value>(&facts.to_json()).ok().map(|b| SignedFacts::from_served(&b).and_then(|f| f.verified_document()));
+            let served = serde_json::from_str::<Value>(&facts.to_json()).ok().map(|b| SignedFacts::from_served(&b).and_then(|f| f.verified_as_stated()));
             seen.push((depth, as_text, counted, matches!(served, Some(Ok(_)))));
         }
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -783,7 +779,7 @@ mod tests {
         };
         let mut builds = 0;
         let served = readable(|| { builds += 1; Ok(if builds == 1 { naming(1, 2) } else { naming(2, 2) }) }).expect("the second build");
-        assert!(builds == 2 && served.verify(), "{builds} builds");
+        assert!(builds == 2 && served.verified_as_stated().is_ok(), "{builds} builds");
         assert_eq!(readable(|| Ok(naming(1, 2))).err(), Some(FactsSignError::KeyChanged));
         assert_eq!(readable(|| Err(FactsSignError::NoIdentity)).err(), Some(FactsSignError::NoIdentity), "a build's own error is not retried");
     }
@@ -800,12 +796,12 @@ mod tests {
             signed_over(0x07, doc, &bytes)
         };
         let key = |seed| json!(signed_over(seed, json!({}), b"").public_key_b64);
-        assert!(with(None).verify() && with(Some(key(0x07))).verify());
+        assert!(with(None).verified_as_stated().is_ok() && with(Some(key(0x07))).verified_as_stated().is_ok());
         for inner in [key(0x08), json!(null), json!(7), json!("")] {
             let before = thread_refused_counts()[0];
             let f = with(Some(inner.clone()));
-            assert!(!f.verify(), "verified while naming {inner} inside");
-            assert_eq!((f.verified_document(), claim(&f, 1).err()), (Err(FactsRefused::AnotherKeyNamed), Some(ClaimError::BadSignature)));
+            assert!(!f.verified_as_stated().is_ok(), "verified while naming {inner} inside");
+            assert_eq!((f.verified_as_stated(), claim(&f, 1).err()), (Err(FactsRefused::AnotherKeyNamed), Some(ClaimError::BadSignature)));
             assert_eq!(thread_refused_counts()[0], before + 3, "each of the three reads counts once");
         }
     }
@@ -821,7 +817,7 @@ mod tests {
             let mut body = good.clone();
             edit(&mut body);
             let before = thread_refused_counts()[0];
-            let read = SignedFacts::from_served(&body).and_then(|f| f.verified_document()).is_ok();
+            let read = SignedFacts::from_served(&body).and_then(|f| f.verified_as_stated()).is_ok();
             (read, thread_refused_counts()[0] - before)
         };
         let drop_member = |v: &mut Value, k: &str| { v.as_object_mut().unwrap().remove(k); };
@@ -834,8 +830,8 @@ mod tests {
         let deep = nested(128);
         let facts = signed_over(0x07, deep.clone(), &jcs_canonical(&deep).unwrap());
         let before = thread_refused_counts()[0];
-        assert!(!facts.verify(), "a document no reader can parse verified");
-        assert_eq!(facts.verified_document(), Err(FactsRefused::TooDeep));
+        assert!(!facts.verified_as_stated().is_ok(), "a document no reader can parse verified");
+        assert_eq!(facts.verified_as_stated(), Err(FactsRefused::TooDeep));
         assert_eq!(thread_refused_counts()[0], before + 2, "counted once a call");
     }
 
@@ -861,7 +857,7 @@ mod tests {
         let signed = signed.expect("the document was not signed");
         assert_eq!(signed.document["capabilities"][0]["inputSchema"], json!(schema), "not its source text");
         assert_eq!(signed.document["capabilities"][0]["outputSchema"], json!({"maximum": 2.0}), "a signable schema is embedded parsed");
-        assert!(signed.verify());
+        assert!(signed.verified_as_stated().is_ok());
         assert_eq!(refused.err(), Some(FactsSignError::UnsafeNumber));
         assert_eq!((after[1], after[2]), (before[1] + 1, before[2] + 1), "the refusal and the schema are both counted");
     }
@@ -964,7 +960,7 @@ mod tests {
         let signed = signed.expect("facts built with the advertised capability");
 
         // Self-signature verifies.
-        assert!(signed.verify(), "self-signed facts verify against the embedded key");
+        assert!(signed.verified_as_stated().is_ok(), "self-signed facts verify against the embedded key");
 
         // The NANDA-shaped document carries the mapped fields.
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
@@ -976,7 +972,7 @@ mod tests {
         // Tampering the document breaks the signature.
         let mut tampered = signed.clone();
         tampered.document["jurisdiction"] = json!("us-east");
-        assert!(!tampered.verify(), "a tampered document fails verification");
+        assert!(!tampered.verified_as_stated().is_ok(), "a tampered document fails verification");
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);

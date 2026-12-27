@@ -163,7 +163,7 @@ mod tests {
         let members: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(members, ["document", "domain", "fleet", "public_key_b64", "signature_b64"]);
         assert_eq!(signed.fleet, agent.fleet_id().unwrap().to_string(), "it states its node's fleet");
-        assert!(signed.verify(), "the publicly-served document verifies");
+        assert!(signed.verified_as_stated().is_ok(), "the publicly-served document verifies");
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -222,7 +222,7 @@ mod tests {
         let field = node["fields"].as_array().unwrap().iter().find(|f| f["field"] == "status").expect("the published field is on the board");
         let field = crate::SignedField::from_served(field).expect("a field");
         assert_eq!(field.fleet, agent.fleet_id().unwrap().to_string());
-        assert_eq!(field.verified_value(node["node"].as_str().unwrap(), &[key]), Ok(serde_json::json!("ready")));
+        assert_eq!(field.verified_as_stated(node["node"].as_str().unwrap(), &[key]), Ok(serde_json::json!("ready")));
 
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);

@@ -16,7 +16,7 @@
 2 examples/strands_fleet_node.rs ed25519_dalek::Signer::sign
 1 examples/strict_eligibility.rs mycelium_core::tls::sign_bytes
 1 mycelium-commitment/src/lib.rs mycelium_core::sig::forge::raw  # tests only: a signature with no envelope, to show it is refused
-5 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
+3 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
 4 mycelium-core/src/consent_key.rs mycelium_core::consent_key::SoftwareConsentKey::sign
 1 mycelium-core/src/consent_key.rs mycelium_core::tls::sign_consent_p256_in_test_build  # the test that it refuses the envelope's bytes
 3 mycelium-core/src/consent_key.rs mycelium_core::tls::verify_consent_p256
@@ -136,13 +136,11 @@
 2 src/agent/revocation.rs mycelium_core::tls::sign_bytes
 3 src/agent/revocation.rs mycelium_core::tls::verify_bytes
 1 src/agent/state_machine.rs mycelium_core::tls::sign_bytes
-1 src/consensus.rs mycelium_core::tls::sign_bytes
-1 src/consensus.rs mycelium_core::tls::verify_bytes
 1 src/control/ledger.rs mycelium_core::tls::sign_bytes
 1 src/control/ledger.rs mycelium_core::tls::verify_bytes
 1 src/control_lane_tests.rs ed25519_dalek::Signer::sign
 1 src/dev_consent.rs mycelium_core::consent_key::SoftwareConsentKey::sign
-3 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
+2 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
 1 src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
 1 src/faults.rs ed25519_dalek::Signer::sign
 1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
@@ -158,7 +156,7 @@
 3 src/knowledge/resolution.rs mycelium_core::tls::sign_bytes
 3 src/knowledge/selection.rs mycelium_core::tls::sign_bytes
 1 src/knowledge/store.rs mycelium_core::tls::sign_bytes
-16 src/lib_tests.rs ed25519_dalek::Signer::sign
+13 src/lib_tests.rs ed25519_dalek::Signer::sign
 9 src/lib_tests.rs mycelium::GossipAgent::sign_with_identity
 30 src/lib_tests.rs mycelium_core::tls::sign_bytes
 2 src/lib_tests.rs mycelium_core::tls::verify_bytes

@@ -330,7 +330,7 @@ pub mod membership;
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
 /// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's, AgentFacts and the contract net's are signed in this form so far.
+/// the substrate's own records, the federation's, the consensus messages, the CA's endorsement of a node's key, AgentFacts and the contract net's are signed in this form so far.
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
 #[cfg(feature = "tls")]
@@ -913,6 +913,14 @@ mod resource_bounds_tests;
 
 #[cfg(test)]
 mod consensus_drop_tests;
+
+/// A consensus message is bound to its fleet.
+#[cfg(all(test, feature = "consensus", feature = "tls"))]
+mod consensus_fleet_tests;
+
+/// A node of another wire version is refused at its first frame.
+#[cfg(test)]
+mod wire_refusal_tests;
 
 /// #874 PR 1: what a phase-2 vote costs, measured (`docs/design/consensus-votes-individual.md` § Measured).
 #[cfg(all(test, feature = "consensus"))]
