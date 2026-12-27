@@ -89,6 +89,7 @@ Every subcommand of this binary. One not listed here is not in it. Each prints i
 | `test` | runs fault classes over a declaration on an in-process fleet (`--faults`) | `mycelium.test-faults/1` |
 | `explain` | renders a decision trace, one run's chain, or a record's closure | `mycelium.explain/1`, `mycelium.closure/1` |
 | `tls` | mints a CA, issues a node or client certificate, prints a pin | `mycelium.tls/1` |
+| `identity` | lists the node keys that have ended, and calls one stolen, at a gateway (`revocations`, `revoke`) | `mycelium.identity/1` |
 | `skills` | prints an agent guide (`get fleet`, this one) or the list (`list`) | `mycelium.skills/1` |
 | `dev` | `dev consent key\|enrol\|approve`: a developer's consent key, and a grant decision signed from an answer typed at the terminal. Every build since the registered IANA PEN 67762 runs them | `mycelium.dev.consent/1`, one line per request |
 

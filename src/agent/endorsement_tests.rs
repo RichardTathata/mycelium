@@ -82,9 +82,10 @@ async fn a_renewed_old_key_cannot_revoke_the_key_that_replaced_it() {
     let (old, live) = (key(1), key(2));
     let t = mycelium_core::sim_seam::wall_now_ms() - 1_000_000;
     let renewed = endorsed(&dir, &certificate(&dir, &node, &old, t, t + 2_000));
-    put(&a, record_path(&node, &live), endorsed(&dir, &certificate(&dir, &node, &live, t + 1_000, t + 1_000)));
+    let live_record = endorsed(&dir, &certificate(&dir, &node, &live, t + 1_000, t + 1_000));
+    put(&a, record_path(&node, &live), live_record.clone());
     put(&a, record_path(&node, &old), renewed.clone());
-    let (path, bytes) = crate::lib_tests::revocation_v2_by(&node, live.verifying_key().to_bytes(), &old, vec![renewed]);
+    let (path, bytes) = crate::test_util::revocation_by(&node, a.task_ctx.tls.get().unwrap().fleet(), (&crate::test_util::secret_pair(&old), &renewed), (live.verifying_key().to_bytes(), &live_record), crate::RevocationKind::Stolen, 1);
     put(&a, path, bytes);
     super::revocation::refresh_through_for_test(&a.task_ctx);
     let trusted = a.task_ctx.trusted_keys(&node);

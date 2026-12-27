@@ -446,12 +446,14 @@ async fn f2_a_renewal_adopts_a_higher_foreign_acceptance() {
     withhold(c, 1, from(vec![x.node_id().id_hash()]));
     withhold(x, 1, from(vec![p.node_id().id_hash(), c.node_id().id_hash()]));
     // P adopts W (it may have been chosen). Committing it is then refused by P's own live decision,
-    // so P reports what it reads, `Observed` (its own live lease); what it must never report is a
-    // renewal of its own lower lineage, `Decided`, over W — nor a timeout or an error.
+    // so its renewal was not decided and P is told that, `Timeout`, while its lease still runs to its old end. It was
+    // told `Observed`, itself, until the decision of 2026-12-27 on #1199: an undecided renewal is a `Timeout`. What it must
+    // never report is a renewal of its own lower lineage, `Decided`, over W.
     let r = p.consensus().elect_leader_receipt("f2").await;
-    assert!(matches!(&r, Ok(l) if l.leader == *p.node_id() && l.basis == crate::LeadershipBasis::Observed),
-        "the renewal did not adopt the higher foreign acceptance and report its own live lease: {r:?}; {}",
+    assert!(matches!(&r, Err(crate::ConsistencyError::Timeout { .. })),
+        "the renewal did not adopt the higher foreign acceptance and stop at its own live lease, undecided: {r:?}; {}",
         timeline(p, c, slot));
+    assert_eq!(p.consensus().consensus_get(slot).as_deref(), Some(p.node_id().to_string().as_bytes()), "its lease still runs");
     for a in [p, x, c] { a.shutdown().await; }
 }
 

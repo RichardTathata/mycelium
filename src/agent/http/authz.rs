@@ -468,6 +468,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/records/evidence/{sha256}" => "audit:read",
         "/gateway/transparency"        => "transparency:read",
         "/gateway/identity/revoke"     => "identity:write",
+        "/gateway/identity/revoked"    => "transparency:read",
+        "/gateway/identity/carry"      => "identity:write",
         "/gateway/identity/client-cert" => "identity:write",
         // WS-C governance (intent publish + effective-state snapshot)
         "/gateway/govern"              => "govern:read",

@@ -62,10 +62,10 @@
 //!
 //! # What is not here
 //!
-//! Of the substrate's records, only the federation's (`mycelium::federation`), the consensus messages,
-//! AgentFacts (`mycelium-agentfacts`), the contract net's (`mycelium-commitment`) and the CA's
-//! endorsement of a node's key are signed in this form; each other kind moves here in a change of its own, and `scripts/signature-sites-baseline.txt` lists every place that
-//! still signs or verifies by hand.
+//! The CA's endorsement of a node's key and its revocation of one, a node's revocation of its own, the consensus
+//! messages, a gateway's caller envelope with its window, a grant's use, the federation's statements (`mycelium::federation`),
+//! AgentFacts (`mycelium-agentfacts`) and the contract net's (`mycelium-commitment`) are signed in this form. Each other kind moves here in a
+//! change of its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -326,6 +326,8 @@ macro_rules! registry {
 registry! {
     /// The CA's endorsement of a node's keys.
     CA_KEY_ENDORSEMENT = "ca/key-endorsement", Pair, Fleet, Configured;
+    /// The CA's revocation of one of a node's keys.
+    CA_KEY_REVOCATION = "ca/key-revocation", Pair, Fleet, Configured;
     /// A CA's commitment to its successor.
     CA_SUCCESSION = "ca/succession", Pair, Fleet, Configured;
     /// A node's revocation of one of its keys.

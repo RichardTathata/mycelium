@@ -860,3 +860,135 @@ fn a_node_does_not_start_while_a_removed_setting_is_named() {
     assert_eq!(doc["unknown_env_vars"], serde_json::json!([]), "refused, so not listed as ignored");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `mycelium identity`: the list and the revocation as JSON, and what `revoke` refuses to do unasked.
+#[cfg(all(feature = "gateway", feature = "tls", feature = "compliance"))]
+mod identity {
+    use super::*;
+    use crate::ports::alloc_port;
+    use mycelium::{GossipAgent, GossipConfig, NodeId, TlsConfig};
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn identity_as_json_matches_its_goldens_and_a_theft_needs_its_time() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (port, http) = (alloc_port(), alloc_port());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http);
+        cfg.gateway_auth_token = Some("s3cret".into());
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = dir.clone();
+        cfg.tls = Some(tls);
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let agent = GossipAgent::new(id.clone(), cfg);
+        agent.start().await.expect("starts");
+        let hex = |k: [u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let old = hex(agent.identity_public_key().unwrap());
+        let new = hex(agent.rotate_identity(Duration::from_millis(10)).await.unwrap());
+        let base = format!("http://127.0.0.1:{http}");
+        let cli = async |args: &[&str]| {
+            let mut all = vec!["identity".to_string()];
+            all.extend(args.iter().map(|a| a.to_string()));
+            all.extend(["--gateway".into(), base.clone(), "--token".into(), "s3cret".into()]);
+            tokio::task::spawn_blocking(move || mycelium().args(&all).stdin(std::process::Stdio::null()).output().unwrap()).await.unwrap()
+        };
+        // The rotation's own record: polled, since the watcher's fold counts it.
+        let mut list = Value::Null;
+        for _ in 0..200 {
+            list = serde_json::from_str(&stdout(&cli(&["revocations", "--format", "json"]).await)).unwrap();
+            if !list["revocations"].as_array().unwrap().is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let retired = list["revocations"][0]["cut_off"].clone();
+        let no_time = cli(&["revoke", "--key", &old]).await;
+        let not_confirmed = cli(&["revoke", "--key", &old, "--stolen-since", "2026-10-14T17:46:40Z"]).await;
+        let still = cli(&["revocations"]).await;
+        let said = cli(&["revoke", "--key", &old, "--stolen-since", "2026-10-14T17:46:40Z", "--reason", "lost laptop", "--yes", "--format", "json"]).await;
+        let after = cli(&["revocations", "--node", id.as_str(), "--format", "json"]).await;
+        let refused = cli(&["revoke", "--key", &new, "--stolen-since", "2026-10-14", "--yes"]).await;
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!((no_time.status.code(), stdout(&no_time).as_str()), (Some(2), ""));
+        assert!(err(&no_time).contains("--stolen-since is required") && err(&no_time).contains("too late") && err(&no_time).contains("too early"), "{}", err(&no_time));
+        assert_eq!(not_confirmed.status.code(), Some(2), "without a terminal and without --yes: {}", err(&not_confirmed));
+        assert!(stdout(&still).contains("retired at") && !stdout(&still).contains("stolen"), "UNASKED: {}", stdout(&still));
+        let mut after: Value = serde_json::from_str(&stdout(&after)).unwrap();
+        // A number in the document, and a string where the golden names it.
+        assert_eq!(after["revocations"][1]["cut_off"], retired);
+        after["revocations"][1]["cut_off"] = Value::String(retired.to_string());
+        let retired = retired.to_string();
+        let vars: Vars<'_> = &[("NODE", id.as_str()), ("OLD", &old), ("NEW", &new), ("RETIRED", &retired)];
+        assert_golden("identity-revoke.json", &serde_json::from_str(&stdout(&said)).unwrap_or_else(|e| panic!("{e}: {}", err(&said))), vars);
+        assert_golden("identity-revocations.json", &after, vars);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(err(&refused).contains("Replace it first"), "{}", err(&refused));
+    }
+    /// The CA's own revocation, from its directory into the fleet: `tls revoke` writes a file and changes nothing at the node,
+    /// `identity carry` puts it in force, and `identity revocations` lists it as the CA's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_is_ended_from_the_cas_directory_and_carried_in() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-ca-revoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ca, out) = (dir.join("ca"), dir.join("revoked.pem"));
+        let (port, http) = (alloc_port(), alloc_port());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http);
+        cfg.gateway_auth_token = Some("s3cret".into());
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = ca.clone();
+        cfg.tls = Some(tls);
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.expect("starts");
+        let node = "127.0.0.1:9100";
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+        };
+        let (ca_dir, issued) = (ca.display().to_string(), dir.join("issued").display().to_string());
+        let made = run(&["tls", "issue", "--ca-dir", &ca_dir, "--node", node, "--out", &issued]).await;
+        assert!(made.status.success(), "{made:?}");
+        let cert = dir.join("issued/127_0_0_1_9100.cert.pem").display().to_string();
+        let shown: Value = serde_json::from_str(&stdout(&run(&["tls", "show", &cert, "--format", "json"]).await)).unwrap();
+        let key = shown["files"][0]["key_id"].as_str().unwrap().to_string();
+        let (file, base) = (out.display().to_string(), format!("http://127.0.0.1:{http}"));
+        let revoke = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", node, "--key", &key, "--out", &file];
+        let no_time = run(&revoke).await;
+        let gateway = ["--gateway", base.as_str(), "--token", "s3cret", "--format", "json"];
+        let listed = async || -> Value { serde_json::from_str(&stdout(&run(&[&["identity", "revocations", "--node", node], &gateway[..]].concat()).await)).unwrap() };
+        let time = ["--stolen-since", "2026-10-14T17:46:40Z", "--reason", "lost laptop", "--format", "json"];
+        let said = run(&[&revoke[..], &time[..]].concat()).await;
+        let over = run(&[&revoke[..], &time[..]].concat()).await;
+        let before = listed().await;
+        let carried = run(&[&["identity", "carry", &file], &gateway[..]].concat()).await;
+        let after = listed().await;
+        std::fs::write(&out, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
+        let not_one = run(&[&["identity", "carry", &file], &gateway[..]].concat()).await;
+        let dir_shown = stdout(&run(&["tls", "show", &cert]).await);
+        std::fs::copy(ca.join("issued.jsonl"), dir.join("issued/issued.jsonl")).unwrap();
+        let marked = stdout(&run(&["tls", "show", &cert]).await);
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(no_time.status.code() == Some(2) && err(&no_time).contains("neither has a default") && err(&no_time).contains("too late"), "{}", err(&no_time));
+        let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
+        // The key was made a moment ago, so the time given is raised to that, and the command says so.
+        assert!(err(&said).contains("cannot have been stolen or replaced before"), "{}", err(&said));
+        let (said, mut carried) = (json(&said), json(&carried));
+        assert_eq!(carried["revocation"]["cut_off_ms"], said["cut_off_ms"]);
+        assert_eq!(carried["revocation"]["cut_off"].as_u64().map(|c| c >> 16), said["cut_off_ms"].as_u64());
+        let half = said["revoked_key"].as_str().unwrap().to_string();
+        assert_eq!(before["revocations"], serde_json::json!([]), "NOT CARRIED: and already in force");
+        assert_eq!(after["revocations"][0], carried["revocation"], "the list has what was carried");
+        carried["revocation"]["cut_off"] = Value::String("the same, as a stamp".into());
+        let vars: Vars<'_> = &[("OUT", &file), ("KEY", &half)];
+        assert_golden("tls-revoke.json", &said, vars);
+        assert_golden("identity-carry.json", &carried, vars);
+        assert!(over.status.code() == Some(2) && err(&over).contains("exists"), "never written over: {}", err(&over));
+        assert!(not_one.status.code() == Some(1) && err(&not_one).contains("422"), "{}", err(&not_one));
+        assert!(!dir_shown.contains("REVOKED") && marked.contains("REVOKED"), "{marked}");
+    }
+}

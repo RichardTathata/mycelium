@@ -1256,3 +1256,194 @@ async fn a_fold_cut_short_by_a_change_of_roots_answers_no_ticket() {
     assert!(revocation::refresh_answers(&ctx, ticket), "the whole fold after it did");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A node with no watcher, over the first CA of two, and `n` members whose records it holds: every fold is the test's.
+async fn quiet_node_with_members(base: &Path, n: usize) -> (Arc<TaskCtx>, Arc<crate::tls::NodeTls>, NodeId, [(PathBuf, Vec<u8>); 2], Vec<(NodeId, [u8; 32], Vec<u8>)>) {
+    let (one, two) = ca_and_successor(base);
+    let (ia, cfg) = node_cfg(base, "a", &one.0, &one.0.join("ca-cert.pem"), vec![]);
+    let a = started(&ia, &cfg).await;
+    let ctx = Arc::clone(&a.task_ctx);
+    let tls = Arc::clone(ctx.tls.get().unwrap());
+    a.shutdown().await;
+    let members = (0..n).map(|i| {
+        // Nobody dials them. A fold visits them before the node itself, by the order of the ids.
+        let id = NodeId::new(&format!("10.0.0.{}", i + 1), 7000).unwrap();
+        let (key, record) = member_cert(&base.join(format!("m{i}")), &one.0, &id, None);
+        put(&ctx, &revocation::cert_record_key(&id, &key), &record);
+        (id, key, record)
+    }).collect();
+    (ctx, tls, ia, [one, two], members)
+}
+
+/// `record` with one bit of the CA's signature changed: the certificate is genuine and its endorsement is not.
+fn misendorsed(record: &[u8], byte: usize) -> Vec<u8> {
+    let mut junk = record.to_vec();
+    let at = junk.len() - 1 - byte;
+    junk[at] ^= 1;
+    junk
+}
+
+/// **A change of roots checks no endorsement again** (#1200's CI: with each one checked again under every generation, a fold took
+/// as long as the test leaves between two changes of roots, and almost every fold was cut). Three members' records, and one whose
+/// endorsement is not genuine: each endorsement is checked once, while the roots widen, narrow and widen again, and the
+/// refused one stays refused. What depends on the roots is judged each time: narrowing takes the members' standing away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_roots_checks_no_endorsement_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let base = fresh_dir("endorsed-once");
+    let (ctx, t, ia, [(_, der1), (ca2, der2)], members) = quiet_node_with_members(&base, 4).await;
+    let (junk, key, record) = &members[3];
+    put(&ctx, &revocation::cert_record_key(junk, key), &misendorsed(record, 0));
+    let trusted = || members.iter().map(|(n, ..)| ctx.trusted_keys(n).len()).collect::<Vec<_>>();
+    let roots = |record: Vec<u8>, ders: Vec<Vec<u8>>| {
+        t.activate(t.reroot_material(record, ders).unwrap()).unwrap();
+        refold(&ctx);
+    };
+    refold(&ctx);
+    let checked = || ctx.identity_ledger.endorsements_checked.load(SeqCst);
+    let first = checked();
+    assert!(first >= 4, "each was checked ({first})");
+    assert_eq!(trusted(), [1, 1, 1, 0]);
+    let own = t.node_record();
+    let own2 = crate::test_util::certified_again(&ca2, &ia, &t);
+    roots(own.clone(), vec![der1.clone(), der2.clone()]);
+    assert_eq!((trusted(), checked()), (vec![1, 1, 1, 0], first), "widened");
+    roots(own2, vec![der2.clone()]);
+    assert_eq!((trusted(), checked()), (vec![0, 0, 0, 0], first), "narrowed: the chain is judged again and fails");
+    roots(own, vec![der1, der2]);
+    assert_eq!((trusted(), checked()), (vec![1, 1, 1, 0], first), "widened again");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **Nor a revocation.** What a node's key signed is known for good, whether it holds or not; the certificates beside it are judged
+/// again and their endorsements are not. A record that no CA here signed is tried again only when the CA keys changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_roots_checks_no_revocation_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let base = fresh_dir("revoked-once");
+    let (ctx, t, _, [(ca1, der1), (_, der2)], _) = quiet_node_with_members(&base, 0).await;
+    let n = NodeId::new("10.0.0.9", 7000).unwrap();
+    let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let record = |seed: u8| crate::test_util::certified(&ca1, &n, key(seed).verifying_key().to_bytes());
+    let old = record(1);
+    std::thread::sleep(Duration::from_millis(5));
+    let next = record(2);
+    let ended = key(1).verifying_key().to_bytes();
+    let by_next = |kind| crate::test_util::revocation_by(&n, t.fleet(), (&crate::test_util::secret_pair(&key(2)), &next), (ended, &old), kind, 1);
+    let (path, genuine) = by_next(crate::RevocationKind::Stolen);
+    put(&ctx, &path, &genuine);
+    let (path, not_signed) = by_next(crate::RevocationKind::Retired);
+    let mut not_signed = crate::SignedRevocation::decode(&not_signed).unwrap();
+    not_signed.revocation.stamp += 1;
+    put(&ctx, &path, &not_signed.encode());
+    let pem = mycelium_core::tls::node_record::to_pem(&old).unwrap();
+    let mut by_no_ca = crate::revoke_node_key(&ca1, &n, crate::RevokedKey::Certificate(&pem), crate::RevocationKind::Stolen, 1, None).unwrap();
+    by_no_ca.revocation.reason = Some("changed".into());
+    put(&ctx, &by_no_ca.path(), &by_no_ca.encode());
+
+    let ledger = &ctx.identity_ledger;
+    let seen = || (ledger.revocations_checked.load(SeqCst), ledger.endorsements_checked.load(SeqCst), ctx.key_standing.end_of(&n, &ended).is_some());
+    refold(&ctx);
+    let (_, endorsements, _) = seen();
+    let mut found = vec![seen()];
+    for ders in [vec![der1.clone(), der2.clone()], vec![der1.clone()], vec![der1, der2]] {
+        t.activate(t.reroot_material(t.node_record(), ders).unwrap()).unwrap();
+        refold(&ctx);
+        refold(&ctx);
+        found.push(seen());
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(found, [3, 4, 5, 6].map(|checks| (checks, endorsements, true)), "(revocations checked, endorsements checked, the key ended): the CA's once for each change of its keys, the node's own two never again");
+}
+
+/// **A fold cut short keeps the endorsements it checked.** The roots change inside the first node's merge, after its record was
+/// checked: the fold that follows checks the two others and not that one again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fold_cut_short_keeps_the_endorsements_it_checked() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let base = fresh_dir("endorsed-cut");
+    let (ctx, t, _, [(_, der1), _], members) = quiet_node_with_members(&base, 3).await;
+    let before = ctx.identity_ledger.endorsements_checked.load(SeqCst);
+    let changed = Arc::clone(&t);
+    revocation::MERGE_PLANT.with(|p| {
+        *p.borrow_mut() = Some(Box::new(move || changed.activate(changed.reroot_material(changed.node_record(), vec![der1]).unwrap()).unwrap()))
+    });
+    let generation = t.roots_generation();
+    refold(&ctx);
+    assert_eq!(t.roots_generation(), generation + 1, "the roots changed during the fold");
+    assert!(members.iter().all(|(n, ..)| ctx.trusted_keys(n).len() == 1), "every member stands");
+    // The node's own record, checked as it started, is not one of the three.
+    assert_eq!(ctx.identity_ledger.endorsements_checked.load(SeqCst) - before, 3, "each member's endorsement is checked once");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **What is known of the endorsements goes with the records**, and junk pushes nothing out. Forty records with a changed
+/// endorsement lie beside a member's genuine one, and one alone under a node that does not exist. While they are there nothing is
+/// checked twice, and once they are gone the memory holds the genuine record and no trace of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_known_of_junk_goes_with_it_and_pushes_nothing_out() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let base = fresh_dir("endorsed-junk");
+    let (ctx, _, _, [(ca1, _), _], members) = quiet_node_with_members(&base, 1).await;
+    let (n, key, record) = &members[0];
+    let ghost = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let (ghost_key, ghost_record) = member_cert(&base.join("ghost"), &ca1, &ghost, None);
+    let mut junk: Vec<(String, Vec<u8>)> = (0..40).map(|i| {
+        let path = revocation::cert_record_key(n, key);
+        let (dir, last) = path.rsplit_once('/').unwrap();
+        (format!("{dir}/junk{i}/{last}"), misendorsed(record, i))
+    }).collect();
+    junk.push((revocation::cert_record_key(&ghost, &ghost_key), misendorsed(&ghost_record, 0)));
+    junk.iter().for_each(|(path, bytes)| put(&ctx, path, bytes));
+    refold(&ctx);
+    let held = |n: &NodeId| ctx.identity_ledger.endorsed.held(n);
+    assert_eq!((held(n), held(&ghost)), (41, 1));
+    let checked = ctx.identity_ledger.endorsements_checked.load(SeqCst);
+    // The cache in front is shared and is emptied when it is full: junk can do that.
+    revocation::clear_cert_cache_for_test(&ctx.identity_ledger);
+    refold(&ctx);
+    assert_eq!(ctx.identity_ledger.endorsements_checked.load(SeqCst), checked, "none is checked twice");
+    for (path, _) in &junk {
+        let _ = mycelium_core::ops::kv_delete(&ctx, Arc::from(path.as_str()));
+    }
+    refold(&ctx);
+    assert_eq!((held(n), held(&ghost)), (1, 0), "the junk is forgotten with its records");
+    revocation::clear_cert_cache_for_test(&ctx.identity_ledger);
+    refold(&ctx);
+    assert_eq!((ctx.trusted_keys(n).len(), ctx.identity_ledger.endorsements_checked.load(SeqCst)), (1, checked), "the genuine one is still known");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **A pass with a wrong clock refuses nobody for good** (#1204's review). A verdict is kept for as long as the clock is on the
+/// same side of the certificate's two dates as when it was reached, in the fold's cache and in the client certificates': a clock
+/// 80 years ahead refuses a genuine certificate as ended, one 20 years behind as not yet valid, and each time the certificate
+/// counts again once the clock is right. Seen failing first: the refusal was kept until the certificate's own end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_with_a_wrong_clock_refuses_nobody_for_good() {
+    use mycelium_core::sim_seam::step_wall_clock_for_test as step;
+    const YEAR: i64 = 365 * 86_400_000;
+    let base = fresh_dir("wrong-clock");
+    let (ctx, t, _, [(ca1, _), _], members) = quiet_node_with_members(&base, 2).await;
+    let (client, _) = crate::tls::issue_client_cert(&ca1, "fleet", "forecaster", &base.join("client")).unwrap();
+    let client = der(&client);
+    let trusted = || members.iter().map(|(n, ..)| ctx.trusted_keys(n).len()).collect::<Vec<_>>();
+    let (nodes, clients) = (revocation::IdentityLedger::default(), client_cert::ClientCertLedger::default());
+    let mut seen = Vec::new();
+    for (clock, years) in [("right", 0), ("80 years ahead", 80), ("right again", 0), ("20 years behind", -20), ("right once more", 0)] {
+        step(years * YEAR);
+        refold(&ctx);
+        let node = revocation::cert_verdict_for_test(&nodes, &t, &members[0].2, || {});
+        let client = client_cert::client_verdict_for_test(&clients, &t, &client, || {});
+        // What a node keeps of a peer it knew survives a clock that went back; one that went ahead ends every certificate.
+        seen.push((clock, node, client, trusted()));
+    }
+    step(0);
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(seen, [
+        ("right", true, true, vec![1, 1]),
+        ("80 years ahead", false, false, vec![0, 0]),
+        ("right again", true, true, vec![1, 1]),
+        ("20 years behind", false, false, vec![1, 1]),
+        ("right once more", true, true, vec![1, 1]),
+    ]);
+}

@@ -17,7 +17,7 @@ Record: `docs/design/contracts-receipts.md` §9.
 ## The identity journals (identity-and-lifecycle I2, PR 2a; #805's review F6)
 
 `identity-journal-v1/` pins one entry of every variant of the two node-local identity journals, as hex, one
-`<variant> <hex>` line each: `revocations.hex` (`identity/revocations.journal`: `Counted`, `Saturated`, `Anchor`) and
+`<variant> <hex>` line each: `revocations.hex` (`identity/revocations.journal`: `Counted`, `Saturated`, `Anchor`, `EndedByCa`) and
 `client-certs.hex` (`identity/client-certs.journal`: `Raised` — the pre-I2 entry — `Saturated`, `Published`,
 `RaisedWithCert`). `the_identity_journal_entries_are_pinned` (`src/agent/revocation.rs`) and
 `the_client_cert_journal_entries_are_pinned` (`src/agent/client_cert.rs`) encode each entry and compare the bytes, decode

@@ -307,7 +307,7 @@ impl CoreCtx {
     pub fn trusted_keys(&self, node: &NodeId) -> Vec<[u8; 32]> {
         let mut keys: Vec<[u8; 32]> = match self.key_standing.get(node) {
             Some(s) if s.anchored.is_some() => {
-                s.anchored.iter().flatten().filter(|k| !s.revoked.contains(*k)).copied().collect()
+                s.anchored.iter().flatten().filter(|k| !s.ended.contains_key(*k)).copied().collect()
             }
             _ if self.key_standing.legacy_closed() => self.own_current_key_for(node).into_iter().collect(),
             _ => self.peer_keys.pin().get(node).cloned().unwrap_or_default(),
@@ -324,7 +324,8 @@ impl CoreCtx {
 
     /// The keys this node accepts as **having signed history** for `node` (post-360 plan row Q, the
     /// final review's finding 1): every key it holds for the node — its retained set in `peer_keys` and
-    /// its anchored keys — minus the keys the node revoked and removed members' keys. **Verify-only**:
+    /// its anchored keys — minus the keys the node called stolen and removed members' keys. A key it **retired** stays: what
+    /// it signed before is the node's own. **Verify-only**:
     /// audit-chain recovery and verification read it, so a record sealed under a key retired before
     /// the node was re-anchored still verifies; live writes and signatures are admitted only under
     /// [`Self::trusted_keys`]. A key reaches `peer_keys` only through an identity record the identity
@@ -341,7 +342,7 @@ impl CoreCtx {
                     keys.push(*k);
                 }
             }
-            keys.retain(|k| !s.revoked.contains(k));
+            keys.retain(|k| s.ended.get(k).is_none_or(|end| end.stolen.is_none()));
         }
         if !self.removed.is_empty() {
             keys.retain(|k| !self.removed.is_key_removed(k));
@@ -354,6 +355,12 @@ impl CoreCtx {
     /// at first contact and after a rotation: it is refused all the same, and it is unknown, not revoked.
     pub fn is_key_revoked(&self, node: &NodeId, key: &[u8; 32]) -> bool {
         self.key_standing.is_revoked(node, key) || self.removed.is_key_removed(key)
+    }
+
+    /// Has `node` retired `key`, and never called it stolen? A frame under it is refused as one under any revoked key is, and
+    /// is no sign of a theft: the last writes before a rotation can arrive after the record that ends their key.
+    pub fn is_key_retired(&self, node: &NodeId, key: &[u8; 32]) -> bool {
+        self.key_standing.end_of(node, key).is_some_and(|end| end.stolen.is_none()) && !self.removed.is_key_removed(key)
     }
 
     /// Drop from `keys` (offered for `node`) every key this node does not trust for it: revoked by

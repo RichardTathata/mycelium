@@ -85,6 +85,8 @@ pub enum LeadershipBasis {
     Decided,
     /// **Read from the converged slot** — somebody else decided, and this is what this node sees.
     ///
+    /// Also when the leader named is this node: its election was carried through by another proposer, and it counted no votes.
+    ///
     /// Sound for *following* a leader. It is **not** evidence that the cluster currently agrees:
     /// what this node reads is its own replica, and a newer decision may be in flight. A node that
     /// needs exclusivity must fence on [`Leadership::epoch`] at the resource rather than trust the
@@ -181,15 +183,16 @@ impl LeaderTerm {
 ///
 /// **The lease is the holder's to keep track of.** [`expires_at_ms`](Self::expires_at_ms) is the
 /// lease's end on the wall clock every reader judges it by; [`deadline`](Self::deadline) is a
-/// **monotonic** local bound — the instant this node started the proposal plus the TTL — by which the
-/// holder must stop, whatever any clock says (review finding 4). Past it the lock may already be
+/// **monotonic** local bound — the instant this node started the try whose lease was decided plus the TTL, and never
+/// past that lease's end — by which the holder must stop, whatever any clock says (review finding 4). Past it the lock may already be
 /// someone else's; fence the resource on `token`.
 pub struct LockGuard {
     pub(super) ctx:      Arc<TaskCtx>,
     pub(super) name:     Arc<str>,
     /// The decision this guard was granted — what its release names (row A).
     pub(super) env:      crate::consensus_life::Envelope,
-    /// The monotonic local deadline: the proposal's start plus the TTL.
+    /// The monotonic local deadline: the start of the try whose envelope was decided plus the TTL, or that envelope's
+    /// lease end if it is earlier.
     pub(super) deadline: std::time::Instant,
     /// Fencing token: fixed by the decision's original proposer, after observing the prior decision's
     /// token (`docs/design/lock-lifecycle.md` §2.6). Stamp resource writes with it and have the
@@ -205,14 +208,23 @@ impl LockGuard {
     /// The lease's end, on the wall clock every reader judges it by (milliseconds since the epoch).
     pub fn expires_at_ms(&self) -> Option<u64> { self.env.expires_at_ms() }
 
-    /// The monotonic local deadline by which this holder must stop: the instant the acquisition
-    /// started plus the TTL. Earlier than the readers' wall-clock end, never later.
+    /// The monotonic local deadline by which this holder must stop: the instant the acquisition's decided try
+    /// started plus the TTL. Earlier than the readers' wall-clock end, never later. After a contended
+    /// [`lock`](crate::LockService::lock) that try may be an earlier one, and less than the TTL is left.
     pub fn deadline(&self) -> std::time::Instant { self.deadline }
 
     /// Whether [`deadline`](Self::deadline) has passed.
     pub fn is_expired(&self) -> bool {
         mycelium_core::sim_seam::mono_before(&self.deadline, &mycelium_core::sim_seam::mono_instant())
     }
+
+    /// What is left until [`deadline`](Self::deadline).
+    pub(super) fn left(&self) -> std::time::Duration {
+        self.deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant())
+    }
+
+    /// This guard's lease was renewed under another guard, which releases the lineage both name: this one releases nothing.
+    pub(super) fn renewed_by_another(mut self) { self.released = true; }
 
     fn do_release(&mut self) {
         if self.released {
