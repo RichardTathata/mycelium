@@ -272,7 +272,7 @@ agent resumes from — is not built
 
 Every row and blob-index write returns the route's receipt, kept as `saver.last_receipt` (a `WriteReceipt`: the
 `key`, the `operation_id`, `local_durability` — `"on_disk"` · `"buffered"` · `"not_configured"` · `"failed"` with
-`local_durability_error`) and handed to `on_receipt(receipt)` as each lands. `require_on_disk=True` raises
+`local_durability_error` · `"unknown"` with `local_durability_detail`) and handed to `on_receipt(receipt)` as each lands. `require_on_disk=True` raises
 `WriteNotOnDisk` for a write the gateway node did not report `"on_disk"`; the row is applied there all the same, so
 on a node without `[persistence]`, which reports `"not_configured"`, it fails every write — set it only against
 nodes that persist. A gateway older than v2.16.0 answers a bare `{"ok": true}` and every field reads `None`. The

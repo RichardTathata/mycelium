@@ -14,7 +14,7 @@ uncredentialed:
 
 | Endpoint | Tells you |
 |---|---|
-| `GET /health` | `200` = process alive (liveness probe). With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail — since 2026-10-09), its `reason`, and `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals) |
+| `GET /health` | `200` = process alive (liveness probe). With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail), its `reason`, `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals; counted for the life of the process) and `uncovered_drops`, those of them that no finished snapshot has written since. While that is above 0 this node confirms no record to a peer that asks for replica sync |
 | `GET /ready` | `200` = startup complete → serving KV/signals/membership (readiness probe). Capability discovery gossips independently and does **not** gate readiness — a node advertising no soft state is still ready (changed 2026-07-15) |
 | `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies` (ER35 PR B: an unsigned or unverified capauthz policy met by a caller-facing read), `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer, #917; any signal frame resets it, so a pinned RPC pair (`connect_peer`) or a brief BecameAlive re-add can hide the #917 condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`, `removed_member_frames_refused` with `removed_member_frames_refused_by_frame`, `mesh_handshakes_refused` with `mesh_handshakes_refused_by_reason`, `sessions_closed_by_removal`, `signal_ttl_clamped` (received signals relayed with their hop budget clamped to this node's `default_ttl`, #960: non-zero only when a peer has a larger one or a frame was built by hand)), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`) |
 | `GET /metrics` | Prometheus scrape (requires the `metrics` feature). Carries a `cluster` label on every series when `cluster_name` is set |
@@ -36,6 +36,13 @@ curl -s http://node:8080/stats | jq
   fatal; sustained growth means raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)).
   It also holds every frame a peer writer accepted that never left — a failed connect, a peer down, a
   writer evicted or shut down with frames queued (#867); `frames_dropped_on_evict` is that last door.
+- `local_write_slow_waits`, `local_write_wait_timeouts` — this node's own writes that waited over a second for its log or for
+  room in a gossip shard, and those that stopped waiting at the bound (`wal_ack_timeout_ms`, `gossip_room_timeout_ms`): each of
+  the second was answered `local_durability: unknown`, or was not queued for gossip. Neither is a peer's doing: look at the
+  disk first, unless `local_write_wait_timeouts_behind_snapshot` counts them too: then the store is large for
+  `wal_ack_timeout_ms` ([sizing](tuning.md#wal-ack-timeout-sizing)). By wait, on `gossip_local_write_wait_timeouts_total{wait}`. `evidence_slow_appends` and
+  `evidence_append_timeouts` are the same two for the evidence journal, and `evidence_waits_not_the_disk` says how many of
+  them the disk does not explain.
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
@@ -71,9 +78,10 @@ curl -s http://node:8080/stats | jq
   verified, on either side (a peer dialling in, a peer this node dials); `mesh_handshakes_refused_by_reason` splits it:
   `removed` (a removed member's key — **on a TLS mesh, where a removed member that keeps redialling shows**),
   `no_identity_key` (no Ed25519 key: no member's certificate), `unreadable_names`, `client` / `consent` (a client or
-  consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted).
-  Handshakes, not peers; a redialling peer counts once a dial. A chain the fleet CA did not issue is not counted
-  (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
+  consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted),
+  `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
+  fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
+  counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
   key pointed at the gossip port; `revoked` = a revoked key still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out

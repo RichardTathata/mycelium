@@ -353,16 +353,29 @@ pub(crate) fn gossip_stream(shard: usize) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// Like [`dispatch_gossip_try_send`] but awaits channel capacity instead of dropping.
+/// Like [`dispatch_gossip_try_send`] but awaits channel capacity, at most `GossipConfig::gossip_room_timeout_ms`
+/// (`GossipTxs::send_counted`). `false`: the frame is in no queue — the bound ran out, or the shard has stopped — and is
+/// counted in `dropped`, as a refused try-send is. A KV write's value is then carried by anti-entropy; a signal is lost.
 pub async fn dispatch_gossip_send(
     gossip_txs:  &crate::outbound::GossipTxs,
     msg:         WireMessage,
     sender_hash: u64,
     hint:        ForwardHint,
+    dropped:     &AtomicU64,
 ) -> bool {
-    let shard = shard_for_key(wire_msg_key(&msg), gossip_txs.len());
+    use crate::outbound::RoomVerdict;
+    let key = wire_msg_key(&msg);
+    let shard = shard_for_key(key, gossip_txs.len());
     let buf = crate::codec::wire_to_bytes(&msg);
-    gossip_txs.send_counted(shard, (buf, sender_hash, hint)).await
+    match gossip_txs.send_counted(shard, key, (buf, sender_hash, hint)).await {
+        RoomVerdict::Sent => true,
+        // A shard closed by the node's own stop is not a loss (`dispatch_encoded_try_send` says the same).
+        RoomVerdict::Closed if gossip_txs.is_stopping() => false,
+        RoomVerdict::GaveUp | RoomVerdict::Closed => {
+            dropped.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
 }
 
 // Previous-version (v11) frames are decoded by the hand-rolled `crate::codec::decode_wire_v11`: the

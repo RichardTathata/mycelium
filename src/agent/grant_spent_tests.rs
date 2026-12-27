@@ -327,6 +327,90 @@ async fn an_answer_whose_durability_was_not_established_stays_on_the_journal_acr
     assert_eq!(code(&replay), (409, Some("already_answered".into())), "RESTORED: an answer the WAL may restore was forgotten by the journal: {}", replay.1);
 }
 
+/// **A grant refused after its issue timed out stays refused at a restart** (#1152's review). The gateway's log stops
+/// answering; the treasurer's issue is answered `503`, its record with the log. The log answers again and writes it; the
+/// treasurer refuses the request, `200`. After a restart the holder is told `refused`, and no grant is at the key. And with
+/// no refusal at all, a restart after such an issue brings no grant back that nobody was given; the request then reads
+/// `pending`, and a decision on it is refused `already_answered`, since the decision journal keeps the issue it was not
+/// certain of: the agent asks again.
+#[tokio::test]
+async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restart() {
+    for then_refused in [true, false] {
+        let dir = scratch("spent-late-issue");
+        let (http_port, port) = (alloc_port(), alloc_port());
+        let node_cfg = Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: Some(port) };
+        let start = || async {
+            let (id, mut cfg) = config(&dir, http_port, &node_cfg);
+            cfg.wal_ack_timeout_ms = 400;
+            let a = Arc::new(GossipAgent::new(id, cfg));
+            a.start().await.expect("starts");
+            std::mem::forget(a.mcp().register_mcp_tool(TOOL, serde_json::json!({"type": "object"}), move |_| async move { Ok(serde_json::json!("sunny")) }));
+            a
+        };
+        let a = start().await;
+        let _ = forecaster_key(&a, &dir);
+        let treasurer = client_key_in(&a, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
+        let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Metz"}, "window_secs": 600}))).await;
+        assert_eq!(status, 200, "{asked}");
+        let request = asked["request"].as_str().unwrap().to_string();
+        let node = a.node_id().to_string();
+        let signed = |what: &str, ttl: Option<u64>, why: Option<&str>| signed_at(&treasurer, &node, &request, what, ttl, why, mycelium_core::sim_seam::wall_now_ms());
+        let wal = Arc::clone(a.task_ctx.wal.get().expect("the node persists"));
+        // The issue's checkpoint is written, and the log stops before the grant itself.
+        let held = tokio::spawn({
+            let (wal, a, cp) = (Arc::clone(&wal), Arc::clone(&a), format!("{}/checkpoint", key_of(&request)));
+            async move {
+                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_some(), Duration::from_secs(10)).await, "the checkpoint");
+                wal.hold_writer_for_test().await
+            }
+        });
+        let hold = crate::agent::http::hold_issue_after_checkpoint(a.node_id());
+        let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)});
+        let answer = tokio::spawn({ let request = request.clone(); async move { post_decision(http_port, "relay-secret", &request, issue).await } });
+        let release = held.await.unwrap();
+        drop(hold);
+        let issued = answer.await.unwrap();
+        drop(release);
+        assert_eq!(code(&issued), (503, Some("not_durable".into())), "{}", issued.1);
+        assert!(!issued.1["detail"].as_str().unwrap().contains("no grant stands"), "nobody knows that yet: {}", issued.1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while wal.sync().await.is_err() { assert!(std::time::Instant::now() < deadline, "the log never answered again"); }
+        if then_refused {
+            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+            let refused = post_decision(http_port, "relay-secret", &request, refuse).await;
+            assert_eq!(refused.0, 200, "{}", refused.1);
+        }
+        // A crash: what the log holds now is what the next start reads, with no snapshot of this process's store over it.
+        let kv = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find_map(|p| wal_file_under(&p)).expect("wal.bin");
+        let bytes = std::fs::read(&kv).unwrap();
+        stopped(a).await;
+        drop(wal);
+        let _ = std::fs::remove_file(kv.with_file_name("snapshot.bin"));
+        std::fs::write(&kv, bytes).unwrap();
+
+        let a = start().await;
+        let (_, now) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{request}"), None).await;
+        let grant = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key_of(&request)));
+        if !then_refused {
+            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+            let late = post_decision(http_port, "relay-secret", &request, refuse).await;
+            assert_eq!(code(&late), (409, Some("already_answered".into())), "{}", late.1);
+        }
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(now["state"], if then_refused { "refused" } else { "pending" }, "{now}");
+        assert!(grant.is_none(), "a grant nobody was given is back at the key");
+    }
+}
+
+/// `wal.bin` under `dir`, wherever the node put it.
+fn wal_file_under(dir: &Path) -> Option<std::path::PathBuf> {
+    if dir.file_name().is_some_and(|n| n == "wal.bin") {
+        return Some(dir.to_path_buf());
+    }
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).find_map(|e| wal_file_under(&e.path()))
+}
+
 /// **A revocation the journal will not take is written all the same** (#886's confirm round, item 2). A revocation's
 /// promise is to reach the agent's node and the provider through `…/checkpoint` and `…/revoked`; the memory adds almost
 /// nothing to it, so it is journaled best-effort. The gateway's decision journal is stalled (every append ends
@@ -500,8 +584,9 @@ async fn a_request_the_agents_door_created_after_the_start_is_not_fenced() {
 /// process, P1, a gateway's clock is pushed ahead (as a peer's stamp may push it, within the drift bound) and the
 /// forecaster asks for a grant; the treasurer signs an issue naming the block, and P1 issues it. The gateway stops, its
 /// decision journal is lost with the WAL kept (so it cannot remember, and fences), and it starts as P2. Its clock is
-/// pushed to just before P1's tick and the forecaster asks the same — so P2 mints at P1's tick, with P1's block
-/// (asserted: a clock tick between the push and the door's would fail the test, never pass it). A member tombstones
+/// pushed to P1's millisecond, its door is told to mint at P1's tick (`SpentDecisions::mint_tick`: a background write
+/// between the push and the door's own tick took it, #1185), and the forecaster asks the same — so P2 mints at P1's
+/// tick, with P1's block (both asserted). A member tombstones
 /// P1's answer, and P1's signed issue is replayed: `409 decision_predates_start`, since P2's ids carry P2's start tag
 /// and P1's does not. Seen failing first with the start tag left out of the ids and of the lift's check: P2 minted P1's
 /// id again and the replay was answered `200` — a second grant from one signature.
@@ -520,7 +605,7 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     };
     let ask = |a: Arc<GossipAgent>| async move {
         let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}, "window_secs": 600}))).await;
-        assert_eq!(status, 200, "{asked}");
+        assert_eq!((status, &asked["reused"]), (200, &serde_json::json!(false)), "minted, not a standing request answered again: {asked}");
         let request = asked["request"].as_str().unwrap().to_string();
         (request.clone(), record_at(&a, &key_of(&request)))
     };
@@ -536,10 +621,12 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     let deleted = std::fs::remove_file(&journal_path).is_ok();
 
     let p2 = start().await;
-    // Just before P1's tick, so P2's door ticks to it (the same physical millisecond, so the same expiry). P1's request
-    // is answered (its `…/issued` is back from the WAL), so the door mints rather than reuse it.
-    p2.task_ctx.hlc.force_state_for_tests(u64::from_str_radix(&request_1[..16], 16).unwrap() - 1);
-    let (request_2, _) = ask(Arc::clone(&p2)).await;
+    // The clock at P1's physical millisecond, so the same expiry; the door's tick is P1's. P1's request is answered (its
+    // `…/issued` is back from the WAL), so the door mints rather than reuse it.
+    let tick_1 = u64::from_str_radix(&request_1[..16], 16).unwrap();
+    p2.task_ctx.hlc.force_state_for_tests(tick_1);
+    p2.task_ctx.grant_decisions_spent.next_mint_for_test.store(tick_1, std::sync::atomic::Ordering::Release);
+    let (request_2, record_2) = ask(Arc::clone(&p2)).await;
     // Past P1's writes, so the tombstone is the later one.
     p2.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 60_000, 0));
     let issued = format!("{}/issued", key_of(&request_1));
@@ -552,7 +639,8 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
 
     assert_eq!(first.0, 200, "{}", first.1);
     assert!(deleted && tombstoned, "the journal deleted, the WAL kept; P1's answer tombstoned");
-    assert_eq!(request_2[..16], request_1[..16], "P2 minted at P1's tick (the clock was pushed to the same state)");
+    assert_eq!(request_2[..16], request_1[..16], "P2 minted at P1's tick");
+    assert_eq!(crate::Shown::from_record(&record_2), crate::Shown::from_record(&record_1), "with P1's block, so only the start tag tells the two apart");
     assert_eq!(code(&replay), (409, Some("decision_predates_start".into())), "MINTED AGAIN: an earlier process's signed issue was lifted: {}", replay.1);
     assert_eq!((memory(&stats, "fence_lifted_minted_here"), memory(&stats, "before_start"), stats["grant_decision_memory"]["remembers"].as_bool()), (Some(0), Some(1), Some(false)), "{stats}");
 }

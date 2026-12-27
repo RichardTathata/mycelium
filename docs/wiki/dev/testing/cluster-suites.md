@@ -78,6 +78,12 @@ nothing new.
 | A job `container:` (`one-hour.yml`'s `python:3.12-slim-bookworm`) | **Not covered**: it is pulled before any step runs. |
 | `scale-nightly.yml` | Self-hosted runner, its own IP: not affected. |
 
+**What a suite installs is in the repository, with its digest.** The confined-fleet test applied Calico's manifest straight
+from another project's host, and a 503 there failed the job before any test ran (#1190). The manifest is now in
+`tests/confined-fleet/calico-v3.28.2/`, unchanged, and `scripts/test-confined-fleet.sh` refuses to start if it does not
+match its digest. Its images are still pulled. Where `kind` is not installed (CI's runner has it), the script also
+downloads that binary, once and with no digest check.
+
 Images not in the mirror's cache still come from Docker Hub, anonymously; if that becomes the failure, the remaining
 fix is a `docker/login-action` step with a Docker Hub token, which needs a credential the maintainer creates.
 

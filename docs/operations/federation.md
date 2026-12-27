@@ -54,11 +54,19 @@ let policy = DomainPolicy {
 
 // 3. The edge itself. `with_federation_edge` CONSUMES the agent and returns it, and must be
 //    called BEFORE start() — the catalogue route is merged into the gateway's routes at start.
-let edge = FederationEdge::new(our_domain, exports, policy, bundle, CallPolicy::default())
-    .with_signing_key(catalogue_signing_key);   // so partners can verify the catalogue
+//    `our_domain` is the name partners must make their credentials for.
+//    `our_signing_key` signs the catalogue: partners need its public half before they can connect.
+let edge = FederationEdge::new(our_domain, our_signing_key, exports, policy, bundle, CallPolicy::default());
 let agent = agent.with_federation_edge(Arc::new(edge));
 agent.start().await?;
 ```
+
+**Exchange the domain name with the key, and spell it the same on both sides.** A partner's client is built with your
+`DomainId`, signs it into every credential, and your edge refuses any other name (`WrongDestination`). To change
+a domain's name, change both sides together.
+
+**Give every environment its own domain name and its own keys.** A staging copy that keeps production's domain name and
+trust bundle accepts credentials made for production.
 
 A second `with_federation_edge` call **keeps the first edge and warns**. If you are attaching
 conditionally, build the edge you want once rather than layering calls.
@@ -66,8 +74,22 @@ conditionally, build the edge you want once rather than layering calls.
 **Bump `revision` whenever `grants` changes.** Partners read it, and a catalogue reply carries it;
 leaving it stale makes a real change invisible to the far side.
 
-Check `signs_catalogue()` at start-up. An unsigned catalogue reply is refused by a conforming
-partner, so a missing signing key looks like a partner-side failure from your logs.
+**Read the log when the edge is built.** It warns of a partner listed twice in the bundle (only the first entry is used),
+of a key that cannot be used, and of a policy whose domain is not the edge's own name.
+
+**Every domain has a signing key, one that only provides included**, and gives its public half to each partner before the
+first connection. The two-domain scaffold makes one, with nothing else set up:
+
+```bash
+mycelium init fed-keys --template two-domains && cd fed-keys
+cargo run -- keys shop.example      # prints the public halves; writes secrets/shop.example.seed (hex, owner-only) and exchange/shop.example.pub
+```
+
+`shop.example.seed` is the seed `ed25519_dalek::SigningKey::from_bytes` takes; it stays on your gateway. Send partners the
+**signing** key's public half, over a channel that is not the link, and never the seed: both are 32 bytes. (The command
+also makes an operator key, for mandates, which federation does not use.)
+ Read `federation_catalogues_refused` on `GET /stats` at the consumer: it rises when a partner's
+catalogue is not signed by the key you were given.
 
 ## Letting local clients call a partner (the consumer side)
 
@@ -76,13 +98,14 @@ attaching it to the node is what turns on `/gateway/federation/*` — and with i
 TypeScript verbs, which have no other way to reach a partner.
 
 ```rust
+// The partner's entry in your trust bundle. It must be there: a partner you do not know has none.
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
 let client = FederationClient::new(
-    our_domain.clone(), "svc/discovery", our_signing_key, partner_domain.clone(),
+    our_domain.clone(), "svc/discovery", our_signing_key,
+    entry,                                                  // its key, its TLS pins: only a catalogue it signed is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://gw1.partner.example".into() }],
     /* slots per partner */ 2, Duration::from_secs(60),
-)
-.with_partner_key(partner_public_key)                       // else the catalogue is only an observation
-.with_tls_pins(bundle.tls_pins_for(&partner_domain).to_vec());
+)?;                                                         // no usable partner key, no client: the error names the partner
 
 let agent = agent.with_federation_clients([Arc::new(client)]);   // before start(), like the edge
 ```
@@ -157,10 +180,9 @@ partners with work in flight, so an empty read means idle, not unconfigured.
 `/a2a` remembers the federated credentials it has served and refuses one presented again: the same signed bytes a
 second time are a **replay**, refused with `Replayed` and JSON-RPC **-32003**, before any slot is taken or anything is
 dispatched, and counted as `federation_replays_refused` on `GET /stats`. There is nothing to configure. A body
-binding does not do this on its own: the copy of a captured call carries the same body, so before this guard anyone
+binding does not do this on its own: the copy of a captured call carries the same body, so without this guard anyone
 holding a captured credential — on the path, or a log that kept the header — could send it again inside its lifetime
-and the provider would act again. The key is the credential's signed bytes, so an *unbound* credential presented with a
-different body is a replay too. **Any answer spends a credential.** A call refused before it was dispatched — the
+and the provider would act again. The key is the credential's signed bytes. **Any answer spends a credential.** A call refused before it was dispatched — the
 partner at its slot cap (-32004), a task id another caller owns, a skill that does not resolve, the evaluator's
 refusal — ends its credential too: sent again, it is refused -32003 `AlreadyAnswered` (*already_answered*), never
 served, and counted as `federation_credentials_already_answered`, not as a replay, because a caller retrying with the
@@ -171,7 +193,7 @@ fresh random JSON-RPC `id` in every call's body, which the credential binds, so 
 or from two gateways of one domain — are two credentials.
 
 The guard is `/a2a`'s, through `FederationEdge::authorize_and_claim`. `FederationEdge::authorize` on its own is
-**replay-blind**: a door you build on it must claim (`FederationEdge::claim`) or it serves replays.
+**replay-blind**: a door you build uses `authorize_and_claim`, or it serves replays.
 
 What it does not do, and the window it leaves:
 
@@ -216,10 +238,14 @@ publish `federation::pinning::ed25519_spki_sha256(&identity_key)` instead. The v
 **Your side — pin it and require https.**
 
 ```rust
-bundle.pin_tls(&partner_domain, pin);                     // beside their signing key
-let client = FederationClient::new(..)
-    .with_tls_pins(bundle.tls_pins_for(&partner_domain).to_vec());
+bundle.pin_tls(&partner_domain, pin);                     // beside their signing key, before the client is built
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
+let client = FederationClient::new(our_domain, "svc/discovery", our_signing_key, entry, endpoints, 2, freshness)?;
+assert!(client.tls_pinned());                             // an entry without a pin gives a client without one
 ```
+
+The pins are read from the entry when the client is built, and nothing changes them after: `pin_tls` and `unpin_tls` take
+effect at the next build, so restart the gateways that hold a client.
 
 Send the pin over a channel that is not the link you are securing (the same call anyone would make
 about a signing key), and **verify it with the partner before installing it** — a pin accepted from
@@ -233,9 +259,9 @@ Once pins are set, an `http://` endpoint for that partner is refused rather than
 The pin list is a list for this reason. In order:
 
 1. The partner generates the new key and publishes its pin **before** using it.
-2. Every counterparty runs `bundle.pin_tls(&partner, new_pin)` — both pins now verify.
+2. Every counterparty runs `bundle.pin_tls(&partner, new_pin)` and rebuilds its client — both pins now verify.
 3. The partner swaps its endpoint to the new key. Nothing is refused, on either side.
-4. Every counterparty runs `bundle.unpin_tls(&partner, &old_pin)`. **The window is not closed until
+4. Every counterparty runs `bundle.unpin_tls(&partner, &old_pin)` and rebuilds its client. **The window is not closed until
    this step runs** — until then the retired key still opens a connection.
 
 Doing 3 before 2 is the outage: every counterparty refuses the endpoint with `Tls(PinMismatch)`, and
@@ -243,15 +269,46 @@ the refusal names the digest that arrived, which is the new one. That is the sym
 a `PinMismatch` whose `presented` value matches the partner's *new* published pin means step 2 was
 skipped, not that anyone is being attacked.
 
+## Partners upgrade together
+
+**Both sides of a link run the same major release.** The two sign and read one form, and there is no mixed mode and no
+switch for one.
+
+1. Before the time you agree: every domain has a signing key, and each partner holds its public half. One that only
+   provides may never have needed one.
+2. Agree a time with every partner. Each link is down from the first side's upgrade to the last's; nothing else is.
+3. Upgrade your gateways and every process that holds a `FederationClient`. Keys, domain names, pins and policies stay.
+   What changes in code is in the release's [upgrade notes](../guide/deprecations.md).
+4. Check that each partner's client names your domain exactly as your edge does.
+5. Reconnect each link (`POST /gateway/federation/connect`) and make one call each way.
+
+While one side is behind, the newer gateway answers the older caller HTTP 400, *upgrade the calling domain to 3.0*; an
+older gateway answers the newer caller HTTP 401, *signature does not verify*, which does not name the cause.
+
 ## Rotation (signing keys)
 
+One key signs a domain's credentials **and** its catalogues, so changing it touches every partner, whichever of the two
+sides it is on. A partner entry holds two keys for a while: the current one, and the retiring one until a deadline. The
+edge's trust bundle and the client take the same entry, so one change serves both.
+
 ```rust
-bundle.rotate(&partner_domain, new_key, overlap_until_ms);
+bundle.rotate(&partner_domain, new_key, overlap_until_ms);          // before the edge and the client are built from it
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
+let client = FederationClient::new(our_domain, "svc/discovery", our_signing_key, entry, endpoints, 2, freshness)?;
 ```
 
-Rotation is **overlapping by design**: `acceptable_keys` returns both the old and new key until
-`overlap_until_ms` passes. Set the overlap wider than the partner's deployment window, or calls
-signed with the old key fail during their rollout.
+In order:
+
+1. The domain that changes its key makes the new one and sends its public half to every partner. It goes on signing with
+   the old one.
+2. Every partner rotates its entry, with a deadline past step 3, and restarts its gateways: edges and clients read the
+   entry when they are built.
+3. **Only when every partner has said so**, the domain restarts its gateways with the new key, one at a time. Partners
+   accept both, so nothing is refused.
+4. After the deadline the old key verifies nothing. Partners drop `retiring` at their next change.
+
+Doing 3 before 2 is the outage: that partner refuses the catalogue as `BadSignature` and your calls to it are refused the
+same way. For a key that was stolen there is no overlap: every partner replaces the entry at once.
 
 This is a different key from the TLS pin above and rotates independently: one signs credentials and
 catalogues, the other terminates connections, and an operator may well hold them in different
@@ -262,10 +319,13 @@ places. Revocation, below, covers both — a revoked partner's pins stop being r
 ```rust
 bundle.revoke(&partner_domain);   // trust side
 edge.revoke(&partner_domain);     // grant side
+client.revoke();                  // calls out: the client for that partner
 ```
 
-Do **both**. Revoking trust stops you accepting their credentials; revoking the grant stops you
-serving them. Either alone leaves half the relationship live.
+Do **all three**. Revoking trust stops you accepting their credentials; revoking the grant stops you
+serving them; revoking the client stops you calling them. A client keeps its own copy of the entry it was
+built from, so the bundle does not reach it. After `client.revoke()` no call is admitted, whatever the partner answers.
+A client built later from the revoked entry is refused (`PartnerRefused::Revoked`).
 
 `is_revoked` is the check to assert in a post-change smoke test.
 
@@ -310,6 +370,33 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
 - **`BadSignature` is not `NotPermitted`.** The first says somebody is forging; the second says a
   partner asked for something you chose not to grant. Reading a forgery as a policy gap sends you to
   edit the wrong file.
+- **`WrongDestination { made_for, this_domain }`** (401) is a genuine credential of a partner you trust, made for
+  another domain. The text quotes both names; compare them character by character, a trailing dot included.
+  - `this_domain` is not your name: your edge was built with the wrong one. Correct it.
+  - `made_for` is a misspelling or an old name of yours: the partner's client has the wrong name for you. Tell them.
+  - `made_for` is **another organisation**: either the partner's client for that organisation has your endpoint's address,
+    or somebody who received the credential is presenting it here. Tell the partner, who can tell the two apart.
+
+  `GET /stats` counts these as `federation_wrong_destination_refused`. Only a credential a trusted partner's key signed
+  counts, so a stranger cannot raise it, and a mistaken client raises it at every attempt. It stays 0 when all names
+  match: alert when it rises.
+- **`KeyUnusable { partner, why }`** is **your** configuration: your trust bundle holds no usable public key for that
+  partner, usually because it was mistyped. The caller is told only that the fault is at your side; the reason is in your
+  log, written when the edge is built. While the partner has another key that works, an unusable one beside it is only
+  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `PartnerRefused::KeyUnusable`, and the client is not made. It may be the private half: if it is, that
+  partner must make a new key.
+- **`Catalogue(Unsigned)`** and **`Catalogue(BadSignature)`**: the answer is not your partner's word. Compare the key you
+  hold with the partner over another channel. If they match, something else is answering at that endpoint; if not, one side
+  has changed its key.
+- **`Catalogue(NotCurrent)`** is a signed catalogue dated further before you asked, or after the answer came, than your
+  client allows: 30 seconds, or `FederationClient::with_clock_tolerance`. The text states the difference. It is one kept
+  from another time, or two clocks too far apart: check both clocks first. The provider's `CallPolicy::skew_tolerance` is
+  another setting, for your credentials: a partner whose clock runs 40 seconds ahead accepts your calls while you refuse
+  its catalogue. Where a clock cannot be corrected, raise both.
+- **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
+  this is a hand-written signer: set `body_sha256`.
+- **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs an
+  older major release. It must upgrade ([partners upgrade together](#partners-upgrade-together)): no setting accepts it.
 - **`Replayed` is not `ReplayUndecidable`.** The first is this exact credential served before — someone
   holds a captured call; the second is a partner window full, which a fresh credential resolves.
 - **`WrongExport` on a catalogue path** means a credential crossed the catalogue/call boundary,
@@ -347,11 +434,11 @@ its side of the edge is set the way this runbook describes (adopter-surface Y7).
 | Guarantee | On | Met by |
 |---|---|---|
 | `fed.domain_enforced` | every member | `domain_profile = "enforced"`: TLS required, SWIM off (its datagrams are unauthenticated UDP) |
-| `fed.pinned` | a node with clients | `FederationClient::with_tls_pins` on every client — [Encrypting the link](#encrypting-the-link-tls-pinning) |
-| `fed.body_bound` | a node with an edge | `CallPolicy::require_body_binding = true` |
+| `fed.pinned` | a node with clients | a TLS pin in the partner entry of every client — [Encrypting the link](#encrypting-the-link-tls-pinning) |
+| `fed.body_bound` | a node with an edge | the edge itself: every edge requires it |
 | `fed.partner_slots` | a node with an edge | `CallPolicy::max_in_flight_per_partner > 0` — [Bounding what a partner can send you](#bounding-what-a-partner-can-send-you) |
 | `fed.caller_named` | a gateway with clients | a gateway credential model, so a call names the local caller, not `anonymous` (`gw.not_open`'s check, restated) |
-| `fed.catalogue_signed` | either side | `FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client |
+| `fed.catalogue_signed` | either side | the edge and the client themselves: neither can be built without its key |
 | `fed.partner_egress` | a node with clients | `egress.allow_hosts` permitting every partner endpoint's host — name it exactly; a `.suffix` entry admits every host under it |
 
 A member that attaches neither an edge nor a client reads the six side-specific ones `not_applicable` and starts on
@@ -365,7 +452,7 @@ partner honest.
 The edge and the clients are attached in code, so `mycelium doctor`, which builds a node from a file, reports the
 six as `not_applicable`; read the running node's `GET /gateway/guarantees` or `guarantee_report()` after attaching
 them, or run `mycelium::doctor::run_attached` — the same doctor, over the node as your program builds it, never
-started. A refusal names each one unmet, as `[fed.body_bound: not_configured — …]` after `rev 1:`.
+started. A refusal names each one unmet, as `[fed.pinned: not_configured — …]` after `rev 4:`.
 
 **A fleet whose mesh nodes run under it.** The two-mesh Docker suite (`make test-federation`, CI job `federation`)
 starts every mesh node of both domains under this profile: a one-shot issuer per domain mints the CA in a volume no

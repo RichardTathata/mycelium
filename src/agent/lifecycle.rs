@@ -168,8 +168,8 @@ struct Released {
 }
 
 /// Wait — bounded by `bound` on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
-/// `journals` has lost its last other handle (an append task holds its own until it settles; a journal's lock goes
-/// with the last one). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
+/// `journals` has lost its last other handle and has no write at the disk (an append task holds its own until it settles;
+/// a journal's lock goes with the last handle and the last write). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
 pub(super) async fn released_within(
     wal:      Option<Arc<crate::persistence::WalHandle>>,
     journals: Vec<Arc<super::journal::Journal>>,
@@ -181,7 +181,7 @@ pub(super) async fn released_within(
             wal.shutdown().await;
         }
         for j in journals {
-            while Arc::strong_count(&j) > 1 {
+            while Arc::strong_count(&j) > 1 || j.writing() {
                 mycelium_core::sim_seam::sleep_ms(stream, 1).await;
             }
         }
@@ -255,6 +255,12 @@ impl GossipAgent {
                         .into(),
                 });
             }
+        }
+        // Every CA certificate and key file the node would read, before it opens a store or binds a port: one a 2.x release
+        // made is refused by name, and nothing is written over it.
+        #[cfg(feature = "tls")]
+        if let Some(tls) = &self.config.tls {
+            crate::tls::check_identity_files(tls, &self.node_id)?;
         }
         // `gateway_consent_principals` (identity-and-lifecycle I7, A): the same class twice. A build without the
         // decision routes (`gateway` + `tls`) would accept the table and admit no consent decider; and a build whose
@@ -1017,7 +1023,8 @@ impl GossipAgent {
                     self.config.default_ttl,
                     self.data_at_rest_cipher.get().cloned(),
                     defer_snapshot,
-                );
+                )
+                .with_ack_timeout_ms(self.config.wal_ack_timeout_ms);
                 let handle = Arc::new(handle);
                 handle.hold_ownership(ownership);
                 guard.wal = Some(Arc::clone(&handle));
@@ -1173,19 +1180,10 @@ impl GossipAgent {
         #[cfg(feature = "tls")]
         if let Some(PreparedIdentity { tls: arc_tls, history, proof }) = identity {
             let id_key = format!("sys/identity/{}", self.node_id);
-            // Phase 3b: the keys and the proof **sealed into one record**, which cannot arrive
-            // half-way. Published FIRST and UNSIGNED (the TLS identity is not installed yet):
-            // it is one of the two unsigned frames a TLS node accepts (the other a CA-verified
-            // certificate record), because it authenticates itself (#611's second review,
-            // `connection::self_authenticating_identity`), and a signed identity frame would be
-            // dropped as from an unknown signer by every peer that does not hold the key yet.
-            // First contact rests on this record.
-            let sealed = super::helpers::encode_sealed_identity(&history, &proof);
-            let sealed_key = format!("{}{}", kv_ns::IDENTITY_SIGNED, self.node_id);
-            let _ = kv_set(&self.task_ctx, Arc::from(sealed_key.as_str()), Bytes::from(sealed));
             // Post-360 plan row Q: this node's certificate record — the only source of its keys'
-            // standing. Also published unsigned, before the identity is installed: it proves
-            // itself (the CA signed it), so it is exempt like the sealed record. In the
+            // standing, and what first contact rests on. Published FIRST and unsigned, before the
+            // identity is installed: it proves itself (the CA signed it), and a signed frame would be
+            // dropped as from an unknown signer by every peer that has not judged it yet. In the
             // development posture `load_or_generate` re-issued the certificate for the current key
             // just now, with the URI SAN — the node re-anchors itself at every start. (The journal of
             // counted revocations, the client-certificate journal, the revoked-key refusal and the CA
@@ -1193,11 +1191,14 @@ impl GossipAgent {
             super::revocation::publish_own_certificate(&self.task_ctx, &arc_tls);
             let _ = self.task_ctx.tls.set(Arc::clone(&arc_tls));
             super::ca_commit::publish(&self.task_ctx);
-            // The legacy pair (what a node older than Phase 3b reads), published SIGNED now that
-            // the identity is installed: a bare `sys/identity/` or proof is not
-            // self-authenticating, so a node requiring signed frames refuses it unsigned. A peer
-            // that learned the key from the sealed record verifies these; one that has not yet
-            // drops them as from an unknown signer and takes them from anti-entropy.
+            // The older identity records — the keys and their proof sealed into one, and the pair it
+            // replaced — published SIGNED now that the identity is installed. **No key is trusted
+            // because of them** (3.0: the legacy class is closed for every CA). A peer that has judged
+            // the certificate record verifies these frames; one that has not yet drops them as from an
+            // unknown signer and takes them from anti-entropy.
+            let sealed = super::helpers::encode_sealed_identity(&history, &proof);
+            let sealed_key = format!("{}{}", kv_ns::IDENTITY_SIGNED, self.node_id);
+            let _ = kv_set(&self.task_ctx, Arc::from(sealed_key.as_str()), Bytes::from(sealed));
             let _ = kv_set(&self.task_ctx, Arc::from(id_key.as_str()),
                            Bytes::from(history.clone()));
             let proof_key = format!("{}{}", kv_ns::IDENTITY_PROOF, self.node_id);
@@ -1215,6 +1216,12 @@ impl GossipAgent {
                     });
                 if let Some(t) = self.task_ctx.tls.get() {
                     t.set_anchor_sink(sink);
+                    // Weak: the context holds the identity, which holds these.
+                    let (own, judge) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx));
+                    t.set_record_hooks(
+                        Arc::new(move || super::revocation::own_certificate_frame(&*own.upgrade()?)),
+                        Arc::new(move |node| if let Some(ctx) = judge.upgrade() { super::revocation::judge_node(&ctx, node) }),
+                    );
                 }
             }
             // Seed peer_keys from any sys/identity/ entries already in the local store.
@@ -1234,8 +1241,8 @@ impl GossipAgent {
         super::bulk::install_bulk_trust(&self.task_ctx, bulk_client);
         // After the TLS identity is installed (#624's review, finding 1): a write before it leaves
         // unsigned, and every TLS peer refuses an unsigned frame since row F2 — the locality entry then
-        // arrived by anti-entropy only. The only writes above are the two self-authenticating records
-        // (the sealed identity, the certificate record), exempt by construction.
+        // arrived by anti-entropy only. The only write above it that leaves unsigned is the certificate
+        // record, which proves itself.
         self.advertise_locality();
 
         // Recover the audit chain's head from this node's own persisted stream **before** anything

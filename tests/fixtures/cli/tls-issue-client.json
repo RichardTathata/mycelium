@@ -7,6 +7,8 @@
   "name": "svc",
   "cert": "${OUT}/client-fleet-svc.cert.pem",
   "key": "${OUT}/client-fleet-svc.key.pem",
+  "client_file": "${OUT}/client-fleet-svc.json",
+  "fleet_id": "<sha256>",
   "spki_sha256": "<sha256>",
   "warnings": []
 }

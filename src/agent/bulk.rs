@@ -1479,19 +1479,13 @@ mod tests {
     async fn a_fleet_issued_gateway_certificate_that_is_not_a_mesh_certificate_refuses_the_start() {
         let dir = std::env::temp_dir().join(format!("bulk-fleetop-{}-{}", std::process::id(), alloc_port()));
         let mesh = dir.join("mesh");
-        std::fs::create_dir_all(&mesh).unwrap();
         // The fleet CA, minted where the node will load it from.
-        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let mut ca_p = rcgen::CertificateParams::new(vec![]).unwrap();
-        ca_p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca = ca_p.self_signed(&ca_key).unwrap();
-        std::fs::write(mesh.join("ca-cert.pem"), ca.pem()).unwrap();
-        std::fs::write(mesh.join("ca-key.pem"), ca_key.serialize_pem()).unwrap();
+        crate::mint_ca(&mesh).unwrap();
         // An operator-shaped leaf from that CA: ECDSA, an IP SAN, no identity key.
         let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_p = rcgen::CertificateParams::new(vec![]).unwrap();
         leaf_p.subject_alt_names = vec![rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap())];
-        let leaf = leaf_p.signed_by(&leaf_key, &rcgen::Issuer::from_params(&ca_p, &ca_key)).unwrap();
+        let leaf = leaf_p.signed_by(&leaf_key, &crate::test_util::fleet_issuer(&mesh)).unwrap();
         let (cert, key) = (dir.join("gw.pem"), dir.join("gw.key"));
         std::fs::write(&cert, leaf.pem()).unwrap();
         std::fs::write(&key, leaf_key.serialize_pem()).unwrap();

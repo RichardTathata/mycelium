@@ -201,9 +201,10 @@ impl OidcConfig {
 
 /// TLS configuration for mTLS peer connections and node identity signing.
 ///
-/// All fields are optional: when `cert_pem` / `key_pem` are absent, certificates
-/// are auto-generated into `auto_cert_dir`. The auto-generated CA cert
-/// (`ca-cert.pem`) must be copied to all peers so they can verify each other.
+/// All fields are optional. With `auto_cert_dir` alone a node makes its own CA there, which founds a fleet, and its own key
+/// and certificate; nodes meant to be one fleet share the directory. **Every CA certificate and key file must be one made for
+/// 3.0** (`mycelium tls ca`, `mycelium tls issue`, or a node here): any other is refused at start by name
+/// (`docs/guide/deprecations.md` §268).
 ///
 /// Only meaningful when the `tls` crate feature is enabled. Has no effect when
 /// the feature is disabled.
@@ -239,10 +240,12 @@ pub struct TlsConfig {
     /// (`id.ca_key_off_node`); `key_pem` must name its key. `None` = re-sign a node cert at every
     /// start with the CA key, which must then be on this node (minted here when absent).
     pub cert_pem: Option<PathBuf>,
-    /// Path to a PEM-encoded (PKCS8) node private key. `None` = auto-generate.
+    /// Path to the node's private key file, as `mycelium tls issue --node` writes it: an Ed25519 PKCS#8 block and an
+    /// ML-DSA-65 seed block. `None` = `{auto_cert_dir}/{node}.key`, made when absent.
     pub key_pem: Option<PathBuf>,
     /// Path to the PEM-encoded cluster CA certificate used to verify peers.
-    /// `None` = look for `{auto_cert_dir}/ca-cert.pem`; generate if absent.
+    /// `None` = look for `{auto_cert_dir}/ca-cert.pem`; generate if absent. When set, no CA is ever generated: without
+    /// `cert_pem`, its key must be `{auto_cert_dir}/ca-key.pem`, or the start is refused.
     pub ca_cert_pem: Option<PathBuf>,
     /// Directory where auto-generated cert/key/CA files are stored.
     /// Defaults to `"./mycelium-tls/"` relative to the working directory.
@@ -1447,6 +1450,34 @@ pub struct GossipConfig {
     /// when the target shard's channel is full. Increase if your workload produces
     /// bursts of writes faster than the gossip workers can drain them.
     pub gossip_channel_capacity: usize,
+    /// **How long an awaited local write waits for room in a gossip shard's queue** (#1152), in milliseconds: the receipt
+    /// writes, `set_async` / `delete_async`, a consensus record and an awaited signal, once the shard's queue
+    /// ([`gossip_channel_capacity`](Self::gossip_channel_capacity)) is full. Past it the frame is dropped and counted
+    /// (`dropped_frames`): a receipt says `queued_for_gossip: false` and anti-entropy carries the value; a signal is lost,
+    /// as one emitted without waiting already is. A shard only hands frames to writers, so a wait this long means its task
+    /// has stopped or the process has no CPU. Default `2_000`; `validate()` refuses `0` and anything above
+    /// [`LOCAL_WAIT_TIMEOUT_CAP_MS`]. Set via `GOSSIP_GOSSIP_ROOM_TIMEOUT_MS`.
+    #[serde(default = "default_gossip_room_timeout_ms")]
+    pub gossip_room_timeout_ms: u64,
+    /// **How long a write waits for its own node's log to answer** (#1152), in milliseconds: room in the write-ahead log's
+    /// queue and its acknowledgement together — under `sync_mode = "Flush"`, and for a record that must be synced, the
+    /// `fdatasync` included. Past it the durability is **unknown** (`LocalDurability::Unknown`, `"unknown"` over HTTP),
+    /// neither durable nor failed: the log keeps the record and may still write it. A write that required the sync is
+    /// refused, and a consensus acceptor does not answer. The clients' own timeouts must be longer than this and
+    /// [`gossip_room_timeout_ms`](Self::gossip_room_timeout_ms) together, or a slow disk reads as a lost request.
+    /// Read only with [`persistence`](Self::persistence). Default `5_000`; `validate()` refuses `0` and anything above
+    /// [`LOCAL_WAIT_TIMEOUT_CAP_MS`]. Set via `GOSSIP_WAL_ACK_TIMEOUT_MS`.
+    #[serde(default = "default_wal_ack_timeout_ms")]
+    pub wal_ack_timeout_ms: u64,
+    /// **How long the evidence journal waits for its disk to acknowledge a record** (#1160), in milliseconds. Past it the
+    /// record's fate is unknown: under `EvidenceProfile::Strict` the action is refused `evidence_not_recorded`, under
+    /// `Lenient` it proceeds and says so. The profile decides that; this decides only how slow a disk may be. A caller of
+    /// an enforcing provider must wait longer than this, and a gateway's own dispatch waits 30 s, so keep it below that.
+    /// Applied to the journal when it is attached (`with_evidence_journal`, or `[authority]`); the other node-local
+    /// journals keep 5 s. Default `5_000`; `validate()` refuses `0` and anything above [`LOCAL_WAIT_TIMEOUT_CAP_MS`].
+    /// Set via `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`.
+    #[serde(default = "default_evidence_ack_timeout_ms")]
+    pub evidence_ack_timeout_ms: u64,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
     /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
     ///
@@ -2086,22 +2117,16 @@ pub struct GossipConfig {
     /// messages with no ordering between them. **Phase 3b removed it by construction** (2.14.0): the
     /// sealed record above is one KV entry, and one entry cannot arrive in two parts.
     ///
-    /// **A mixed fleet.** Since 2.33.0 a proof is accepted only in its tagged form, in either posture,
-    /// so a 2.3.0–2.31.x peer (untagged proof) is not learned from gossip with or without this flag —
-    /// only what a direct connection anchors at the handshake. A 2.32.0 or later peer proves and is
-    /// learned as before. What this default adds is a peer from **before 2.3.0**, which publishes no
-    /// proof at all: 2.33.0 accepted it on first use, this refuses it. `false` (or
-    /// `GOSSIP_REQUIRE_IDENTITY_PROOFS=0`, a strict boolean — an empty value is refused, as for
-    /// `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`) re-admits only that node.
+    /// **What it decides since 3.0.0** is which keys enter a node's *history* set, which audit verification reads. No key is
+    /// trusted now because of an identity record, with or without it: only a certificate record gives a key trust
+    /// (`docs/guide/deprecations.md` §268). `GOSSIP_REQUIRE_IDENTITY_PROOFS=0` is `false`, a strict boolean — an empty value
+    /// is refused, as for `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`.
     ///
     /// **Without `[tls]` it is inert** — no identity is published or read — and nothing warns or
     /// refuses; the guarantee report says `not_configured` with `[tls]` as what is missing.
     ///
-    /// **What it does not close, and the distinction matters.** *Proofs required* is not *identity
-    /// authenticated*. First sighting of a node this one has never seen is still **trust on first
-    /// use**: a self-signed entry is accepted, because there is nothing established to chain it to.
-    /// What closes that is an **anchor** — a direct, CA-validated connection recording the peer's
-    /// key (Phase 1b) — and the two mechanisms are complementary rather than alternatives. Pinned
+    /// **What it does not close.** The history of a node this one has never seen is taken on first sight: a self-signed entry
+    /// is accepted, because there is nothing established to chain it to. Pinned
     /// by `lib_tests::identity_proof_default::requiring_proofs_does_not_close_trust_on_first_use`,
     /// which is written to fail if that window is ever closed, so the claim here cannot rot.
     ///
@@ -2142,7 +2167,7 @@ pub struct GossipConfig {
     /// arrival and covering the revocation's durable write and, where a send is parked, the wait for the forward's
     /// answer; past it the door answers the task as it stands marked `metadata.mycelium.cancel = "delivery_unknown"`,
     /// and the write runs on to its apply. The dispatch-side revokes (a call cancelled before it was sent, a call not
-    /// sent) are bounded by it too. Default **5 000**, the evidence journal's acknowledgement bound. `validate()`
+    /// sent) are bounded by it too. Default **5 000**, a setting of its own beside [`Self::evidence_ack_timeout_ms`]. `validate()`
     /// refuses `0` and a value above 300 000 (the default call window). Env `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`.
     #[serde(default = "default_cancel_answer_timeout_ms")]
     pub cancel_answer_timeout_ms: u64,
@@ -2385,6 +2410,19 @@ fn default_control_max_staleness_ms() -> u64 { 30_000 }
 pub const GRANT_TTL_CAP_SECS: u64 = 3_600;
 fn default_call_mandate_ttl_secs() -> u64 { 300 }
 fn default_cancel_answer_timeout_ms() -> u64 { 5_000 }
+/// The default [`GossipConfig::wal_ack_timeout_ms`]: a node-local journal's acknowledgement bound, and with
+/// [`DEFAULT_GOSSIP_ROOM_TIMEOUT_MS`] well inside the SDKs' 30 s request timeout.
+pub const DEFAULT_WAL_ACK_TIMEOUT_MS: u64 = 5_000;
+/// The default [`GossipConfig::gossip_room_timeout_ms`]: a running shard empties its queue in milliseconds.
+pub const DEFAULT_GOSSIP_ROOM_TIMEOUT_MS: u64 = 2_000;
+/// The most [`GossipConfig::wal_ack_timeout_ms`] and [`GossipConfig::gossip_room_timeout_ms`] may be: five minutes, past
+/// which a bound is no bound to any caller.
+pub const LOCAL_WAIT_TIMEOUT_CAP_MS: u64 = 300_000;
+fn default_wal_ack_timeout_ms() -> u64 { DEFAULT_WAL_ACK_TIMEOUT_MS }
+/// The default [`GossipConfig::evidence_ack_timeout_ms`], and every other node-local journal's bound.
+pub const DEFAULT_EVIDENCE_ACK_TIMEOUT_MS: u64 = 5_000;
+fn default_evidence_ack_timeout_ms() -> u64 { DEFAULT_EVIDENCE_ACK_TIMEOUT_MS }
+fn default_gossip_room_timeout_ms() -> u64 { DEFAULT_GOSSIP_ROOM_TIMEOUT_MS }
 /// The most `cancel_answer_timeout_ms` may be: the default call window, 300 s — a cancel's answer bounded past the call
 /// it cancels bounds nothing.
 pub const CANCEL_ANSWER_TIMEOUT_CAP_MS: u64 = 300_000;
@@ -2580,6 +2618,9 @@ impl Default for GossipConfig {
             max_forwarding_peers: i64::MAX as usize,
             reconnect_backoff_secs: 5,
             gossip_channel_capacity: 1024,
+            gossip_room_timeout_ms: DEFAULT_GOSSIP_ROOM_TIMEOUT_MS,
+            wal_ack_timeout_ms: DEFAULT_WAL_ACK_TIMEOUT_MS,
+            evidence_ack_timeout_ms: DEFAULT_EVIDENCE_ACK_TIMEOUT_MS,
             max_seen_entries: 100_000,
             peer_eviction_intervals: 3,
             #[cfg(not(feature = "sim"))]
@@ -3252,6 +3293,14 @@ impl GossipConfig {
                 reason: format!("must be in 1..={GRANT_TTL_CAP_SECS} (GRANT_TTL_CAP_SECS: a provider holds a call: window no longer), got {}", self.call_mandate_ttl_secs),
             });
         }
+        for (field, ms) in [("gossip_room_timeout_ms", self.gossip_room_timeout_ms), ("wal_ack_timeout_ms", self.wal_ack_timeout_ms), ("evidence_ack_timeout_ms", self.evidence_ack_timeout_ms)] {
+            if ms == 0 || ms > LOCAL_WAIT_TIMEOUT_CAP_MS {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: format!("must be in 1..={LOCAL_WAIT_TIMEOUT_CAP_MS}, got {ms}: a local write's wait is always bounded"),
+                });
+            }
+        }
         if self.cancel_answer_timeout_ms == 0 || self.cancel_answer_timeout_ms > CANCEL_ANSWER_TIMEOUT_CAP_MS {
             return Err(GossipError::InvalidField {
                 field:  "cancel_answer_timeout_ms",
@@ -3461,6 +3510,9 @@ impl GossipConfig {
     ("GOSSIP_MAX_FORWARDING_PEERS", "max_forwarding_peers"),
     ("GOSSIP_RECONNECT_BACKOFF_SECS", "reconnect_backoff_secs"),
     ("GOSSIP_GOSSIP_CHANNEL_CAPACITY", "gossip_channel_capacity"),
+    ("GOSSIP_GOSSIP_ROOM_TIMEOUT_MS", "gossip_room_timeout_ms"),
+    ("GOSSIP_WAL_ACK_TIMEOUT_MS", "wal_ack_timeout_ms"),
+    ("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS", "evidence_ack_timeout_ms"),
     ("GOSSIP_MAX_SEEN_ENTRIES", "max_seen_entries"),
     ("GOSSIP_PEER_EVICTION_INTERVALS", "peer_eviction_intervals"),
     ("GOSSIP_GOSSIP_SHARDS", "gossip_shards"),
@@ -3607,6 +3659,15 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_GOSSIP_CHANNEL_CAPACITY") {
             self.gossip_channel_capacity = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_GOSSIP_ROOM_TIMEOUT_MS") {
+            self.gossip_room_timeout_ms = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_WAL_ACK_TIMEOUT_MS") {
+            self.wal_ack_timeout_ms = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS") {
+            self.evidence_ack_timeout_ms = v.parse().map_err(GossipError::Parse)?;
         }
         if let Ok(v) = env::var("GOSSIP_MAX_SEEN_ENTRIES") {
             self.max_seen_entries = v.parse().map_err(GossipError::Parse)?;
@@ -4575,6 +4636,14 @@ mod tests {
         // §9 O17: a cancel's answer is bounded, never unbounded (0) and never past the default call window.
         assert_eq!(ok.cancel_answer_timeout_ms, 5_000, "the evidence journal's acknowledgement bound");
         assert_eq!(refused(&|c| c.cancel_answer_timeout_ms = 0), "cancel_answer_timeout_ms");
+        assert_eq!((ok.wal_ack_timeout_ms, ok.gossip_room_timeout_ms), (5_000, 2_000));
+        assert_eq!(ok.evidence_ack_timeout_ms, 5_000);
+        assert_eq!(refused(&|c| c.evidence_ack_timeout_ms = 0), "evidence_ack_timeout_ms");
+        assert_eq!(refused(&|c| c.evidence_ack_timeout_ms = LOCAL_WAIT_TIMEOUT_CAP_MS + 1), "evidence_ack_timeout_ms");
+        assert_eq!(refused(&|c| c.wal_ack_timeout_ms = 0), "wal_ack_timeout_ms");
+        assert_eq!(refused(&|c| c.wal_ack_timeout_ms = LOCAL_WAIT_TIMEOUT_CAP_MS + 1), "wal_ack_timeout_ms");
+        assert_eq!(refused(&|c| c.gossip_room_timeout_ms = 0), "gossip_room_timeout_ms");
+        assert_eq!(refused(&|c| c.gossip_room_timeout_ms = LOCAL_WAIT_TIMEOUT_CAP_MS + 1), "gossip_room_timeout_ms");
         assert_eq!(refused(&|c| c.cancel_answer_timeout_ms = CANCEL_ANSWER_TIMEOUT_CAP_MS + 1), "cancel_answer_timeout_ms");
         assert!(GossipConfig { cancel_answer_timeout_ms: CANCEL_ANSWER_TIMEOUT_CAP_MS, ..GossipConfig::default() }.validate().is_ok());
         let mut edge = GossipConfig { gateway_mint_call_mandates: true, call_mandate_ttl_secs: GRANT_TTL_CAP_SECS, grant_retention_secs: GRANT_TTL_CAP_SECS, ..GossipConfig::default() };
