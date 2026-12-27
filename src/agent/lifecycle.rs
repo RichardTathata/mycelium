@@ -1114,15 +1114,16 @@ impl GossipAgent {
         // A node starting with a key its own records show revoked — a key file restored
         // from a backup, or `key_pem` reloading a key a rotation retired — would re-issue a
         // certificate for it. Refuse, loudly: the node has restored a revoked key.
-        if super::revocation::own_key_revoked(&self.task_ctx, &arc_tls) {
-            tracing::error!(
-                node = %self.node_id,
-                "refusing to start: this node's identity key is one its own records show revoked (restored from a backup, or `key_pem` names a key a rotation retired) — start it with its current key, or have the operator issue a new one"
+        if let Some(end) = super::revocation::own_key_ended(&self.task_ctx, &arc_tls) {
+            let how = if end.stolen.is_some() { "called stolen" } else { "retired, because a newer key replaced it" };
+            let reason = format!(
+                "this node's own records say the key it is starting with was {how}: it is a key restored from a backup, \
+                 `key_pem` still names the old one, or the fleet's CA revoked it. No other node accepts it any more. Start with the current key, or issue a \
+                 new one (`mycelium tls issue --node {}`)",
+                self.node_id
             );
-            return Err(crate::error::GossipError::InvalidField {
-                field: "tls",
-                reason: "this node's identity key was revoked by its own records (a key restored from a backup, or `key_pem` naming a key a rotation retired); start with the current key or issue a new one".into(),
-            });
+            tracing::error!(node = %self.node_id, "refusing to start: {reason}");
+            return Err(crate::error::GossipError::InvalidField { field: "tls", reason });
         }
         // Identity-and-lifecycle I2 (PR 2b): the CA's commitment to its successor — pinned from the
         // operator's file only, persisted, refused without `[persistence]`, a second one refused.
@@ -1189,6 +1190,12 @@ impl GossipAgent {
             // counted revocations, the client-certificate journal, the revoked-key refusal and the CA
             // commitment's pin ran in `prepare_identity`, before anything was published.)
             super::revocation::publish_own_certificate(&self.task_ctx, &arc_tls);
+            // Before the first signed write: what is on disk is never below a stamp this node has signed.
+            if let Some(p) = &self.config.persistence {
+                let stamps = Arc::new(super::signed_stamps::SignedStamps::open(p.base_path.join("identity").join("signed-stamps.jsonl"), &arc_tls.node_record()));
+                self.task_ctx.identity_ledger.signed_stamps.store(Some(Arc::clone(&stamps)));
+                arc_tls.set_signed_stamp_sink(Arc::new(move |stamp| stamps.note(stamp)));
+            }
             let _ = self.task_ctx.tls.set(Arc::clone(&arc_tls));
             super::ca_commit::publish(&self.task_ctx);
             // The older identity records — the keys and their proof sealed into one, and the pair it
@@ -1226,10 +1233,16 @@ impl GossipAgent {
             }
             // Seed peer_keys from any sys/identity/ entries already in the local store.
             self.prewarm_peer_keys();
-            // Row Q: take up this node's own revocations (re-issuing v1 ones under its anchored
-            // key), then fold again.
+            // Row Q: take up this node's own revocations, then fold again.
             super::revocation::adopt_own_revocations(&self.task_ctx);
             super::revocation::refresh(&self.task_ctx);
+            // A key this start replaced is retired now, with the last stamp it signed as its cut-off.
+            if let Some(stamps) = self.task_ctx.identity_ledger.signed_stamps.load_full() {
+                stamps.settled(|key| self.task_ctx.key_standing.is_revoked(&self.node_id, key));
+            }
+            if super::revocation::retire_replaced(&self.task_ctx) > 0 {
+                super::revocation::refresh(&self.task_ctx);
+            }
             // Identity-and-lifecycle I1: fold the client certificate records already in the store.
             super::client_cert::refresh(&self.task_ctx);
             // Watch for future identity publications from peers.
@@ -1865,8 +1878,10 @@ impl GossipAgent {
                     _ = tick.tick() => {}
                     _ = shutdown_rx.wait_for(|v| *v) => break,
                 }
+                super::ca_ended::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
+                super::revocation::retire_replaced(&ctx);
                 // Identity-and-lifecycle I1: re-judge client certificates and republish this gateway's own records.
                 super::client_cert::refresh(&ctx);
                 // I2 (PR 2b): compare the commitments the KV carries with this node's pin (detection only).
@@ -1892,6 +1907,7 @@ impl GossipAgent {
         // revocation arriving refolds key standing; and a change to this node's own records republishes
         // them if they were overwritten or tombstoned.
         let mut rev_rx  = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::revocation::REVOCATION_PREFIX));
+        let mut ca_rx   = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX));
         // Identity-and-lifecycle I1: a client certificate record arriving raises its principal's mark at once, so a
         // newer record overwritten before anyone asks about its key still supersedes the older key.
         let mut client_rx = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::client_cert::CLIENT_CERT_PREFIX));
@@ -1908,28 +1924,7 @@ impl GossipAgent {
         let ctx         = Arc::clone(&self.task_ctx);
         self.spawn_task(async move {
             let mut shutdown_rx = shutdown_rx;
-            loop {
-                tokio::select! { biased;
-                    _ = shutdown_rx.wait_for(|v| *v) => break,
-                    res = rx.changed() => { if res.is_err() { break; } }
-                    res = rev_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        super::revocation::refresh(&ctx);
-                        continue;
-                    }
-                    res = client_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::client_cert::refresh(&ctx);
-                        continue;
-                    }
-                    res = commit_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::ca_commit::scan(&ctx);
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        continue;
-                    }
-                }
+            let resync = || {
                 // Re-sync from one store snapshot, so a decision never straddles a write.
                 let store_guard = kv_state.store.pin();
                 let mut nodes: Vec<crate::node_id::NodeId> = Vec::new();
@@ -1950,6 +1945,62 @@ impl GossipAgent {
                 drop(store_guard);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
+                // An earlier certificate of this node's own may have come from a peer.
+                super::revocation::retire_replaced(&ctx);
+            };
+            // **After each piece of work this task rests for as long as it took**, so a member that writes records without
+            // end keeps it busy half the time and no more. What changes meanwhile is not lost: each of these channels
+            // remembers that something changed, and one pass takes up all of it. Whoever waits for an answer of its own
+            // folds on its own thread, and never rests (`revocation::refresh_through`, `GossipAgent::change_roots`).
+            let mut rest_ms = 0;
+            loop {
+                if rest_ms > 0 {
+                    tokio::select! { biased;
+                        _ = shutdown_rx.wait_for(|v| *v) => break,
+                        _ = mycelium_core::sim_seam::sleep_ms("identity/watcher-rest", rest_ms) => {}
+                    }
+                }
+                // Which kind woke it, and then every other that has something: were only the first served, a kind that changes
+                // without a pause would starve those after it.
+                let (mut identity, mut revocation, mut by_ca, mut client, mut commitment) = (false, false, false, false, false);
+                let open = tokio::select! { biased;
+                    _ = shutdown_rx.wait_for(|v| *v) => break,
+                    res = rx.changed() => { identity = true; res.is_ok() }
+                    res = rev_rx.changed() => { revocation = true; res.is_ok() }
+                    res = ca_rx.changed() => { by_ca = true; res.is_ok() }
+                    _ = ctx.identity_ledger.more.notified() => { by_ca = true; true }
+                    res = client_rx.changed() => { client = true; res.is_ok() }
+                    res = commit_rx.changed() => { commitment = true; res.is_ok() }
+                };
+                if !open {
+                    break;
+                }
+                for (due, rx) in [(&mut identity, &mut rx), (&mut revocation, &mut rev_rx), (&mut by_ca, &mut ca_rx), (&mut client, &mut client_rx), (&mut commitment, &mut commit_rx)] {
+                    if rx.has_changed().unwrap_or(false) {
+                        rx.mark_unchanged();
+                        *due = true;
+                    }
+                }
+                let began = mycelium_core::sim_seam::mono_now_ns();
+                // Those that take no signature of the pile first. `resync` ends with what the other two do.
+                if client {
+                    super::client_cert::refresh(&ctx);
+                }
+                if commitment {
+                    super::ca_commit::scan(&ctx);
+                }
+                if (commitment || revocation) && !identity {
+                    super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                }
+                if identity {
+                    resync();
+                } else if revocation || by_ca {
+                    super::revocation::refresh(&ctx);
+                }
+                let took = mycelium_core::sim_seam::mono_since(began);
+                rest_ms = took.as_millis() as u64;
+                #[cfg(test)]
+                ctx.identity_ledger.watcher_busy_ns.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
             }
         });
     }
@@ -2132,6 +2183,10 @@ impl GossipAgent {
         let mut journals: Vec<Arc<super::journal::Journal>> = Vec::new();
         #[cfg(feature = "tls")]
         journals.extend([self.task_ctx.identity_ledger.close_journal(), self.task_ctx.client_certs.close_journal()].into_iter().flatten());
+        #[cfg(feature = "tls")]
+        if let Some(stamps) = self.task_ctx.identity_ledger.signed_stamps.swap(None) {
+            stamps.close();
+        }
         // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
         // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
