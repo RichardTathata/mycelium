@@ -294,7 +294,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         match self.evaluate(offered, intermediates, fleet, members, external) {
             Evaluation::Final(verdict) => verdict,
             Evaluation::Fork(fork, verdict) => {
-                self.forks.push(fork);
+                self.forks.push(*fork);
                 verdict
             }
             Evaluation::Advance(pending) => {
@@ -426,7 +426,7 @@ pub(crate) enum Evaluation {
     /// Nothing changes.
     Final(HeadVerdict),
     /// A fork to record, and the verdict to report.
-    Fork(ForkRecord, HeadVerdict),
+    Fork(Box<ForkRecord>, HeadVerdict),
     /// An advance to persist and then apply.
     Advance(PendingAdvance),
 }
@@ -440,7 +440,7 @@ pub(crate) struct PendingAdvance {
 
 fn fork(key: (IssuerId, String), held: Checkpoint, offered: SignedHead) -> Evaluation {
     let verdict = HeadVerdict::ForkedStream { held: held.seq, offered: offered.head.seq };
-    Evaluation::Fork(ForkRecord { issuer: key.0, stream: key.1, held, offered }, verdict)
+    Evaluation::Fork(Box::new(ForkRecord { issuer: key.0, stream: key.1, held, offered }), verdict)
 }
 
 /// `None` if the head is authentic and currently authorised; otherwise the refusal.
@@ -610,7 +610,9 @@ mod tests {
         let f = fixture();
         let (mut r, a) = holding_ten(&f, MemoryCheckpointStore::new());
         let mut forged = a[10].clone();
-        forged.signature[0] ^= 0xff;
+        let mut bytes = forged.signature.to_bytes();
+        bytes[40] ^= 1;
+        forged.signature = sig::Signature::from_bytes(&bytes).unwrap();
         assert_eq!(
             r.offer(&forged, &[], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::Unverifiable(UnverifiableReason::BadSignature)

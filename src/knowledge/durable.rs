@@ -182,7 +182,7 @@ impl DurableHeadCheckpoints {
         match self.inner.evaluate(offered, intermediates, fleet, members, external) {
             Evaluation::Final(verdict) => verdict,
             Evaluation::Fork(fork, verdict) => {
-                self.inner.record_fork(fork);
+                self.inner.record_fork(*fork);
                 verdict
             }
             Evaluation::Advance(pending) => {

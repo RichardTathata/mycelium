@@ -2905,6 +2905,7 @@ mod tests {
     /// head says the holder holds nothing.
     #[tokio::test]
     async fn an_install_is_refused_and_recorded_when_the_node_holds_no_rights() {
+        use mycelium::control::ledger::PublishedRightsHead;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut source = InMemorySource::new();
@@ -2963,7 +2964,7 @@ mod tests {
     #[tokio::test]
     async fn installs_are_bounded_by_the_allocated_units_and_the_head_is_signed() {
         use ed25519_dalek::SigningKey;
-        use mycelium::control::ledger::{Right, RightState};
+        use mycelium::control::ledger::{PublishedRightsHead, Right, RightState};
         use mycelium::mandate::TermId;
 
         let (agent, dir) = live_agent_in_a_fleet().await;
