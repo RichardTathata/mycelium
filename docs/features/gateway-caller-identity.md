@@ -5,9 +5,9 @@
 On every gateway dispatch the provider sees the [gateway caller](../guide/00-concepts.md#gateway-caller): the client
 behind the call, qualified by the authority that issued its credential (`oidc:{issuer}/{subject}`,
 `token:{issuer}/{name}`), the gateway acting for it, and the scopes granted for this request — never the gateway
-node itself. Under `tls` the gateway signs that context with its identity key over the request's payload, and the
-provider verifies it against the keys it knows for that gateway; a signed context is admitted once and refused when
-stale.
+node itself. Under `tls` the gateway signs that context as one statement, with its identity key, for one provider in its
+fleet and over the request's payload. The provider verifies it against the keys it trusts for that gateway, admits it once and
+refuses it when stale.
 
 ## When to use it, and when not
 
@@ -46,6 +46,14 @@ one of three questions. The end-to-end run is a test in
 
 - **Guarantee:** [`gw.caller_profile`](../reference/guarantee-catalogue.md#gw.caller_profile) — a provider sees the
   gateway's client as the caller, attested by the gateway's identity.
+- **Under `tls`, a statement is good for one call, at one provider, in one fleet.** The [signature](../reference/signatures.md#what-a-caller-envelope-signs)
+  covers the principal, the gateway, the scopes, the issue time, the payload, an id, the provider it is made for, the kind of
+  call and the resource the call claims. A member that relays a call cannot put it under another kind or resource
+  (`bad_signature`), nor take out, put in or change the mandate, the gateway's `call:` mandate, the client's own signature or
+  the user's exchanged token beside it. Another
+  provider refuses it (`misaddressed`), the same one refuses it a second time (`replayed`), another fleet refuses it
+  even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
+  answer and counted (`caller_envelopes_replayed` on `GET /stats`).
 - **The gateway sends only to a provider whose promise it has seen** (#802, [§115](../guide/deprecations.md)). The
   provider promises what it enforces by publishing its marker before it advertises work; the gateway judges only what
   it holds. Gossip can deliver a provider's `tools/` or `cap/` entry before its marker, so until the marker arrives
@@ -74,21 +82,33 @@ one of three questions. The end-to-end run is a test in
   `GET /gateway/explain` and `POST /gateway/kv/quorum` ask their peers the same way. The wiki's curator
   decides again, on the gateway node: a `Membership::Allowlist` entry that names the gateway admits every client the
   route's scope lets through.
-- **Not built: a raw emission before the marker arrives.** A provider refuses a bare RPC-shaped frame from a gateway only
+- **Not built: a raw emission before the marker arrives, and any bare frame under another node's name.** A mesh signal is not
+  signed, and a bare frame carries no statement to check. A provider refuses a bare RPC-shaped frame from a gateway only
   while it holds that gateway's caller-context marker. Without it — not yet arrived, or deleted by a member until the
   gateway writes it back — it reads a frame a client sent through `/gateway/signal/emit` or `/gateway/shard/emit`
-  (`mesh:write`) as the gateway node's own call. Kinds the raw routes refuse are not affected.
+  (`mesh:write`) as the gateway node's own call. Any member can send such a frame under the name of a node whose marker promises no
+  statement. Kinds the raw routes refuse are not affected by the first; the second reaches every kind.
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).
-- **Not built: the first call to a newly joined provider can be refused.** The provider verifies the envelope against
-  the keys it trusts for the gateway, learned from its own connection to the gateway or the gateway's certificate
-  record. Either can arrive after the gateway sees the provider's tool and caller-context marker, so the gateway's
-  first call can be refused `-32022 unknown_signer` at the provider's receive boundary, before anything runs. At
-  `/mcp` that refusal gives back a grant the call presented, so a retry under the same grant is safe
-  (`a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back`). Neither the retry nor an immediate fetch
-  of the sender's certificate by the provider is built: the caller retries
-  ([issue #753](https://github.com/RichardTathata/mycelium/issues/753)).
+- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. A
+  call that comes straight from the gateway comes behind that record; one to a provider that has just joined can cross a third
+  node and overtake it, and is refused before anything runs. The gateway sends the same signed envelope again, after waits of
+  0.1, 0.2, 0.4, 0.8 and 1.6 s and as far as the call's own timeout allows. A provider that knows the key by then serves the
+  call; one that takes longer does not, and the caller gets the refusal.
+  - **It never runs twice:** the provider admits an envelope once. The gateway hears the answers to every copy, and the first
+    that is not this refusal is the call's. A copy that is never answered makes the outcome unknown (a timeout).
+  - **A cancelled call is not sent again**, its caller is answered `cancelled_before_sent`, and its cancel is sent on until the provider knows the key and acts on it.
+  - **A refusal repeated for every copy is believed**, as one refusal of a call sent once is. It is the answer for a key the
+    gateway revoked, too. At `/mcp` it gives back a grant the call presented, so a provider that ran the call and answered
+    every copy this way could be presented the grant again.
+  - Tests: `a_gateways_first_call_to_a_provider_that_has_just_joined_is_served`,
+    `a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice` and
+    `a_call_sent_again_takes_the_first_real_answer_within_its_own_timeout`, in
+    [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs);
+    `a_cancelled_call_is_not_sent_again_and_its_cancel_is`, in
+    [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
+- **Not built:** a provider does not tell a key it has not learned from one the gateway revoked.
 - **Evidence:** the ledger row
   [a gateway caller envelope is served once, at its provider](../operations/what-is-proven.md#gateway-caller-envelope-served-once-provider).
 

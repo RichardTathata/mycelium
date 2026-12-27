@@ -172,7 +172,12 @@ pub struct Ack {
     pub refused: u32,
 }
 
-/// One walk over all ids.
+/// One walk over all ids up to an end that is fixed when it begins: the newest id of either store. New ids sort last, so a
+/// walk without an end might never catch a store that takes in work faster than it is read.
+///
+/// **What changes at either store after its newest id was read, the walk need not see.** So each store that takes in work
+/// first begins to keep the ids that change, to send them to the other, and only then reads its [newest](Ledger::newest) id.
+/// The other order loses an item that comes in between (`mycelium-model`, `feed`).
 ///
 /// Once it [`is_over`](Self::is_over), each store knows all that the other knew when the walk began, or something further on,
 /// whatever either took in or finished meanwhile. Only completions that one of them refuses are left out, and they are
@@ -187,6 +192,11 @@ pub struct Pass {
     /// Tells its steps from those of another pass.
     pass: u64,
     of: Term,
+    /// Before this id; `None`: to the last there can be.
+    end: Option<ItemId>,
+    /// What either store had not issued yet, of its present term, when the pass began: from the first such id and before the
+    /// next term. Where a term is dated ahead of the clock, a store's own new ids sort before the end.
+    unissued: Vec<(ItemId, Option<ItemId>)>,
     /// `None` once the walk is over.
     at: Option<ItemId>,
     moved: u64,
@@ -195,15 +205,23 @@ pub struct Pass {
 }
 
 impl Pass {
-    /// A pass over the store whose present life is `of`: the term it advertises or answered with.
-    pub fn new(of: Term) -> Pass {
+    /// A pass over the store whose present life is `of`: the term it advertises or answered with. `newest`: the higher of the
+    /// two stores' [newest](Ledger::newest) ids. `next`: the id that each will [issue next](super::IdSource::upcoming).
+    pub fn new(of: Term, newest: Option<ItemId>, next: &[ItemId]) -> Pass {
         static PASSES: AtomicU64 = AtomicU64::new(0);
-        Pass { pass: PASSES.fetch_add(1, Ordering::Relaxed), of, at: Some(ItemId::FIRST), moved: 0, refused_here: 0, refused_there: 0 }
+        Pass { pass: PASSES.fetch_add(1, Ordering::Relaxed), of, end: newest.unwrap_or(ItemId::FIRST).following(), unissued: next.iter().map(|id| (*id, ItemId::after_term(id.term()))).collect(), at: Some(ItemId::FIRST), moved: 0, refused_here: 0, refused_there: 0 }
+    }
+
+    /// The life of the store it is a pass over.
+    pub fn of(&self) -> Term {
+        self.of
     }
 
     /// The next question, or `None` when the walk is over. Asked again, with smaller limits too, it starts at the same id.
     pub fn ask<B: Body>(&self, ledger: &Ledger<B>, limits: &Limits) -> Option<Ask> {
-        self.at.map(|from| ledger.ask(self.of, from, None, limits))
+        let from = self.at?;
+        let to = self.unissued.iter().map(|u| u.0).filter(|start| *start > from).min();
+        Some(ledger.ask(self.of, from, before(to, self.end), limits))
     }
 
     /// Read the answer to `ask`. The pass gets on only when the step is [confirmed](Self::confirm).
@@ -242,11 +260,20 @@ impl Pass {
         if acks.iter().any(|a| a.of != self.of) {
             return Err(PageError::OtherLife);
         }
-        self.at = step.to;
+        self.at = self.past_unissued(step.to);
         self.moved += step.moved;
         self.refused_here += step.refused_here;
         self.refused_there += step.refused_there + acks.iter().map(|a| u64::from(a.refused)).sum::<u64>();
         Ok(())
+    }
+
+    /// Where the walk goes on after `to`: `None` at the end.
+    fn past_unissued(&self, to: Option<ItemId>) -> Option<ItemId> {
+        let mut at = to?;
+        while let Some((_, end)) = self.unissued.iter().find(|(start, end)| *start <= at && after(*end, at)) {
+            at = (*end)?;
+        }
+        Some(at).filter(|at| after(self.end, *at))
     }
 
     /// The walk is over and moved nothing.
@@ -267,6 +294,11 @@ impl Pass {
 /// Ends of a range: `None` is after every id.
 fn after(end: Option<ItemId>, id: ItemId) -> bool {
     end.is_none_or(|e| e > id)
+}
+
+/// The earlier of two ends.
+fn before(a: Option<ItemId>, b: Option<ItemId>) -> Option<ItemId> {
+    a.into_iter().chain(b).min()
 }
 
 fn before_or_at(end: Option<ItemId>, other: Option<ItemId>) -> bool {
@@ -401,27 +433,38 @@ impl<B: Body> Ledger<B> {
     /// What this store now holds under `ids`, which are in order, in messages cut to `limits`: each item at the hop where it
     /// stands, or its completion.
     pub(super) fn messages(&self, ids: impl Iterator<Item = ItemId>, limits: &Limits) -> Vec<Vec<Change<B>>> {
-        let (mut out, mut used): (Vec<Vec<Change<B>>>, usize) = (Vec::new(), 0);
-        for id in ids {
+        let mut ids = ids.peekable();
+        std::iter::from_fn(|| ids.peek().is_some().then(|| self.message(&mut ids, limits))).filter(|m| !m.is_empty()).collect()
+    }
+
+    /// The first of those messages, and `ids` moved on past what is in it.
+    pub(super) fn message(&self, ids: &mut std::iter::Peekable<impl Iterator<Item = ItemId>>, limits: &Limits) -> Vec<Change<B>> {
+        let (mut out, mut used) = (Vec::new(), ENTRY_BYTES);
+        while let Some(id) = ids.peek().copied() {
             let (change, cost) = match self.value(id) {
                 Some(Value { hop, standing: Standing::Live(_) }) => {
                     let at = ItemRef { id, hop };
-                    let Some(body) = self.body(at) else { continue };
-                    (Change::Live { at, body: body.clone() }, ENTRY_BYTES + body.size())
+                    let Some(body) = self.body(at) else { break };
+                    let cost = ENTRY_BYTES + body.size();
+                    if !out.is_empty() && (out.len() >= limits.entries() || used + cost > limits.bytes) {
+                        break;
+                    }
+                    (Change::Live { at, body: body.clone() }, cost)
                 }
-                Some(Value { hop, standing: Standing::Done }) => (Change::Done(Run::one(ItemRef { id, hop })), ENTRY_BYTES),
-                None => continue, // never: a store does not forget what it asked about
+                Some(Value { hop, standing: Standing::Done }) => {
+                    if !out.is_empty() && (out.len() >= limits.entries() || used + ENTRY_BYTES > limits.bytes) {
+                        break;
+                    }
+                    (Change::Done(Run::one(ItemRef { id, hop })), ENTRY_BYTES)
+                }
+                None => {
+                    ids.next(); // never: a store does not forget what it was asked about
+                    continue;
+                }
             };
-            match out.last_mut() {
-                Some(m) if m.len() < limits.entries() && used + cost <= limits.bytes => {
-                    used += cost;
-                    m.push(change);
-                }
-                _ => {
-                    used = ENTRY_BYTES + cost;
-                    out.push(vec![change]);
-                }
-            }
+            used += cost;
+            out.push(change);
+            ids.next();
         }
         out
     }
@@ -459,6 +502,13 @@ impl<B: Body> Ledger<B> {
             }
         }
         out
+    }
+}
+
+impl Unconfirmed {
+    /// Go on without having sent this step's messages: the other store does not take them.
+    pub(super) fn unsent(self) -> Unconfirmed {
+        Unconfirmed { messages: 0, ..self }
     }
 }
 

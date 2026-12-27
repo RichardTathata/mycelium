@@ -286,13 +286,17 @@ pub(crate) async fn before_shutdown() {
 pub(crate) struct Warnings {
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     _default: tracing::subscriber::DefaultGuard,
+    /// Never the default anywhere. With a single subscriber registered, `tracing` asks only the one of the thread that reaches a
+    /// call site first; where that is another test's thread, which has none, the call site is switched off for every thread.
+    _second: tracing::Dispatch,
 }
 
 #[cfg(all(test, feature = "tls"))]
 impl Warnings {
     pub(crate) fn capture() -> Self {
         let seen = std::sync::Arc::default();
-        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)) }
+        let _second = tracing::Dispatch::new(WarningLog(std::sync::Arc::default()));
+        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)), _second }
     }
 
     /// Those logged since the last call.
@@ -404,6 +408,19 @@ pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
 #[cfg(test)]
 mod tests {
     use super::alloc_port;
+
+    /// A warning is seen though another test's thread was the first to log it.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_warning_first_logged_by_another_thread_is_captured() {
+        let log = super::Warnings::capture();
+        let shared = || tracing::warn!("a call site two threads share");
+        std::thread::scope(|s| {
+            s.spawn(shared);
+        });
+        shared();
+        assert_eq!(log.take().len(), 1);
+    }
 
     /// A lease directory of the test's own, with a stand-in for another process holding the blocks `held`: a lock on
     /// its own open of each lease file (an OS file lock is per open file, so it conflicts within this process as

@@ -3,7 +3,7 @@
 //!
 //! A gateway exchanges an OIDC user's gateway-audience token at the IdP (RFC 8693) for a token whose audience is
 //! `oidc.exchange_audience`, DPoP-bound (RFC 9449) to the gateway's Ed25519 node key, and carries it in the caller
-//! envelope as `ot`, under a signature of its own (`so`). A provider whose `[oidc]` table sets `exchange_audience`
+//! envelope as `ot`, under the envelope's signature. A provider whose `[oidc]` table sets `exchange_audience`
 //! verifies it ([`check`]), in this order — the first failing step names the refusal (#759's review, L3; pinned by
 //! `the_first_failing_check_names_the_refusal`):
 //! 1. the header: a JWS with an allowed asymmetric `alg` ([`ALLOWED_ALGS`]; `none` and `HS*` are `ot_malformed`), a

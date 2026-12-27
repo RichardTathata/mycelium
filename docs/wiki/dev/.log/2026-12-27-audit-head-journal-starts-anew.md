@@ -14,4 +14,6 @@
   recorded sleep takes a place in the trace even when it did not run out. (4) Two seals can reach the drain swapped, so a range is a
   lowest and a highest, not a first and a last.
 - With no new audit record nothing is retried.
+- **A captured warning can go missing in a full test run:** with one subscriber registered, `tracing` asks the thread that reaches a call
+  site first, and another test's thread has none, which switches the site off for all. `test_util::Warnings` registers a second.
 - Pages: `docs/operations/audit.md`, `docs/features/audit-trail.md`, `docs/guide/deprecations.md` §245, `docs/operations/what-is-proven.md`.

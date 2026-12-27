@@ -62,8 +62,8 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `rpc/call`, `scatter`, `emit_reliable`, `llm/*`) ran as the **node**, so layer 2's
    `authorized_callers` saw the gateway and never the client. Now the auth layer constructs a
    `GatewayCaller` (principal `oidc:{sub}` / `token:#{i}` / `token:legacy` / `anonymous` · `via`
-   = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (Ed25519 over
-   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload)` under `tls`); it rides inside the
+   = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (under `tls`, one signature, `call/envelope`, over
+   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource ‖ sha256(m, cm, cs, cn, ot)`); it rides inside the
    RPC payload after the nonce (**wire v12 unchanged**), `RpcRequest::payload()` strips it, and
    the provider verifies `via == sender` + the signer against the keys it knows for `via`.
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the
@@ -133,10 +133,19 @@ Human-operator auth, not agent identity.
 ## The signing envelope: one place signs, one place verifies (2026-12-26)
 
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
-`docs/reference/signatures.md`. **Converted so far: the federation's three records** (credential, catalogue, descriptor;
-`src/federation.rs` → `sign_as`, `PartnerKeys`). Every other section of this page describes today's signatures, each
-converted by a later change. The rules a conversion keeps:
+`docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`) and **the
+federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
+messages (`src/consensus.rs` → `sign_payload`) and the CA's endorsement of a node's key. The other
+sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
+- **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
+  providers of an older release, and a provider asked for the full one only where it held the gateway's marker. A member that
+  deleted the marker brought the weak form back. A rule that turns on the presence of a record any member can delete fails
+  open; the marker is gone with the form it guarded.
+- **Keep the keys read for an author, and compare with the keys trusted now at each use** (`CoreCtx::sig_keys`,
+  a `sig::KeyCache`): the cache saves the reading and holds no trust. One cache serves the node. The caller envelope takes its
+  keys through `gateway_caller::verifying_public_keys_for`, which adds this node's own current key to what
+  `CoreCtx::trusted_public_keys` gives: a gateway calls its own tools, and its new key is in use before its record is judged.
 - **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
   what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
   reader needs a forged-record test of its own.
@@ -303,6 +312,15 @@ nobody has met. Audit verification still reads the history set.
   unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
   identity watcher alone loses to the frame right behind it. A lane needs the record as well: a call can leave on one before any
   data connection is up, and was refused `unknown_signer`.
+- **A record handed over on each connection does not reach a call that crosses a third node.** A provider that joins through a hub
+  is known to the gateway before it has pulled the gateway's record: half the first calls were refused (#753). The gateway sends the
+  same envelope again (`gateway_caller::call_until_known`). **Resend the signed bytes, never a new envelope**: the replay window
+  then makes "at most once" the provider's fact, whatever the first answer claimed. **Whoever sends again must** hear the answers
+  to every copy already sent (a false refusal took the place of the real answer, which came to a copy nobody listened for), keep
+  to the call's own deadline, and ask before each copy whether the call was cancelled. **The cancel needs the same retry**: it meets
+  the same refusal, and a provider that learns the key next would run a call whose cancel it had refused.
+- **A part that proves itself does not prove it was there.** The mandates and the client's signature sat outside the gateway's
+  signature because each verifies alone; a relay could take one out. The statement now covers a digest of them, absence included.
 - **A record that is new to a node is passed on, and no other** (`connection::pass_record_on`): straight onto each peer's connection
   queue, so it is ahead of the writes behind it, which go through the shards. With the record kept at the direct peer, a joiner's
   first write reached the rest of the fleet up to 31 s late in 3 of 25 runs. "New" is that applying it changed the store, so a
@@ -812,7 +830,15 @@ the node's *current* key over a set of roots with no CA key; `activate` swaps th
 generation (`Release`); a reader loads the generation (`Acquire`) before the verifier (`verify_member_cert_tagged`), and
 the revocation fold's and the client-certificate fold's verdict caches treat an older generation as a miss — **never
 clear such a cache at a change of roots instead**: a judgment running across `activate` inserts its old verdict after
-the clear. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
+the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
+while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
+(`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. A clock that is behind makes it forget the records dated ahead of that clock, which are
+refused before it is asked: one more check of each once the clock is right. **It is no
+defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
+4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
+10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
+until the certificate's end, a refusal made while a clock was far ahead or behind outlived the wrong clock. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
 follows. `activate` is one writer at a time (`activate_lock`) and refuses same-CA rotation material built over
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
@@ -822,9 +848,9 @@ certificate's own subject as the issuer name: webpki finds the issuer **by name*
 nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-lifecycle.md` §8).
 **A client's own signature** (I1, D1′): a call through `/mcp` or `/a2a` may carry `params._meta.cs`/`cn`, signed by the
 principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it
-outside its own signature and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
+beside its own statement, whose signature covers a digest of it, and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
 standing (current, by the client-cert fold), freshness — and admits each `cn` once per principal → key → instance
-(`client_sig.rs`). A relay that strips `cs` makes the call unsigned, which for a principal with a certificate on
+(`client_sig.rs`). A relay that strips `cs` is refused `bad_signature`; a gateway that leaves it out makes the call unsigned, which for a principal with a certificate on
 record is refused `client_signature_required` at the gateway's doors and at the provider (§9 O3, `deprecations.md`
 §242; counted and served from 2.40.0).
 **A client can hold a grant** (I1, second half): the request is keyed `grant/{hex(principal)}/{request}` (a node
