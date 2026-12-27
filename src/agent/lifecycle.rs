@@ -985,7 +985,7 @@ impl GossipAgent {
                 match (&self.config.persistence, &audit_sink) {
                     (Some(p), Some(_)) => {
                         let path = super::audit::head_journal_path(p, &self.node_id);
-                        Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
+                        Some(super::audit::HeadJournal::open(&path, journaled).map_err(|e| GossipError::InvalidField {
                             field: "persistence",
                             reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
                         })?)
@@ -1297,6 +1297,9 @@ impl GossipAgent {
                 // #1088: transient errors in a row since the journal's last acknowledgement (the chain state's copy is
                 // what `/stats` reads; this one spares the lock on every acknowledged record).
                 let mut unacked: u64 = 0;
+                // Set from a refused append to the next acknowledged one: when to start the journal anew. And what names the gap once it takes records again.
+                let mut down: Option<super::audit::HeadDown> = None;
+                let (mut offered, mut withheld): (Option<u64>, Option<u64>) = (None, None);
                 loop {
                     let rec = tokio::select! {
                         _ = srx.wait_for(|v| *v) => None,
@@ -1305,9 +1308,36 @@ impl GossipAgent {
                     let Some(r) = rec else { break };
                     // #995: the record's seq is journalled, fsynced, before it is offered; a record that cannot be
                     // journalled is not offered (counted unmirrored), so a restart never signs its seq again.
+                    if let (Some(d), Some(j)) = (down, head_journal.as_mut().filter(|j| j.is_down())) {
+                        let now = mycelium_core::sim_seam::mono_now_ns;
+                        let anew = if d.due(now()) {
+                            tokio::select! {
+                                _ = srx.wait_for(|v| *v) => Err("the node is stopping".to_string()),
+                                anew = j.start_anew() => anew.inspect_err(|_| down = Some(super::audit::HeadDown::again(down, now()))),
+                            }
+                        } else {
+                            Err("the journal is down, and it is not yet time to start it anew".to_string())
+                        };
+                        if let Err(e) = anew {
+                            ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            withheld.get_or_insert(r.record.seq);
+                            tracing::warn!(seq = r.record.seq, error = %e,
+                                "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
+                            continue;
+                        }
+                    }
                     match head_journal.as_mut() {
                         Some(j) => match j.record(&ctx, &r).await {
                             Ok(()) => {
+                                if down.take().is_some() {
+                                    ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).head_journal_failed = false;
+                                    let from = offered.map(|s| s + 1).or(withheld).unwrap_or(r.record.seq);
+                                    tracing::warn!(from, to = r.record.seq.saturating_sub(1),
+                                        "audit export: the head journal was started anew and takes records again, so mirroring resumes \
+                                         (audit_head_journal_failed cleared). The records from `from` to `to` were not offered to the \
+                                         sink: re-export them from sys/audit/");
+                                }
+                                (offered, withheld) = (Some(r.record.seq), None);
                                 if unacked > 0 {
                                     unacked = 0;
                                     let was_stalled = {
@@ -1324,11 +1354,13 @@ impl GossipAgent {
                             }
                             Err(e) => {
                                 ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                withheld.get_or_insert(r.record.seq);
                                 if super::audit::HeadJournalError::of(&e).stops_mirroring() {
-                                    // A poisoned or lost writer: every later record is refused too. Said once,
-                                    // loudly, and flagged on `/stats`. It supersedes a stall: a refusal is the
-                                    // writer answering, so the disk is not hung, and no later `Ok` would clear it.
+                                    // A poisoned or lost writer: every later record is refused too, until the journal is
+                                    // started anew. Said once for each time it goes down, loudly, and flagged on `/stats`. It
+                                    // supersedes a stall: a refusal is the writer answering, so the disk is not hung.
                                     unacked = 0;
+                                    down = Some(super::audit::HeadDown::again(down, mycelium_core::sim_seam::mono_now_ns()));
                                     let first = {
                                         let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
                                         g.head_journal_unacked_streak = 0;
@@ -1338,9 +1370,9 @@ impl GossipAgent {
                                     if first {
                                         tracing::error!(seq = r.record.seq, error = %e,
                                             "audit export: the head journal refused an append, so mirroring to the sink is stopped — \
-                                             no record is offered that the journal does not hold. Fix the disk, then restart the node \
-                                             (the journal is reopened and repaired at start) and re-export the missing seqs from \
-                                             sys/audit/ (audit_head_journal_failed on /stats)");
+                                             no record is offered that the journal does not hold. Look at the disk. The node starts the \
+                                             journal anew by itself, with a record that comes 1 s to 60 s after each failure, and then \
+                                             names the seqs to re-export from sys/audit/ (audit_head_journal_failed on /stats)");
                                     }
                                     tracing::warn!(seq = r.record.seq, error = %e,
                                         "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");

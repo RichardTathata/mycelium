@@ -11161,8 +11161,11 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
 - **The head journal.** With `[persistence]` and a sink attached, the drain appends each record's `seq` and content
   hash to `{base_path}/{node}/audit/head.journal`, fsynced, **before** it offers the record to the sink; a record the
   journal does not take is not offered (counted `audit_sink_unmirrored`). A failed append poisons the journal (as does
-  its writer being gone), so mirroring stops until a restart, said once at `error` and flagged on `/stats` as
-  `audit_head_journal_failed`; a full queue or a lost acknowledgement leaves the writer running, so only that record is
+  its writer being gone), so mirroring stops, said once at `error` and flagged on `/stats` as
+  `audit_head_journal_failed`. **Since 3.0.0 it resumes without a restart**: with the first record that comes at least 1 s after
+  the failure (doubling to 60 s while it fails again) the node starts the journal anew, a fresh file holding the last entry
+  it had acknowledged, and clears the flag when that file takes an append. The records sealed meanwhile are not offered; a `warn`
+  names their `seq`s for re-export. In 2.45 and 2.46 only a restart did this. A full queue or a lost acknowledgement leaves the writer running, so only that record is
   withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). A lost
   acknowledgement can hide a poisoning on the same append; the next record's refusal raises the flag. A hung disk
   answers nothing, so every error alone reads transient: the records in a row not acknowledged since the last
@@ -11197,7 +11200,8 @@ disk — hence the journal, fsynced before the offer.
 **Who is affected.**
 - A dashboard or alert on `/stats`: six new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
   `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream),
-  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring until a restart; a
+  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring, until the journal
+  has been started anew; a
   lost acknowledgement or a full queue is counted in `audit_sink_unmirrored`, warned, and mirroring continues),
   `audit_head_journal_unacknowledged_streak` and `audit_head_journal_stalled` (3 records in a row not acknowledged: the
   disk may be hung; cleared by the next acknowledged record). Alert on both booleans.

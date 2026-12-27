@@ -186,6 +186,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The audit sink's mirroring resumes by itself after a failed write to the audit head journal** (2026-12-27, #1088,
+  `docs/guide/deprecations.md` §245). One failed append, on a full disk for instance, stopped it until the node was restarted. The node
+  now starts the journal anew 1 s to 60 s later, with the next audit record, and logs which records to export again.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect

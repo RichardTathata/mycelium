@@ -301,11 +301,27 @@ impl Journal {
         Self::open_inner(path.as_ref(), stream, Hooks::default())
     }
 
+    /// **Start the journal at `path` anew, holding `records` and nothing else**, for a consumer whose writer a failed append
+    /// has poisoned and which knows what the journal must still say (the audit head journal, #1088).
+    ///
+    /// The old file is not read, not repaired and not appended to. After a failed fsync the system may have dropped the pages
+    /// it could not write and call them clean: a frame that still reads back can be gone after a power loss, and an
+    /// acknowledged one behind it with it. The records are written beside it, synced, renamed over it, and the directory is
+    /// synced, all under the journal's lock. A failure before the rename leaves the old file as it was.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn open_anew(path: &Path, stream: &'static str, records: &[Vec<u8>], hooks: Hooks) -> std::io::Result<Arc<Self>> {
+        Self::open_with(path, stream, hooks, Some(records))
+    }
+
     fn open_inner(
         path: &Path,
         stream: &'static str,
         hooks: Hooks,
     ) -> Result<Arc<Self>, std::io::Error> {
+        Self::open_with(path, stream, hooks, None)
+    }
+
+    fn open_with(path: &Path, stream: &'static str, hooks: Hooks, anew: Option<&[Vec<u8>]>) -> std::io::Result<Arc<Self>> {
         let Hooks { fault, stall, trace, crash, hold } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
@@ -322,6 +338,11 @@ impl Journal {
         // A compaction that crashed before its rename left its temporary beside a journal it never touched: the journal
         // stands as it was, and the temporary — possibly half written — is removed, under the lock, before anything else.
         remove_stale_compaction(&path, trace.as_ref())?;
+        if let Some(records) = anew {
+            let tmp = write_beside(&path, records, trace.as_ref())?;
+            std::fs::rename(&tmp, &path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+            note(trace.as_ref(), "anew.rename", &path);
+        }
         let recovered = recover(&path)?;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
         fsync_parent(&path, trace.as_ref())?;
@@ -621,27 +642,14 @@ struct RewriteError {
 /// `2` after the rename, before the directory sync and the reopen. Production passes none.
 type CrashAt = std::sync::atomic::AtomicU8;
 
-/// The compaction itself ([`Journal::rewrite`]), run by the writer between appends.
-fn rewrite_file(
-    path: &Path,
-    file: &mut std::fs::File,
-    keep: &mut KeepRecord,
-    trace: Option<&Trace>,
-    crash: Option<&CrashAt>,
-) -> Result<Rewritten, RewriteError> {
+/// Write `records` as a journal beside the one at `path`, synced, for a rename over it; the file's name. Nothing is left
+/// where it fails.
+fn write_beside(path: &Path, records: &[Vec<u8>], trace: Option<&Trace>) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
-    let unchanged = |e: std::io::Error| RewriteError { poison: false, why: e.to_string() };
-    let records = read_journal(path).map_err(unchanged)?;
-    let total = records.len() as u64;
-    let live: Vec<Vec<u8>> = records.into_iter().filter(|r| keep(r)).collect();
-    let done = Rewritten { kept: live.len() as u64, dropped: total - live.len() as u64 };
-    if done.dropped == 0 {
-        return Ok(done);
-    }
     let tmp = compact_path(path);
     let written = (|| -> std::io::Result<()> {
         let mut out = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&tmp)?;
-        for r in &live {
+        for r in records {
             let len = u32::try_from(r.len()).map_err(|_| std::io::Error::other("record too large"))?;
             out.write_all(&len.to_le_bytes())?;
             out.write_all(r)?;
@@ -650,10 +658,27 @@ fn rewrite_file(
         // loss as a name for nothing.
         out.sync_all().map(|()| note(trace, "compact.sync", &tmp))
     })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(unchanged(e));
+    written.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
+    Ok(tmp)
+}
+
+/// The compaction itself ([`Journal::rewrite`]), run by the writer between appends.
+fn rewrite_file(
+    path: &Path,
+    file: &mut std::fs::File,
+    keep: &mut KeepRecord,
+    trace: Option<&Trace>,
+    crash: Option<&CrashAt>,
+) -> Result<Rewritten, RewriteError> {
+    let unchanged = |e: std::io::Error| RewriteError { poison: false, why: e.to_string() };
+    let records = read_journal(path).map_err(unchanged)?;
+    let total = records.len() as u64;
+    let live: Vec<Vec<u8>> = records.into_iter().filter(|r| keep(r)).collect();
+    let done = Rewritten { kept: live.len() as u64, dropped: total - live.len() as u64 };
+    if done.dropped == 0 {
+        return Ok(done);
     }
+    let tmp = write_beside(path, &live, trace).map_err(unchanged)?;
     let stopped = |at: u8| crash.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst) == at);
     if stopped(1) {
         return Err(RewriteError { poison: true, why: "a test stopped the compaction before its rename".into() });
@@ -840,7 +865,7 @@ impl Journal {
 /// What a test can attach to a real journal: a fault for the next append, a count of appends to drop
 /// unanswered, and a channel the storage steps are reported on in order. Production attaches none.
 #[derive(Default)]
-struct Hooks {
+pub(crate) struct Hooks {
     fault: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Appends the writer drops unanswered, writing nothing, while it is above 0 (each decrements it): a lost
     /// acknowledgement from a writer that is not poisoned (#1088).
@@ -850,6 +875,14 @@ struct Hooks {
     crash: Option<Arc<CrashAt>>,
     /// A disk that does not answer: each append's sync waits for it.
     hold: Option<Arc<HeldSync>>,
+}
+
+#[cfg(all(test, feature = "compliance"))]
+impl Hooks {
+    /// The two append hooks, for a journal another module opens.
+    pub(crate) fn on_append(fault: Option<Arc<std::sync::atomic::AtomicBool>>, stall: Option<Arc<std::sync::atomic::AtomicU32>>) -> Self {
+        Self { fault, stall, ..Self::default() }
+    }
 }
 
 /// A disk that takes a frame and does not answer its sync until told to: `HELD` when set, `REACHED` once a sync waits at
