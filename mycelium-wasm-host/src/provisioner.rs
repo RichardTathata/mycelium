@@ -4205,7 +4205,17 @@ mod tests {
         wait_live(&prov, 1).await;
         assert_eq!(std::fs::read(&placed).unwrap(), payload, "self-healed: file re-placed");
 
-        // Act 3 — shed: cooperative self-removal deletes the placed bytes.
+        // Act 3 — shed: cooperative self-removal deletes the placed bytes. A band counts the providers this node sees, so the
+        // reinstall's advertisement is waited for, as in act 1.
+        let mut observable = false;
+        for _ in 0..400 {
+            observable = !agent.capabilities().demand(&CapFilter::new("llm", "weights")).providers.is_empty();
+            if observable {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(observable, "the reinstalled blob advertises");
         prov.policies.clear();
         prov.supervise_band(CapFilter::new("llm", "weights"), 0, 0);
         prov.provision_round();
