@@ -2506,8 +2506,6 @@ mod imp {
         })
     }
 
-    /// [`NodeTls::reroot_material`]: the node's current key and `node_record` over a root store of
-    /// `roots`, with no CA key (identity-and-lifecycle I2's reload path).
     /// [`NodeTls::renewal_material`], over the roots read at `generation`.
     pub(super) fn renewal_material(tls: &NodeTls, node_record: Vec<u8>, generation: u64, roots: Vec<Vec<u8>>) -> Result<super::RotationMaterial, GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
@@ -2573,6 +2571,8 @@ mod imp {
         super::record_ends_ms(&node_record::from_pem(&fs::read_to_string(path).ok()?).ok()?)
     }
 
+    /// [`NodeTls::reroot_material`]: the node's current key and `node_record` over a root store of
+    /// `roots`, with no CA key (identity-and-lifecycle I2's reload path).
     pub(super) fn reroot_material(tls: &NodeTls, node_record: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<super::RotationMaterial, GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         if roots.is_empty() {
@@ -3265,18 +3265,23 @@ mod imp {
             return Err(refused(format!("it is dated {}, and this host's clock says {}: one of the two clocks is wrong", super::utc(issued), super::utc(now))));
         }
         let mut held = hold_issue_list(ca_dir, Asks::Command)?;
+        // One that would end no later is not issued, and so not listed.
+        let ended_ms = super::cert_not_after_ms(cert).unwrap_or(0);
+        let list = |held: &mut issue_list::Held, name: &str, key: &PublicKey, first: u64, made: &[u8]| {
+            if super::cert_not_after_ms(made).unwrap_or(u64::MAX) <= ended_ms { Ok(()) } else { list_issue(held, name, key, first, made) }
+        };
         let undated = || refused(super::NodeRecordError::NoFirstIssue.to_string());
         let (name, pem, first, made) = if let Some(client) = super::client_identity(cert) {
             let public = PublicKey::from_bytes(crate::sig::Suite::Ed25519, &client.key).map_err(|e| refused(e.to_string()))?;
             let (at, _) = date_issue(&held, &client.principal(), &public, issued, Some(client.first_issued_ms.ok_or_else(undated)?), true)?;
             let made = client_cert_under(&client.issuer, &client.name, &client.key, &ca_cert_der, &ca_key.issuer, at)?.to_vec();
-            list_issue(&mut held, &client.principal(), &public, at.first, &made)?;
+            list(&mut held, &client.principal(), &public, at.first, &made)?;
             (client.principal(), cert_der_to_pem(&made), at.first, made)
         } else if let Some(consent) = super::consent_identity(cert) {
             let public = PublicKey::from_bytes(crate::sig::Suite::P256, &consent.point).map_err(|e| refused(e.to_string()))?;
             let (at, _) = date_issue(&held, &consent.principal(), &public, issued, Some(consent.first_issued_ms.ok_or_else(undated)?), true)?;
             let made = consent_cert_under(&consent.issuer, &consent.name, &consent.point, consent.grade, &ca_cert_der, &ca_key.issuer, at)?.to_vec();
-            list_issue(&mut held, &consent.principal(), &public, at.first, &made)?;
+            list(&mut held, &consent.principal(), &public, at.first, &made)?;
             (consent.principal(), cert_der_to_pem(&made), at.first, made)
         } else {
             let r = node.map_err(|why| refused(why.to_string()))?;
@@ -3284,18 +3289,18 @@ mod imp {
             let [uri] = r.identity.node_uris.as_slice() else { return Err(refused("it does not name one node".into())) };
             let node_id: NodeId = uri.trim_start_matches("mycelium://").parse().map_err(|_| refused(format!("{uri} is no node")))?;
             if let Some(why) = ended(&node_id, &r.identity.key) {
-                return Err(refused(format!("{why}. Nobody would believe it. Issue a new key (`mycelium tls issue --node {node_id}`)")));
+                return Err(refused(why));
             }
             let pair = r.pair().ok_or_else(|| refused(super::NodeRecordError::Malformed.to_string()))?;
             let (at, _) = date_issue(&held, &node_name(&node_id), &pair, issued, Some(r.first_issued_ms), true)?;
             let record = node_record_under(&node_id, &pair, &ca_cert_der, &ca_key, at)?;
             let made = certificate_of(&record)?.to_vec();
-            list_issue(&mut held, &node_name(&node_id), &pair, at.first, &made)?;
+            list(&mut held, &node_name(&node_id), &pair, at.first, &made)?;
             (node_name(&node_id), node_record::to_pem(&record).map_err(|e| err(e.to_string()))?, at.first, made)
         };
         Ok(super::Renewed {
             name, pem, first_issued_ms: first,
-            ended_ms: super::cert_not_after_ms(cert).unwrap_or(0), ends_ms: super::cert_not_after_ms(&made).unwrap_or(u64::MAX),
+            ended_ms, ends_ms: super::cert_not_after_ms(&made).unwrap_or(u64::MAX),
         })
     }
 

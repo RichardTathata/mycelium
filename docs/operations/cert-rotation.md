@@ -109,9 +109,11 @@ mycelium tls renew --ca-dir ./fleet-ca ./issued --revocations ended.json --out .
   the CA's own. The new files have the same names. Nothing is written over: `--out` is another directory.
 - **`ended.json` says which keys the fleet revoked and which members it removed.** The CA's host cannot see the fleet, so without
   the file the command asks you to say `--without-revocations`. A mistake there brings nothing back: the fleet counts a revocation of
-  a key, whatever certificate the key has. A list from another fleet is refused.
-- **Refused:** a key that a newer one replaced, one that was revoked, a removed member, and another CA's certificate. Issue a new key
-  for these (`mycelium tls issue`).
+  a key, whatever certificate the key has. The command prints how old the list is: make a new one for each renewal. Refused: a list
+  from another fleet, and one of a single node (`--node`), which says nothing of the others.
+- **Refused:** a key that a newer one replaced, one that was revoked, and another CA's certificate. Issue a new key for these
+  (`mycelium tls issue --force`). **And a removed member**, which no new key helps: a removal is of the name, for good. The machine comes
+  back only under another node id, with a certificate for that.
 - **A certificate that has ended is renewed too**, and the command says that it had. So a fleet that was switched off for long comes back
   with the keys it has.
 
@@ -122,15 +124,20 @@ Then put each file in the place of the old one:
   file with **another key** is a replacement and waits for a restart ([§2](#2-what-happens-to-a-replaced-key)).
 - **A service**: publish it at a gateway with `POST /gateway/identity/client-cert`, as you did the first.
 - **A node that signs for itself** needs none of this. It keeps its certificate in `<node>.own-cert.pem` beside its key, over
-  restarts, and makes the next one when 60 days are left.
+  restarts, and makes the next one when 60 days are left. If it lost that file and the CA's list, it makes a certificate that ranks as
+  new; its peers go by the one from before while that is good, and the node publishes its own in time.
 
-**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, as `certificate` on `GET /health`
+**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, and at once when it has ended, as `certificate` on `GET /health`
 (`state`: `ok`, `ending`, `ended`), as `identity_cert_days_left` on `GET /stats`, as the gauge `gossip_identity_cert_days_left`, and in
 `mycelium doctor`.
 
 **What an end does.** The certificates this release makes end in 2099, so for now a renewal gives the same end, and the command
 says so and writes nothing. Once a certificate has ended, no peer believes what its key signs, and none opens a new connection to the node: the
-peers count that as `ended` in `mesh_handshakes_refused_by_reason` and log whose certificate it is. The node runs on, a start under that certificate is not refused, and its open sessions are not closed.
+peers count that as `ended` in `mesh_handshakes_refused_by_reason` and log the names in the certificate. That is the certificate's word
+and no proof of who called: whoever kept a copy of a node's old certificate can cause the line after the node was renewed. The node runs
+on, and a start under that certificate is not refused. **Do not count on its open sessions**: nothing closes them at the end, but a
+connection that carries no data closes after `writer_idle_timeout_secs` (30 s by default), and the next one is refused. A quiet node is
+cut off within about that time.
 
 ### Whose CA, and which fleet
 

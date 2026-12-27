@@ -12909,7 +12909,8 @@ replaced key.
   `identity_cert_ends_ms` and `identity_cert_days_left` on `/stats`, the gauge `gossip_identity_cert_days_left`.
 - **A connection refused because the peer's certificate has ended is counted by that name**, `ended`, in
   `mesh_handshakes_refused_by_reason`, and the log says whose it is and since when. It was counted under no reason.
-- **`GET /gateway/identity/revoked`** also has `fleet_id` and `removed_members`.
+- **`GET /gateway/identity/revoked`** also has `fleet_id`, `removed_members`, `listed_at_ms` and `node`, which is the node it was asked
+  for, or null for the whole fleet. `mycelium tls renew` takes only a whole list, and says how old it is.
 
 **What to do.** Nothing now: the certificates this release makes end in 2099.
 

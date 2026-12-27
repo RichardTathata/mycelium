@@ -12,7 +12,7 @@ use super::{revocation, TaskCtx};
 use crate::error::GossipError;
 use mycelium_core::sim_seam::wall_now_ms;
 use mycelium_core::tls::{record_ends_ms, renewed_record, utc, CERT_RENEW_BEFORE_MS};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 const DAY_MS: u64 = 86_400_000;
@@ -22,8 +22,9 @@ const DAY_MS: u64 = 86_400_000;
 pub(crate) struct Said {
     /// Why a file was not taken.
     refused: arc_swap::ArcSwapOption<String>,
-    /// When it last warned of the end, ms; 0 for never.
-    ending_at: AtomicU64,
+    /// What it last warned of, [`End`] as a number, and when, ms. 0 for never.
+    warned_of: AtomicU8,
+    warned_at: AtomicU64,
 }
 
 /// Where this node's certificate stands.
@@ -67,7 +68,7 @@ pub(crate) fn own_end(ctx: &TaskCtx) -> Option<(u64, End)> {
     Some((ends, End::at(ends, wall_now_ms())))
 }
 
-/// One round: take a renewed certificate if there is one, and warn once a day while the one in use is about to end or has.
+/// One round: take a renewed certificate if there is one, publish it where the published one is about to end, and warn of the end.
 pub(crate) fn round(ctx: &TaskCtx) {
     let said = &ctx.identity_ledger.certificate_said;
     match take_renewed(ctx) {
@@ -84,14 +85,26 @@ pub(crate) fn round(ctx: &TaskCtx) {
             }
         }
     }
-    let Some((ends, end)) = own_end(ctx) else { return };
+    if let Some(tls) = ctx.tls.get() {
+        revocation::publish_before_the_published_ends(ctx, tls);
+        warn_of_the_end(ctx, &tls.node_record());
+    }
+}
+
+/// Say that `record`, this node's certificate, is about to end or has ended: **at once when that becomes so, and then once a day**. A last
+/// time that lies ahead of the clock was read from a wrong one, and holds nothing back.
+pub(crate) fn warn_of_the_end(ctx: &TaskCtx, record: &[u8]) {
+    let said = &ctx.identity_ledger.certificate_said;
+    let Some(ends) = record_ends_ms(record) else { return };
     let now = wall_now_ms();
+    let end = End::at(ends, now);
     #[cfg(feature = "metrics")]
     metrics::gauge!("gossip_identity_cert_days_left").set(days_left(ends, now) as f64);
-    if end == End::Far || now.saturating_sub(said.ending_at.load(Ordering::Relaxed)) < DAY_MS {
+    let (before, at) = (said.warned_of.swap(end as u8 + 1, Ordering::Relaxed), said.warned_at.load(Ordering::Relaxed));
+    if end == End::Far || (before == end as u8 + 1 && at <= now && now - at < DAY_MS) {
         return;
     }
-    said.ending_at.store(now, Ordering::Relaxed);
+    said.warned_at.store(now, Ordering::Relaxed);
     if end == End::Past {
         tracing::error!(node = %ctx.node_id, "THIS NODE'S CERTIFICATE ENDED {}: no peer believes what it signs or lets it connect. Renew it (`mycelium tls renew` on the CA's host) and put the file in its place", utc(ends));
     } else {

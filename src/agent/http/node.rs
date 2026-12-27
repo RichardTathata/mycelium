@@ -715,7 +715,10 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
     // What `mycelium tls renew` needs, whose host sees no fleet: the members removed, and the fleet this list is of.
     let removed: Vec<String> = ctx.agent_ctx.removed.nodes().iter().map(|n| n.to_string()).collect();
     let fleet = ctx.agent_ctx.tls.get().map(|t| t.fleet().to_string());
-    Json(json!({ "fleet_id": fleet, "revocations": out, "removed_members": removed })).into_response()
+    // Whose list it is, and of when: a list of one node, or an old one, says nothing of the rest.
+    Json(json!({
+        "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed,
+    })).into_response()
 }
 
 #[cfg(feature = "tls")]

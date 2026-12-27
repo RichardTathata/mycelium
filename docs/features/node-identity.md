@@ -90,7 +90,7 @@ which needs two processes and lives in the Docker suites.
   `a_running_node_takes_a_renewed_certificate_and_no_other` and `an_old_certificate_put_back_changes_nothing`, in
   [`src/agent/renewal_tests.rs`](../../src/agent/renewal_tests.rs).
 - **What the end of a certificate does today:** no peer believes what its key signs, and none opens a new connection to the node. **Not:**
-  a start under an ended certificate is not refused, and open sessions are not closed. The certificates this release makes end
+  a start under an ended certificate is not refused, and open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`. The certificates this release makes end
   in 2099, so none comes near its end yet.
 - **What calling a key stolen does not do yet:** no reader compares the date of a stored value or of a history record with the time
   given ([the ledger](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)).

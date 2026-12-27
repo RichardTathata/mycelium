@@ -1038,11 +1038,19 @@ mod identity {
         let no_records = run(&[&renew[..], &["--revocations", &ended]].concat()).await;
         std::fs::write(&ended, full.replace("\"fleet_id\": \"", "\"fleet_id\": \"0")).unwrap();
         let other_fleet = run(&[&renew[..], &["--revocations", &ended]].concat()).await;
+        let of_one = stdout(&run(&[&gateway[..], &["--records", "--node", "127.0.0.1:9100"]].concat()).await);
+        std::fs::write(&ended, of_one).unwrap();
+        let of_one = run(&[&renew[..], &["--revocations", &ended]].concat()).await;
         let nothing_yet = !out.exists();
         std::fs::write(&ended, &full).unwrap();
         let with = [&renew[..], &["--revocations", &ended, "--format", "json"]].concat();
         let made = run(&with).await;
         let over = run(&with).await;
+        // One that ends as late as a new one would: nothing is made, written or listed.
+        let lines = || std::fs::read_to_string(ca.join("issued.jsonl")).unwrap().lines().count();
+        let (far, elsewhere, before) = (text(&from.join("127_0_0_1_9102.cert.pem")), text(&dir.join("elsewhere")), lines());
+        let kept = run(&["tls", "renew", "--ca-dir", &ca_dir, &far, "--out", &elsewhere, "--revocations", &ended]).await;
+        let (after, no_file) = (lines(), !dir.join("elsewhere").exists());
         agent.shutdown().await;
         let names: Vec<String> = { let mut n: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); n.sort(); n };
         let same = std::fs::read_to_string(from.join("127_0_0_1_9101.cert.pem")).unwrap() == stolen;
@@ -1051,7 +1059,11 @@ mod identity {
         assert!(unasked.status.code() == Some(2) && err(&unasked).contains("--without-revocations"), "{}", err(&unasked));
         assert!(no_records.status.code() == Some(2) && err(&no_records).contains("--records"), "{}", err(&no_records));
         assert!(other_fleet.status.code() == Some(2) && err(&other_fleet).contains("of fleet"), "{}", err(&other_fleet));
+        assert!(of_one.status.code() == Some(2) && err(&of_one).contains("without --node"), "TAKEN FOR THE FLEET'S: {}", err(&of_one));
         assert!(nothing_yet, "a refused run wrote something");
+        assert!(err(&made).contains("minutes ago"), "the list's age: {}", err(&made));
+        assert!(kept.status.success() && stdout(&kept).contains("nothing written") && !stdout(&kept).contains("put each file"), "{}", stdout(&kept));
+        assert!(no_file && before == after, "LISTED: a certificate that was not made, {before} {after}");
         assert_eq!(made.status.code(), Some(1), "one was refused: {}", err(&made));
         let mut doc: Value = serde_json::from_str(&stdout(&made)).unwrap();
         for c in doc["certificates"].as_array_mut().unwrap() {

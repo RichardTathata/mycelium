@@ -2171,13 +2171,15 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
     };
     let presented = tls.node_record();
     let renewed = |stored: &[u8]| valid(&presented, current)
-        && matches!((NodeRecord::parse(&presented), NodeRecord::parse(stored)), (Ok(p), Ok(s)) if mycelium_core::tls::stands_over(&p, &s));
+        && (outlasts(&presented, stored) || matches!((NodeRecord::parse(&presented), NodeRecord::parse(stored)), (Ok(p), Ok(s)) if mycelium_core::tls::stands_over(&p, &s)));
     let der = match mycelium_core::ops::kv_get(ctx, &path) {
         // Not one dated by a clock that ran ahead: no peer believes it before its date.
         Some(stored) if valid(&stored, current) && !dated_ahead(ctx, &stored) && !renewed(&stored) => stored.to_vec(),
         _ => {
             let der = presented.clone();
-            if !valid(&der, current) {
+            if mycelium_core::tls::record_ends_ms(&der).is_some_and(|ends| ends <= mycelium_core::sim_seam::wall_now_ms()) {
+                super::renewal::warn_of_the_end(ctx, &der);
+            } else if !valid(&der, current) {
                 tracing::warn!(
                     node = %ctx.node_id,
                     "this node's certificate does not name it by URI (mycelium://<node>): it has no standing, so no revocation of its keys counts at upgraded peers — re-issue it (docs/guide/deprecations.md §39)"
@@ -2194,6 +2196,26 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
         {
             ledger.own(ctx, p.to_string(), stored.to_vec());
         }
+    }
+}
+
+/// Whether `stored` is about to end and `presented` ends later. Then `presented` is published though the CA first certified the key
+/// earlier by the other: a node that signs for itself and lost its files has such a pair. Peers keep the one they have until it
+/// ends, and find the other in the store then.
+fn outlasts(presented: &[u8], stored: &[u8]) -> bool {
+    use mycelium_core::tls::record_ends_ms;
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    matches!((record_ends_ms(presented), record_ends_ms(stored)), (Some(p), Some(s))
+        if p > s && super::renewal::End::at(s, now) != super::renewal::End::Far)
+}
+
+/// [`publish_own_certificate`] where the certificate in the store is another than the one this node presents and is about to end,
+/// or has. Without it the node's peers would believe it for nothing from then on, while it holds a good one.
+pub(crate) fn publish_before_the_published_ends(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) {
+    let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
+    let presented = tls.node_record();
+    if mycelium_core::ops::kv_get(ctx, &path).is_some_and(|stored| stored != presented && outlasts(&presented, &stored)) {
+        publish_own_certificate(ctx, tls);
     }
 }
 

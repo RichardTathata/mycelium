@@ -281,7 +281,7 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
-/// The warnings this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+/// The warnings and errors this thread logs while the guard lives, each as its fields' text (`message` first where it is).
 #[cfg(all(test, feature = "tls"))]
 pub(crate) struct Warnings {
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -311,7 +311,7 @@ impl tracing::Subscriber for WarningLog {
         tracing::subscriber::Interest::sometimes()
     }
     fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-        m.is_event() && *m.level() == tracing::Level::WARN
+        m.is_event() && *m.level() <= tracing::Level::WARN
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)

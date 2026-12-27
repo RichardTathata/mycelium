@@ -229,6 +229,8 @@ impl KeyStanding {
     }
 
     /// Count a handshake refused because the peer's certificate has ended, and say whose and since when, once a minute at the most.
+    /// **The name is the certificate's word**: this is before the peer has shown that it holds the key, so whoever kept a copy of a
+    /// certificate that was since renewed can cause it.
     #[cfg(feature = "tls")]
     pub(crate) fn name_ended(&self, names: &[String], ended_ms: u64) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -236,8 +238,8 @@ impl KeyStanding {
         let (now, last) = (crate::sim_seam::mono_now_ns().max(1), self.ended_named_at.load(Relaxed));
         if (last == 0 || now.saturating_sub(last) >= 60_000_000_000) && self.ended_named_at.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
             tracing::warn!(
-                peer = names.join(", "),
-                "refused a peer whose certificate ended {}: renew it (`mycelium tls renew` on the CA's host) and put the file in its place there",
+                certificate_names = names.join(", "),
+                "refused a connection under a certificate that ended {}. If that node's own certificate has ended, renew it (`mycelium tls renew` on the CA's host) and put the file in its place there; if not, somebody uses an old copy: the names are the certificate's, and prove nothing about who called",
                 crate::tls::utc(ended_ms)
             );
         }

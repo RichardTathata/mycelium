@@ -362,6 +362,8 @@ nobody has met. Audit verification still reads the history set.
   publishing. The first issue comes first, so that a key certified as new by a CA that lost its list gains no rank.
 - **A renewed certificate is taken live, a new key at a start** (`src/agent/renewal.rs`): the same key and the same roots, so only what the
   node presents changes (`NodeTls::renewal_material`). It holds `identity_owner`, as a rotation does.
+- **What a node presents and what it publishes can differ**, where it lost its files and the store has a certificate that ranks higher.
+  So the published one gives way when it nears its end (`publish_before_the_published_ends`): peers read the store, and not the handshake.
 - **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`). What the ended key
   itself ended stands, unless that key was certified after the cut-off (`Ends::upholds`). Never decide it by a record's stamp: the thief
   writes it. `EndedKeys` keeps the records of up to four signers for one key, since dropping an honest one that a thief's outbids would

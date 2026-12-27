@@ -1291,10 +1291,6 @@ fn tls_pin(args: Vec<String>, json: bool) -> i32 {
     }
 }
 
-/// `mycelium tls show <file or dir>` — each certificate, CA and key file: what it is, its fleet, its key's id, when it
-/// ends (`mycelium::tls_show`). A directory's `.pem` and `.key` files, by name, not the directories in it. A 2.x or a
-/// damaged file is listed with the reason a node would refuse it. It writes nothing and prints no private key. Exit 0;
-/// 1 when a file is one Mycelium 3.0 refuses; 2 on usage or a path that cannot be read.
 /// `mycelium tls renew` — certify keys again before their certificates end ([`mycelium::tls_renew`]): at the CA's directory, from
 /// the certificates alone, one file or every certificate in a directory. The key and its first issue stay, so nothing is retired
 /// and no key file moves. Exits 1 when a certificate was refused, or there was none.
@@ -1331,14 +1327,20 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
             Ok(e) => e.unwrap_or_default(),
             Err(e) => { eprintln!("--revocations {e}"); return 2; }
         };
+        if ended.listed_at_ms > 0 {
+            let old = mycelium_core::sim_seam::wall_now_ms().saturating_sub(ended.listed_at_ms) / 60_000;
+            let age = match old { 0..=119 => format!("{old} minutes"), 120..=2_879 => format!("{} hours", old / 60), _ => format!("{} DAYS", old / 1_440) };
+            eprintln!("the list of what the fleet revoked was made {}, {age} ago; what it revoked since is not on it", utc(ended.listed_at_ms));
+        }
         if ended.unproven > 0 { eprintln!("warning: {} revocations in the file prove nothing under this CA and are passed over", ended.unproven); }
         let files = match certificates(std::path::Path::new(&path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
         if files.is_empty() { eprintln!("{path}: no certificate here to renew"); return 1; }
-        let (mut listed, mut refused) = (Vec::new(), 0);
+        let (mut listed, mut refused, mut written) = (Vec::new(), 0, 0);
         for file in &files {
             let from = file.display().to_string();
             match renew(ca_dir, file, out, &ended) {
                 Outcome::Renewed { to, made } => {
+                    written += 1;
                     if json {
                         listed.push(serde_json::json!({ "from": from, "outcome": "renewed", "names": made.name, "to": to.display().to_string(), "ended_ms": made.ended_ms, "ends_ms": made.ends_ms, "first_issued_ms": made.first_issued_ms }));
                     } else {
@@ -1358,7 +1360,7 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
             }
         }
         if json { print_json(&tls_doc(serde_json::json!({ "command": "renew", "certificates": listed }))); }
-        else if refused < files.len() { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes"); }
+        else if written > 0 { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes"); }
         i32::from(refused > 0)
     }
     #[cfg(not(feature = "tls"))]
@@ -1453,6 +1455,10 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
     }
 }
 
+/// `mycelium tls show <file or dir>` — each certificate, CA and key file: what it is, its fleet, its key's id, when it
+/// ends (`mycelium::tls_show`). A directory's `.pem` and `.key` files, by name, not the directories in it. A 2.x or a
+/// damaged file is listed with the reason a node would refuse it. It writes nothing and prints no private key. Exit 0;
+/// 1 when a file is one Mycelium 3.0 refuses; 2 on usage or a path that cannot be read.
 fn tls_show(args: Vec<String>, json: bool) -> i32 {
     const USAGE: &str = "Usage: mycelium tls show <file or directory> [--format text|json]";
     if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }

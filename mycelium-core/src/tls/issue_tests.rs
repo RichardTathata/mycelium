@@ -343,6 +343,24 @@ fn a_certificate_is_made_again_for_the_same_key_and_for_no_ended_one() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Of two certificates of one key the one with the earlier first issue stands, though it ends sooner; and of two that agree on it the
+/// one that ends last. So no certificate made again raises a key's rank, and none lowers it.
+#[test]
+fn the_earlier_first_issue_stands_over_the_later_end() {
+    let dir = fresh("stands");
+    mint_ca(&dir).unwrap();
+    let now = wall_now_ms();
+    let first = issue_node_cert(&dir, &id(), &dir.join("n")).unwrap().0;
+    let first = node_record::from_pem(&std::fs::read_to_string(first).unwrap()).unwrap();
+    let pair = NodeRecord::parse(&first).unwrap().pair().unwrap();
+    let made = |first_ms: u64, ends: u64| with_not_after_for_test(now + ends * DAY, || issue_node_cert_for_key(&dir, &id(), &pair, Some(first_ms), 0)).unwrap();
+    let over = |a: &[u8], b: &[u8]| stands_over(&NodeRecord::parse(a).unwrap(), &NodeRecord::parse(b).unwrap());
+    let (early, late, longer) = (made(now - 2 * DAY, 10), made(now - DAY, 100), made(now - 2 * DAY, 20));
+    assert!(over(&early, &late) && !over(&late, &early), "the later end over the earlier first issue");
+    assert!(over(&longer, &early) && !over(&early, &longer) && !over(&early, &early));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn der_in(pem: &str) -> rustls::pki_types::CertificateDer<'static> {
     use rustls::pki_types::pem::PemObject;
     rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap()
