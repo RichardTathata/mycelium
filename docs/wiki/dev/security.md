@@ -142,7 +142,7 @@ revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationChec
 member view or its configured external issuers (`knowledge::issuer::verify_record_by`); AgentFacts' two (document, field;
 `mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only) and the contract net's six (announcement, offer,
 close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`); the knowledge layer's records, heads and cohorts and the rights
-ledger's head (below). The other
+ledger's head (`knowledge::issuer::Issued` picks a record's domain by its issuer; `src/control/ledger.rs`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for

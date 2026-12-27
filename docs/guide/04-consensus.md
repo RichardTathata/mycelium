@@ -715,7 +715,8 @@ let slices = agent.consensus().group_trust("workers");
 | Signing | With `tls` feature: all consensus payloads are Ed25519-signed; forged ballots are dropped. Without: trusted-domain only; Byzantine fault tolerance is out of scope |
 
 `quorum_size = 0` uses `floor(N/2) + 1` (simple majority). `phase1_timeout` is tunable via
-`ConsensusConfig`; the `max_peers` cap is a `GossipConfig` field.
+`ConsensusConfig`. So is `rival_wait`: how long, in all, a proposal may wait for other proposers. Give it what is left
+of your own deadline; the `max_peers` cap is a `GossipConfig` field.
 
 ---
 
@@ -727,13 +728,27 @@ Mycelium's thesis is **consistency as a service, not a foundation** — the epid
 is always fast; stronger guarantees are opt-in per operation. The overlay layer surfaces these
 as first-class APIs without touching the gossip core.
 
+#### When several propose at once
+
+A proposer that loses a ballot to another stands back, for at most half a second, so that the other can finish. One that
+has no ballot left reads the slot, and waits up to `phase1_timeout` (5 s by default) to hear what the other decided. So of
+several callers of `elect_leader` or `consistent_set`, one wins and the rest are told who, or what, did.
+
+`Timeout` (`504` from the gateway) is what is left when nobody was decided in that time. It is rare, less so on overloaded
+machines, and takes about 5 s to arrive. A leader whose renewal was not decided hears it too, and leads until its earlier lease ends. It means nobody is known to have won. It does not mean your value lost. **Trying again is right**: for an election
+or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
+`rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
+`wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
+all.
+
 #### Consensus KV (`consistent_set` / `consistent_get`)
 
 Runs a prepare and a voting round before writing. When two callers race with **different** values for one key
 and their quorums intersect, at most one sees `Ok(())`; the other gets `Err(Superseded)` — the later proposer
 found the earlier's value already committed, or accepted by a quorum, which it then committed in its own place —
-or `Err(Timeout)`. A timeout does not mean your value lost: a later proposer may have adopted and committed it, so
-read `consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
+or `Err(Timeout)`. A timeout does not mean your value lost: before it answers one, a proposal reads the slot, and a
+value of yours that another proposer committed is `Ok(())`; but the decision may still land later, so read
+`consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
 or against proposers older than 2.30.0, none of this is guaranteed
 ([§ What a successful election means](#what-a-successful-election-means)).
 
@@ -780,6 +795,10 @@ once its lease runs out, and the next election decides afresh. Until 2.32.0 the 
 a dead leader was named for ever: a role that escaped evaporation, which the philosophy's corrected
 litmus rules out. 30 s is the default anti-entropy interval (a lease shorter than that can lapse on a
 node before the node has seen it) and the lease the log-consumer claim and the gateway lock default to.
+
+**The lease may have begun with an earlier call.** When a first `elect_leader` ended in `Timeout`, a second one can commit
+what the first proposed, and its lease counts from the first. `Leadership` does not show when it ends. So call again early,
+and fence on `epoch`.
 
 ```rust
 use mycelium::LeaderTerm;

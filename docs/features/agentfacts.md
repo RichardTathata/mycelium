@@ -39,8 +39,9 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   and Ed25519 identity key, as it did before SR1. That is opt-in — nothing is served until the routes are mounted — and
   is now declared.
 - **The board is rendered at most about once a second** however many ask, off the async workers, since rendering verifies every
-  field (about 80 ms for 2,000). A field published in that second shows after it; a key no longer trusted takes its fields off with
-  the next request (`requests_within_the_window_share_one_rendering`,
+  field (about 80 ms for 2,000). One that takes longer than a third of a second answers for three times as long as it took. A field
+  published in that time shows after it; a key no longer trusted takes its fields off with
+  the next request (`requests_within_the_window_share_one_rendering`, `a_slow_rendering_is_shared_by_those_who_waited_for_it`,
   `a_revoked_keys_field_leaves_the_kept_board_with_the_next_request`, in
   [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs)).
 - `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer` and

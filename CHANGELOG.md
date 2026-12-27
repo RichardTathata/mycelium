@@ -274,8 +274,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   variant more.
 - **The public AgentFacts board is rendered at most about once a second** (#1206). `GET /.well-known/agent-facts/domain.json` verified
   every field and rendered the answer anew for each request, on an async worker: about 80 ms for 2,000 fields, so a dozen anonymous
-  requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second. It
-  is dropped when a key it was judged by is no longer trusted. A new field can show a second later.
+  requests a second took a core. One rendering, off the workers, now answers those that arrive together and those of the next second, or, where it
+  took longer than a third of one, of three times its length. It is dropped when a key its fields were judged by is no longer trusted.
+  A new field can show that much later.
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
+  identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
+  peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
+  about 100 ms, and at gaps that grow to a second, whatever is left of the reconnect backoff; and a node with no route to a
+  caller, a seed or one just restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing
+  already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
+  could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
+  call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
+  to the relays until a dial gets through.
+  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
+  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
+- **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
+  target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
+  forwarding set now gets what was already accepted for it.
+- **A node pulls state from some member on every health tick.** A node that restarted empty in a fleet of two waited 30 to
+  40 s for the fleet's state when its first request went unanswered; it now has it at the next tick.
+- **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
+  `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
+  **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
 - **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
   signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
   machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
@@ -319,6 +339,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
+  another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
+  that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at
+  most 500 ms, before it draws the next. One with no ballot left reads the slot, and waits up to `phase1_timeout` for the
+  decision. A `Timeout` that nobody won can so take about 5 s longer than it did, and trying again is right.
+  `ConsensusConfig::rival_wait` (new) bounds both waits for a caller with less time. The caller's own proposal, committed by
+  another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
+  try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
+  `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
+  releases a lock decided for it meanwhile. An election that another member won names the winner when the decision's record is late,
+  and no longer answers `Superseded`. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  votes this node counted. What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the
+  calls that wait on consensus 45 s, above the gateway's own bound of 37 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does

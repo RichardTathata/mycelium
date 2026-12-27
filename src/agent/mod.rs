@@ -144,6 +144,7 @@ mod demand;
 mod emergent_groups;
 mod wiring;
 pub(crate) mod helpers;
+mod parked;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;
@@ -3634,7 +3635,10 @@ impl GossipAgent {
     /// at each resolver — **consensus carries the policy, it is not an admission coordinator**.
     ///
     /// Requires `start_consensus_listener` on every voter (multi-node quorum). Returns the
-    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`.
+    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`, and that only when this
+    /// node counted the votes: a decision record carries none, so one that says this policy was decided is not enough to
+    /// put it in force. A policy decided after its proposer was told `Timeout` is therefore `AlreadyDecided` when this is
+    /// called again, and **not applied** (#1127).
     #[cfg(feature = "consensus")]
     pub async fn set_capability_authz_via_consensus(
         &self,
@@ -3647,6 +3651,7 @@ impl GossipAgent {
         let slot = format!("capauthz/{ns}/{name}");
         // A cluster-wide authorisation policy is an exclusive outcome (P2): marked safety-sensitive and decided
         // where the fleet decides those.
+        let config = crate::consensus::ConsensusConfig { counted_here: true, ..config };
         let result = self.consensus().exclusive_propose(&slot, policy.clone(), config).await;
         if matches!(result, crate::consensus::ConsensusResult::Committed { .. }) {
             // Apply the agreed policy to the key resolvers enforce on (D4), signed by this node (ER35 PR B): a signed
