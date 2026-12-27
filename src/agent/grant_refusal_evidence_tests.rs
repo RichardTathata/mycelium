@@ -402,6 +402,7 @@ async fn a_revocation_at_a_node_with_no_identity_is_recorded_indeterminate() {
     let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: "token:fleet/auditor".into(), scopes: vec!["grant:issue".into()], subject_token: None };
     let answered = crate::agent::http::grants::revoke_grant(&a.task_ctx, Some(&caller), None, &me, "r1", None).await;
     let counted = a.task_ctx.grant_decision_refusals.snapshot();
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     drop(a);
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);

@@ -1558,21 +1558,19 @@ pub fn chan_try_send<T>(
     tx: &tokio::sync::mpsc::Sender<T>,
     msg: T,
 ) -> ChanVerdict {
-    chan_try_send_leaving(stream, tx, msg, 0)
+    chan_try_send_within(stream, tx, msg, true)
 }
 
-/// [`chan_try_send`] for a sender that must leave `leave` places free for others: with no more than that free the channel is
-/// `Full` to it. Senders that look at the same moment can each take a place, so at most one place fewer stays free for each
-/// thread that sends.
+/// [`chan_try_send`] for a sender with a bound of its own beside the channel's: without `room` the channel is `Full` to it.
 #[cfg(not(feature = "sim"))]
 #[inline]
-pub fn chan_try_send_leaving<T>(_stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, leave: usize) -> ChanVerdict {
-    send_leaving(tx, msg, leave)
+pub fn chan_try_send_within<T>(_stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
+    send_within(tx, msg, room)
 }
 
-fn send_leaving<T>(tx: &tokio::sync::mpsc::Sender<T>, msg: T, leave: usize) -> ChanVerdict {
-    // A closed channel says so, however full it is.
-    if leave > 0 && !tx.is_closed() && tx.capacity() <= leave {
+fn send_within<T>(tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
+    // A closed channel says so, whoever asks.
+    if !room && !tx.is_closed() {
         return ChanVerdict::Full;
     }
     verdict_of(tx.try_send(msg))
@@ -1587,18 +1585,18 @@ fn send_leaving<T>(tx: &tokio::sync::mpsc::Sender<T>, msg: T, leave: usize) -> C
 /// frame the recording delivered.
 #[cfg(feature = "sim")]
 pub fn chan_try_send<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T) -> ChanVerdict {
-    chan_try_send_leaving(stream, tx, msg, 0)
+    chan_try_send_within(stream, tx, msg, true)
 }
 
-/// [`chan_try_send`] for a sender that must leave `leave` places free for others: with no more than that free the channel is
-/// `Full` to it. How full it was is not the inputs' to say, so the verdict is recorded and replayed as any other send's.
+/// [`chan_try_send`] for a sender with a bound of its own beside the channel's: without `room` the channel is `Full` to it. Whether
+/// it had room is not the inputs' to say, so the verdict is recorded and replayed as any other send's.
 #[cfg(feature = "sim")]
-pub fn chan_try_send_leaving<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, leave: usize) -> ChanVerdict {
+pub fn chan_try_send_within<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T, room: bool) -> ChanVerdict {
     match installed::chan_mode() {
         // No kernel: the real send, unchanged.
-        None => send_leaving(tx, msg, leave),
+        None => send_within(tx, msg, room),
         Some(mycelium_sim::Mode::Record) => {
-            let verdict = send_leaving(tx, msg, leave);
+            let verdict = send_within(tx, msg, room);
             installed::chan_record(stream, &verdict.encode());
             verdict
         }
@@ -3107,23 +3105,22 @@ mod tests {
         assert_eq!(tx2.capacity(), 8, "the replayed drop did not consume a slot");
     }
 
-    /// **A sender that leaves places free is told `Full` before the channel is, and a replay tells it the same** (#1079), though the
-    /// replay's channel is as full as it likes. A sender that leaves none takes the places it left.
+    /// **A sender past a bound of its own is told `Full` though the channel has room, and a replay tells it the same** (#1079),
+    /// whatever its bound says then. A closed channel is closed to it.
     #[test]
-    fn a_sender_that_leaves_places_free_is_recorded_as_any_other() {
-        let run = |kernel: Kernel, cap: usize| {
-            let (tx, rx) = chan(cap);
+    fn a_sender_past_its_own_bound_is_recorded_as_any_other() {
+        let run = |kernel: Kernel, rooms: [bool; 3]| {
+            let (tx, rx) = chan(64);
             installed::install(SimContext { kernel, sources: Sources::seeded(2, 0), node: "n1".into(), offsets: Default::default() });
-            let leaving: Vec<_> = (0..3).map(|i| chan_try_send_leaving("journal", &tx, i, 2)).collect();
-            let last: Vec<_> = (3..6).map(|i| chan_try_send("journal", &tx, i)).collect();
+            let said = rooms.map(|room| chan_try_send_within("journal", &tx, 1, room));
             drop(rx);
-            (leaving, last, chan_try_send_leaving("journal", &tx, 9, 2), installed::take().expect("installed"))
+            (said, chan_try_send_within("journal", &tx, 9, false), installed::take().expect("installed"))
         };
         use ChanVerdict::{Closed, Full, Sent};
-        let recorded = run(Kernel::recording(), 4);
-        assert_eq!((&recorded.0, &recorded.1, recorded.2), (&vec![Sent, Sent, Full], &vec![Sent, Sent, Full], Closed));
-        let replayed = run(Kernel::replaying(recorded.3.kernel.trace().clone()), 64);
-        assert_eq!((replayed.0, replayed.1, replayed.2), (recorded.0, recorded.1, recorded.2));
+        let recorded = run(Kernel::recording(), [true, false, true]);
+        assert_eq!((recorded.0, recorded.1), ([Sent, Full, Sent], Closed));
+        let replayed = run(Kernel::replaying(recorded.2.kernel.trace().clone()), [true, true, true]);
+        assert_eq!((replayed.0, replayed.1), (recorded.0, recorded.1));
     }
 
     /// A recorded send really delivers on replay — a channel's effect is in-process, and the replay

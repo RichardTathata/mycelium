@@ -4,7 +4,8 @@
 //!
 //! One JSON object to a line, appended, never rewritten. No private byte is in it. Of two lines for one key and name the later
 //! one holds: that is how a date taken from a wrong clock is put right. A line cut short at the end of the file (a crash while it
-//! was written) is passed over; any other line that cannot be read refuses the file.
+//! was written) is passed over; any other line that cannot be read refuses the file. A key the CA revokes gets one more line,
+//! which says so, so the file is also the record of what was revoked, when and why.
 //!
 //! Whoever issues holds the list (`Held`) from reading it to adding to it, so two issues at one time are dated one after the
 //! other. No wait for it is without an end (`Asks`).
@@ -30,11 +31,37 @@ pub struct Issued {
     pub first_issued_ms: u64,
     /// When that certificate ends, ms since the epoch.
     pub not_after_ms: u64,
+    /// A node's key: its Ed25519 half, 64 hex digits, which is what a revocation names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ed25519: Option<String>,
+    /// The CA revoked the key: it is certified no more, under any date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<Revoked>,
+}
+
+/// The CA's revocation of a listed key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Revoked {
+    /// When it was made, ms since the epoch.
+    pub at_ms: u64,
+    /// `retired` or `stolen`.
+    pub as_what: String,
+    /// The last moment the key may have signed, ms since the epoch.
+    pub cut_off_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Revoked {
+    pub(crate) fn new(at_ms: u64, as_what: &str, cut_off_ms: u64, reason: Option<String>) -> Self {
+        Self { at_ms, as_what: as_what.into(), cut_off_ms, reason }
+    }
 }
 
 impl Issued {
     pub(crate) fn new(name: String, key_id: String, first_issued_ms: u64, not_after_ms: u64) -> Self {
-        Self { name, key_id, first_issued_ms, not_after_ms }
+        Self { name, key_id, first_issued_ms, not_after_ms, ed25519: None, revoked: None }
     }
 }
 

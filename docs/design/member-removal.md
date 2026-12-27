@@ -17,7 +17,8 @@ ADR ([`confined-fleet.md`](confined-fleet.md)).
 Today an operator cannot cut a member off (F7):
 
 - **Identity-key revocation is self-revocation.** `sys/revocation/{node}/…` must be signed by the node's own current
-  key: it exists so an honest node can retire a compromised key, and a colluding node will never sign its own.
+  key: it exists so an honest node can retire a compromised key, and a colluding node will never sign its own. (The fleet's CA can
+  end a key too, `sys/ca-revocation/`; that ends a key, and not a membership: the node can be issued another.)
 - **It affects signatures, not traffic.** Revoked keys fail verification; RPCs and gossip from the node are still
   accepted.
 - **At the transport, any certificate chaining to the fleet CA is a member.** There is no revocation list or

@@ -1,0 +1,9 @@
+{
+  "schema": "mycelium.tls/1",
+  "command": "revoke",
+  "node": "127.0.0.1:9100",
+  "revoked_key": "${KEY}",
+  "kind": "stolen",
+  "cut_off_ms": "<ms>",
+  "revocation": "${OUT}"
+}

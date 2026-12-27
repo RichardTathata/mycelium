@@ -468,6 +468,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/records/evidence/{sha256}" => "audit:read",
         "/gateway/transparency"        => "transparency:read",
         "/gateway/identity/revoke"     => "identity:write",
+        "/gateway/identity/revoked"    => "transparency:read",
+        "/gateway/identity/carry"      => "identity:write",
         "/gateway/identity/client-cert" => "identity:write",
         // WS-C governance (intent publish + effective-state snapshot)
         "/gateway/govern"              => "govern:read",
@@ -1874,9 +1876,8 @@ pub(super) enum Recording<'a> {
 /// revision, the catalogue id, and the journal record's **content hash**. Nothing else, because the
 /// chain reaches every node and the evidence is not for every node.
 ///
-/// `recording` says whether anything waits for the record. A permit's and an execution's always find a place in the journal's
-/// queue before a refusal's does. A refusal that finds none is answered all the same: it is counted, and neither recorded nor
-/// chained, and the histories do not count it (#1079).
+/// `recording` says whether anything waits for the record. For a refusal nothing does ([`record_refusal_later`]): this returns at
+/// once, and never `Err`.
 ///
 /// `Err` means *refuse the dispatch*. Which failures refuse is the operator's
 /// [`EvidenceProfile`](super::evidence_journal::EvidenceProfile): the strict profile gates the
@@ -1921,22 +1922,20 @@ pub(super) async fn ae_record(
     let evidence = with_lines.as_ref().unwrap_or(evidence);
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
-    let appended = match ctx.evidence_journal.get() {
-        None => None,
-        Some(journal) if let Some((point, presenter, said)) = refused => match journal.append_refusal(bytes).await {
-            Some(appended) => Some((journal, appended)),
-            None => {
-                ctx.refusal_rate.no_room(&point, presenter, said, ctx.hlc.decision_now_ms());
-                return Ok(None);
-            }
-        },
-        Some(journal) => Some((journal, journal.append(bytes).await)),
-    };
-    let (journal_sha256, state, refuse) = match appended {
+    // Nothing runs on a refusal, so its caller has its own answer at once, whatever becomes of the record.
+    if let Some((point, presenter, said)) = refused
+        && let Some(journal) = ctx.evidence_journal.get()
+    {
+        if !record_refusal_later(ctx, journal, evidence, bytes) {
+            ctx.refusal_rate.no_room(&point, presenter, said, ctx.hlc.decision_now_ms());
+        }
+        return Ok(None);
+    }
+    let (journal_sha256, state, refuse) = match ctx.evidence_journal.get() {
         // No journal: nothing is recorded, and the reference says exactly that rather than being
         // absent. `with_action_evaluator` warns at attach time so this is never a surprise.
         None => (None, EvidenceState::NotConfigured, None),
-        Some((journal, appended)) => match appended {
+        Some(journal) => match journal.append(bytes).await {
             Ok(appended) => {
                 #[cfg(test)]
                 {
@@ -1979,6 +1978,46 @@ pub(super) async fn ae_record(
         Some(why) => Err(why),
         None => Ok(journal_sha256),
     }
+}
+
+/// **A refusal's record, which nobody waits for** (#1079): its place in the journal's queue is taken before this returns, and it is
+/// chained once it is written. Without a place it is counted, and neither recorded nor chained: `false`.
+///
+/// The actor's history counts it from now on, as the next decision is to see it; where the record is then lost, the history says that
+/// it is not complete, as after any other lost record.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn record_refusal_later(
+    ctx: &Arc<TaskCtx>, journal: &Arc<super::evidence_journal::EvidenceJournal>, evidence: &super::action_evaluator::AeEvidence, bytes: Vec<u8>,
+) -> bool {
+    use super::action_evaluator::{AeReference, EvidenceState};
+    use super::evidence_journal::JournalError;
+    let Some(handed_over) = journal.append_refusal(bytes) else { return false };
+    if handed_over.is_ok()
+        && let Some(index) = ctx.history_index.get()
+    {
+        index.observe(evidence);
+    }
+    let settle = {
+        let (ctx, evidence) = (Arc::clone(ctx), evidence.clone());
+        move |written: Result<super::evidence_journal::Appended, JournalError>| {
+            let (sha256, state) = match &written {
+                Ok(appended) => (Some(super::action_evaluator::hex32(&appended.content_hash)), EvidenceState::OnDisk),
+                Err(e) => {
+                    warn!(operation_id = %evidence.operation_id, "AE: a refusal was answered, and its record could not be established: {e}");
+                    if let Some(index) = ctx.history_index.get() {
+                        index.note_lost(evidence.at_ms);
+                    }
+                    (None, if *e == JournalError::DeliveryUnknown { EvidenceState::Unknown } else { EvidenceState::NotEstablished })
+                }
+            };
+            ae_seal_reference(&ctx, &AeReference::for_evidence(&evidence, sha256, state));
+        }
+    };
+    match handed_over {
+        Ok(pending) => ctx.spawn_task(pending.settled(settle)),
+        Err(e) => settle(Err(e)),
+    }
+    true
 }
 
 /// Seal the safe reference record into the tamper-evident chain.

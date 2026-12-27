@@ -70,7 +70,7 @@ stream whose first present record has no anchor — seq 0 deleted by hand with n
 first record — is reported the same way (`audit_verify` names the `SequenceGap`). **A node upgraded
 after a rotation on a version before row Q** reports its pre-upgrade records as unverified until its
 history is re-anchored; nothing is destroyed. **Rotate-and-revoke before a restart**
-([cert-rotation.md](cert-rotation.md) § Compromise remediation): a revoked key verifies nowhere, so
+([cert-rotation.md](cert-rotation.md) § Compromise remediation): a key called stolen verifies nowhere (one a rotation merely retired still verifies here), so
 every record it signed reads as unverified after the restart (kept, reported) — seal a checkpoint with
 the **new** key and `audit_prune_to_checkpoint()` **before** restarting, so the head anchors at that
 checkpoint and the stream verifies.
@@ -306,7 +306,7 @@ by design (the chain is meant to notice).
 ## 7. `/gateway/transparency` — revocation proofs
 
 Key **revocations** get their own tamper-evident surface: a Merkle transparency log over
-each node's validated revocation list, served at `GET /gateway/transparency` (scope
+each node's validated revocations, of keys it retired and keys it called stolen, served at `GET /gateway/transparency` (scope
 `transparency:read`; `compliance` feature). It answers a different question from §2's audit
 trail — not "what happened" but "**can I prove this key was revoked fleet-wide, without
 trusting the server that told me?**"
@@ -426,14 +426,18 @@ Three things an operator has to get right:
 - **The profile decides what a recording failure does.** `Strict` refuses the dispatch when evidence
   cannot be recorded — enforcement and attribution stand or fall together. `Lenient` proceeds and the
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
-- **Refusals can be missing, and counters say how many and whose.** Two things leave a refusal out: its presenter had more than
-  600 refused in that minute (`rate`), or 128 records already waited for the disk (`queue_room`). It is answered and not recorded:
-  the journal, its export and the chain hold nothing of it, and no cursor or `seq` shows a gap. `/stats`
-  `evidence_refusals_not_recorded` counts them by why from the node's start
-  (`mycelium_evidence_refusals_not_recorded_total{reason}`). **Whose they were** is in `GET /gateway/audit`, `refusals_not_recorded`:
-  the 64 presenters with the most, each with its counts; and in the journal, as a line in `checked` of the presenter's next record.
-  Read an export together with the counter: while it is 0 every refusal is in it. A permit or an execution is never left out in
-  this way.
+- **Records can be missing, and neither a cursor nor a `seq` shows it.** Three things to read beside an export, all from the
+  node's start:
+  - `/stats` `evidence_refusals_not_recorded` (`mycelium_evidence_refusals_not_recorded_total{reason}`): refusals answered
+    after their presenter had more than 600 refused in that minute (`rate`), or while 32 others waited for the disk (`queue_room`).
+    The journal and the chain hold nothing of them. Somebody who is refused often enough can bring this about on purpose. **Whose they
+    were** is in `GET /gateway/audit`, `refusals_not_recorded`: the 64 presenters with the most, each with its counts; and in the
+    journal, as a line in `checked` of the presenter's next record.
+  - The chain's references (`ae:…`) whose `evidence` is not `on_disk`: `unknown` where the disk did not answer in time (also
+    `/stats` `evidence_append_timeouts`), `not_established` where a write failed. The decision was made and its record may
+    not exist: a refusal's under either profile, and under `Lenient` a permit's too.
+  - The log: a `warn` `AE: …` for each record that could not be established.
+  Under `Strict` no action was dispatched without its record on disk.
 - **A gap is visible in the cursor, not inferred from silence.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical
   bodies, which is why each record carries its **own event time** rather than its read time. A

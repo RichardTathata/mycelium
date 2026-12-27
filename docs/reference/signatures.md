@@ -6,7 +6,8 @@ is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/
 is right.
 
 > **Not built yet, for most records.** Signed in this form today are a gateway's
-> [caller envelope](#what-a-caller-envelope-signs), the three `federation/` domains, `consensus/message`,
+> [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
+> the three `federation/` domains, `consensus/message`,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -124,6 +125,7 @@ fleet does not compile.
 | Domain | Suite | Scope |
 |---|---|---|
 | `ca/key-endorsement` | pair | fleet |
+| `ca/key-revocation` | pair | fleet |
 | `ca/succession` | pair | fleet |
 | `identity/revocation` | pair | fleet |
 | `membership/removal` | pair | fleet |
@@ -208,6 +210,18 @@ call came under**: the envelope does not carry a kind, so a call moved to anothe
 target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. A
 mandate, the client's own signature and an exchanged token prove themselves; what this adds is that they were there, or were not.
 
+## What a node's own call and grant records sign
+
+`text` and integers are as above.
+
+| Domain | Payload, in order |
+|---|---|
+| `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
+| `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
+
+The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
+for the node the record names. A window that fails is absent. A use record that fails reads as a use.
+
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
@@ -222,7 +236,7 @@ it takes the key itself, and whoever holds the key could sign without it.
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The payloads of `call/envelope` are of the record's own layout, with what
+signatures, from a script that uses no Mycelium code. The payloads of `call/envelope`, `call/window` and `grant/use` are of the record's own layout, with what
 they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does

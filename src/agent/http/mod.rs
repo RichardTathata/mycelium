@@ -112,7 +112,7 @@ use super::{consensus_handle, migration};
 #[cfg(feature = "compliance")]
 use super::{audit, client_cert, revocation, transparency};
 #[cfg(all(feature = "gateway", feature = "tls"))]
-use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, provider_enforcement};
+use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, provider_enforcement, refusal_rate};
 
 mod authz;
 mod caps;
@@ -560,6 +560,8 @@ pub(super) fn build_gateway(
     // cluster-wide exclusion already exist; this is the missing trigger surface.
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
+    #[cfg(feature = "tls")]
+    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/client-cert", post(gw_identity_client_cert));

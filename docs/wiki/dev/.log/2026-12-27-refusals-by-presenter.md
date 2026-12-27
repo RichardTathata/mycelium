@@ -8,5 +8,6 @@
   `audit:read`; `/stats` is public and has totals only.
 - **A table of names needs a bound that inventing names cannot spend.** Past 4,096 new names share one budget; a name that has a place
   keeps it.
+- It does not keep one presenter from taking the 32 places for a moment: the budget is for a minute, the places are for the disk.
 - A provider's refusals are outside: the caller's name there is the sending gateway's word.
 - Pages: `docs/features/evidence-journal.md`, `docs/operations/audit.md`, `docs/reference/configuration.md`, `docs/guide/deprecations.md` §254.
