@@ -51,6 +51,7 @@ pub enum Part {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RoleConfig {
     pub node: NodeId,
     /// The namespace's election ring, e.g. `tuple/orders.primary`.
