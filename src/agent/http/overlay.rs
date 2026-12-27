@@ -806,12 +806,17 @@ pub(super) fn log_group_events(
         })
 }
 
-/// One consumer's claim value, `{node}:{nonce}`, as a lock acquire's: two consumers of one group at one node are two, and the
-/// second waits as one at another node does.
+/// One consumer's claim value, `{node}:{mark}{nonce}`, the mark this start's own: two consumers of one group at one node are two, and
+/// the second waits as one at another node does.
 #[cfg(feature = "consensus")]
 pub(super) fn log_consumer(ctx: &TaskCtx) -> Bytes {
-    Bytes::from(format!("{}:{:016x}", ctx.node_id, crate::agent::consensus_handle::lock_nonce()))
+    let draw = crate::agent::consensus_handle::lock_nonce;
+    Bytes::from(format!("{}{:016x}", consumers_of(ctx, ctx.soft_state_gate.claim_mark(draw)), draw()))
 }
+
+/// What the claim values of this node's consumers begin with, for the start with this mark.
+#[cfg(feature = "consensus")]
+fn consumers_of(ctx: &TaskCtx, mark: u64) -> String { format!("{}:{mark:016x}", ctx.node_id) }
 
 /// Releases a consumer's claim when its task ends, if this node reads it as decided for that consumer: the next one, and the
 /// same client when it comes back, need not wait for the lease to run out.
@@ -829,11 +834,8 @@ impl LogClaim {
 #[cfg(feature = "consensus")]
 impl Drop for LogClaim {
     fn drop(&mut self) {
-        if let crate::consensus_life::SlotView::Top(top) =
-            crate::consensus_life::read_slot(&self.ctx.kv_state, &self.slot, mycelium_core::sim_seam::wall_now_ms())
-            && !top.ended && top.value.as_ref() == Some(&self.consumer) {
-                crate::consensus::release_envelope_try(&self.ctx, &self.slot, &top.env);
-        }
+        // Not while unwinding: under a replay the reading can diverge, and a second panic ends the process. The lease ends the claim.
+        if !std::thread::panicking() { release_if(&self.ctx, &self.slot, |held| *held == self.consumer); }
         self.ctx.soft_state_gate.given_back();
     }
 }
@@ -843,34 +845,49 @@ impl Drop for LogClaim {
 #[cfg(feature = "consensus")]
 const LEAVE_CLAIM_MS: u64 = 1_000;
 
+/// Release `slot`'s live decision if its value is one that `ours` knows.
+#[cfg(feature = "consensus")]
+fn release_if(ctx: &TaskCtx, slot: &str, ours: impl FnOnce(&Bytes) -> bool) {
+    if let crate::consensus_life::SlotView::Top(top) =
+        crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms())
+        && !top.ended && top.value.as_ref().is_some_and(ours) {
+            crate::consensus::release_envelope_try(ctx, slot, &top.env);
+    }
+}
+
 /// This node's consumers give their claims back, for a shutdown: before its flush, so that the release reaches the others and a
 /// consumer at another node need not wait for the lease to run out. Called with the soft-state gate closed, which ends every consumer
-/// here, each with its stream; a claim or a renewal under way is decided first, or given up after [`LEAVE_CLAIM_MS`], so that none
-/// commits after the release. At once on a node without a consumer.
+/// here, each with its stream. A claim or a renewal under way is decided first, or given up after [`LEAVE_CLAIM_MS`], so that none
+/// commits after the release; one given up can still be carried through by another node's proposer, and stands for its lease then.
+/// Waits `at_most` that long, and answers how long it was. At once on a node that never had a consumer.
 #[cfg(feature = "consensus")]
-pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>) {
-    use mycelium_core::sim_seam::{deadline_ms, fence, FENCE_GIVEN_BACK};
+pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>, at_most: Duration) -> Duration {
+    use mycelium_core::sim_seam::{deadline_ms, fence, mono_instant, FENCE_GIVEN_BACK};
+    let Some(mark) = ctx.soft_state_gate.claims_marked() else { return Duration::ZERO };
+    let began = mono_instant();
     if ctx.soft_state_gate.has_claims() {
-        if deadline_ms("clog/given-back", LEAVE_CLAIM_MS + 500).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
+        let ms = u64::try_from(at_most.as_millis()).unwrap_or(u64::MAX).min(LEAVE_CLAIM_MS + 500);
+        if deadline_ms("clog/given-back", ms).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
             tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
         }
         fence(FENCE_GIVEN_BACK).await;
     }
-    // Also with no consumer left: a claim can stand for one that ended before.
-    release_log_claims(ctx);
-}
-
-/// Releases what is still decided for a consumer of this node: one consumer's proposal can carry another's value through after that
-/// other has ended, and then nobody else gives it back.
-#[cfg(feature = "consensus")]
-fn release_log_claims(ctx: &Arc<TaskCtx>) {
-    let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
-    let mut claims: Vec<_> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")).into_iter()
-        .filter(|(key, value)| key.ends_with("/claim") && value.starts_with(own.as_bytes())).collect();
-    claims.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    for (key, consumer) in claims {
-        drop(LogClaim::new(ctx, key[kept.len()..].to_string(), consumer));
+    // A last look, also with no consumer left: one's proposal can carry another's value through after that other has ended, and then
+    // nobody else gives it back. By the committed key and by the record, since either can come first.
+    let ours = consumers_of(ctx, mark);
+    let mine = |value: &Bytes| value.starts_with(ours.as_bytes());
+    let mut slots = std::collections::BTreeSet::new();
+    let kept = crate::consensus::consensus_ns::COMMITTED;
+    for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")) {
+        if mine(&value) { slots.insert(key[kept.len()..].to_string()); }
     }
+    let records = format!("{}{}", crate::consensus_life::LIFE_PREFIX, crate::consensus_life::escape_slot("clog/"));
+    for (_, record) in crate::store::scan_kv_prefix(&ctx.kv_state, &records) {
+        if let Some(env) = crate::consensus_life::Envelope::decode(&record)
+            && env.value.as_ref().is_some_and(mine) { slots.insert(env.slot); }
+    }
+    for slot in slots { release_if(ctx, &slot, mine); }
+    began.elapsed()
 }
 
 /// The lease of a log group's claim, renewed every third of it.

@@ -2084,7 +2084,8 @@ impl GossipAgent {
 
     /// Signals all background tasks to stop and waits up to `timeout` for them to exit.
     ///
-    /// Tasks that have not exited within the timeout are logged as warnings and abandoned.
+    /// Tasks that have not exited within the timeout are logged as warnings and abandoned. On a node with a consumer of a log group
+    /// the wait until its claim is given back, 1.5 s at most and never more than half of `timeout`, is part of it.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
@@ -2164,7 +2165,7 @@ impl GossipAgent {
             let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
         }
         #[cfg(all(feature = "gateway", feature = "consensus"))]
-        super::http::leave_log_groups(&self.task_ctx).await;
+        let timeout = timeout.saturating_sub(super::http::leave_log_groups(&self.task_ctx, timeout / 2).await);
         // `cap-group/{name}` definitions are gossiped by whichever node
         // currently owns the CapabilityGroupHandle. We cannot tell ownership
         // from the key alone; rely on the persist task's own tombstone path
