@@ -144,6 +144,7 @@ fleet does not compile.
 | `grant/decision-service` | Ed25519 | fleet |
 | `grant/decision-consent` | P-256 | fleet |
 | `grant/use` | Ed25519 | fleet |
+| `grant/refusal` | Ed25519 | fleet |
 | `mandate/grant` | Ed25519 | fleet |
 | `mandate/possession` | Ed25519 | fleet |
 | `mandate/checkpoint` | Ed25519 | fleet |
@@ -322,8 +323,9 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 |---|---|
 | `call/window` | `text` the gateway, as `node:{id}` · `text` the term · `u64` the end of the window (ms) |
 | `grant/use` | one byte, `1` for a use and `2` for a release · `text` the grant, `{holder}/{term}` as the record's key names it · `text` the door, `gateway` or `provider` · `text` the door's node · `text` the use · `u64` made at (ms) · `u64` the end of the grant's window (ms) |
+| `grant/refusal` | `text` the request, `{holder}/{request}` as the record's key names it · `text` the node that answered · `text` the principal that refused · `text` the reason · `u64` made at (ms) |
 
-The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
+The reader compares the gateway and the term, the grant and the door, or the request, with the record's key, and allows the keys it trusts
 for the node the record names. A window that fails is absent. A use record that fails reads as a use.
 
 ## What a mandate signs

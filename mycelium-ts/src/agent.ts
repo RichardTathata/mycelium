@@ -750,7 +750,7 @@ export class MyceliumAgent {
 
   /**
    * `GET /gateway/grants/stream` (`grant:read`): the open grant requests as they come. Each event is a
-   * `grant_request` (a request record, with its `key`), a `grant_answered` (`request`, `outcome` issued · refused ·
+   * `grant_request` (a request record, with its `key`), a `grant_answered` (`request`, `node` that answered, `outcome` issued · refused ·
    * revoked, and for an issue and a refusal `issuer`, `reason`; an issue then a revocation is two) or a `grant_expired` (a reported request that
    * lapsed unanswered); the `event` field names which. On connect the requests standing now come first,
    * then each new one as it lands; a request is reported once. Return from the loop to stop.

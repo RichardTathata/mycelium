@@ -13466,6 +13466,13 @@ over with the first one, which says that nothing is revoked: a provider that had
   reported only under its issuer's signature.
 - The evidence record of a refused second revocation reads `deny`; it read `indeterminate`.
 
+**A refusal is signed too** ([#1222](https://github.com/RichardTathata/mycelium/issues/1222)): `grant/{agent}/{request}/refused` holds `grant`, `node`,
+`issuer`, `reason`, `at_ms` and the signature of the node that answered, as `grant/refusal`. One that is not so signed for that request
+is read as absent and counted (`/stats` `grant_refusals_unverified`); any member could make a waiting agent stop, and a request unanswerable, with one.
+`schema`, `request`, `signed`, `signed_with` and `relayed_by` are gone from it; the decision as its decider signed it is on the node's
+evidence record. The status route's `refusal` holds `request`, `node`, `issuer`, `reason` and `at_ms`, and `request` and `node` alone where a member
+removed the record and the node that answered is asked. A `grant_answered` event of the stream has a `node`.
+
 **Who is affected.** A client of its own that reads the state and does not know `barred`: treat it as `revoked`. A holder or a dashboard that shows
 who revoked a grant and why: that is in the evidence journal of the node that issued the grant, for a token with `audit:read`. A
 program that reads `grant/…/revoked`: it holds a signed checkpoint now.

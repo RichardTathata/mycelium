@@ -1587,8 +1587,7 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
     assert_eq!(revoked.0, 200, "{}", revoked.1);
     assert_eq!(code(&revoked_again), (409, Some("already_revoked".into())));
     assert_eq!(code(&issued_after), (409, Some("already_answered".into())));
-    assert_eq!(refusal["relayed_by"].as_str(), Some("token:fleet/relay"), "{refusal}");
-    assert!(serde_json::from_value::<crate::SignedDecision>(refusal["signed"].clone()).is_ok(), "KEPT: the refusal's record keeps the signed body: {refusal}");
+    assert_eq!((refusal["issuer"].as_str(), refusal["node"].as_str(), refusal["reason"].as_str()), (Some(DECIDER), Some(node.as_str()), Some("not this season")), "{refusal}");
     for op in ["grant.refuse", "grant.issue", "grant.revoke"] {
         let r = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == DECIDER).unwrap_or_else(|| panic!("no Decided {op}"));
         let kept = r.signed_decision.clone().unwrap_or_default();
@@ -1597,6 +1596,61 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
         let decision = kept["decision"].as_str().unwrap();
         assert!(signed.verify_signature(a.fleet_id().unwrap(), decision, kept["ttl_secs"].as_u64(), kept["reason"].as_str()), "RE-VERIFY: {op}: {kept}");
     }
+}
+
+/// **A refusal is what the node that answered signed, at every reader of a gateway** (#1222): the holder's status, the open requests, the
+/// supervisor's row, the door that reuses a standing request, and the one that issues. Beside a genuine refusal, a copy of it under
+/// another request, a record nobody signed, and one signed under a key that is not the node's are each no refusal, and counted. The
+/// genuine one, removed by a member, still stands at the node that gave it. Seen failing first: each of the three read as `refused`, was
+/// gone from the list and `409 already_answered`; the removed one read `pending`.
+#[tokio::test]
+async fn a_refusal_counts_only_as_its_node_signed_it_and_a_removed_one_is_remembered() {
+    use crate::agent::grant_refusals::Refusal;
+    let (dir, http_port, a, _ran, treasurer, requests) = decision_fleet("refusals", 4).await;
+    let base = |r: &str| format!("grant/{}/{r}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER));
+    let refuse = |r: String| async move { post_decision(http_port, "treasurer-secret", &r, serde_json::json!({"decision": "refuse", "reason": "not this season"})).await };
+    let refused = refuse(requests[0].clone()).await;
+    let genuine = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/refused", base(&requests[0]))).unwrap_or_default();
+    let unsigned = serde_json::json!({"schema": "mycelium.grant-refusal/1", "request": requests[2], "issuer": DECIDER, "reason": "a member's", "at_ms": 1});
+    let mut others = Refusal::signed(&a.task_ctx, &base(&requests[3]), DECIDER, "a member's".into(), 1).unwrap();
+    others.sig = Some(mycelium_core::sig::sign(&mycelium_core::sig::domain::GRANT_REFUSAL, a.fleet_id().unwrap(), &mycelium_core::sig::SecretKey::ed25519(&treasurer), b"x").unwrap().to_base64());
+    for (r, record) in [(&requests[1], genuine.to_vec()), (&requests[2], unsigned.to_string().into_bytes()), (&requests[3], serde_json::to_vec(&others).unwrap())] {
+        assert!(a.kv().set(format!("{}/refused", base(r)), bytes::Bytes::from(record)));
+    }
+    let read = async || {
+        let mut states = Vec::new();
+        for r in &requests {
+            let status = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(r)), None).await.1;
+            let row = http(http_port, "treasurer-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{}", segment(r)), None).await.1;
+            states.push((status["state"].as_str().unwrap_or("?").to_string(), row["grants"][0]["state"].as_str().unwrap_or("?").to_string(), status["refusal"].clone()));
+        }
+        let pending = http(http_port, "treasurer-secret", reqwest::Method::GET, "/gateway/grants/pending", None).await.1;
+        let listed: Vec<bool> = requests.iter().map(|r| pending["pending"].as_array().unwrap().iter().any(|p| p["request"] == r.as_str())).collect();
+        (states, listed)
+    };
+    let (states, listed) = read().await;
+    let again = async |n: usize| http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Lyon", "n": n}}))).await.1["reused"] == true;
+    let reused = [again(0).await, again(1).await, again(2).await, again(3).await];
+    let counted = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await.1["grant_refusals_unverified"].as_u64();
+    let issue = |r: String| async move { code(&post_decision(http_port, "treasurer-secret", &r, serde_json::json!({"decision": "issue", "ttl_secs": 60})).await) };
+    let mut issued = Vec::new();
+    for r in &requests[1..] {
+        issued.push(issue(r.clone()).await);
+    }
+    assert!(a.kv().delete(format!("{}/refused", base(&requests[0]))));
+    let (after, listed_after) = read().await;
+    let twice = refuse(requests[0].clone()).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(refused.0, 200, "{}", refused.1);
+    let state = |s: &[(String, String, serde_json::Value)]| s.iter().map(|(a, b, _)| format!("{a} {b}")).collect::<Vec<_>>();
+    assert_eq!(state(&states), ["refused refused", "pending pending", "pending pending", "pending pending"]);
+    assert_eq!((&states[0].2["issuer"], &states[0].2["reason"], states[0].2["node"].is_string()), (&DECIDER.into(), &"not this season".into(), true), "{}", states[0].2);
+    assert_eq!((listed, reused), (vec![false, true, true, true], [false, true, true, true]));
+    assert!(counted.is_some_and(|n| n >= 3), "{counted:?}");
+    assert_eq!(issued, [(200, None), (200, None), (200, None)]);
+    assert_eq!((after[0].0.as_str(), after[0].1.as_str(), listed_after[0]), ("refused", "refused", false), "{}", after[0].2);
+    assert_eq!(code(&twice), (409, Some("already_answered".into())));
 }
 
 /// **A signed decision needs `gateway_identity_issuer`** (#754's review, finding 5), as I1's doors refuse a signed call

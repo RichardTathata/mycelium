@@ -1406,13 +1406,31 @@ async fn a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the
     crate::agent::capability_ops::until_advertised(&a.task_ctx, "depot", "dispatch").await;
     // The supervisor issues the first request that appears.
     let (a2, principal2) = (Arc::clone(&a), agent_principal.clone());
-    let issuing = tokio::spawn(async move { issue_pending(a2, http_port, principal2).await });
-    let stream_body = reqwest::Client::new()
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let streamed = Arc::clone(&seen);
+    let issuing = tokio::spawn(async move {
+        // First a member refuses it, which no node signed: the task goes on waiting (#1222).
+        let prefix = format!("grant/{principal2}/");
+        assert!(until(|| !crate::store::scan_kv_prefix(&a2.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(10)).await);
+        let key = crate::store::scan_kv_prefix(&a2.task_ctx.kv_state, &prefix)[0].0.to_string();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = streamed.lock().unwrap().clone();
+        assert!(a2.kv().set(format!("{key}/refused"), bytes::Bytes::from_static(br#"{"issuer":"token:gw/alice","reason":"a member's"}"#)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = streamed.lock().unwrap().clone();
+        assert!(before.contains("input-required") && before == after, "the stream says nothing of it: {after}");
+        issue_pending(a2, http_port, principal2).await
+    });
+    let mut stream = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{http_port}/a2a"))
         .json(&serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tasks/sendSubscribe", "params": {
             "id": "task-grant-1", "skillId": "depot/dispatch",
             "message": {"role": "user", "parts": [{"type": "text", "text": "deploy prod"}]}}}))
-        .send().await.expect("tasks/sendSubscribe").text().await.unwrap();
+        .send().await.expect("tasks/sendSubscribe");
+    while let Some(chunk) = stream.chunk().await.unwrap() {
+        seen.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk));
+    }
+    let stream_body = seen.lock().unwrap().clone();
     let request = issuing.await.unwrap();
     let states: Vec<&str> = stream_body.match_indices("\"state\":\"").map(|(i, _)| { let rest = &stream_body[i + 9..]; &rest[..rest.find('"').unwrap_or(0)] }).collect();
     assert!(states.contains(&"input-required"), "the task reported the wait: {states:?}\n{stream_body}");
@@ -1588,7 +1606,7 @@ async fn issue_pending(a: Arc<GossipAgent>, http_port: u16, agent_principal: Str
         entries.iter().find_map(|(k, _)| {
             let rest = k.strip_prefix(prefix.as_str())?;
             if rest.contains('/') { return None; }
-            let answered = entries.iter().any(|(s, _)| s.as_ref() == format!("{k}/issued") || s.as_ref() == format!("{k}/consumed") || s.as_ref() == format!("{k}/refused"));
+            let answered = entries.iter().any(|(s, _)| s.as_ref() == format!("{k}/issued") || s.as_ref() == format!("{k}/consumed")) || crate::agent::grant_refusals::at(&a.task_ctx, k).is_some();
             (!answered).then(|| rest.to_string())
         })
     };
@@ -1821,6 +1839,54 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     assert!(matches!(err, PolicyViolation::GrantRefused(_)), "{err}");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **An agent stops for a refusal of a node it takes grants from, and for nothing else** (#1222). B takes grants of its own node alone. A,
+/// another member, writes a refusal nobody signed at B's request; then B's own of another request; then one A signs in its own name. B's
+/// agent waits on, and stops for what its own supervisor says. A supervisor's stream at B tells of A's signed refusal as what it is: A's.
+/// Seen failing first: the agent stopped at the first of the three.
+#[tokio::test]
+async fn an_agent_stops_only_for_a_refusal_of_a_node_it_takes_grants_from() {
+    use crate::agent::grant_refusals::Refusal;
+    let http = [alloc_port(), alloc_port()];
+    let cert_dir = std::env::temp_dir().join(format!("x3-grant-refusals-{}", http[0]));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let (a, ..) = node_with(http[0], Opts { cert_dir: Some(cert_dir.clone()), ..Opts::default() }).await;
+    let (b, ..) = node_with(http[1], Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![a.node_id().clone()], ..Opts::default() }).await;
+    GrantedAcross::know(&a, &b).await;
+    let sm = b.agent_state_machine(policy(20_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let told = tokio::spawn(sse_events(format!("http://127.0.0.1:{}/gateway/grants/stream", http[1]), 2, Duration::from_secs(15)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+    let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
+    let prefix = format!("grant/{agent_b}/");
+    assert!(until(|| !crate::store::scan_kv_prefix(&b.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(10)).await);
+    let base = crate::store::scan_kv_prefix(&b.task_ctx.kv_state, &prefix)[0].0.to_string();
+    let signed = |by: &GossipAgent, base: &str| serde_json::to_vec(&Refusal::signed(&by.task_ctx, base, "token:gw/mallory", "a member's".into(), 1).unwrap()).unwrap();
+    let mut waited = Vec::new();
+    for (what, record) in [("unsigned", br#"{"issuer":"token:gw/alice","reason":"a member's"}"#.to_vec()), ("copied", signed(&b, &format!("{prefix}another"))), ("A's own", signed(&a, &base))] {
+        let key = format!("{base}/refused");
+        assert!(a.kv().set(key.clone(), bytes::Bytes::from(record.clone())));
+        assert!(until(|| mycelium_core::ops::kv_get(&b.task_ctx, &key).is_some_and(|v| v == record), Duration::from_secs(10)).await, "{what} arrived");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        waited.push((what, !waiting.is_finished()));
+    }
+    // To the stream and the lists A's signed refusal is one, in A's name. It is removed, and B's supervisor answers.
+    let told = told.await.unwrap();
+    assert!(a.kv().delete(format!("{base}/refused")));
+    assert!(until(|| mycelium_core::ops::kv_get(&b.task_ctx, &format!("{base}/refused")).is_none(), Duration::from_secs(10)).await);
+    let path = format!("/gateway/{}", base.replacen("grant/", "grants/", 1));
+    let (status, body) = supervisor(http[1], "alice-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": "freeze"}))).await;
+    let end = waiting.await.unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(waited.iter().all(|(_, still)| *still), "{waited:?}");
+    let told: Vec<(&str, &serde_json::Value, &serde_json::Value)> = told.iter().map(|(n, d)| (n.as_str(), &d["issuer"], &d["node"])).collect();
+    assert!(told.len() == 2 && told[1] == ("grant_answered", &"token:gw/mallory".into(), &a.node_id().to_string().into()), "{told:?}");
+    assert_eq!(status, 200, "{body}");
+    assert!(matches!(&end, Err(PolicyViolation::GrantRefused(why)) if why.contains(SUPERVISOR) && why.contains("freeze")), "{end:?}");
 }
 
 /// **The agent's own wait refuses a grant bound to other arguments**, before anything is called. The issued record under

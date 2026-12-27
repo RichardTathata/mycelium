@@ -1002,6 +1002,12 @@ impl ExecutionAuthority {
         used.remove(&(holder.to_string(), scope.to_string(), term.to_string(), door.to_string()));
     }
 
+    /// Does this node take grants for `request` from `authority`, by configuration?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn takes_grants_from(&self, request: &str, authority: &crate::mandate::PrincipalId) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).verifier.is_entitled(&format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX), authority)
+    }
+
     /// Does this authority already hold a checkpoint of `authority` for `scope` at or past `seq`?
     pub fn holds_checkpoint(&self, authority: &crate::mandate::PrincipalId, scope: &str, seq: u64) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).revocations.holds(authority, scope, seq)

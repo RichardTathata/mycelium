@@ -71,6 +71,9 @@ pub(crate) mod grant_journals;
 /// A grant's revocation, written where a member cannot undo it and kept there (#1167).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_revocations;
+/// A grant request's refusal, signed by the node that answered (#1222).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_refusals;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1542,6 +1545,9 @@ pub(crate) struct TaskCtx {
     /// `…/issued` records a reader treated as absent: another request's grant, or (revoke) one that does not verify.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_issued_refused: gateway_authority::IssuedRefused,
+    /// Reads of `…/refused` that found something else than a refusal its node signed for the request (#1222).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_refusals_unverified: std::sync::atomic::AtomicU64,
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
@@ -2295,6 +2301,8 @@ impl GossipAgent {
             grant_decisions_in_flight: papaya::HashSet::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_issued_refused: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_refusals_unverified: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

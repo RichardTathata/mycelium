@@ -311,6 +311,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
   revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
   the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
+- **A refusal of a grant request is signed by the node that answered** (#1222, §295), as `grant/refusal`. Any member could write one, which stopped
+  the waiting agent and made the request unanswerable. An agent now goes only by the nodes it takes grants from. New in `/stats`:
+  `grant_refusals_unverified`; the stream's `grant_answered` names the `node`.
 - **No member prevents a revocation by removing or overwriting the grant's record** (#1219, §295). The issuing node journals the grant it issues and revokes by that;
   a gateway that issues grants needs `[persistence]` to remember over a restart. Grants issued before a key rotation are collected now.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed

@@ -1120,7 +1120,7 @@ class MyceliumAgent:
         """``GET /gateway/grants/stream`` (``grant:read``): the open grant requests as they come, as an async
         iterator of events. Each is a dict with ``event`` — ``"grant_request"`` (a request record: ``request``,
         ``agent``, ``tool``, ``arguments`` or its withheld rendering, ``arguments_digest``, ``expires_at_ms``, ``key``)
-        or ``"grant_answered"`` (``request``, ``outcome`` ``issued`` · ``refused`` · ``revoked``, and for the first two ``issuer``,
+        or ``"grant_answered"`` (``request``, ``node`` that answered, ``outcome`` ``issued`` · ``refused`` · ``revoked``, and for the first two ``issuer``,
         ``reason``; an issue then a revocation is two) or ``"grant_expired"`` (a reported request that lapsed
         unanswered) — and the record's fields. On connect the requests standing now come first; then each new one as
         it lands; a request is reported once. Break the loop to stop.

@@ -24,19 +24,20 @@ fn refused(status: StatusCode, error: &str, detail: impl Into<String>) -> axum::
     (status, Json(json!({ "ok": false, "error": error, "detail": detail.into() }))).into_response()
 }
 
-/// Every request record under `grant/` whose `…/issued` and `…/refused` are both absent and whose expiry is ahead.
+/// Every request record under `grant/` whose `…/issued` is absent, that no refusal answers and whose expiry is ahead.
 fn pending(ctx: &TaskCtx, now_ms: u64) -> Vec<serde_json::Value> {
     let entries = crate::store::scan_kv_prefix(&ctx.kv_state, "grant/");
     let answered: std::collections::HashSet<String> = entries
         .iter()
-        .filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).map(str::to_string))
+        .filter_map(|(k, _)| k.strip_suffix("/issued").map(str::to_string))
         .collect();
     let mut out: Vec<serde_json::Value> = entries
         .iter()
         .filter(|(k, _)| k.matches('/').count() == 2 && !answered.contains(k.as_ref()))
         .filter_map(|(k, v)| {
             let mut rec: serde_json::Value = serde_json::from_slice(v).ok()?;
-            (rec["expires_at_ms"].as_u64()? > now_ms).then(|| {
+            // The signature last: a refusal of a request that is over anyway is not verified at every read.
+            (rec["expires_at_ms"].as_u64()? > now_ms && !grant_refusals::stands(ctx, k, now_ms)).then(|| {
                 rec["key"] = json!(k.as_ref());
                 rec
             })
@@ -123,14 +124,6 @@ impl Relayed {
         relayed.map(|r| VerifiedDecision { evidence: r.evidence(), signed_with: r.signed_with.clone(), relay: r.relay.clone() })
     }
 
-    /// Mark an answer's record: the signed body, `signed_with` (I7) and the relay.
-    fn mark(relayed: Option<&Relayed>, record: &mut serde_json::Value) {
-        if let Some(r) = relayed {
-            record["signed"] = json!(r.signed);
-            record["signed_with"] = json!(r.signed_with);
-            record["relayed_by"] = json!(r.relay);
-        }
-    }
 }
 
 /// **A signed grant decision this module verified**, as the preflight takes it (#810's review, finding 5): the
@@ -837,14 +830,14 @@ async fn decide_grant_checked(
     // This node's own record first (I7-S, PR 2): a request it answered stays answered whatever the KV now holds — read
     // with the signature fresh at this instant.
     fresh_under_claim(ctx, relayed, now_ms).map_err(|r| r.on_resource(resource))?;
-    let on_record = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")).is_some() || mycelium_core::ops::kv_get(ctx, &format!("{key}/refused")).is_some();
+    let on_record = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")).is_some() || grant_refusals::at(ctx, &key).is_some();
     if let Some(answer) = ctx.grant_decisions_spent.held(&key, now_ms)
         && !on_record
     {
         return Err(answered_off_record(ctx, &key, answer, "already_answered").on_resource(resource));
     }
-    // `Indeterminate` (#1078's review, L2): what refuses it is the existence of `…/issued` or `…/refused`, unsigned
-    // bytes any member can write; this node's own record of its answer (above) is `Deny`.
+    // `Indeterminate` (#1078's review, L2): what refuses it is the existence of `…/issued`, bytes any member can write, or a refusal
+    // that any member can sign in its own name; this node's own record of its answer (above) is `Deny`.
     if on_record {
         return Err(GrantRefusal::authority(StatusCode::CONFLICT, "already_answered", format!("{key} was already issued or refused"), super::action_evaluator::Verdict::Indeterminate).on_resource(resource));
     }
@@ -908,8 +901,12 @@ async fn decide_grant_checked(
     }
     match decision {
         GrantDecision::Refuse { reason } => {
-            let mut record = json!({ "schema": "mycelium.grant-refusal/1", "request": request, "issuer": issuer, "reason": reason.unwrap_or_default(), "at_ms": now_ms });
-            Relayed::mark(relayed, &mut record);
+            // Who relayed it, and the decision as its decider signed it, are on this node's evidence record.
+            let signed = grant_refusals::Refusal::signed(ctx, &key, &issuer, reason.unwrap_or_default(), now_ms).and_then(|r| serde_json::to_vec(&r).ok());
+            let Some(record) = signed else {
+                ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+                return Err(GrantRefusal::door(StatusCode::FORBIDDEN, "no_identity", "refusing a grant needs this node's identity ([tls]) to sign the answer: nothing is written"));
+            };
             // On this node's own record before the KV's (I7-S, PR 2): an answer a member can tombstone is not the only
             // memory of it.
             let spent = &ctx.grant_decisions_spent;
@@ -919,7 +916,7 @@ async fn decide_grant_checked(
             }
             // On disk or `503 not_durable` (#713's review, round 2): a `200` carrying `local_durability: failed` is the
             // shape the revoke lost; an answer that is not on disk is not an answer the agent can be held to.
-            let written = write_record_durable(ctx, format!("{key}/refused"), record.to_string().into_bytes()).await;
+            let written = write_record_durable(ctx, format!("{key}/refused"), record).await;
             ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
             // Counted only once it stands (#713's review, round 4): a refusal the disk did not take is no refusal, and
             // the pending set it would have left is unchanged — the revoke arm's shape.
@@ -1114,9 +1111,8 @@ fn grants_stream(
                     }
                 }
             }
-            // An answer to a request this stream reported. An issue and a revocation are what the issuing node signed; a
-            // refusal's record is signed by nobody, and names who refused on its writer's word.
-            for (k, v) in crate::store::scan_kv_prefix(&tc.kv_state, "grant/") {
+            // An answer to a request this stream reported, as the node that gave it signed it.
+            for (k, _) in crate::store::scan_kv_prefix(&tc.kv_state, "grant/") {
                 let Some((base, record)) = k.rsplit_once('/').filter(|(_, o)| matches!(*o, "issued" | "refused" | "checkpoint" | "revoked")) else { continue };
                 // An answer of a request this stream reported — or one it reported and has since seen answered (an
                 // issue followed by a revocation is two answers, each once).
@@ -1127,26 +1123,26 @@ fn grants_stream(
                     continue;
                 }
                 let request = base.rsplit('/').next().unwrap_or_default();
-                let (outcome, issuer, reason, at_ms) = match record {
+                let (outcome, issuer, reason, at_ms, node) = match record {
                     "refused" => {
-                        let detail: serde_json::Value = serde_json::from_slice(&v).unwrap_or_default();
-                        ("refused", detail["issuer"].as_str().map(str::to_string), detail["reason"].clone(), detail["at_ms"].as_u64())
+                        let Some(r) = grant_refusals::at(&tc, base) else { continue };
+                        ("refused", Some(r.issuer), json!(r.reason), Some(r.at_ms), r.node)
                     }
                     "issued" => {
-                        let Some((grant, _)) = issued_at(&tc, base) else { continue };
-                        ("issued", purpose_issuer(&grant.mandate.purpose).map(str::to_string), serde_json::Value::Null, Some(grant.mandate.valid_from_ms))
+                        let Some((grant, node)) = issued_at(&tc, base) else { continue };
+                        ("issued", purpose_issuer(&grant.mandate.purpose).map(str::to_string), serde_json::Value::Null, Some(grant.mandate.valid_from_ms), node.to_string())
                     }
                     _ => {
-                        let Some(revoked) = issued_at(&tc, base).and_then(|(_, issuer)| grant_revocations::revocation_of(&tc, base, &issuer)) else { continue };
+                        let Some((node, revoked)) = issued_at(&tc, base).and_then(|(_, issuer)| grant_revocations::revocation_of(&tc, base, &issuer).map(|r| (issuer, r))) else { continue };
                         // Who asked for it and why is on the issuing node's evidence record.
-                        ("revoked", None, serde_json::Value::Null, Some(revoked.issued_at_ms))
+                        ("revoked", None, serde_json::Value::Null, Some(revoked.issued_at_ms), node.to_string())
                     }
                 };
                 answered.insert(answer);
                 if outcome != "revoked" {
                     reported.remove(base);
                 }
-                let data = json!({ "key": base, "request": request, "outcome": outcome, "issuer": issuer, "reason": reason, "at_ms": at_ms });
+                let data = json!({ "key": base, "request": request, "outcome": outcome, "issuer": issuer, "node": node, "reason": reason, "at_ms": at_ms });
                 if !send_unless_shutdown(&tx, Event::default().event("grant_answered").data(data.to_string()), &mut shutdown).await {
                     return;
                 }
@@ -1239,12 +1235,12 @@ pub(super) async fn gw_grant_request(
     let digest = super::action_evaluator::hex32(&super::gateway_authority::arguments_digest(&body.arguments));
     // The caller's standing requests: unanswered and unexpired. One for the same tool and digest is the answer.
     let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
-    let answered: std::collections::HashSet<&str> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused"))).collect();
+    let answered: std::collections::HashSet<&str> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued")).collect();
     let standing: Vec<serde_json::Value> = entries
         .iter()
         .filter(|(k, _)| k.strip_prefix(prefix.as_str()).is_some_and(|rest| !rest.contains('/')) && !answered.contains(k.as_ref()))
         .filter_map(|(k, v)| serde_json::from_slice::<serde_json::Value>(v).ok().map(|mut r| { r["key"] = json!(k.as_ref()); r }))
-        .filter(|r| r["expires_at_ms"].as_u64().is_some_and(|e| e > now_ms))
+        .filter(|r| r["expires_at_ms"].as_u64().is_some_and(|e| e > now_ms) && !grant_refusals::stands(tc, r["key"].as_str().unwrap_or_default(), now_ms))
         .collect();
     // The RFC 8785 digest only: a request asked before identity-and-lifecycle I3 recorded the legacy form and was the
     // same request for I3's window (`deprecations.md` §93); since §9 O5 it is not (§241). The answer names the digest
@@ -1349,9 +1345,12 @@ pub(super) async fn gw_grant_request_status(
         json!({ "ok": true, "state": "revoked", "revocation": { "authority": gateway_caller::node_principal(&tc.node_id) } })
     } else if issued.is_some() && grant_revocations::is_barred(tc, &key) {
         json!({ "ok": true, "state": "barred", "detail": super::gateway_authority::GRANT_BARRED })
-    } else if let Some(r) = read("/refused") {
+    } else if let Some(r) = grant_refusals::at(tc, &key) {
         // Before the grant, as the waiting agent reads them: where both stand, the denial does.
-        json!({ "ok": true, "state": "refused", "refusal": r })
+        json!({ "ok": true, "state": "refused", "refusal": { "request": request, "node": r.node, "issuer": r.issuer, "reason": r.reason, "at_ms": r.at_ms } })
+    } else if grant_refusals::remembered(tc, &key, now_ms) {
+        // A member removed the record; this node answered, and knows no more than that.
+        json!({ "ok": true, "state": "refused", "refusal": { "request": request, "node": tc.node_id.to_string() } })
     } else if let Some((g, _)) = issued {
         json!({ "ok": true, "state": "issued", "grant": g })
     } else if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
@@ -1373,7 +1372,7 @@ pub(super) async fn gw_grant_request_status(
 ///   ends it, and stops the work under way;
 /// - `issued_elsewhere`: a grant signed by another member, `issuer`, whose node is the one that can revoke it;
 /// - `unreadable`: something at `…/issued` that is none of these;
-/// - `refused` (a record nobody signs), `expired`, `pending`: no grant was issued.
+/// - `refused` (as the node that answered signed it, or as this node remembers), `expired`, `pending`: no grant was issued.
 ///
 /// `grant` is the signed grant; `arguments` is the request record's, unsigned.
 pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(request): Path<String>) -> axum::response::Response {
@@ -1402,7 +1401,7 @@ fn issued_row(ctx: &TaskCtx, key: &str, now_ms: u64) -> Option<serde_json::Value
     let ours = ctx.grant_decisions_spent.issued(key, now_ms);
     if ours.is_none() && read("/issued").is_none() {
         let state = match &record {
-            _ if read("/refused").is_some() => "refused",
+            _ if grant_refusals::stands(ctx, key, now_ms) => "refused",
             Some(r) if r["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) => "expired",
             Some(_) => "pending",
             None => return None,

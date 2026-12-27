@@ -1021,6 +1021,7 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
 /// - as the issuer it deletes its own `issued` and `checkpoint` — each signed under its key — past the later of the
 ///   window + 2·skew and the issue + `grant_retention_secs`, and keeps them before;
 /// - as a door it deletes the use marker it signed past its `at_ms` + the retention + 2·skew;
+/// - the refusal it signed goes past its `at_ms` + the retention + 2·skew;
 /// - it deletes nothing else: another door's marker (signed by another node), a forged marker naming this node, the
 ///   request, `consumed`, `revoked`, and every record of a grant whose `issued` another key signed — even far past;
 /// - and the holder's status route then answers the request **`expired`**, from the request record it kept, not
@@ -1081,6 +1082,12 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     fake.door = "relay".into();
     fake.sign_with(&other, ctx.tls.get().unwrap().fleet());
     super::state_machine::write_owned_kv(ctx, &marker(&genuine, "relay"), fake.to_bytes());
+    // Two refusals: this node's, and its signature under a request it did not refuse (#1222).
+    let [refused, not_ours] = ["r3", "r4"].map(|r| format!("grant/{}/{r}", grant_holder_segment(holder)));
+    let ours = super::grant_refusals::Refusal::signed(ctx, &refused, "token:gw/bob", "no".into(), now).unwrap();
+    super::state_machine::write_owned_kv(ctx, &format!("{refused}/refused"), serde_json::to_vec(&ours).unwrap());
+    let theirs = super::grant_refusals::Refusal { grant: not_ours["grant/".len()..].into(), ..ours };
+    super::state_machine::write_owned_kv(ctx, &format!("{not_ours}/refused"), serde_json::to_vec(&theirs).unwrap());
     let held = |k: &str| n.kv(k).is_some();
     let retention = ctx.config.grant_retention_secs * 1_000;
     let floor = now + retention;
@@ -1088,7 +1095,8 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     assert_eq!(call_issuer::collect(ctx, floor).await.grant_records, 0, "kept for its retention");
     let marker_floor = own.at_ms + retention + 2 * SKEW_MS;
     let past = floor.max(marker_floor) + 1;
-    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 3, "its issued, its checkpoint and its own marker");
+    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 4, "its issued, its checkpoint, its own marker and its refusal");
+    assert!(!held(&format!("{refused}/refused")) && held(&format!("{not_ours}/refused")), "a refusal this node did not sign is left alone");
     assert!(!held(&format!("{genuine}/issued")) && !held(&format!("{genuine}/checkpoint")) && !held(&marker(&genuine, "provider")));
     for k in [genuine.clone(), format!("{genuine}/consumed"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
         assert!(held(&k), "{k}: another agent's, unsigned, or forged — left alone");

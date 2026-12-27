@@ -420,6 +420,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let r = &ctx.agent_ctx.grant_issued_refused;
             let n = |v: &std::sync::atomic::AtomicU64| v.load(std::sync::atomic::Ordering::Relaxed);
             body["grant_issued_refused"] = json!({ "revoke": n(&r.revoke), "agent_wait": n(&r.agent_wait), "status": n(&r.status) });
+            // Reads, too: something at `…/refused` that no node signed for that request (#1222).
+            body["grant_refusals_unverified"] = json!(n(&ctx.agent_ctx.grant_refusals_unverified));
         }
         // #911: grant decisions the decision and revoke routes refused on authority grounds before the evaluator ran,
         // by refusal code — each also an evidence record where an action evaluator is attached. In memory.

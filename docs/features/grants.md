@@ -136,22 +136,19 @@ This feature is turned on in code.
   - The evaluator then decides with the decider as the actor, as for any decision, and the evidence record's
     `subject` is the decider. The grant's `purpose` names the decider and the relay.
   - **What is kept, and what re-verifies it** (#754's review): the evidence record's `signed_decision` holds the signed
-    body (the fleet's id, the decider, node, holder, request, clock, key and signature), the decision's terms and `relayed_by`; a
-    refusal's record holds the body as `signed` and `relayed_by`. `SignedDecision::verify_signature`
+    body (the fleet's id, the decider, node, holder, request, clock, key and signature), the decision's terms and `relayed_by`. `SignedDecision::verify_signature`
     re-checks the signature from those fields and the id of the fleet the record is of; whether its key was the decider's current client key at `t` is read
     from the decider's `sys/client-cert/` records. **`verify_signature` checks the signature only**, so a re-verifier
     must also check that the signature is this record's:
-    - pass `verify_signature` the id of **the fleet whose record it is**, not the body's `f`, and the record's **own** decision and terms — a refusal record's `refuse` and `reason`; for an evidence record, the decision its own `operation` names
+    - pass `verify_signature` the id of **the fleet whose record it is**, not the body's `f`, and the record's **own** decision and terms: the decision its own `operation` names
       (`grant.issue`, `grant.refuse`, `grant.revoke`) — the record's fact, not the body's — with the `ttl_secs` and
       `reason` kept beside the body in `signed_decision`;
-    - compare `signed.decider` with the record's actor: a refusal's `issuer`, the evidence record's
-      `subject`;
+    - compare `signed.decider` with the record's `subject`;
     - compare the signed `request`, `agent` and `node` with the record: the request and holder its path names
       (`grant/{holder}/{request}/…`) and the node that wrote it.
 
     A record naming another actor, request or node than its signed body, or whose terms the signature does not cover,
-    is not re-verified — a valid signed refusal copied into a forged `…/refused` naming another issuer fails the second
-    comparison. The evidence journal is node-local and append-only; the KV records
+    is not re-verified. The evidence journal is node-local and append-only, and the KV records
     are writable by any member, so the journal is the record to trust.
   - **Every supervisor needs a certificate to sign with** ([upgrade note](../guide/deprecations.md#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)): a service principal's
     [client certificate](client-certificates.md), or a person's [consent certificate](consent-certificates.md). A
@@ -464,7 +461,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   [§110](../guide/deprecations.md)): the issuer deletes its own signed `issued` and `checkpoint` past the later of
   the window + 2·skew and the issue + [`grant_retention_secs`](../reference/configuration.md#grant_retention_secs);
   each door deletes the markers and releases it signed past their time + the retention; nobody deletes another
-  agent's record, and unsigned records (the request, `consumed`, `refused`) stay — so the holder's
+  agent's record, a refusal goes, by the node that signed it, past its time + the retention; and unsigned records (the request, `consumed`) stay — so the holder's
   `GET /gateway/grants/request/{r}` still answers `expired`, never `unknown_request`. A door keeps its marker at
   least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window. An issuer collects the grants
   it signed under a key it has replaced since, too. Nothing of a grant goes while the node remembers issuing it, and no checkpoint before
@@ -515,12 +512,21 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     `grant.revoke` record with the decider's signature and reason. Under `compliance`, `GET /gateway/audit` on that node names the
     record's hash and `GET /gateway/records/evidence/{sha256}` serves it. Both need the scope `audit:read`; a supervisor's
     `grant:issue` gets `403`.
-- **What a member's write can still do**, since the request, `consumed` and `refused` are signed by nobody (*not built*: plan row
+- **A refusal is signed by the node that answered** ([`Refusal`](../../src/agent/grant_refusals.rs)), for one request, as
+  [`grant/refusal`](../reference/signatures.md). Every reader goes by that: the waiting agent, the holder's `GET /gateway/grants/request/{request}`,
+  the lists, the stream, an A2A task that waits, and the route that issues. What does not verify is read as absent and counted, in reads
+  (`/stats` `grant_refusals_unverified`). It holds the node, who refused, why and when; the decision its decider signed, and who relayed
+  it, are on that node's evidence record. The signature says who answered, not that they had the right to: **an agent goes only by the nodes it
+  takes grants from**. The key has to count today, so a refusal of a node that has replaced its key since is absent to the others.
+  A node without `[tls]` refuses nothing, `403 no_identity`.
+- **What a member's write can still do**, since the request and `consumed` are signed by nobody (*not built*: plan row
   [I4a](../plans/identity-and-lifecycle.md)). None of it lets a call run that nobody granted.
 
   | A member writes | What follows |
   |---|---|
-  | a `refused` | the waiting agent stops, the request can no longer be answered, and the lists drop it. The holder, the agent and the stream are **told of a refusal nobody made**, with the member's words as its reason |
+  | a `refused` it did not sign, or one of another request | nothing: it is read as absent everywhere, and counted (above) |
+  | a `refused` it signs in its own name | the request can no longer be answered, the lists drop it, and the holder and the stream are told of it, with the member's node as `node`. An agent stops only if it takes grants from that node |
+  | a deletion of a `refused` | the node that answered still knows it. To the other nodes the request is open again until it expires, and a supervisor there who may, can issue it. An agent that had not read the refusal waits on |
   | anything at `issued` | the request can no longer be answered, and the lists drop it. A grant that stood is revoked all the same, except at a node that does not remember issuing it (above). A waiting agent stops on what is no grant. Shown to nobody as an issue: the holder and the stream are told of a grant only where its issuer signed it |
   | anything at `revoked` | the grant ends for new calls, or its request cannot be answered with one (above) |
   | over the request | the lists show what was written; a decision that names something else is refused |
@@ -572,7 +578,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     the node relies on its own journal, its own signature check, or the decision's own signed statement. The refusal
     stands either way: absence fails closed. So `indeterminate`: a record that does not check,
     `arguments_unverified`, `decision_names_another_request` (the request record), `not_the_issuer` (`established_by`
-    in `…/issued`), `already_answered` from `…/issued` / `…/refused`, `expired` by
+    in `…/issued`), `already_answered` from `…/issued`, or from a refusal, `expired` by
     the request record's expiry — and, where the node could not establish authority at all, a body that does not
     decode or names an empty grade, a block without a grade, a build or configuration that judges no such decision, a
     consent certificate not on record, a key no certificate here names (`not_the_decider`, its record absent — which covers the ordinary forgery, a

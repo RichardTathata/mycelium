@@ -387,6 +387,8 @@ registry! {
     GRANT_DECISION_CONSENT = "grant/decision-consent", P256, Fleet, Live;
     /// A record that a grant was used or released.
     GRANT_USE = "grant/use", Ed25519, Fleet, Live;
+    /// A node's refusal of a grant request.
+    GRANT_REFUSAL = "grant/refusal", Ed25519, Fleet, Live;
     /// A mandate's grant.
     MANDATE_GRANT = "mandate/grant", Ed25519, Fleet, Live;
     /// A holder's proof that it holds a grant's key.

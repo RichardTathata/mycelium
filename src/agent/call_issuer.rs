@@ -753,6 +753,16 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
                 }
             }
         }
+        // As the node that refused: its refusal, once the request is over.
+        let refused_key = format!("{base}/refused");
+        if let Some((key, bytes, stamp)) = records.iter().find(|(k, _, _)| k.as_ref() == refused_key)
+            && ctx.grant_decisions_spent.held(&base, now_ms).is_none()
+            && let Some(at_ms) = super::grant_refusals::own_at(ctx, &base, bytes)
+            && now_ms > at_ms.saturating_add(retention_ms).saturating_add(skew2)
+            && delete(key, *stamp)
+        {
+            out.grant_records += 1;
+        }
         // As a door: the use markers and releases this node signed — kept at least until the grant's own window
         // ends, whatever the retention (#794's round-2 review, C2): `GrantVerifier` caps no `grant:` window, so a
         // grant can outlive the retention, and a marker gone inside the window would let the grant be used again.

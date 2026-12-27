@@ -740,7 +740,7 @@ fn each_domains_judging_is_the_one_listed() {
     let want: &[(KeyJudging, &[&str])] = &[
         (Live, &[
             "identity/role", "consensus/message", "call/envelope", "call/client", "call/window",
-            "grant/decision-service", "grant/decision-consent", "grant/use", "mandate/grant", "mandate/possession",
+            "grant/decision-service", "grant/decision-consent", "grant/use", "grant/refusal", "mandate/grant", "mandate/possession",
             "mandate/checkpoint", "facts/document", "facts/field",
         ]),
         (History, &["audit/record", "audit/checkpoint"]),

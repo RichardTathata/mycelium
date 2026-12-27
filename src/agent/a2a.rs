@@ -1750,13 +1750,19 @@ pub(crate) async fn tasks_send_subscribe(
                     // The requests standing on the serving node: unanswered, unconsumed and unexpired — the same reading
                     // as the supervisor's list. The record carries no task id, so this is the node's open requests, not
                     // this task's: stated on the feature page (#679's review, finding 4).
+                    #[cfg(feature = "tls")]
+                    let refused = |base: &str, now_ms: u64| super::grant_refusals::stands(&tc, base, now_ms);
+                    // Nobody answers a request in a build without an identity.
+                    #[cfg(not(feature = "tls"))]
+                    let refused = |_: &str, _: u64| false;
                     let open = |tc: &TaskCtx| -> std::collections::BTreeSet<String> {
                         let now_ms = tc.hlc.decision_now_ms();
                         let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
-                        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
+                        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
                         entries.iter()
                             .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
-                                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms))
+                                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms)
+                                && !refused(k, now_ms))
                             .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
                             .collect()
                     };
