@@ -3272,17 +3272,16 @@ async fn a_dispatch_side_revoke_whose_task_drops_its_signal_is_counted_unknown()
 }
 
 /// **A cancelled call is not sent again, and its cancel is** (#753). The provider does not know the gateway's key: the call
-/// and its cancel are both refused `unknown_signer`, and none of the gateway's call records reach it. A second after the
-/// cancel it learns the key. The call must not run then, and the provider must hear of the cancel.
+/// and its cancel are both refused `unknown_signer`. A second after the cancel it learns the key. No copy of the call may come
+/// then, and the provider must hear of the cancel.
 ///
-/// Seen failing first: the call ran after its cancel had been answered.
+/// Seen failing first: a copy came after the cancel, and, where the gateway's records had not reached the provider, ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_call_is_not_sent_again_and_its_cancel_is() {
     let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
     hook.pin().insert(key.clone());
-    p.ctx().kv_state.frame_filter.pin().insert(753, Arc::new(|f: &crate::store::FrameView<'_>| matches!(f, crate::store::FrameView::Kv { key, .. } if key.starts_with("call/"))));
     let copies = Arc::new(AtomicU64::new(0));
     {
         let (mut rx, n) = (p.a.mesh().signal_rx(MCP), Arc::clone(&copies));
@@ -3292,19 +3291,21 @@ async fn a_cancelled_call_is_not_sent_again_and_its_cancel_is() {
     let answered = tokio::spawn(async move { caller.client_call("slow").await });
     let sent_twice = until(|| copies.load(Ordering::SeqCst) >= 2, Duration::from_secs(20)).await;
     let term = g.ctx().call_issuer.issued_terms().pop().expect("the call's term");
+    let sent = copies.load(Ordering::SeqCst);
     let learns = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         hook.pin().remove(&key);
     };
     let (receipt, ()) = tokio::join!(g.a.cancel_call(&term), learns);
-    let ran = until(|| p.started.load(Ordering::SeqCst) > 0, Duration::from_secs(4)).await;
+    // Past every wait after which a copy would be sent.
+    let sent_again = until(|| copies.load(Ordering::SeqCst) > sent, Duration::from_secs(4)).await;
+    let ran = p.started.load(Ordering::SeqCst) > 0;
     let answer = tokio::time::timeout(Duration::from_secs(20), answered).await;
-    p.ctx().kv_state.frame_filter.pin().remove(&753);
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(sent_twice, "setup: the call was refused and sent again");
-    assert!(!ran, "RAN: the call was sent after its cancel");
+    assert!(!sent_again && !ran, "SENT after its cancel: {sent_again}, ran: {ran}");
     let class = receipt.map(|r| r.class);
     assert!(matches!(class, Ok(CancelClass::NotRunning | CancelClass::NotRegistered)), "the provider heard of the cancel once it knew the key: {class:?}");
     let answer = answer.expect("the caller is answered").unwrap();
