@@ -13,7 +13,7 @@
 //! # What a reader now does with an offered head
 //!
 //! 1. **Authenticate it** through issuer binding's two admissible paths
-//!    ([`verify_signed_by`]). A head that fails reads as absent. A head signed under a revoked key is
+//!    ([`SignedHead::authenticity`]). A head that fails reads as absent. A head signed under a revoked key is
 //!    refused: a head is a *present-tense* claim, and a revoked key has no present standing.
 //! 2. **Compare it with the checkpoint** — the latest head this reader has verified *by ancestry* for
 //!    the stream:
@@ -49,19 +49,36 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use mycelium_core::sig;
+
 use super::issuer::{
-    verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
+    Authenticity, Issued, MemberKeySource, SignIssuedError, TrustedExternalIssuers, UnverifiableReason,
 };
 use super::store::Head;
 use super::IssuerId;
 
-/// A head together with its issuer's signature over [`Head::canonical_bytes`].
+/// A head together with its issuer's signature over [`Head::canonical_bytes`]: for the member's fleet, or, by an outside issuer,
+/// for none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedHead {
     /// The head.
     pub head: Head,
-    /// Its issuer's Ed25519 signature over the head's canonical bytes.
-    pub signature: Vec<u8>,
+    /// Its issuer's signature. One base64 string in JSON.
+    pub signature: sig::Signature,
+}
+
+impl SignedHead {
+    /// `head`, signed with `key` as its issuer's: for `fleet` if the issuer is a member, for no fleet otherwise. A node signs
+    /// its own with `GossipAgent::sign_knowledge_head`; this is for an outside issuer, which passes `None`.
+    pub fn sign(head: Head, key: &sig::SecretKey, fleet: Option<sig::FleetId>) -> Result<Self, SignIssuedError> {
+        let signature = Issued::Head.sign(&head.issuer, &head.canonical_bytes(), key, fleet)?;
+        Ok(Self { head, signature })
+    }
+
+    /// Whether, and under which key, its issuer signed it, for a reader of `fleet` (`GossipAgent::fleet_id`).
+    pub fn authenticity(&self, fleet: Option<sig::FleetId>, members: &impl MemberKeySource, external: &TrustedExternalIssuers) -> Authenticity {
+        Issued::Head.verify(&self.head.issuer, &self.head.canonical_bytes(), &self.signature, fleet, members, external)
+    }
 }
 
 /// What a reader holds for one stream: the latest head verified by ancestry.
@@ -270,10 +287,11 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         &mut self,
         offered: &SignedHead,
         intermediates: &[SignedHead],
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> HeadVerdict {
-        match self.evaluate(offered, intermediates, members, external) {
+        match self.evaluate(offered, intermediates, fleet, members, external) {
             Evaluation::Final(verdict) => verdict,
             Evaluation::Fork(fork, verdict) => {
                 self.forks.push(fork);
@@ -299,6 +317,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         &self,
         offered: &SignedHead,
         intermediates: &[SignedHead],
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Evaluation {
@@ -306,7 +325,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
         if head.record.issuer != head.issuer {
             return Evaluation::Final(HeadVerdict::MismatchedRecord);
         }
-        if let Some(refusal) = authenticate(offered, members, external) {
+        if let Some(refusal) = authenticate(offered, fleet, members, external) {
             return Evaluation::Final(refusal);
         }
 
@@ -352,7 +371,7 @@ impl<S: CheckpointStore> HeadCheckpoints<S> {
                         c.head.issuer == head.issuer
                             && c.head.stream == head.stream
                             && c.head.digest() == prev
-                            && authenticate(c, members, external).is_none()
+                            && authenticate(c, fleet, members, external).is_none()
                     });
                     let Some(parent) = parent else { return unavailable };
                     if parent.head.seq >= current.seq {
@@ -427,16 +446,11 @@ fn fork(key: (IssuerId, String), held: Checkpoint, offered: SignedHead) -> Evalu
 /// `None` if the head is authentic and currently authorised; otherwise the refusal.
 fn authenticate(
     signed: &SignedHead,
+    fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Option<HeadVerdict> {
-    match verify_signed_by(
-        &signed.head.issuer,
-        &signed.head.canonical_bytes(),
-        &signed.signature,
-        members,
-        external,
-    ) {
+    match signed.authenticity(fleet, members, external) {
         Authenticity::Current { .. } => None,
         Authenticity::Revoked { .. } => Some(HeadVerdict::SignedUnderRevokedKey),
         Authenticity::Unverifiable(reason) => Some(HeadVerdict::Unverifiable(reason)),
@@ -449,6 +463,7 @@ mod tests {
     use crate::knowledge::issuer::MemberKeys;
     use crate::knowledge::RecordId;
     use crate::node_id::NodeId;
+    use crate::mandate::test_sign::FLEET;
     use ed25519_dalek::SigningKey;
     use std::collections::HashMap;
 
@@ -477,8 +492,7 @@ mod tests {
                 seq,
                 prev: prev.map(|p| p.head.digest()),
             };
-            let signature = mycelium_core::tls::sign_bytes(&self.sk, &head.canonical_bytes()).to_vec();
-            SignedHead { head, signature }
+            SignedHead::sign(head, &sig::SecretKey::ed25519(&self.sk), Some(FLEET)).unwrap()
         }
 
         /// Heads 1..=n on one branch, chained.
@@ -500,7 +514,7 @@ mod tests {
     fn holding_ten(f: &Fixture, store: MemoryCheckpointStore) -> (HeadCheckpoints<MemoryCheckpointStore>, Vec<SignedHead>) {
         let a = f.chain(12, 0);
         let mut r = HeadCheckpoints::open(store).unwrap();
-        assert_eq!(r.offer(&a[9], &[], &f.members, &f.ext), HeadVerdict::Advanced { from: None, to: 10 });
+        assert_eq!(r.offer(&a[9], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::Advanced { from: None, to: 10 });
         (r, a)
     }
 
@@ -510,7 +524,7 @@ mod tests {
         let f = fixture();
         let (mut r, a) = holding_ten(&f, MemoryCheckpointStore::new());
         assert_eq!(
-            r.offer(&a[11], &[a[10].clone()], &f.members, &f.ext),
+            r.offer(&a[11], &[a[10].clone()], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::Advanced { from: Some(10), to: 12 }
         );
         assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 12);
@@ -523,7 +537,7 @@ mod tests {
         let f = fixture();
         let (mut r, a) = holding_ten(&f, MemoryCheckpointStore::new());
         assert_eq!(
-            r.offer(&a[11], &[], &f.members, &f.ext),
+            r.offer(&a[11], &[], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::ContinuityUnavailable { held: 10, offered: 12 }
         );
         assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 10);
@@ -539,7 +553,7 @@ mod tests {
         let b11 = f.head(11, 7, Some(&b10));
         let b12 = f.head(12, 7, Some(&b11));
         assert_eq!(
-            r.offer(&b12, &[b11, b10], &f.members, &f.ext),
+            r.offer(&b12, &[b11, b10], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::ForkedStream { held: 10, offered: 12 }
         );
         assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 10);
@@ -552,10 +566,10 @@ mod tests {
     fn same_seq_forks_duplicates_and_stale_heads() {
         let f = fixture();
         let (mut r, a) = holding_ten(&f, MemoryCheckpointStore::new());
-        assert_eq!(r.offer(&a[9], &[], &f.members, &f.ext), HeadVerdict::AlreadyHeld);
+        assert_eq!(r.offer(&a[9], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::AlreadyHeld);
         let other_ten = f.head(10, 5, Some(&a[8]));
-        assert_eq!(r.offer(&other_ten, &[], &f.members, &f.ext), HeadVerdict::ForkedStream { held: 10, offered: 10 });
-        assert_eq!(r.offer(&a[4], &[], &f.members, &f.ext), HeadVerdict::StaleHead { held: 10, offered: 5 });
+        assert_eq!(r.offer(&other_ten, &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::ForkedStream { held: 10, offered: 10 });
+        assert_eq!(r.offer(&a[4], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::StaleHead { held: 10, offered: 5 });
     }
 
     /// **Durable across restart.** A second reader opened over the same store holds 10, and still
@@ -568,7 +582,7 @@ mod tests {
         drop(r);
         let mut restarted = HeadCheckpoints::open(store).unwrap();
         assert_eq!(restarted.checkpoint(&f.issuer, "s").unwrap().seq, 10);
-        assert_eq!(restarted.offer(&a[6], &[], &f.members, &f.ext), HeadVerdict::StaleHead { held: 10, offered: 7 });
+        assert_eq!(restarted.offer(&a[6], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::StaleHead { held: 10, offered: 7 });
     }
 
     /// Unreadable persisted state is refused, never treated as empty.
@@ -586,7 +600,7 @@ mod tests {
         let store = MemoryCheckpointStore::new();
         let (mut r, a) = holding_ten(&f, store.clone());
         store.fail_persists(true);
-        assert!(matches!(r.offer(&a[10], &[], &f.members, &f.ext), HeadVerdict::CheckpointNotPersisted(_)));
+        assert!(matches!(r.offer(&a[10], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::CheckpointNotPersisted(_)));
         assert_eq!(r.checkpoint(&f.issuer, "s").unwrap().seq, 10);
     }
 
@@ -598,11 +612,11 @@ mod tests {
         let mut forged = a[10].clone();
         forged.signature[0] ^= 0xff;
         assert_eq!(
-            r.offer(&forged, &[], &f.members, &f.ext),
+            r.offer(&forged, &[], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::Unverifiable(UnverifiableReason::BadSignature)
         );
         assert_eq!(
-            r.offer(&a[11], &[forged], &f.members, &f.ext),
+            r.offer(&a[11], &[forged], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::ContinuityUnavailable { held: 10, offered: 12 }
         );
     }
@@ -616,7 +630,7 @@ mod tests {
             keys.revoked.insert(pk);
         }
         let a = f.chain(1, 0);
-        assert_eq!(f.reader().offer(&a[0], &[], &f.members, &f.ext), HeadVerdict::SignedUnderRevokedKey);
+        assert_eq!(f.reader().offer(&a[0], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::SignedUnderRevokedKey);
     }
 
     /// A head pointing at another issuer's record is refused before anything else.
@@ -625,7 +639,7 @@ mod tests {
         let f = fixture();
         let mut h = f.head(1, 0, None);
         h.head.record.issuer = IssuerId::new("someone-else").unwrap();
-        assert_eq!(f.reader().offer(&h, &[], &f.members, &f.ext), HeadVerdict::MismatchedRecord);
+        assert_eq!(f.reader().offer(&h, &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::MismatchedRecord);
     }
 
     /// A genesis head above the checkpoint is a different history, not a newer one.
@@ -635,8 +649,45 @@ mod tests {
         let (mut r, _a) = holding_ten(&f, MemoryCheckpointStore::new());
         let restarted_stream = f.head(20, 9, None);
         assert_eq!(
-            r.offer(&restarted_stream, &[], &f.members, &f.ext),
+            r.offer(&restarted_stream, &[], Some(FLEET), &f.members, &f.ext),
             HeadVerdict::ForkedStream { held: 10, offered: 20 }
         );
+    }
+
+    /// A head counts in its own fleet only, and a reader of no fleet says so.
+    #[test]
+    fn a_members_head_does_not_count_in_another_fleet() {
+        let f = fixture();
+        let h = f.head(1, 0, None);
+        let elsewhere = sig::FleetId::from_bytes([2; 32]);
+        let mut r = f.reader();
+        assert_eq!(r.offer(&h, &[], elsewhere, &f.members, &f.ext), HeadVerdict::Unverifiable(UnverifiableReason::BadSignature));
+        assert_eq!(r.offer(&h, &[], None, &f.members, &f.ext), HeadVerdict::Unverifiable(UnverifiableReason::NoFleet));
+        assert!(r.checkpoint(&f.issuer, "s").is_none());
+        assert_eq!(r.offer(&h, &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::Advanced { from: None, to: 1 });
+    }
+
+    /// **After a stolen key, the heads signed again carry a reader on.** A head's digest does not cover its signature, so a head
+    /// signed under the new key is the same head: the chain, and what a reader holds, stand.
+    #[test]
+    fn heads_signed_again_under_the_new_key_continue_the_stream() {
+        let f = fixture();
+        let old = f.chain(4, 0);
+        let (mut r, new_sk) = (f.reader(), SigningKey::from_bytes(&[5; 32]));
+        assert_eq!(r.offer(&old[1], &[], Some(FLEET), &f.members, &f.ext), HeadVerdict::Advanced { from: None, to: 2 });
+
+        let (node, old_pk) = (f.issuer.member_node().unwrap(), f.sk.verifying_key().to_bytes());
+        let stolen = HashMap::from([(
+            node,
+            MemberKeys { retained: vec![new_sk.verifying_key().to_bytes(), old_pk], revoked: [old_pk].into_iter().collect() },
+        )]);
+        assert_eq!(r.offer(&old[3], &old, Some(FLEET), &stolen, &f.ext), HeadVerdict::SignedUnderRevokedKey);
+
+        let again: Vec<SignedHead> =
+            old.iter().map(|h| SignedHead::sign(h.head.clone(), &sig::SecretKey::ed25519(&new_sk), Some(FLEET)).unwrap()).collect();
+        // The old copies are offered beside them, and do not stand in their way.
+        let pool: Vec<SignedHead> = old.iter().chain(&again).cloned().collect();
+        assert_eq!(r.offer(&again[3], &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::Advanced { from: Some(2), to: 4 });
+        assert_eq!(r.offer(&again[1], &pool, Some(FLEET), &stolen, &f.ext), HeadVerdict::StaleHead { held: 4, offered: 2 });
     }
 }

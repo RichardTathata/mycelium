@@ -35,9 +35,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 
-use super::issuer::{verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason};
+use super::issuer::{verify_record_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason};
 use super::IssuerId;
 
 /// A cohort's identity: which operator declared it, and its name under that operator. Two operators
@@ -97,13 +98,23 @@ impl CohortDeclaration {
     }
 }
 
-/// A declaration with the operator's signature over [`CohortDeclaration::canonical_bytes`].
+/// A declaration with the operator's signature over [`CohortDeclaration::canonical_bytes`], as `knowledge/cohort` in the fleet it
+/// speaks of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedCohortDeclaration {
     /// The declaration.
     pub declaration: CohortDeclaration,
-    /// The operator's signature.
-    pub signature: Vec<u8>,
+    /// The operator's signature. One base64 string in JSON.
+    pub signature: sig::Signature,
+}
+
+impl SignedCohortDeclaration {
+    /// `declaration`, signed with the operator's `key` for `fleet`: the fleet whose nodes are to read it
+    /// (`GossipAgent::fleet_id`). An operator of several fleets signs once for each.
+    pub fn sign(declaration: CohortDeclaration, key: &sig::SecretKey, fleet: sig::FleetId) -> Result<Self, sig::SignError> {
+        let signature = sig::sign(&sig::domain::KNOWLEDGE_COHORT, fleet, key, &declaration.canonical_bytes())?;
+        Ok(Self { declaration, signature })
+    }
 }
 
 /// What a reader did with an offered declaration.
@@ -115,7 +126,7 @@ pub enum CohortOffer {
     Accepted,
     /// This reader does not take cohort declarations from this operator.
     UntrustedOperator,
-    /// The signature does not verify under the operator's configured key.
+    /// The signature does not verify under the operator's configured key, for this reader's fleet, or the reader is in none.
     Unverifiable(UnverifiableReason),
     /// The same `(operator, cohort, seq)` is already held with different content. Both are kept;
     /// the reader treats the union as the membership (merge, never split).
@@ -149,10 +160,11 @@ impl CohortView {
     }
 
     /// Offer a signed declaration. The operator must be one of this view's sources, and its
-    /// signature must verify through the configured-external path.
+    /// signature must verify through the configured-external path, for the reader's own `fleet`.
     pub fn offer(
         &mut self,
         signed: &SignedCohortDeclaration,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> CohortOffer {
@@ -160,7 +172,8 @@ impl CohortView {
         if !self.sources.contains(&d.operator) {
             return CohortOffer::UntrustedOperator;
         }
-        match verify_signed_by(&d.operator, &d.canonical_bytes(), &signed.signature, members, external) {
+        let Some(fleet) = fleet else { return CohortOffer::Unverifiable(UnverifiableReason::NoFleet) };
+        match verify_record_by(&d.operator, &sig::domain::KNOWLEDGE_COHORT, fleet, &d.canonical_bytes(), &signed.signature, members, external) {
             Authenticity::Current { .. } => {}
             Authenticity::Revoked { .. } => {
                 return CohortOffer::Unverifiable(UnverifiableReason::BadSignature);
@@ -257,6 +270,7 @@ mod tests {
     use super::*;
     use crate::knowledge::issuer::MemberKeys;
     use crate::node_id::NodeId;
+    use crate::mandate::test_sign::FLEET;
     use ed25519_dalek::SigningKey;
     use std::collections::HashMap;
 
@@ -285,8 +299,7 @@ mod tests {
             valid_from_ms: from,
             valid_until_ms: until,
         };
-        let signature = mycelium_core::tls::sign_bytes(sk, &declaration.canonical_bytes()).to_vec();
-        SignedCohortDeclaration { declaration, signature }
+        SignedCohortDeclaration::sign(declaration, &sig::SecretKey::ed25519(sk), FLEET).unwrap()
     }
 
     fn no_members() -> HashMap<NodeId, MemberKeys> {
@@ -297,7 +310,7 @@ mod tests {
     fn a_declaration_from_an_untrusted_operator_is_ignored() {
         let (sk, op, ext) = operator();
         let mut v = CohortView::trusting([IssuerId::new("operator:other").unwrap()]);
-        assert_eq!(v.offer(&declare(&sk, &op, "fleet", 1, &["a"], 0, 10), &no_members(), &ext), CohortOffer::UntrustedOperator);
+        assert_eq!(v.offer(&declare(&sk, &op, "fleet", 1, &["a"], 0, 10), Some(FLEET), &no_members(), &ext), CohortOffer::UntrustedOperator);
         assert!(v.is_empty());
     }
 
@@ -307,7 +320,7 @@ mod tests {
         let mut v = CohortView::trusting([op.clone()]);
         let mut d = declare(&sk, &op, "fleet", 1, &["a"], 0, 10);
         d.declaration.members.insert(IssuerId::new("smuggled").unwrap());
-        assert_eq!(v.offer(&d, &no_members(), &ext), CohortOffer::Unverifiable(UnverifiableReason::BadSignature));
+        assert_eq!(v.offer(&d, Some(FLEET), &no_members(), &ext), CohortOffer::Unverifiable(UnverifiableReason::BadSignature));
     }
 
     /// **Removal only by supersession, and not retroactively.** A record issued while A was a member
@@ -316,8 +329,8 @@ mod tests {
     fn a_superseding_removal_applies_to_later_evidence_only() {
         let (sk, op, ext) = operator();
         let mut v = CohortView::trusting([op.clone()]);
-        v.offer(&declare(&sk, &op, "fleet", 1, &["a", "b"], 0, 10_000), &no_members(), &ext);
-        v.offer(&declare(&sk, &op, "fleet", 2, &["b"], 5_000, 10_000), &no_members(), &ext);
+        v.offer(&declare(&sk, &op, "fleet", 1, &["a", "b"], 0, 10_000), Some(FLEET), &no_members(), &ext);
+        v.offer(&declare(&sk, &op, "fleet", 2, &["b"], 5_000, 10_000), Some(FLEET), &no_members(), &ext);
         let a = IssuerId::new("a").unwrap();
         assert_eq!(v.placement(&a, 1_000, 6_000).cohorts.len(), 1, "issued while a member");
         assert!(v.placement(&a, 6_000, 6_000).cohorts.is_empty(), "issued after removal");
@@ -328,9 +341,22 @@ mod tests {
     fn an_expired_declaration_keeps_membership_and_reports_staleness() {
         let (sk, op, ext) = operator();
         let mut v = CohortView::trusting([op.clone()]);
-        v.offer(&declare(&sk, &op, "fleet", 1, &["a"], 0, 1_000), &no_members(), &ext);
+        v.offer(&declare(&sk, &op, "fleet", 1, &["a"], 0, 1_000), Some(FLEET), &no_members(), &ext);
         let p = v.placement(&IssuerId::new("a").unwrap(), 500, 5_000);
         assert_eq!(p.cohorts.len(), 1);
         assert!(!p.any_current);
+    }
+
+    /// A declaration is for one fleet: another's nodes do not group by it, and a node of no fleet says that it is in none.
+    #[test]
+    fn a_declaration_for_another_fleet_is_refused() {
+        let (sk, op, ext) = operator();
+        let d = declare(&sk, &op, "fleet", 1, &["a"], 0, 10);
+        let mut v = CohortView::trusting([op]);
+        let elsewhere = sig::FleetId::from_bytes([2; 32]);
+        assert_eq!(v.offer(&d, elsewhere, &no_members(), &ext), CohortOffer::Unverifiable(UnverifiableReason::BadSignature));
+        assert_eq!(v.offer(&d, None, &no_members(), &ext), CohortOffer::Unverifiable(UnverifiableReason::NoFleet));
+        assert!(v.is_empty());
+        assert_eq!(v.offer(&d, Some(FLEET), &no_members(), &ext), CohortOffer::Accepted);
     }
 }

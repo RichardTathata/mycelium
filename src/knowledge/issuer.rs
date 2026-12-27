@@ -2,8 +2,8 @@
 //!
 //! # The gap this closes
 //!
-//! An [`IssuerId`] was an opaque string, and [`KnowledgeRecord::verify`] took the key from its
-//! caller. Nothing tied an issuer to anyone, so one admitted member could be as many issuers as it
+//! An [`IssuerId`] was an opaque string, and a record was checked with whatever key its
+//! caller passed. Nothing tied an issuer to anyone, so one admitted member could be as many issuers as it
 //! cared to name, and every count the resolver makes (support, independence, challenge) could be
 //! inflated from inside a single member.
 //!
@@ -15,6 +15,9 @@
 //! - **Configured-external path.** The issuer is one the reader has listed in
 //!   [`TrustedExternalIssuers`] with its key or keys: an operator, an auditor, an outside observer.
 //!   Trusted by configuration, never by default, and never inside the member namespace.
+//!
+//! What is signed says which path it is for: a member's record is signed for its fleet and counts in no other, an outside
+//! issuer's for no fleet, so one signature of it reads everywhere. The reader takes that from the issuer's name.
 //!
 //! Anything else is [`Authenticity::Unverifiable`], with a reason. It is never a silent drop and
 //! never a pass.
@@ -352,21 +355,101 @@ impl SharedExternalIssuers {
     }
 }
 
+/// What an issuer signs in this layer. Its domain follows from **who the issuer is** — a member's are its fleet's, an outside
+/// issuer's no fleet's — and never from anything the record says.
+#[derive(Clone, Copy)]
+pub(crate) enum Issued {
+    /// A [`KnowledgeRecord`].
+    Record,
+    /// A stream's [`Head`](super::store::Head).
+    Head,
+}
+
+impl Issued {
+    fn member(self) -> &'static sig::Domain<sig::Fleet> {
+        match self {
+            Issued::Record => &sig::domain::KNOWLEDGE_MEMBER_RECORD,
+            Issued::Head => &sig::domain::KNOWLEDGE_MEMBER_HEAD,
+        }
+    }
+
+    fn external(self) -> &'static sig::Domain<sig::Unscoped> {
+        match self {
+            Issued::Record => &sig::domain::KNOWLEDGE_EXTERNAL_RECORD,
+            Issued::Head => &sig::domain::KNOWLEDGE_EXTERNAL_HEAD,
+        }
+    }
+
+    /// `payload` signed as `issuer`'s. `fleet` is the member's fleet, and an outside issuer's signature does not use it.
+    pub(crate) fn sign(self, issuer: &IssuerId, payload: &[u8], key: &sig::SecretKey, fleet: Option<sig::FleetId>) -> Result<sig::Signature, SignIssuedError> {
+        if issuer.claims_member_namespace() {
+            return sig::sign(self.member(), fleet.ok_or(SignIssuedError::NoFleet)?, key, payload).map_err(SignIssuedError::Sign);
+        }
+        sig::sign(self.external(), (), key, payload).map_err(SignIssuedError::Sign)
+    }
+
+    /// Whether, and under which key, `issuer` signed `payload`: a member's in the reader's own `fleet`, an outside issuer's in
+    /// none, so a reader of no fleet reads that one too.
+    pub(crate) fn verify(
+        self,
+        issuer: &IssuerId,
+        payload: &[u8],
+        signature: &sig::Signature,
+        fleet: Option<sig::FleetId>,
+        members: &impl MemberKeySource,
+        external: &TrustedExternalIssuers,
+    ) -> Authenticity {
+        if issuer.member_node().is_some() && fleet.is_none() {
+            return Authenticity::Unverifiable(UnverifiableReason::NoFleet);
+        }
+        attribute(
+            issuer,
+            members,
+            external,
+            |keys| key_that_signed(self.member(), fleet?, keys, payload, signature),
+            |keys| key_that_signed(self.external(), (), keys, payload, signature),
+        )
+    }
+}
+
+/// Why a record or a head was not signed as its issuer's.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignIssuedError {
+    /// The issuer is a member, and no fleet was given: a member's records are its fleet's.
+    NoFleet,
+    /// The key could not sign it.
+    Sign(sig::SignError),
+}
+
+impl std::fmt::Display for SignIssuedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoFleet => write!(f, "a member's record is signed for its fleet, and no fleet's id was given"),
+            Self::Sign(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SignIssuedError {}
+
 /// **Who, verifiably, signed this record — and does this reader still trust that key?**
 ///
-/// Takes the key from the reader's own view (`members`, `external`), never from the record or from
-/// whoever presents it. See the module docs for the two paths and the three outcomes.
+/// Takes the key from the reader's own view (`members`, `external`), never from the record or from whoever presents it. `fleet`
+/// is the reader's own (`GossipAgent::fleet_id`): a member's record made in another fleet is not attributed. An outside
+/// issuer's record names no fleet and reads the same everywhere. See the module docs for the two paths and the outcomes.
 pub fn verify_issuer(
     record: &KnowledgeRecord,
-    signature: &[u8],
+    signature: &sig::Signature,
+    fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Authenticity {
-    verify_signed_by(record.issuer(), &record.canonical_bytes(), signature, members, external)
+    Issued::Record.verify(record.issuer(), &record.canonical_bytes(), signature, fleet, members, external)
 }
 
-/// **The same two paths, for any bytes an issuer signs** — a record, a stream head (Boundary H
-/// item K2), anything whose canonical bytes carry their own domain-separation tag.
+/// **The same two paths, for bytes signed without the envelope**: a member's removal, a capability policy, a holder's
+/// possession proof. They carry their own domain-separation tag.
 ///
 /// The caller supplies the canonical bytes; the key always comes from the reader's view.
 pub fn verify_signed_by(
@@ -434,10 +517,24 @@ pub fn verify_record_by(
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Authenticity {
-    let by = |raw: &[[u8; 32]]| -> Option<[u8; 32]> {
-        let keys: Vec<sig::PublicKey> = raw.iter().filter_map(|k| KEYS_READ.ed25519(k)).collect();
-        sig::verify(domain, fleet, &keys, payload, signature).ok().and_then(|k| k.as_bytes().try_into().ok())
-    };
+    let by = |keys: &[[u8; 32]]| key_that_signed(domain, fleet, keys, payload, signature);
+    attribute(issuer, members, external, by, by)
+}
+
+/// Which of `raw` made `signature` over `payload` as a record of `domain`.
+fn key_that_signed<S: sig::Scope>(domain: &sig::Domain<S>, scope: S::Id, raw: &[[u8; 32]], payload: &[u8], signature: &sig::Signature) -> Option<[u8; 32]> {
+    let keys: Vec<sig::PublicKey> = raw.iter().filter_map(|k| KEYS_READ.ed25519(k)).collect();
+    sig::verify(domain, scope, &keys, payload, signature).ok().and_then(|k| k.as_bytes().try_into().ok())
+}
+
+/// The two paths: `issuer`'s keys from the reader's view, and which of them signed, asked of `as_member` or `as_external`.
+fn attribute(
+    issuer: &IssuerId,
+    members: &impl MemberKeySource,
+    external: &TrustedExternalIssuers,
+    as_member: impl Fn(&[[u8; 32]]) -> Option<[u8; 32]>,
+    as_external: impl Fn(&[[u8; 32]]) -> Option<[u8; 32]>,
+) -> Authenticity {
     if issuer.claims_member_namespace() {
         let Some(node) = issuer.member_node() else {
             return Authenticity::Unverifiable(UnverifiableReason::MalformedMemberIssuer);
@@ -448,9 +545,9 @@ pub fn verify_record_by(
         }
         let (revoked, current): (Vec<_>, Vec<_>) = keys.retained.iter().copied().partition(|k| keys.revoked.contains(k));
         // A record under a current key, as a rule: the revoked ones are tried only once none of those made it.
-        return match by(&current) {
+        return match as_member(&current) {
             Some(key) => Authenticity::Current { path: IssuerPath::Member(node), key },
-            None => match (!revoked.is_empty()).then(|| by(&revoked)).flatten() {
+            None => match (!revoked.is_empty()).then(|| as_member(&revoked)).flatten() {
                 Some(key) => Authenticity::Revoked { path: IssuerPath::Member(node), key },
                 None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
             },
@@ -460,7 +557,7 @@ pub fn verify_record_by(
     let Some(configured) = external.keys_for(issuer) else {
         return Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal);
     };
-    match by(configured) {
+    match as_external(configured) {
         Some(key) => Authenticity::Current { path: IssuerPath::External, key },
         None => Authenticity::Unverifiable(UnverifiableReason::BadSignature),
     }
@@ -470,6 +567,7 @@ pub fn verify_record_by(
 mod tests {
     use super::*;
     use crate::knowledge::RecordKind;
+    use crate::mandate::test_sign::FLEET;
     use ed25519_dalek::SigningKey;
 
     fn keypair(seed: u8) -> (SigningKey, [u8; 32]) {
@@ -487,8 +585,8 @@ mod tests {
             .expect("well formed")
     }
 
-    fn sign(sk: &SigningKey, r: &KnowledgeRecord) -> Vec<u8> {
-        mycelium_core::tls::sign_bytes(sk, &r.canonical_bytes()).to_vec()
+    fn sign(sk: &SigningKey, r: &KnowledgeRecord) -> sig::Signature {
+        Issued::Record.sign(r.issuer(), &r.canonical_bytes(), &sig::SecretKey::ed25519(sk), Some(FLEET)).unwrap()
     }
 
     /// `(member, retained keys, revoked keys)`.
@@ -518,7 +616,7 @@ mod tests {
         let (sk, pk) = keypair(1);
         let a = node(7001);
         let r = record(IssuerId::for_node(&a));
-        let v = verify_issuer(&r, &sign(&sk, &r), &members(vec![(a.clone(), vec![pk], vec![])]), &TrustedExternalIssuers::new());
+        let v = verify_issuer(&r, &sign(&sk, &r), Some(FLEET), &members(vec![(a.clone(), vec![pk], vec![])]), &TrustedExternalIssuers::new());
         assert_eq!(v, Authenticity::Current { path: IssuerPath::Member(a), key: pk });
     }
 
@@ -532,7 +630,7 @@ mod tests {
         let r = record(IssuerId::for_node(&b));
         let view = members(vec![(a, vec![pk_a], vec![]), (b, vec![pk_b], vec![])]);
         assert_eq!(
-            verify_issuer(&r, &sign(&sk_a, &r), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&r, &sign(&sk_a, &r), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Unverifiable(UnverifiableReason::BadSignature)
         );
     }
@@ -547,17 +645,17 @@ mod tests {
         let view = members(vec![(a, vec![pk], vec![])]);
         let invented = record(IssuerId::new("sock-puppet-7").unwrap());
         assert_eq!(
-            verify_issuer(&invented, &sign(&sk, &invented), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&invented, &sign(&sk, &invented), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal)
         );
         let unknown_member = record(IssuerId::for_node(&node(7999)));
         assert_eq!(
-            verify_issuer(&unknown_member, &sign(&sk, &unknown_member), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&unknown_member, &sign(&sk, &unknown_member), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Unverifiable(UnverifiableReason::UnknownMember(node(7999)))
         );
         let malformed = record(IssuerId::new("node:not-a-node").unwrap());
         assert_eq!(
-            verify_issuer(&malformed, &sign(&sk, &malformed), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&malformed, &sign(&sk, &malformed), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Unverifiable(UnverifiableReason::MalformedMemberIssuer)
         );
     }
@@ -574,16 +672,16 @@ mod tests {
 
         let mut trusted = TrustedExternalIssuers::new();
         assert_eq!(
-            verify_issuer(&r, &sig, &no_members, &trusted),
+            verify_issuer(&r, &sig, Some(FLEET), &no_members, &trusted),
             Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal)
         );
         trusted.trust(auditor.clone(), pk).unwrap();
         assert_eq!(
-            verify_issuer(&r, &sig, &no_members, &trusted),
+            verify_issuer(&r, &sig, Some(FLEET), &no_members, &trusted),
             Authenticity::Current { path: IssuerPath::External, key: pk }
         );
         trusted.untrust(&auditor);
-        assert!(!verify_issuer(&r, &sig, &no_members, &trusted).is_attributable());
+        assert!(!verify_issuer(&r, &sig, Some(FLEET), &no_members, &trusted).is_attributable());
     }
 
     /// Configuration cannot stand in for a member's identity: the member namespace is refused.
@@ -611,7 +709,7 @@ mod tests {
         let r = record(IssuerId::for_node(&a));
         let view = members(vec![(a.clone(), vec![new_pk, old_pk], vec![old_pk])]);
 
-        let v = verify_issuer(&r, &sign(&old_sk, &r), &view, &TrustedExternalIssuers::new());
+        let v = verify_issuer(&r, &sign(&old_sk, &r), Some(FLEET), &view, &TrustedExternalIssuers::new());
         assert_eq!(v, Authenticity::Revoked { path: IssuerPath::Member(a), key: old_pk });
         assert!(v.is_attributable(), "history: this member wrote it");
         assert!(!v.is_current(), "present: it carries no authority now");
@@ -626,7 +724,7 @@ mod tests {
         let r = record(IssuerId::for_node(&a));
         let view = members(vec![(a.clone(), vec![new_pk, old_pk], vec![])]);
         assert_eq!(
-            verify_issuer(&r, &sign(&old_sk, &r), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&r, &sign(&old_sk, &r), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Current { path: IssuerPath::Member(a), key: old_pk }
         );
     }
@@ -648,8 +746,141 @@ mod tests {
         .unwrap();
         let view = members(vec![(a, vec![pk], vec![])]);
         assert_eq!(
-            verify_issuer(&other, &sign(&sk, &signed), &view, &TrustedExternalIssuers::new()),
+            verify_issuer(&other, &sign(&sk, &signed), Some(FLEET), &view, &TrustedExternalIssuers::new()),
             Authenticity::Unverifiable(UnverifiableReason::BadSignature)
         );
+    }
+
+    const ELSEWHERE: sig::FleetId = match sig::FleetId::from_bytes([2; 32]) {
+        Some(fleet) => fleet,
+        None => panic!("not zero"),
+    };
+
+    /// **A member's record counts in its own fleet only.** One node name and one key in two fleets: what is signed in the one says
+    /// nothing in the other. A reader of no fleet says that of itself, and not that the record is bad.
+    #[test]
+    fn a_members_record_does_not_count_in_another_fleet() {
+        let (sk, pk) = keypair(1);
+        let a = node(7001);
+        let r = record(IssuerId::for_node(&a));
+        let (made_here, view, none) = (sign(&sk, &r), members(vec![(a.clone(), vec![pk], vec![])]), TrustedExternalIssuers::new());
+        let read = |fleet| verify_issuer(&r, &made_here, fleet, &view, &none);
+        assert_eq!(read(Some(FLEET)), Authenticity::Current { path: IssuerPath::Member(a), key: pk });
+        assert_eq!(read(Some(ELSEWHERE)), Authenticity::Unverifiable(UnverifiableReason::BadSignature));
+        assert_eq!(read(None), Authenticity::Unverifiable(UnverifiableReason::NoFleet));
+        assert_eq!(
+            Issued::Record.sign(r.issuer(), &r.canonical_bytes(), &sig::SecretKey::ed25519(&sk), None),
+            Err(SignIssuedError::NoFleet)
+        );
+    }
+
+    /// An outside issuer is of no fleet: it signs once, and a reader in any fleet, or in none, reads it.
+    #[test]
+    fn an_outside_issuers_record_reads_the_same_in_every_fleet() {
+        let (sk, pk) = keypair(9);
+        let auditor = IssuerId::new("auditor:acme").unwrap();
+        let r = record(auditor.clone());
+        let mut trusted = TrustedExternalIssuers::new();
+        trusted.trust(auditor, pk).unwrap();
+        let signature = Issued::Record.sign(r.issuer(), &r.canonical_bytes(), &sig::SecretKey::ed25519(&sk), None).unwrap();
+        for fleet in [Some(FLEET), Some(ELSEWHERE), None] {
+            assert!(verify_issuer(&r, &signature, fleet, &members(vec![]), &trusted).is_current(), "{fleet:?}");
+        }
+    }
+
+    /// **The issuer's name says which form its signature has, and nothing else does.** One key is a member's and an outside
+    /// issuer's here, and each signs a record of its own in the other's form. A record's signature is no head's either.
+    #[test]
+    fn the_form_of_a_signature_follows_from_the_issuer() {
+        let (sk, pk) = keypair(1);
+        let key = sig::SecretKey::ed25519(&sk);
+        let (a, auditor) = (node(7001), IssuerId::new("auditor:acme").unwrap());
+        let view = members(vec![(a.clone(), vec![pk], vec![])]);
+        let mut trusted = TrustedExternalIssuers::new();
+        trusted.trust(auditor.clone(), pk).unwrap();
+        let bad = Authenticity::Unverifiable(UnverifiableReason::BadSignature);
+
+        let as_member = record(IssuerId::for_node(&a));
+        let in_no_fleet = sig::sign(&sig::domain::KNOWLEDGE_EXTERNAL_RECORD, (), &key, &as_member.canonical_bytes()).unwrap();
+        assert_eq!(verify_issuer(&as_member, &in_no_fleet, Some(FLEET), &view, &trusted), bad);
+
+        let as_auditor = record(auditor);
+        let in_a_fleet = sig::sign(&sig::domain::KNOWLEDGE_MEMBER_RECORD, FLEET, &key, &as_auditor.canonical_bytes()).unwrap();
+        assert_eq!(verify_issuer(&as_auditor, &in_a_fleet, Some(FLEET), &view, &trusted), bad);
+
+        for r in [as_member, as_auditor] {
+            let bytes = r.canonical_bytes();
+            let as_a_head = Issued::Head.sign(r.issuer(), &bytes, &key, Some(FLEET)).unwrap();
+            assert_eq!(verify_issuer(&r, &as_a_head, Some(FLEET), &view, &trusted), bad);
+            assert!(Issued::Head.verify(r.issuer(), &bytes, &as_a_head, Some(FLEET), &view, &trusted).is_current(), "the premise");
+        }
+    }
+
+    /// **What is signed is what the reference says**: the payloads of the published vectors, laid out there without this code,
+    /// are the ones made here from the same records, and their signatures read through these readers.
+    #[test]
+    fn the_payloads_of_the_knowledge_records_are_the_vectors() {
+        use crate::control::ledger::RightsHead;
+        use crate::knowledge::cohort::{CohortDeclaration, CohortOffer, CohortView, SignedCohortDeclaration};
+        use crate::knowledge::store::{Head, KnowledgeStore, SignedRecord};
+        use crate::knowledge::heads::SignedHead;
+        use serde_json::{from_value, json, Value};
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        macro_rules! vectors {
+            ($file:literal) => {
+                serde_json::from_str::<Value>(include_str!(concat!("../../tests/fixtures/sig-v3/", $file, ".json"))).unwrap()
+            };
+        }
+        let (mut view, mut trusted) = (members(vec![]), TrustedExternalIssuers::new());
+        let mut store = KnowledgeStore::new();
+        for (file, head) in [
+            (vectors!("knowledge__member-record"), false),
+            (vectors!("knowledge__external-record"), false),
+            (vectors!("knowledge__member-head"), true),
+            (vectors!("knowledge__external-head"), true),
+            (vectors!("knowledge__cohort"), false),
+            (vectors!("rights__head"), true),
+        ] {
+            let id: String = file["scope_id_hex"].as_str().unwrap().into();
+            let fleet = id.parse::<sig::FleetId>().ok(); // absent for an outside issuer: thirty-two zeroes are no fleet
+            let key = sig::PublicKey::from_bytes(sig::Suite::Ed25519, &base64::Engine::decode(&base64::engine::general_purpose::STANDARD, file["public_key"].as_str().unwrap()).unwrap()).unwrap();
+            let raw: [u8; 32] = key.as_bytes().try_into().unwrap();
+            view.insert("10.0.0.1:7946".parse().unwrap(), MemberKeys { retained: vec![raw], ..Default::default() });
+            for outside in ["auditor:acme", "operator:acme"] {
+                trusted.trust(IssuerId::new(outside).unwrap(), raw).unwrap();
+            }
+            for v in file["vectors"].as_array().unwrap() {
+                let (states, signature) = (v["states"].clone(), v["signature"].clone());
+                let domain = file["domain"].as_str().unwrap();
+                let (payload, reads) = match domain {
+                    "knowledge/cohort" => {
+                        let d: CohortDeclaration = from_value(states.clone()).unwrap();
+                        let signed: SignedCohortDeclaration = from_value(json!({ "declaration": states, "signature": signature })).unwrap();
+                        let offer = CohortView::trusting([d.operator.clone()]).offer(&signed, fleet, &view, &trusted);
+                        (d.canonical_bytes(), offer == CohortOffer::Accepted)
+                    }
+                    "rights/head" => {
+                        let h: RightsHead = from_value(states).unwrap();
+                        let published = crate::control::ledger::PublishedRightsHead {
+                            signature: from_value::<sig::Signature>(signature).unwrap().to_bytes(),
+                            head: h.clone(),
+                        };
+                        (h.canonical_bytes(), published.verify(&h.holder, fleet.unwrap(), std::slice::from_ref(&key)).is_ok())
+                    }
+                    _ if head => {
+                        let signed: SignedHead = from_value(json!({ "head": states, "signature": signature })).unwrap();
+                        let _: &Head = &signed.head;
+                        (signed.head.canonical_bytes(), signed.authenticity(fleet, &view, &trusted).is_current())
+                    }
+                    _ => {
+                        let signed: SignedRecord = from_value(json!({ "record": states, "signature": signature })).unwrap();
+                        (signed.record.canonical_bytes(), store.put_signed(signed, fleet, &view, &trusted).is_ok())
+                    }
+                };
+                assert_eq!(hex(&payload), v["payload_hex"].as_str().unwrap(), "{domain}");
+                assert!(reads, "{domain}: the published signature is not read");
+            }
+        }
+        assert_eq!(store.len(), 4);
     }
 }

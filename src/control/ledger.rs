@@ -43,6 +43,8 @@ use crate::agent::journal::{Appended, Journal, JournalError};
 use crate::mandate::{PrincipalId, TermId};
 use mycelium_core::receipt::LocalDurability;
 use mycelium_core::serde_fixint;
+#[cfg(feature = "tls")]
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -307,28 +309,64 @@ pub struct RightsHead {
 }
 
 impl RightsHead {
-    /// The bytes a signature covers.
+    /// The bytes a signature covers, as the payload of the signing envelope.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         serde_fixint::to_vec(self).unwrap_or_default()
     }
 
-    /// Does `signature` verify over this head under `key`?
+    /// This head without a signature: a claim nobody can check.
+    pub fn unsigned(self) -> PublishedRightsHead {
+        PublishedRightsHead { head: self, signature: Vec::new() }
+    }
+
+    /// This head signed with the holder's `key` as `rights/head`, for `fleet` (`GossipAgent::fleet_id`): it verifies in no other.
     #[cfg(feature = "tls")]
-    pub fn verify(&self, key: &[u8; 32], signature: &[u8]) -> bool {
-        mycelium_core::tls::verify_bytes(key, &self.canonical_bytes(), signature)
+    pub fn sign(self, key: &sig::SecretKey, fleet: sig::FleetId) -> Result<PublishedRightsHead, sig::SignError> {
+        let signature = sig::sign(&sig::domain::RIGHTS_HEAD, fleet, key, &self.canonical_bytes())?.to_bytes();
+        Ok(PublishedRightsHead { head: self, signature })
     }
 }
 
+/// Why [`PublishedRightsHead::verify`] refused a head.
+#[cfg(feature = "tls")]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightsHeadRefused {
+    /// It carries no signature: a claim without proof, and not a forged one.
+    Unsigned,
+    /// It is the head of another holder than the one asked about.
+    AnotherHolder,
+    /// Its 64 bytes are a signature as Mycelium 2.x made it. The holder's node has to be upgraded.
+    Release2x,
+    /// None of the keys given signed it, for this fleet.
+    Signature(sig::Refusal),
+}
+
+#[cfg(feature = "tls")]
+impl std::fmt::Display for RightsHeadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsigned => write!(f, "the head is unsigned: a claim without proof"),
+            Self::AnotherHolder => write!(f, "the head is another holder's"),
+            Self::Release2x => write!(f, "the head is signed as Mycelium 2.x did: upgrade the holder's node"),
+            Self::Signature(r) => write!(f, "{r}"),
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl std::error::Error for RightsHeadRefused {}
+
 /// What actually enters the medium at `rights/head/{holder}` (item 4 PR 4c): the head and the
-/// holder's Ed25519 signature over [`RightsHead::canonical_bytes`] — **empty when the holder had no
-/// signing key**, in which case the head is a claim without proof and a reader must say so rather
+/// holder's signature over [`RightsHead::canonical_bytes`] — **empty when the holder signed none**,
+/// in which case the head is a claim without proof and a reader must say so rather
 /// than treat absence as validity. Encoded with `serde_fixint`, the byte layer under every other
 /// signed document here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedRightsHead {
     /// The claim.
     pub head: RightsHead,
-    /// The signature over `head.canonical_bytes()`, or empty.
+    /// The signature ([`RightsHead::sign`]) as the envelope's 73 bytes, or empty.
     pub signature: Vec<u8>,
 }
 
@@ -346,6 +384,24 @@ impl PublishedRightsHead {
     /// Whether the holder signed at all. `false` means *unproven*, not *forged*.
     pub fn is_signed(&self) -> bool {
         !self.signature.is_empty()
+    }
+
+    /// Is this the head of `holder`, signed for `fleet` with one of `keys`? `holder` is the name in the key it was found under,
+    /// `fleet` the reader's own (`GossipAgent::fleet_id`), and `keys` what the reader trusts for that holder.
+    #[cfg(feature = "tls")]
+    pub fn verify(&self, holder: &PrincipalId, fleet: sig::FleetId, keys: &[sig::PublicKey]) -> Result<(), RightsHeadRefused> {
+        if &self.head.holder != holder {
+            return Err(RightsHeadRefused::AnotherHolder);
+        }
+        match self.signature.len() {
+            0 => return Err(RightsHeadRefused::Unsigned),
+            64 => return Err(RightsHeadRefused::Release2x),
+            _ => {}
+        }
+        let signature = sig::Signature::from_bytes(&self.signature).map_err(RightsHeadRefused::Signature)?;
+        sig::verify(&sig::domain::RIGHTS_HEAD, fleet, keys, &self.head.canonical_bytes(), &signature)
+            .map(|_| ())
+            .map_err(RightsHeadRefused::Signature)
     }
 }
 
@@ -755,22 +811,30 @@ mod tests {
         assert_ne!(h.canonical_bytes(), l.head(&p("b")).canonical_bytes());
     }
 
-    /// The head's signature covers its canonical bytes; a changed total does not verify.
+    /// **A published head is the holder's, for this fleet, or the refusal says what it is.** Before, it was a `bool`, and one key in
+    /// two fleets proved in the one what it held in the other.
     #[cfg(feature = "tls")]
-    #[tokio::test]
-    async fn a_signed_head_does_not_verify_once_a_total_changes() {
-        use ed25519_dalek::SigningKey;
-        let key = SigningKey::from_bytes(&[7u8; 32]);
-        let pubkey = key.verifying_key().to_bytes();
+    #[test]
+    fn a_published_head_is_refused_by_name() {
+        use mycelium_core::sig::{FleetId, Refusal, SecretKey};
+        let key = |seed| SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[seed; 32]));
+        let (mine, other) = (key(1), key(2));
+        let (here, elsewhere) = (FleetId::from_bytes([1; 32]).unwrap(), FleetId::from_bytes([2; 32]).unwrap());
+        let head = RightsHead { holder: p("a"), seq: 3, totals: vec![("gpu-slots".into(), 4)] };
+        let keys = [mine.public().clone()];
+        // As a reader finds it, at the key of `a`.
+        let read = |published: PublishedRightsHead| PublishedRightsHead::decode(&published.encode()).unwrap().verify(&p("a"), here, &keys);
 
-        let mut l = RightsLedger::open(temp("sign")).unwrap();
-        l.allocate(right("a", "term-1", "gpu-slots", 4)).await.unwrap();
-        let head = l.head(&p("a"));
-        let sig = mycelium_core::tls::sign_bytes(&key, &head.canonical_bytes());
-        assert!(head.verify(&pubkey, &sig));
-
-        let mut forged = head.clone();
-        forged.totals[0].1 = 40;
-        assert!(!forged.verify(&pubkey, &sig), "a bigger claim under the old signature is caught");
+        let good = head.clone().sign(&mine, here).unwrap();
+        assert_eq!((good.signature.len(), read(good.clone())), (73, Ok(())));
+        assert_eq!(read(head.clone().unsigned()), Err(RightsHeadRefused::Unsigned));
+        assert_eq!(read(head.clone().sign(&mine, elsewhere).unwrap()), Err(RightsHeadRefused::Signature(Refusal::Signature)));
+        assert!(matches!(read(head.clone().sign(&other, here).unwrap()), Err(RightsHeadRefused::Signature(_))));
+        let more = RightsHead { totals: vec![("gpu-slots".into(), 40)], ..head.clone() };
+        assert_eq!(read(PublishedRightsHead { head: more, ..good }), Err(RightsHeadRefused::Signature(Refusal::Signature)));
+        let bs = RightsHead { holder: p("b"), ..head.clone() };
+        assert_eq!(read(bs.sign(&mine, here).unwrap()), Err(RightsHeadRefused::AnotherHolder), "b's head, copied to a's key");
+        assert_eq!(read(PublishedRightsHead { signature: vec![7; 64], head: head.clone() }), Err(RightsHeadRefused::Release2x));
+        assert!(matches!(read(PublishedRightsHead { signature: vec![7; 65], head }), Err(RightsHeadRefused::Signature(_))));
     }
 }

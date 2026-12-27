@@ -46,7 +46,8 @@ use super::eligibility::{ChainedTerm, Origin, TermHistory};
 use super::handover::TermRecord;
 use super::{PrincipalId, TermId};
 use crate::knowledge::heads::{Checkpoint, SignedHead};
-use crate::knowledge::issuer::{verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers};
+use mycelium_core::sig;
+use crate::knowledge::issuer::{Authenticity, MemberKeySource, TrustedExternalIssuers};
 use crate::knowledge::{IssuerId, RecordId};
 use std::collections::HashMap;
 
@@ -116,11 +117,13 @@ pub enum StreamOrigin {
 }
 
 /// Build the [`TermHistory`] an appointment stream supports. `presented` is any set of heads — the
-/// source's, a presenter's, in any order; only those linked from the reader's checkpoint are read.
+/// source's, a presenter's, in any order; only those linked from the reader's checkpoint are read. `fleet` is the
+/// reader's own (`GossipAgent::fleet_id`).
 pub fn history_from_appointment_stream(
     stream: &AppointmentStream<'_>,
     presented: &[SignedHead],
     records: impl Fn(&RecordId) -> Option<TermRecord>,
+    fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
     origin: StreamOrigin,
@@ -146,7 +149,7 @@ pub fn history_from_appointment_stream(
     // its own signature need only be attributable — a key since revoked still says who signed, and refusing
     // it would end every role's history at the revocation (rotation never did: retained keys stay current).
     let verified = |sh: &SignedHead, newest: bool| -> bool {
-        let a = verify_signed_by(stream.issuer, &sh.head.canonical_bytes(), &sh.signature, members, external);
+        let a = sh.authenticity(fleet, members, external);
         if newest { matches!(a, Authenticity::Current { .. }) } else { a.is_attributable() }
     };
 
@@ -230,6 +233,7 @@ mod tests {
     use crate::mandate::handover::{IncumbencyRules, Ineligible};
     use crate::mandate::PrincipalId;
     use crate::node_id::NodeId;
+    use crate::mandate::test_sign::FLEET;
     use ed25519_dalek::SigningKey;
 
     const DAY: u64 = 86_400_000;
@@ -280,8 +284,7 @@ mod tests {
             };
             let head = Head { issuer: a.issuer.clone(), stream: "appointments/curator".into(), record: record_id, seq: n, prev };
             let sk = sign_with.unwrap_or(&a.sk);
-            let signature = mycelium_core::tls::sign_bytes(sk, &head.canonical_bytes()).to_vec();
-            heads.push(SignedHead { head, signature });
+            heads.push(signed(sk, head));
         }
         (heads, records)
     }
@@ -291,7 +294,7 @@ mod tests {
     fn reader_through(a: &Authority, heads: &[SignedHead]) -> HeadCheckpoints<MemoryCheckpointStore> {
         let mut reader = HeadCheckpoints::open(MemoryCheckpointStore::new()).unwrap();
         for h in heads {
-            let v = reader.offer(h, heads, &a.members, &a.ext);
+            let v = reader.offer(h, heads, Some(FLEET), &a.members, &a.ext);
             assert!(matches!(v, HeadVerdict::Advanced { .. }), "{v:?}");
         }
         reader
@@ -305,7 +308,7 @@ mod tests {
         origin: StreamOrigin,
     ) -> TermHistory {
         let stream = AppointmentStream::from_reader(reader, &a.issuer, "appointments/curator");
-        history_from_appointment_stream(&stream, presented, |r| records.get(r).cloned(), &a.members, &a.ext, origin)
+        history_from_appointment_stream(&stream, presented, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, origin)
     }
 
     fn history(a: &Authority, heads: &[SignedHead], records: &HashMap<RecordId, TermRecord>, origin: StreamOrigin) -> TermHistory {
@@ -361,7 +364,7 @@ mod tests {
             checkpoint: Some(Checkpoint { seq: 6, digest: heads[5].head.digest() }),
             forked: false,
         };
-        let h = history_from_appointment_stream(&stream_, &heads, |r| records.get(r).cloned(), &a.members, &a.ext, StreamOrigin::Unknown);
+        let h = history_from_appointment_stream(&stream_, &heads, |r| records.get(r).cloned(), Some(FLEET), &a.members, &a.ext, StreamOrigin::Unknown);
         assert_eq!(h.coverage().continuous_suffix, 0, "no head is accepted");
         assert!(matches!(eligible_strict(&rules, &h, &pid("ada"), 10 * DAY).cumulative, Some(RuleVerdict::Unknown(_))));
     }
@@ -470,8 +473,7 @@ mod tests {
     }
 
     fn signed(sk: &SigningKey, head: Head) -> SignedHead {
-        let signature = mycelium_core::tls::sign_bytes(sk, &head.canonical_bytes()).to_vec();
-        SignedHead { head, signature }
+        SignedHead::sign(head, &sig::SecretKey::ed25519(sk), Some(FLEET)).unwrap()
     }
 
     /// The second review of #543, Q7: the stream is pinned too. An authority head on the curator stream
@@ -529,7 +531,7 @@ mod tests {
             seq: 3,
             prev: Some(heads[1].head.digest()),
         });
-        let _ = reader.offer(&alt, &heads, &a.members, &a.ext);
+        let _ = reader.offer(&alt, &heads, Some(FLEET), &a.members, &a.ext);
         assert!(!reader.forks().is_empty(), "the reader recorded the fork");
         let parts = AppointmentStream::from_parts(&a.issuer, "appointments/curator",
             reader.checkpoint(&a.issuer, "appointments/curator"), reader.forks());

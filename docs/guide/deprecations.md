@@ -226,6 +226,7 @@ the notice.
 | 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement` and the `Close` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13085,3 +13086,62 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 289. Knowledge records, cohort declarations and rights heads are signed in the signing envelope (3.0.0)
+
+**What changes.** A knowledge record, the head of a stream, a cohort declaration and a rights head are signed in the
+[signing envelope](../reference/signatures.md#what-a-knowledge-record-signs). Their signatures named no fleet before, so with one name
+and one key in two fleets, what was signed in the one counted in the other.
+
+- **A member's record or head is its fleet's**, and is refused in every other. **An outside issuer's names no fleet**, and one
+  signature reads everywhere. Which it is follows from the issuer's name: `node:` is a member.
+- **A cohort declaration and a rights head are for one fleet.** An operator of two fleets signs for each.
+- **A reader says which fleet it is in**, `GossipAgent::fleet_id()`. Without `[tls]` it is in none: it reads outside issuers'
+  records, and answers `NoFleet` to a member's and to a cohort declaration.
+- **A record its issuer signed again counts again.** `put_signed` kept the first signature for good, so once a key was called
+  stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
+- **A record under a stolen key counts for nothing, whatever its date**
+  ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
+  then](23-knowledge.md#after-a-key-is-stolen).
+- **A rights ledger whose last change is in doubt changes nothing more** until it is opened again (`LedgerRefusal::Unsettled`,
+  #1191).
+
+The payloads are what they were, and so are the ids of records and the digests of heads: links and streams stand.
+
+**What a program finds of 2.x.**
+
+| | What happens |
+|---|---|
+| the journal of a `DurableKnowledgeStore` | `open` refuses with `DurableOpenError::Release2x`, whose text says to move the file away and to have the records signed again |
+| the journal of a `DurableHeadCheckpoints` | opens: it holds digests and no signature |
+| a record, head or declaration in JSON | does not decode; the error says that a list of numbers is 2.x's form and has to be signed again |
+| a published rights head | `RightsHeadRefused::Release2x` |
+
+| Rust, before | Now |
+|---|---|
+| `SignedRecord { record, signature: Vec<u8> }`, `SignedHead`, `SignedCohortDeclaration` | `signature: mycelium::sig::Signature`; one base64 string in JSON |
+| `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
+| `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(&head)`, for this node's own streams |
+| an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
+| an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &key, fleet)` |
+| `put_signed`, `verify_signed`, `verify_issuer`, `HeadCheckpoints::offer`, `DurableHeadCheckpoints::offer`, `CohortView::offer`, `classify_eligible`, `check_condensed`, `write_condensed`, `history_from_appointment_stream` `(.., members, external)` | `(.., fleet, members, external)`, an `Option<FleetId>` |
+| `KnowledgeStore::signature`: `Option<&[u8]>` | `Option<&Signature>` |
+| `KnowledgeRecord::verify(key, signature)` | gone: `verify_issuer`, or `sig::verify` with the domain and the key you hold |
+| `RightsHead::verify`; `mycelium_wasm_host::verify_published_head(&published, &key)`: `bool` | `published.verify(&holder, fleet, &keys)`: `Result<(), RightsHeadRefused>` |
+| a `PublishedRightsHead` literal | `head.sign(&key, fleet)`, `head.unsigned()` |
+| a `match` on `LedgerRefusal` | one more: `Unsettled` |
+
+`mycelium-wasm-host` turns on `mycelium`'s `tls` feature. That starts no TLS: a node with no `[tls]` runs as before.
+
+**Not covered.** A record made with a replaced key after its replacement counts as one made before, and so does a head. A signature
+says who made a statement, not that it is true.
+
+**Who is affected.** Anyone in the index row.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a journal, for a signer in another language, or for a rights head
+from a node without `[tls]`.
+
+- ***Check:*** `cargo test --lib --features tls,compliance,a2a -- knowledge:: history_source ledger::
+  test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
+- **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
+  `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.

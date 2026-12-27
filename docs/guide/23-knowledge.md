@@ -143,11 +143,21 @@ verified against a key the reader trusts. Two kinds of issuer, two key sources:
   external key can never impersonate a member.
 
 ```rust
-let signature = agent.sign_knowledge_record(&record)?;       // this node, as a member
-let signed = SignedRecord { record, signature: signature.to_vec() };
-let attribution = store.put_signed(signed, &members, &external)?;  // verified, or a PutRefusal
+let signature = agent.sign_knowledge_record(&record)?;       // this node, as a member, for its fleet
+let signed = SignedRecord { record, signature };
+
+// At a reader: its own fleet, and its own view of whose key is whose.
+let (fleet, members) = (reader.fleet_id(), reader.knowledge_member_keys());
+let attribution = store.put_signed(signed, fleet, &members, &external)?;  // verified, or a PutRefusal
 // `store.refusal_counts()` tells you what was refused and why, by class.
+
+// An outside issuer, with its own key. It is in no fleet, and signs once for every reader.
+let signed = SignedRecord::sign(record, &SecretKey::ed25519(&key), None)?;
 ```
+
+A member's record is signed for its fleet and counts in no other. `sign_knowledge_head` does the same for the head of the node's own
+stream. What exactly is signed, and how to check it without Mycelium, is in the
+[signature reference](../reference/signatures.md#what-a-knowledge-record-signs).
 
 `put_signed` is the verified path; the legacy `put` accepts an unsigned record and `classify_eligible`
 reports which records may be *presented* to a reader under the configured rules. The strength of the
@@ -155,10 +165,38 @@ member path rests on the fleet CA: a member's keys are the ones its certificate 
 can add one. Design records: [`knowledge-issuer-binding.md`](../design/knowledge-issuer-binding.md),
 [`knowledge-validity.md`](../design/knowledge-validity.md).
 
+### After a key is stolen
+
+A record under a key its node [called stolen](../operations/cert-rotation.md) counts for nothing, also one dated long before the theft.
+It is kept, and is still that node's as history. The date cannot help: the signer writes it, and a thief would write an
+earlier one. Nor can its neighbours, as in a chain: each knowledge record stands alone, so nothing shows that it was there before
+the theft.
+
+So an honest node signs again, under its new key, what should still count:
+
+1. **Take the records from what you know you made**, not from a shared store: the thief's may lie there under your name. That is why
+   there is no call that signs everything again.
+2. **Sign each and send it as before.** It is the same record, with the same id, so links to it stand.
+
+   ```rust
+   for record in made_by_me {
+       let signature = agent.sign_knowledge_record(&record)?;
+       publish(SignedRecord { record, signature });             // however you sent it the first time
+   }
+   ```
+
+   A reader that holds it puts it through `put_signed` again. The new signature takes the place of the one that no longer counts,
+   on disk too in a `DurableKnowledgeStore`.
+3. **Sign your streams' heads again** with `sign_knowledge_head`, all that a reader may not have seen yet. A head's digest does not
+   cover its signature, so the stream goes on.
+
+An outside issuer does the same after a change of key; its readers `untrust` the name and `trust` the new key. After a
+planned replacement of a node's key nothing has to be signed again.
+
 ## Cohorts and budgets
 
 A **cohort** is a population declared *at admission* by an operator — `CohortDeclaration { operator,
-cohort, seq, members, valid_from_ms, valid_until_ms }`, signed — and read through a
+cohort, seq, members, valid_from_ms, valid_until_ms }`, signed for one fleet (`SignedCohortDeclaration::sign`) — and read through a
 `CohortView::trusting([operator])`. Two things use it: challenge admission (a threshold *by group*,
 not by member, so a colluding population inside every member's own cap is still one population) and
 the **cohort budget** at a provider: `CohortBudget::new(per_cohort, undeclared)` returns an `Arc`;
@@ -170,7 +208,8 @@ watch `cohort_budget_refusals()`. Design record: [`knowledge-cohorts.md`](../des
 
 `DurableKnowledgeStore::open(path)` and `DurableHeadCheckpoints::open(path)` persist through the
 node-local journal — **persist, then apply** — so a restart does not forget a verified record or a
-signed stream head. Both are files an operator backs up beside `auto_cert_dir`; neither is gossiped.
+signed stream head. Both are files an operator backs up beside `auto_cert_dir`; neither is gossiped. A record journal that a 2.x
+release wrote does not open, and the error says so: move the file away, and have its issuers sign their records again.
 
 ## Selecting context for a run (adopter-surface Y1)
 

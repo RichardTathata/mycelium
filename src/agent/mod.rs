@@ -2613,15 +2613,15 @@ impl GossipAgent {
         }
     }
 
-    /// Offer a signed cohort declaration to the provider's budget view. `None` if no budget is
-    /// attached.
+    /// Offer a signed cohort declaration to the provider's budget view. It must have been signed for this node's fleet
+    /// ([`fleet_id`](Self::fleet_id)). `None` if no budget is attached.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn offer_cohort_declaration(
         &self,
         signed: &crate::knowledge::cohort::SignedCohortDeclaration,
     ) -> Option<crate::knowledge::cohort::CohortOffer> {
         let b = self.task_ctx.cohort_budget.get()?;
-        Some(b.offer(signed, &gateway_member_keys(&self.task_ctx)))
+        Some(b.offer(signed, fleet_of(&self.task_ctx), &gateway_member_keys(&self.task_ctx)))
     }
 
     /// Protected calls this provider refused for want of room in a cohort budget, since the budget

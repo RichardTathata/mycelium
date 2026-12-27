@@ -49,6 +49,8 @@ use std::collections::BTreeSet;
 
 use std::collections::BTreeMap;
 
+use mycelium_core::sig;
+
 use super::cohort::{CohortView, StaleRule, UndeclaredRule};
 use super::correction::{standing, DependencyIndex, Standing};
 use super::issuer::{
@@ -429,17 +431,19 @@ pub fn classify(
 /// Everything [`classify`] does, plus: every verified record's retained signature is checked again,
 /// now, through issuer binding's two admissible paths against `members` and `external`. A key
 /// revoked since storage, or an external issuer no longer trusted, removes the record from the
-/// count — while it stays in the store as history.
+/// count — while it stays in the store as history. `fleet` is the reader's own (`GossipAgent::fleet_id`).
+#[allow(clippy::too_many_arguments)] // the reader's view is three of them: its fleet, its members' keys, whom it configured
 pub fn classify_eligible(
     store: &KnowledgeStore,
     release: &ReleaseId,
     provider: &IssuerId,
     policy: &ReaderPolicy,
     now_ms: u64,
+    fleet: Option<sig::FleetId>,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Classification {
-    evaluate(store, release, provider, policy, now_ms, Some((members, external)))
+    evaluate(store, release, provider, policy, now_ms, Some((fleet, members, external)))
 }
 
 /// A key view that knows nobody, for [`classify`], which does not re-verify.
@@ -456,7 +460,7 @@ fn authenticity_exclusion<M: MemberKeySource>(
     store: &KnowledgeStore,
     record: &KnowledgeRecord,
     policy: &ReaderPolicy,
-    keys: Option<(&M, &TrustedExternalIssuers)>,
+    keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>,
 ) -> Option<Exclusion> {
     match store.attribution(record.id()) {
         None | Some(Attribution::Unchecked) => match policy.unchecked {
@@ -467,9 +471,12 @@ fn authenticity_exclusion<M: MemberKeySource>(
             Some(Exclusion::KeyRevoked { key: *key })
         }
         Some(Attribution::Verified { .. }) => {
-            let (members, external) = keys?;
-            let signature = store.signature(record.id()).unwrap_or_default();
-            match verify_issuer(record, signature, members, external) {
+            let (fleet, members, external) = keys?;
+            // A verified record is stored with its signature.
+            let Some(signature) = store.signature(record.id()) else {
+                return Some(Exclusion::NotAttributableNow(UnverifiableReason::BadSignature));
+            };
+            match verify_issuer(record, signature, fleet, members, external) {
                 Authenticity::Current { .. } => None,
                 Authenticity::Revoked { key, .. } => Some(Exclusion::KeyRevoked { key }),
                 Authenticity::Unverifiable(reason) => Some(Exclusion::NotAttributableNow(reason)),
@@ -537,7 +544,7 @@ fn evaluate<M: MemberKeySource>(
     provider: &IssuerId,
     policy: &ReaderPolicy,
     now_ms: u64,
-    keys: Option<(&M, &TrustedExternalIssuers)>,
+    keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>,
 ) -> Classification {
     let subject = release.subject();
 
@@ -734,6 +741,7 @@ pub fn filter_accepted<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mandate::test_sign::FLEET;
     use crate::knowledge::store::KnowledgeStore;
     use crate::knowledge::{KnowledgeRecord, Link, RecordId};
 
@@ -858,8 +866,7 @@ mod tests {
                 vec![Link { kind: LinkKind::Supports, target: target_id(&issuer("provider")) }],
             )
             .unwrap();
-            let signature = mycelium_core::tls::sign_bytes(sk, &record.canonical_bytes()).to_vec();
-            SignedRecord { record, signature }
+            SignedRecord::sign(record, &sig::SecretKey::ed25519(sk), Some(FLEET)).unwrap()
         }
 
         fn follow_up(by: &str, kind: LinkKind, target: &RecordId, r: &ReleaseId) -> KnowledgeRecord {
@@ -881,7 +888,7 @@ mod tests {
             assert!(classify(&store, &r, &issuer("provider"), &one(), 2_000).is_accepted());
 
             store.put(follow_up("lab-a", LinkKind::Retracts, support.id(), &r));
-            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
             assert!(!c.verdict.is_accepted());
             assert_eq!(c.excluded[0].why, Exclusion::Retracted { by: issuer("lab-a") });
             assert_eq!(store.len(), 2, "nothing was deleted");
@@ -896,7 +903,7 @@ mod tests {
             assert!(classify(&store, &r, &issuer("provider"), &one(), 2_000).is_accepted());
 
             let strict = ReaderPolicy { unchecked: UncheckedRule::Exclude, ..one() };
-            let c = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
             assert!(matches!(c.verdict, Verdict::InsufficientEvidence { have: 0, .. }));
             assert_eq!(c.excluded.len(), 1);
             assert_eq!(c.excluded[0].why, Exclusion::Unchecked);
@@ -913,13 +920,13 @@ mod tests {
             let mut store = KnowledgeStore::new();
             let signed = signed_support(&sk, IssuerId::for_node(&a), &r);
             let id = signed.record.id().clone();
-            store.put_signed(signed, &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
+            store.put_signed(signed, Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
             let strict = ReaderPolicy { unchecked: UncheckedRule::Exclude, ..one() };
 
-            let before = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
+            let before = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
             assert!(before.verdict.is_accepted());
 
-            let after = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, &view(&a, vec![new_pk, pk], vec![pk]), &TrustedExternalIssuers::new());
+            let after = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), &view(&a, vec![new_pk, pk], vec![pk]), &TrustedExternalIssuers::new());
             assert!(!after.verdict.is_accepted());
             assert_eq!(after.excluded, vec![Excluded { record: id.clone(), issuer: IssuerId::for_node(&a), why: Exclusion::KeyRevoked { key: pk } }]);
             assert!(store.get(&id).is_some(), "history is kept");
@@ -934,12 +941,12 @@ mod tests {
             let mut trusted = TrustedExternalIssuers::new();
             trusted.trust(auditor.clone(), pk).unwrap();
             let mut store = KnowledgeStore::new();
-            store.put_signed(signed_support(&sk, auditor.clone(), &r), &HashMap::<NodeId, MemberKeys>::new(), &trusted).unwrap();
+            store.put_signed(signed_support(&sk, auditor.clone(), &r), Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &trusted).unwrap();
 
             let members = HashMap::<NodeId, MemberKeys>::new();
-            assert!(classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &members, &trusted).verdict.is_accepted());
+            assert!(classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &members, &trusted).verdict.is_accepted());
             trusted.untrust(&auditor);
-            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &members, &trusted);
+            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &members, &trusted);
             assert!(!c.verdict.is_accepted());
             assert_eq!(c.excluded[0].why, Exclusion::NotAttributableNow(UnverifiableReason::UntrustedExternal));
         }
@@ -954,13 +961,13 @@ mod tests {
             let mut store = KnowledgeStore::new();
             let signed = signed_support(&sk, IssuerId::for_node(&a), &r);
             let id = signed.record.id().clone();
-            store.put_signed(signed, &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
+            store.put_signed(signed, Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
             // An unchecked record claiming A's issuer, retracting A's support.
             let forged = KnowledgeRecord::new(IssuerId::for_node(&a), RecordKind::Claim, 1_500, r.subject(), b"x".to_vec(), vec![Link { kind: LinkKind::Retracts, target: id }]).unwrap();
             store.put(forged);
 
             let strict = ReaderPolicy { unchecked: UncheckedRule::Exclude, ..one() };
-            let c = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &r, &issuer("provider"), &strict, 2_000, Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
             assert!(c.verdict.is_accepted(), "an unverified retraction must not suppress verified support: {c:?}");
         }
 
@@ -973,12 +980,12 @@ mod tests {
             let ext = TrustedExternalIssuers::new();
 
             let mut store = store_with(vec![support.clone(), follow_up("lab-b", LinkKind::Supersedes, support.id(), &r)]);
-            assert!(classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &none, &ext).verdict.is_accepted(), "another issuer cannot replace lab-a's record");
+            assert!(classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &none, &ext).verdict.is_accepted(), "another issuer cannot replace lab-a's record");
 
             let replacement = follow_up("lab-a", LinkKind::Supersedes, support.id(), &r);
             let replacement_id = replacement.id().clone();
             store.put(replacement);
-            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &none, &ext);
+            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &none, &ext);
             assert!(!c.verdict.is_accepted());
             assert_eq!(c.excluded[0].why, Exclusion::SupersededByIssuer { by: replacement_id });
         }
@@ -1003,7 +1010,7 @@ mod tests {
             .unwrap();
             let withdrawal = KnowledgeRecord::new(issuer("field-lab"), RecordKind::Claim, 1_200, "field/x", b"w".to_vec(), vec![Link { kind: LinkKind::Retracts, target: observation.id().clone() }]).unwrap();
             let store = store_with(vec![observation.clone(), derived, withdrawal]);
-            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &r, &issuer("provider"), &one(), 2_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
             assert!(!c.verdict.is_accepted());
             assert_eq!(c.excluded[0].why, Exclusion::BasisWithdrawn { basis: observation.id().clone(), hops: 1 });
         }
@@ -1036,15 +1043,14 @@ mod tests {
                 valid_from_ms: from,
                 valid_until_ms: until,
             };
-            let signature = mycelium_core::tls::sign_bytes(sk, &declaration.canonical_bytes()).to_vec();
-            SignedCohortDeclaration { declaration, signature }
+            SignedCohortDeclaration::sign(declaration, &sig::SecretKey::ed25519(sk), FLEET).unwrap()
         }
 
         fn view(decls: &[SignedCohortDeclaration]) -> CohortView {
             let (_, op, ext) = operator();
             let mut v = CohortView::trusting([op]);
             for d in decls {
-                v.offer(d, &HashMap::<NodeId, MemberKeys>::new(), &ext);
+                v.offer(d, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &ext);
             }
             v
         }
@@ -1115,7 +1121,7 @@ mod tests {
             // Under StaleRule::Exclude, A's evidence — resting only on a stale declaration — is
             // excluded and reported. It never falls back to looking independent.
             let strict = ReaderPolicy { stale: StaleRule::Exclude, ..two_independent(v) };
-            let c = classify_eligible(&store, &release(), &issuer("provider"), &strict, 5_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &release(), &issuer("provider"), &strict, 5_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
             assert!(matches!(c.verdict, Verdict::InsufficientEvidence { have: 1, independent: 1, .. }), "{c:?}");
             assert_eq!(c.excluded.len(), 1);
             assert_eq!(c.excluded[0].issuer, issuer("a"));
@@ -1148,7 +1154,7 @@ mod tests {
             assert_eq!(independent(classify(&store, &release(), &issuer("provider"), &one, 2_000)), 1);
 
             let ex = ReaderPolicy { undeclared: UndeclaredRule::Excluded, ..base };
-            let c = classify_eligible(&store, &release(), &issuer("provider"), &ex, 2_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
+            let c = classify_eligible(&store, &release(), &issuer("provider"), &ex, 2_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new());
             assert!(matches!(c.verdict, Verdict::InsufficientEvidence { have: 0, .. }));
             assert!(c.excluded.iter().all(|e| e.why == Exclusion::Undeclared));
             assert_eq!(c.excluded.len(), 2);
@@ -1179,14 +1185,14 @@ mod tests {
                 valid_from_ms: 0,
                 valid_until_ms: u64::MAX,
             };
-            let signature = mycelium_core::tls::sign_bytes(&sk, &declaration.canonical_bytes()).to_vec();
+            let signed = SignedCohortDeclaration::sign(declaration, &sig::SecretKey::ed25519(&sk), FLEET).unwrap();
             let mut v = CohortView::trusting([op]);
-            v.offer(&SignedCohortDeclaration { declaration, signature }, &HashMap::<NodeId, MemberKeys>::new(), &ext);
+            v.offer(&signed, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &ext);
             (v, names)
         }
 
         fn run(store: &KnowledgeStore, policy: &ReaderPolicy) -> Classification {
-            classify_eligible(store, &release(), &issuer("provider"), policy, 2_000, &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new())
+            classify_eligible(store, &release(), &issuer("provider"), policy, 2_000, Some(FLEET), &HashMap::<NodeId, MemberKeys>::new(), &TrustedExternalIssuers::new())
         }
 
         /// Two independent labs support; a declared cohort of a thousand challenges.

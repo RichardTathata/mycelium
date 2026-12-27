@@ -17560,8 +17560,11 @@ async fn a_floor_at_the_ballot_ceiling_is_refused_by_name_not_overflowed() {
 /// 2. B's signing API refuses to sign a record naming A's issuer.
 /// 3. A record naming A's issuer but signed with B's identity key is `BadSignature` at B: one member
 ///    cannot be another issuer.
-/// 4. A rotates and **revokes** the key that signed the first record. B then reports that record as
-///    `Revoked` — still attributable to A as history, no longer current.
+/// 4. A signs its stream's head, and B follows it.
+/// 5. A **replaces** its key: what the old one signed still counts at B, whatever date it bears.
+/// 6. A calls that key **stolen**: B reports the first record as `Revoked` — still attributable to A as history, no longer
+///    current — though it is dated before the theft.
+/// 7. A signs the record again under its new key, and it counts at B again.
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
@@ -17570,7 +17573,18 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
         verify_issuer, Authenticity, IssuerPath, SignAsMemberError, TrustedExternalIssuers,
         UnverifiableReason,
     };
+    use crate::knowledge::heads::{HeadCheckpoints, HeadVerdict, MemoryCheckpointStore, SignedHead};
+    use crate::knowledge::store::{Attribution, Head, KnowledgeStore, SignedRecord};
     use crate::knowledge::{IssuerId, KnowledgeRecord, RecordKind};
+    async fn until(mut holds: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if holds() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
 
     let port_a = alloc_port();
     let port_b = alloc_port();
@@ -17609,7 +17623,7 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
     let old_key = a.identity_public_key().expect("a has a tls identity");
     let mut attributed = false;
     for _ in 0..200 {
-        if verify_issuer(&by_a, &sig_a, &b.knowledge_member_keys(), &external)
+        if verify_issuer(&by_a, &sig_a, b.fleet_id(), &b.knowledge_member_keys(), &external)
             == (Authenticity::Current { path: IssuerPath::Member(node_a.clone()), key: old_key })
         {
             attributed = true;
@@ -17627,27 +17641,51 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
 
     // 3. Signing A's issuer with B's key does not make B into A.
     let forged = record(IssuerId::for_node(&node_a), 1_001);
-    let forged_sig = b.sign_with_identity(&forged.canonical_bytes()).expect("B has a key");
+    let b_key = mycelium_core::sig::SecretKey::ed25519(&b.task_ctx.tls.get().expect("B has a key").signing_key());
+    let forged_sig = SignedRecord::sign(forged.clone(), &b_key, b.fleet_id()).unwrap().signature;
     assert_eq!(
-        verify_issuer(&forged, &forged_sig, &b.knowledge_member_keys(), &external),
+        verify_issuer(&forged, &forged_sig, b.fleet_id(), &b.knowledge_member_keys(), &external),
         Authenticity::Unverifiable(UnverifiableReason::BadSignature)
     );
 
-    // 4. Rotate, then revoke the key that signed `by_a`: attribution survives, currency does not.
+    // 4. A signs its stream's head as itself, B's API does not, and B follows the stream.
+    let head = Head { issuer: IssuerId::for_node(&node_a), stream: "s".into(), record: by_a.id().clone(), seq: 1, prev: None };
+    assert!(matches!(b.sign_knowledge_head(&head), Err(SignAsMemberError::NotThisMember { .. })));
+    let signed_head = SignedHead { signature: a.sign_knowledge_head(&head).expect("A signs its own"), head: head.clone() };
+    let mut reader = HeadCheckpoints::open(MemoryCheckpointStore::new()).unwrap();
+    assert_eq!(
+        reader.offer(&signed_head, &[], b.fleet_id(), &b.knowledge_member_keys(), &external),
+        HeadVerdict::Advanced { from: None, to: 1 }
+    );
+
+    // 5. A replaces its key, and B learns that the old one is retired. A record stands: what the old key signed still counts,
+    //    whether it is dated before the replacement or after it.
+    let old_signer = mycelium_core::sig::SecretKey::ed25519(&a.task_ctx.tls.get().unwrap().signing_key());
     let new_key = a.rotate_identity(Duration::from_millis(500)).await.expect("rotation");
     assert_ne!(new_key, old_key);
-    a.revoke_identity_key(old_key, just_now()).expect("revoke");
-    let mut revoked_seen = false;
-    for _ in 0..200 {
-        let v = verify_issuer(&by_a, &sig_a, &b.knowledge_member_keys(), &external);
-        if v == (Authenticity::Revoked { path: IssuerPath::Member(node_a.clone()), key: old_key }) {
-            assert!(v.is_attributable() && !v.is_current());
-            revoked_seen = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(until(|| b.trusted_identity_keys(&node_a) == [new_key]).await, "B learns that A's old key is retired");
+    let dated_after = SignedRecord::sign(record(IssuerId::for_node(&node_a), just_now() + 60_000), &old_signer, a.fleet_id()).unwrap();
+    let by_the_old_key = Authenticity::Current { path: IssuerPath::Member(node_a.clone()), key: old_key };
+    let mut store = KnowledgeStore::new();
+    for (what, r) in [("before", SignedRecord { record: by_a.clone(), signature: sig_a.clone() }), ("after", dated_after)] {
+        assert_eq!(verify_issuer(&r.record, &r.signature, b.fleet_id(), &b.knowledge_member_keys(), &external), by_the_old_key, "{what}");
+        store.put_signed(r, b.fleet_id(), &b.knowledge_member_keys(), &external).expect("kept at B");
     }
-    assert!(revoked_seen, "after revocation B must report A's old record as Revoked, not Current");
+
+    // 6. A calls the old key stolen, from now on. The record is dated long before and does not count all the same: its date is its
+    //    signer's word. It is still A's, as history.
+    a.revoke_identity_key(old_key, just_now()).expect("revoke");
+    let revoked = Authenticity::Revoked { path: IssuerPath::Member(node_a.clone()), key: old_key };
+    let read = || verify_issuer(&by_a, &sig_a, b.fleet_id(), &b.knowledge_member_keys(), &external);
+    assert!(until(|| read() == revoked).await, "after the theft B must report A's old record as Revoked, not Current: {:?}", read());
+    assert!(revoked.is_attributable() && !revoked.is_current());
+
+    // 7. A signs the record again, and it counts again at B, which held it.
+    let again = SignedRecord { signature: a.sign_knowledge_record(&by_a).expect("under the new key"), record: by_a.clone() };
+    let put = store.put_signed(again, b.fleet_id(), &b.knowledge_member_keys(), &external);
+    assert_eq!(put, Ok(Attribution::Verified { path: IssuerPath::Member(node_a.clone()), key: new_key, revoked_at_storage: false }));
+    let kept = store.signature(by_a.id()).expect("kept");
+    assert!(verify_issuer(&by_a, kept, b.fleet_id(), &b.knowledge_member_keys(), &external).is_current());
 
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;

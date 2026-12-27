@@ -32,6 +32,8 @@ This feature is turned on in code, in a build with `tls` (`mycelium::knowledge` 
   only verified records count; nothing sets it for you.
 - `put_signed` on the [`KnowledgeStore`](../../src/knowledge/store.rs) or the `DurableKnowledgeStore` for any record
   from another node; `put` keeps one unverified.
+- `GossipAgent::sign_knowledge_record` and `sign_knowledge_head` (feature `compliance`): this node signs its own, for its fleet. An
+  outside issuer signs with [`SignedRecord::sign`](../../src/knowledge/store.rs) and its own key.
 - [`DurableKnowledgeStore`](../../src/knowledge/durable.rs): the records on the node-local journal; the semantic gate is
   [`src/knowledge/gate.rs`](../../src/knowledge/gate.rs).
 - [`observations`](../../mycelium-reason/src/knowledge.rs) (`mycelium-reason`, `knowledge`): trace events as observation
@@ -55,7 +57,15 @@ its output without failing CI; the check is the semantic gate, `make gate-knowle
 - No guarantee or rule id of its own: the knowledge layer registers nothing in the
   [guarantee catalogue](../reference/guarantee-catalogue.md); a verified record whose key is revoked after it was stored
   stops counting ([node identity](node-identity.md) for revocation).
-- **Not built:** attribution for records stored with `put` — the default reader policy counts them; evidence that
+- **A member's record, head or cohort declaration counts in one fleet**, the one it was signed for. An outside issuer's record
+  counts wherever a reader has configured its key. A reader with no `[tls]` is in no fleet: it reads outside issuers' records and no
+  member's (`a_members_record_does_not_count_in_another_fleet`, `an_outside_issuers_record_reads_the_same_in_every_fleet`).
+- **A replaced key and a stolen one differ.** What a [replaced key](../operations/cert-rotation.md) signed still counts, whatever
+  date it bears. What a stolen key signed counts for nothing, whatever date it bears: a record's date is its signer's word, and a
+  thief would write an earlier one. An honest node must [sign its records again](../guide/23-knowledge.md#after-a-key-is-stolen)
+  (`a_record_signed_again_takes_the_new_signature_and_no_worse_one`).
+- **Not built:** a record made with a replaced key after its replacement is not told from an earlier one, nor is a head;
+  attribution for records stored with `put` — the default reader policy counts them; evidence that
   resolving this way improves outcomes — a research question, not a deliverable;
   protection against a dishonest issuer beyond attribution; last-writer-wins, deliberately
   ([guide 23 § What this does not establish](../guide/23-knowledge.md#what-this-does-not-establish)).

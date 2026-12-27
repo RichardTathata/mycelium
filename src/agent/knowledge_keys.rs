@@ -13,9 +13,11 @@
 use std::collections::HashMap;
 
 use super::GossipAgent;
-use crate::knowledge::issuer::{MemberKeys, SignAsMemberError};
+use crate::knowledge::issuer::{Issued, MemberKeys, SignAsMemberError};
+use crate::knowledge::store::Head;
 use crate::knowledge::{IssuerId, KnowledgeRecord};
 use crate::node_id::NodeId;
+use mycelium_core::sig;
 
 impl GossipAgent {
     /// This node's current view of every member's identity keys, for
@@ -35,18 +37,28 @@ impl GossipAgent {
     /// ([`IssuerId::for_node`] of this node's id).
     ///
     /// The refusal is the point: this API never produces a signature a reader would check against
-    /// another member's keys. (A key holder can of course sign arbitrary bytes with
-    /// [`sign_with_identity`](Self::sign_with_identity); such a signature still verifies only under
-    /// this node's keys, so it cannot make this node another issuer.)
+    /// another member's keys. The signature is for this node's fleet ([`fleet_id`](Self::fleet_id)) and counts in no other.
     pub fn sign_knowledge_record(
         &self,
         record: &KnowledgeRecord,
-    ) -> Result<[u8; 64], SignAsMemberError> {
-        let mine = IssuerId::for_node(&self.node_id);
-        if record.issuer() != &mine {
-            return Err(SignAsMemberError::NotThisMember { issuer: record.issuer().clone() });
+    ) -> Result<sig::Signature, SignAsMemberError> {
+        self.sign_issued(Issued::Record, record.issuer(), &record.canonical_bytes())
+    }
+
+    /// Sign `head` with this node's identity key — **only if the stream is this node's**, as
+    /// [`sign_knowledge_record`](Self::sign_knowledge_record).
+    pub fn sign_knowledge_head(&self, head: &Head) -> Result<sig::Signature, SignAsMemberError> {
+        self.sign_issued(Issued::Head, &head.issuer, &head.canonical_bytes())
+    }
+
+    fn sign_issued(&self, what: Issued, issuer: &IssuerId, payload: &[u8]) -> Result<sig::Signature, SignAsMemberError> {
+        if issuer != &IssuerId::for_node(&self.node_id) {
+            return Err(SignAsMemberError::NotThisMember { issuer: issuer.clone() });
         }
-        self.sign_with_identity(&record.canonical_bytes()).ok_or(SignAsMemberError::NoIdentity)
+        let tls = self.task_ctx.tls.get().ok_or(SignAsMemberError::NoIdentity)?;
+        let key = sig::SecretKey::ed25519(&tls.signing_key());
+        // It fails without a fleet, which is given, or for a key of another suite, which this is not.
+        what.sign(issuer, payload, &key, Some(tls.fleet())).map_err(|_| SignAsMemberError::NoIdentity)
     }
 }
 
