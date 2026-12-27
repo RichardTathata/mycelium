@@ -2369,18 +2369,43 @@ mod tests {
         assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
         assert!(!stageable(&prov, &line("route", &unbound)), "an unbound key's line is not staged");
         assert!(!stageable(&prov, &line("text", &unbound)), "in no namespace: an unbound key provides nothing here");
-        // Nor one nobody it trusts signed: any member can gossip such a line. Seen failing first on the unsigned one: it was staged.
-        let mut altered = line("text", &bound);
-        altered.requires.disk_bytes += 1;
-        for (what, entry) in [
-            ("unsigned", InstallableEntry::new(Capability::new("text", "echo"), id)),
-            ("a stranger's", line("text", &PairKey::for_demo(78))),
-            ("altered after signing", altered),
-        ] {
-            assert!(!stageable(&prov, &entry), "{what}: its bytes were pulled");
-        }
         let expired = InstallableEntry::new(Capability::new("text", "echo"), id).with_validity(1, 1).signed_by(&bound).unwrap();
         assert!(!stageable(&prov, &expired), "an expired line is not staged: nothing installs from it");
+    }
+
+    /// Whether a stem that trusts key 76 for `text` stages `line`, a line for `text/echo`.
+    fn staged_by_a_trusting_stem(line: impl FnOnce(InstallableEntry) -> InstallableEntry) -> bool {
+        let mut prov = Provisioner::new(unstarted(), Arc::new(WasmHost::new().unwrap()), InstallableCatalog::new(),
+            Arc::new(crate::InMemorySource::new()), 1.0).unwrap();
+        let publisher = PairKey::for_demo(76).id();
+        let mut bindings = crate::catalog::PublisherBindings::new();
+        bindings.bind(publisher, vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
+        prov.require_provenance(vec![publisher]).unwrap();
+        prov.bind_publishers(bindings).unwrap();
+        stageable(&prov, &line(InstallableEntry::new(Capability::new("text", "echo"), crate::artifact::ArtifactId::of(ECHO_COMPONENT))))
+    }
+
+    /// Any member can gossip a line. Seen failing first: its bytes were pulled and served.
+    #[tokio::test]
+    async fn a_stem_does_not_stage_an_unsigned_line() {
+        assert!(staged_by_a_trusting_stem(|e| e.signed_for_test(&PairKey::for_demo(76))), "plant: the trusted publisher's line stages");
+        assert!(!staged_by_a_trusting_stem(|e| e));
+    }
+
+    /// Seen failing first, as the unsigned one.
+    #[tokio::test]
+    async fn a_stem_does_not_stage_a_strangers_line() {
+        assert!(!staged_by_a_trusting_stem(|e| e.signed_for_test(&PairKey::for_demo(78))));
+    }
+
+    /// Seen failing first, as the unsigned one: the trusted publisher's line, changed after it was signed.
+    #[tokio::test]
+    async fn a_stem_does_not_stage_an_altered_line() {
+        assert!(!staged_by_a_trusting_stem(|e| {
+            let mut e = e.signed_for_test(&PairKey::for_demo(76));
+            e.requires.disk_bytes += 1;
+            e
+        }));
     }
 
     /// SR3, planned test: **`stem.activation_confined` and `stem.activation_egress` are core guarantees**, and the stem
