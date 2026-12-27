@@ -84,7 +84,8 @@
 //! [`Award`] in what `commit_award` returned. Put them back with [`ContractNet::announce_again`], [`ContractNet::reassert_close`] and
 //! [`ContractNet::award_again`]; none decides anything new. `announce` with the very same terms, criteria and deadline returns the
 //! announcement that stands, so a restart that announces them again loses no offer. A deadline computed anew is another deadline, and so another
-//! announcement.
+//! announcement; after an award, that is a second job. Before you announce something else under the name, put the last one back
+//! (`announce_again`): the new one is then dated after it, whatever the clock says.
 //!
 //! **Where work must not be done twice, award linearizably** ([`ContractNet::commit_award_linearizable_verified`]). On the plain path one
 //! award for one announcement is the declarer's own promise, kept by what it holds: a handle that committed an award, or was given it
@@ -95,7 +96,9 @@
 //! returns an `Option` or a `Vec`): beside the new key, one that was *replaced* keeps its records standing, as
 //! [`past_identity_keys`](mycelium::GossipAgent::past_identity_keys) does for a node's. One that was *stolen* is left out, and nothing it
 //! signed counts. The declarer then signs the same announcement, close and award again, with `signed`, and puts them back as above. What
-//! names a record leaves its signature out, so every offer still answers. An award in the consensus slot cannot be replaced: that name
+//! names a record leaves its signature out, so every offer still answers. (Announcing the same words under the new key makes another
+//! announcement instead.) **A replaced key keeps all its power while the directory gives it**, for new records too, and nothing here ends
+//! that: leave out one that may have leaked. An award in the consensus slot cannot be replaced: that name
 //! is spent.
 //!
 //! Heads and terms are in the gossip KV; offers, reports and assessments are the companion's streams
@@ -773,6 +776,9 @@ impl AwardRule {
 
 /// The contract net, from one participant's point of view: a handle over the public KV API.
 ///
+/// **A declarer makes one, and clones it** where it needs more: the clones share what it decided, and a second `new` knows nothing of the
+/// first's closes and awards, as after a restart.
+///
 /// `me` is this participant's name in the records — a node, a principal, a driver; the companion
 /// does not mint identity and does not check it (item 7's caller context and item 5's mandates are
 /// where authority lives; CN3 checks the award against a mandate epoch where one exists).
@@ -822,14 +828,14 @@ impl ContractNet {
     }
 
     /// Hold `award` as this declarer's decision on its announcement. Refused when it made another; the same one, signed
-    /// anew, takes the first one's place.
+    /// anew, takes the first one's place, and without its signature it does not.
     fn decide(&self, award: &Award) -> Result<(), CommitmentRefusal> {
         if award.declarer != self.me {
             return Ok(());
         }
         let mut minted = self.minted();
         if let Some(kept) = minted.awards.get(&award.announcement_sha256)
-            && kept.canonical_bytes() != award.canonical_bytes()
+            && (kept.canonical_bytes() != award.canonical_bytes() || (kept.is_signed() && !award.is_signed()))
         {
             return Err(CommitmentRefusal::AlreadyAwarded(Box::new(kept.clone())));
         }
@@ -952,14 +958,18 @@ impl ContractNet {
     /// **Is the announcement you hold still the one that stands?** It comes back if it is. If the same declarer has signed a later one,
     /// by `announced_at_ms`, that comes back: judge its terms, and hold it instead. Anything else is
     /// [`CommitmentRefusal::HeadDiffers`], an older one the declarer did sign among them: having held the newer is what tells
-    /// them apart, so a caller that keeps what this returns never goes back.
+    /// them apart, so a caller that keeps what this returns never goes back. The one you hold comes back as it stands: signed again, if the
+    /// declarer changed its key and did that. **Keep what comes back**; under the new key alone, the old copy proves nothing.
     pub fn announcement_since<K: IntoIterator<Item = [u8; 32]>>(
         &self,
         held: &Announcement,
         resolve: impl Fn(&str) -> K,
     ) -> Result<Announcement, CommitmentRefusal> {
         let differs = match self.head_is(held) {
-            Ok(()) => return Ok(held.clone()),
+            Ok(()) => {
+                let as_it_stands = self.announcement_of_verified(&held.requirement, &held.declarer, resolve);
+                return Ok(as_it_stands.filter(|head| head.sha256() == held.sha256()).unwrap_or_else(|| held.clone()));
+            }
             Err(differs) => differs,
         };
         match self.announcement_of_verified(&held.requirement, &held.declarer, resolve) {
@@ -1298,7 +1308,8 @@ impl ContractNet {
     ///
     /// **It never chooses twice for one announcement**: an award this handle committed or was given back
     /// ([`award_again`](Self::award_again)) is [`CommitmentRefusal::AlreadyAwarded`] though a member wrote over it or deleted it. A
-    /// declarer that restarted and did not keep its award cannot tell a hidden one from none, and chooses again.
+    /// declarer that restarted and did not keep its award cannot tell a hidden one from none, and chooses again. So does a second handle:
+    /// make one for a declarer, and clone it.
     ///
     /// **Not unsteerable:** a close names offers by log position and hash, and the award re-reads them from the
     /// stream — so a member who deletes or rewrites another participant's named offer removes it from the
@@ -1362,7 +1373,8 @@ impl ContractNet {
     ///
     /// **Keep the [`Award`] this returns**, as you keep the close: any member can write over the plain key, and
     /// [`award_again`](Self::award_again) puts it back. `Ok` means that a reader of this node's store finds it. Refused as
-    /// [`CommitmentRefusal::AlreadyAwarded`] when this declarer made another on the same announcement, and as
+    /// [`CommitmentRefusal::AlreadyAwarded`] when this declarer made another on the same announcement, or this one signed stands and is given
+    /// without its signature, and as
     /// [`CommitmentRefusal::AwardNotWritten`], writing nothing, when another award stands in the consensus slot, which readers read
     /// first.
     pub async fn commit_award(&self, award: Award) -> Result<Awarded, CommitmentRefusal> {
@@ -1370,6 +1382,12 @@ impl ContractNet {
         let in_slot = self.agent.consensus().consensus_get(&award_key(&award.requirement)).and_then(|b| decode::<Award>(&b));
         if let Some(standing) = in_slot.filter(|standing| *standing != award) {
             return Err(CommitmentRefusal::AwardNotWritten { standing: Some(Box::new(standing)) });
+        }
+        // The same award without its signature would take the proof away from every reader.
+        if !award.is_signed()
+            && let Some(signed) = self.award_of(&award.requirement).filter(|found| found.is_signed() && found.canonical_bytes() == award.canonical_bytes())
+        {
+            return Err(CommitmentRefusal::AlreadyAwarded(Box::new(signed)));
         }
         // Before the write: one whose receipt is lost may stand all the same, and is this declarer's decision.
         self.decide(&award)?;
@@ -2607,14 +2625,17 @@ mod tests {
         hub.announce_again(&again).unwrap();
         let closed = hub.reassert_close(&again, &close.clone().signed(fleet, &new)).unwrap();
         hub.award_again(&award.clone().signed(fleet, &new)).await.unwrap();
-        let held = driver.announcement_of_verified("r", "hub", stolen);
+        // The driver that holds the copy under the old key is given the one that stands; a stripped copy gives it its own back.
+        let held = driver.announcement_since(&first, stolen).ok();
+        let _ = agent.kv().set("cn/r", encode(&Announcement { signature: None, ..first.clone() }));
+        let stripped = driver.announcement_since(&again, stolen).ok();
         let back = (hub.close_of_verified(&again, "hub", stolen), hub.award_of_verified(&again, "hub", stolen));
         agent.shutdown().await;
 
         assert_eq!(stands, (Some(close.clone()), Some(award.clone())), "a replaced key's records stand");
         assert_eq!(gone, (None, None));
         assert_eq!((again.sha256(), closed.sha256() != close.sha256()), (first.sha256(), true));
-        assert_eq!((held, back.0), (Some(again), Some(closed)));
+        assert_eq!((held, stripped, back.0), (Some(again.clone()), Some(again), Some(closed)));
         assert_eq!(back.1.map(|a| (a.participant.clone(), a.canonical_bytes())), Some(("driver-a".to_string(), award.canonical_bytes())));
     }
 
@@ -2648,6 +2669,71 @@ mod tests {
         let nothing = agent.kv().get("cn/r/award").is_none() && agent.kv().get("cn/r/award/award").is_none();
         agent.shutdown().await;
         assert!(matches!((plain, slot), (Some(CommitmentRefusal::Name(_)), Some(CommitmentRefusal::Name(_)))) && nothing);
+    }
+
+    /// **`Ok` is said of what a reader finds after the write.** While the award waits for its receipt a member takes the consensus slot, or
+    /// writes over the plain key.
+    #[tokio::test]
+    async fn an_award_overtaken_while_it_waits_for_its_receipt_is_not_reported_as_made() {
+        for in_the_slot in [true, false] {
+            let port = mycelium::test_util::alloc_port();
+            let dir = std::env::temp_dir().join(format!("myc-cn-between-{port}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            let mut tls = mycelium::config::TlsConfig::default();
+            tls.auto_cert_dir = dir.join("tls");
+            cfg.tls = Some(tls);
+            let mut persistence = mycelium::config::PersistenceConfig::new(dir.join("data"));
+            persistence.sync_mode = mycelium::config::SyncMode::Flush;
+            cfg.persistence = Some(persistence);
+            let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+            agent.start().await.unwrap();
+            let keys = keys_for(&[("hub", 91), ("driver-a", 92)]);
+            let hub = ContractNet::new(Arc::clone(&agent), "hub");
+            let first = hub.announce_signed("r", "1 crate", "any", 10, Some(&keys["hub"]), 1).unwrap();
+            ContractNet::new(Arc::clone(&agent), "driver-a").offer_signed(&first, "2 km", Some(&keys["driver-a"]), 2).unwrap();
+            hub.close(&first, Some(&keys["hub"]), 10).unwrap();
+            let plan = hub.plan_award("r", AwardRule::LowestParticipant, 10).unwrap().signed(hub.fleet_id().unwrap(), &keys["hub"]);
+            let theirs = Award { participant: "mallory".into(), signature: None, ..plan.clone() };
+            let mut commit = Box::pin(hub.commit_award(plan));
+            let waiting = std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(commit.as_mut(), cx).is_pending())).await;
+            if in_the_slot {
+                ContractNet::new(Arc::clone(&agent), "mallory").commit_award_linearizable(theirs).await.unwrap();
+            } else {
+                let _ = agent.kv().set("cn/r/award", encode(&theirs));
+            }
+            let got = commit.await.err();
+            agent.shutdown().await;
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(waiting, "the premise: written, and waiting for the disk");
+            assert!(matches!(&got, Some(CommitmentRefusal::AwardNotWritten { standing: Some(a) }) if a.participant == "mallory"), "{in_the_slot} {got:?}");
+        }
+    }
+
+    /// The same award without its signature does not take the signed one's place, from the handle that made it or from another.
+    #[tokio::test]
+    async fn an_award_does_not_lose_its_signature() {
+        let (agent, hub, _driver, keys, first) = announced("1 crate").await;
+        let resolve = |p: &str| keys.get(p).map(|k| k.verifying_key().to_bytes());
+        hub.close(&first, Some(&keys["hub"]), 10).unwrap();
+        let plan = hub.plan_award_verified(&first, AwardRule::LowestParticipant, 10, "hub", resolve).unwrap();
+        let signed = plan.clone().signed(hub.fleet_id().unwrap(), &keys["hub"]);
+        hub.commit_award(signed.clone()).await.unwrap();
+        let refused = [
+            hub.commit_award(plan.clone()).await.err(),
+            hub.award_again(&plan).await.err(),
+            ContractNet::new(Arc::clone(&agent), "hub").commit_award(plan).await.err(),
+        ];
+        let read = hub.award_of_verified(&first, "hub", resolve);
+        // Hidden, it is still the handle's, and signed.
+        let _ = agent.kv().delete("cn/r/award");
+        let from_memory = hub.commit_award(Award { signature: None, ..signed.clone() }).await.err();
+        agent.shutdown().await;
+        for r in refused.into_iter().chain([from_memory]) {
+            assert!(matches!(&r, Some(CommitmentRefusal::AlreadyAwarded(a)) if **a == signed), "{r:?}");
+        }
+        assert_eq!(read, Some(signed));
     }
 
     /// **What a member can still do when every signature is checked**, pinned so that closing one is seen (the crate doc's list).

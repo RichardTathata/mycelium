@@ -13072,7 +13072,7 @@ were not signed at all.
 - **`commit_award_linearizable_verified` checks what goes in**: an award not signed by the declarer you name, or of another announcement, is
   refused before the round (`AwardUnproven`, `AwardNotForThisAnnouncement`). It spent the name before.
 - **`commit_award` answers `Ok` only for an award a reader finds** (`AwardNotWritten`): one that lost to a record in the consensus slot was
-  reported as made.
+  reported as made. The same award without its signature does not replace a signed one.
 - **A requirement's name has no `/`** and is not empty (`CommitmentRefusal::Name`): `r/award` hid the award of `r`.
 - **A linearizable award is decided once for a name.** After a changed announcement the slot holds the earlier award, and the
   commit is refused as `AwardAnswersAnotherAnnouncement`: use a new name.
