@@ -79,11 +79,12 @@ This feature is turned on in code.
   client proves possession with its client-certificate key: an execution authority attached to the node is fed each
   client principal's current key, replaced only by a newer issuance
   ([`SharedExternalIssuers`](../../src/knowledge/issuer.rs)). A client key verifies a possession proof and nothing
-  else — no mandate, checkpoint, cohort declaration or removal (`verify_signed_by` reads configured keys only). The
+  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` and `verify_signed_by` read configured keys only). The
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record
-  is checked against every key the node has held; the resource is carried,
+  is checked against every key the node has held. The grant itself ends with the key that signed it: a rotation retires that key, a
+  provider then refuses the grant (`SignedUnderRevokedKey`), and its holder asks again; the resource is carried,
   not checked against a call's. A principal without a certificate on record is refused (`not_a_client_holder`,
   `not_a_member`). From the SDKs: `McpClient.request_grant` / `requestGrant`, `grant_status` / `grantStatus`,
   `wait_for_grant` / `waitForGrant`, and `call_tool(…, grant=…)` / `callTool(…, { grant })`, which proves possession
@@ -391,7 +392,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   - **at the key, anything other than *never written* reads used**: a marker that verifies (signed by the door's
     node, its body naming the grant, the door and the use), a value that does not, a tombstone, a release made at
     another door. Each odd reading is counted: `GET /stats` `grant_use` and
-    `mycelium_grant_use_reads_total{reading}` (`tombstone`, `unverifiable`, `legacy`, `release_elsewhere`,
+    `mycelium_grant_use_reads_total{reading}` (`tombstone`, `unverifiable`, `release_elsewhere`,
     `release_forged`, `release_replayed`, `superseded`, `not_stored`);
   - **the door reads its own marker write's receipt**: a write that lost to a newer value at the key refuses the
     call, its reason ending `(grant_use_superseded)` — or `(grant_use_not_stored)` when the node's store applied
@@ -438,7 +439,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
 - **What a door's journal does not survive, stated.** A node restarted **under a new address** is a new door
   with an empty journal (the journal sits under the node's id): it reads uses the old address made from the KV
   only. An entry that does not decode is skipped, logged and counted (`GET /stats`
-  `grant_use_journal_undecoded`), which forgets that use; a deleted
+  `grant_use_journal_undecoded`), which forgets that use; a journal with an entry of Mycelium 2.x or of a later form, or one that cannot be read, refuses the start instead
+  ([§280](../guide/deprecations.md#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)); a deleted
   journal file reads as empty. The journal is read whole at every start and never compacted. A build with
   `gateway` and `tls` and **without `compliance`** runs this path with no member-key view beyond the keys the
   node itself trusts (`trusted_keys`): a marker it cannot verify reads used and is counted `unverifiable`, and its

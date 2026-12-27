@@ -74,7 +74,7 @@ curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json
 | 03 | `elastic_intent` | ✅ shipped | elastic sizing as evaporating **intent** (operator-optional) |
 | 04 | `provisioning` ⭐ | ✅ shipped | the full **autonomic loop**: buffer in a tuple-space lane while peers self-provision the missing capability |
 | 05 | `federation_facts` | ✅ shipped | cross-domain edge discovery via self-certified AgentFacts |
-| 06 | `rotation` | ✅ shipped | zero-disruption identity rotation; pre-rotation facts still verify |
+| 06 | `rotation` | ✅ shipped | a live identity rotation that retires the old key; facts count under the new one |
 | 07 | `consensus` | ✅ shipped | multi-bloc agreement via cross-group consensus + leased (decaying) decisions |
 | 08 | `llm_pipeline` | ✅ shipped | LLM agents coordinating a multi-stage pipeline purely via a tuple space |
 | 09 | `mcp_toolgrowth` | ✅ shipped | an LLM agent grows the fabric's toolset at runtime — declares a need, the tool's **code arrives** (catalogue → pull → verify → instantiate), is bridged over MCP, then invoked |
@@ -213,15 +213,12 @@ The facts are self-certified by the node identity; trust is the *fetcher's* deci
 cargo run -p mycelium-coop-examples --bin rotation
 ```
 
-`depot-a` publishes a signed AgentFacts field, then **rotates its Ed25519 identity** mid-operation
-(routine hygiene). Its peer `depot-b` keeps verifying across the rotation: (1) the field before the
-rotation; (2) the **same old-key-signed field after the rotation** — it still verifies, because A's
-the certificate records of both keys stay and every verify path tries the whole **retained key set**;
-(3) a fresh field A signs with the new key.
+`depot-a` publishes a signed AgentFacts field, then **replaces its identity key** while it works (routine hygiene). Its peer
+`depot-b` (1) verifies the field before the rotation; (2) takes the new key by its certificate and sees the old one
+**retired** in the same step, so the field under it no longer counts; (3) verifies the field A publishes with the new key.
 
-**Philosophy beat:** key hygiene with **no disruption and no re-signing of history** — a retired key
-stays verifiable for what it signed. This is the runnable form of the retained-key-set fix
-(PR #51 / `crdt.rs::verify_any`).
+**Philosophy beat:** key hygiene that ends the old key. The node itself says so, in a record its new key signs, and whoever
+kept a copy of the old one can say nothing more in its name.
 
 ### 07 — `consensus`
 
@@ -328,7 +325,7 @@ cargo run -p mycelium-coop-examples --features wasm --bin catalog
 The **cluster-wide artifact catalogue**, end to end — the real path that demo 04's node-local
 `InMemorySource` shortcut stands in for, with no build-time embedding and no hardcoded providers.
 CI (plain code, no node) reads the component **from disk at runtime**, stores it in a durable
-**library** (`FsLibrarySource` directory + Ed25519-**signed manifest** — publisher keys never
+**library** (`FsLibrarySource` directory + **signed manifest** — publisher keys never
 touch a node). A `librarian` node takes the role (`spawn_librarian`): serves the library's bytes,
 advertises `artifact/librarian`, and syncs manifest → `installable/` catalogue. An `installer`
 **discovers** the entry via `InstallableCatalog::from_kv` (no registry server — the catalogue

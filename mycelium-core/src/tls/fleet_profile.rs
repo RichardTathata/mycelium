@@ -116,6 +116,20 @@ fn encode(fleet: &[u8], ml_dsa: &[u8]) -> Vec<u8> {
 ///
 /// `caGeneration` is read first, so a CA under the retired arc keeps the name of that refusal.
 pub fn fleet_profile(ca_cert_der: &[u8]) -> Result<FleetProfile, FleetProfileError> {
+    read_profile(ca_cert_der)
+}
+
+/// The fleet whose CA certificate `pem` is: a `ca-cert.pem`, as an operator hands it over. Refused: no certificate or more
+/// than one, any other block (a private key does not belong in it), and a certificate that is no 3.0 fleet CA's.
+pub fn fleet_of_ca_pem(pem: &str) -> Result<FleetId, String> {
+    let blocks = super::key_file::blocks(pem).map_err(|e| e.to_string())?;
+    match blocks.as_slice() {
+        [("CERTIFICATE", der)] => read_profile(der).map(|p| p.fleet).map_err(|e| e.to_string()),
+        _ => Err("it must hold one CERTIFICATE block and no other".into()),
+    }
+}
+
+fn read_profile(ca_cert_der: &[u8]) -> Result<FleetProfile, FleetProfileError> {
     use FleetProfileError as E;
     let generation = ca_generation(ca_cert_der).map_err(E::Generation)?;
     let values = tbs_extension_values(ca_cert_der, &fleet_profile_oid_der()).ok_or(E::Malformed)?;

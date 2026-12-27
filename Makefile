@@ -327,11 +327,10 @@ check-full: check doc-check-companions
 ## X2 — the stem-examples suite: a co-op demo run as stem nodes from one image fed its declaration
 ## directory (docker/docker-compose.stem-examples.yml). `make test-stem-examples` runs every recut demo;
 ## `make examples-both-ways DEMO=provisioning` runs the code binary and the stem fleet and greps the
-## same markers from both. The publisher key in the units is the public half of seed 42…42: `make stem-keys`.
+## same markers from both. The keys the units name are examples/units/keys/*.pem.
 COMPOSE_STEM   = docker compose -f docker/docker-compose.stem-examples.yml
 STEM_DEMOS    ?= provisioning catalog catalog_store mcp_toolgrowth model_deploy reheal_deploy llm_agent
-STEM_PUB_SEED ?= 4242424242424242424242424242424242424242424242424242424242424242
-.PHONY: test-stem-examples list-stem-examples examples-both-ways stem-keys
+.PHONY: test-stem-examples list-stem-examples examples-both-ways
 
 # Verification policy rule 3: each demo is a case, printed as `@@case@@ <suite>::<demo>` when it starts;
 # `make -s list-stem-examples` names them without Docker (cluster-suites.yml's stem job checks every one ran).
@@ -367,9 +366,6 @@ examples-both-ways:
 	echo "code run: All assertions passed"; \
 	fi
 	@$(MAKE) test-stem-examples STEM_DEMOS=$(DEMO)
-
-stem-keys:
-	@$(MAKE) -s federation-keys FED_ALPHA_SEED=$(STEM_PUB_SEED) FED_BETA_SEED=$(STEM_PUB_SEED) | head -1 | sed 's/^alpha/stem /'
 
 ## The public keys below are DERIVED from the suite's fixed test seeds: `make federation-keys`.
 .PHONY: test-federation test-federation-clean federation-keys

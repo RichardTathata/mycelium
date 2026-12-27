@@ -139,7 +139,7 @@ impl DoorWrite {
     }
 
     /// How the write ended, waiting no later than `deadline` for it; `None` at the deadline.
-    pub(crate) async fn settled_by(&self, deadline: std::time::Instant) -> Option<DoorSettled> {
+    pub(crate) async fn settled_by(&self, deadline: &mut mycelium_core::sim_seam::Deadline) -> Option<DoorSettled> {
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -147,14 +147,7 @@ impl DoorWrite {
             if let Some(settled) = self.settled.get() {
                 return Some(settled.clone());
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-answer-bound", left.as_millis() as u64) => {}
-            }
+            deadline.unless(noted).await?;
         }
     }
 }
@@ -251,7 +244,8 @@ pub enum CancelClass {
     /// (`rpc/respond` `"stopped": true`, I4's PR 3b): the subscriber's word, never the node's inference.
     Stopped,
     /// The provider holds the revocation and asked the work under the term to stop; that work had not ended when it
-    /// answered ([`CANCEL_CONFIRM_WAIT_MS`]). A stop asked for, not a stop seen.
+    /// answered ([`CANCEL_CONFIRM_WAIT_MS`]). A stop asked for, not a stop seen: also when the work's end comes in the instant that
+    /// wait runs out.
     StopRequested,
     /// The provider holds the revocation and asked the work to stop, and the agent doing it made **no promise to
     /// stop** — a door that forwards or streams the call, a component that is never interrupted. The provider cannot
@@ -511,7 +505,7 @@ impl InFlight {
 
     /// The running forward's receipt class, waiting up to `within_ms` for it.
     async fn receipt(&self, within_ms: u64) -> Option<CancelClass> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-forward-joined", within_ms);
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -519,14 +513,7 @@ impl InFlight {
             if let Some(class) = self.class.get() {
                 return Some(class.clone());
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-forward-joined", left.as_millis() as u64) => {}
-            }
+            deadline.unless(noted).await?;
         }
     }
 }
@@ -589,7 +576,7 @@ impl ForwardStats {
 /// [`CancelClass::Forgotten`] ([`read_repeat`]). A cancel that joins a forward in progress is given that forward's
 /// receipt, already so read.
 #[allow(clippy::too_many_arguments)]
-async fn forward_once(
+pub(super) async fn forward_once(
     ctx: &Arc<TaskCtx>,
     term: &str,
     target: NodeId,
@@ -686,12 +673,15 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
     }
     let stats = &ctx.call_issuer.cancel_forwards;
     let mut shutdown = ctx.shutdown_tx.subscribe();
-    let begun = mycelium_core::sim_seam::mono_instant();
-    let receipt_at = begun + Duration::from_millis(CANCEL_FORWARD_TIMEOUT_MS);
+    use mycelium_core::sim_seam::{deadline_ms, first_of, Deadline, First};
+    // Two bounds, each one wait of one length however often the loop comes round (#833): when the caller is answered, and when the
+    // next attempt is due. `due`: an attempt is due now.
+    let mut receipt = deadline_ms("authority/cancel-forward-receipt", CANCEL_FORWARD_TIMEOUT_MS);
+    let mut retry: Option<Deadline> = None;
+    let mut due = true;
     let mut settle = Some(settle);
     let mut attempts: tokio::task::JoinSet<(u32, Result<Bytes, super::rpc::RpcError>)> = tokio::task::JoinSet::new();
     let mut sent: u32 = 0;
-    let mut next_at = Some(begun);
     let mut answered = false;
     let mut superseded = false;
     // The attempts the provider refused because it does not know this node's key (#753), and that refusal.
@@ -707,10 +697,8 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
         if *shutdown.borrow() {
             break;
         }
-        let now = mycelium_core::sim_seam::mono_instant();
-        if let Some(at) = next_at
-            && at <= now
-        {
+        if std::mem::take(&mut due) {
+            retry = None;
             let now_ms = ctx.hlc.decision_now_ms();
             if sent < MAX_CANCEL_FORWARD_ATTEMPTS && (sent == 0 || now_ms < window_end_ms) {
                 let framed = match &signed {
@@ -728,29 +716,39 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                 attempts.spawn(async move { (i, attempt(&ctx2, target, framed).await) });
                 sent += 1;
                 stats.note_attempt(sent > 1);
-                next_at = (sent < MAX_CANCEL_FORWARD_ATTEMPTS).then(|| now + Duration::from_millis(retry_delay_ms(sent)));
-            } else {
-                next_at = None;
+                retry = (sent < MAX_CANCEL_FORWARD_ATTEMPTS).then(|| deadline_ms("authority/cancel-forward-retry", retry_delay_ms(sent)));
             }
         }
-        if next_at.is_none() && attempts.is_empty() {
+        if retry.is_none() && attempts.is_empty() {
             break;
         }
-        let wake = match (next_at, settle.is_some()) {
-            (Some(at), true) => Some(at.min(receipt_at)),
-            (Some(at), false) => Some(at),
-            (None, true) => Some(receipt_at),
-            (None, false) => None,
+        enum Event {
+            Shutdown,
+            Superseded,
+            Attempt(Result<(u32, Result<Bytes, super::rpc::RpcError>), tokio::task::JoinError>),
+        }
+        let event = async {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|v| *v) => Event::Shutdown,
+                _ = in_flight.superseded.notified() => Event::Superseded,
+                Some(done) = attempts.join_next(), if !attempts.is_empty() => Event::Attempt(done),
+            }
         };
-        let sleep_ms = wake.map(|w| w.saturating_duration_since(now).as_millis() as u64);
-        tokio::select! {
-            biased;
-            _ = shutdown.wait_for(|v| *v) => break,
-            _ = in_flight.superseded.notified() => {
+        let retries = retry.is_some();
+        let mut bounds: Vec<&mut Deadline> = retry.iter_mut().collect();
+        if settle.is_some() { bounds.push(&mut receipt); }
+        match first_of(&mut bounds, event).await {
+            First::Ran(0) if retries => due = true,
+            First::Ran(_) => {
+                if let Some(settle) = settle.take() { settle(unanswered(&refused, &refusal, sent)); }
+            }
+            First::Other(Event::Shutdown) => break,
+            First::Other(Event::Superseded) => {
                 superseded = true;
                 break;
             }
-            Some(done) = attempts.join_next(), if !attempts.is_empty() => {
+            First::Other(Event::Attempt(done)) => {
                 if let Ok((i, Ok(bytes))) = done {
                     // #753: the provider may learn this node's key a moment later, and must hear of the cancel then: the
                     // call it cancels can have reached it by now. Sent again as a call is, then on the back-off.
@@ -758,8 +756,8 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                         && matches!(&class, CancelClass::Refused(why) if why == super::gateway_caller::CallerError::UnknownSigner.code())
                     {
                         let soon = super::gateway_caller::UNKNOWN_SIGNER_RESEND_MS.get(refused.len());
-                        if let (Some(at), Some(ms)) = (next_at, soon) {
-                            next_at = Some(at.min(mycelium_core::sim_seam::mono_instant() + Duration::from_millis(*ms)));
+                        if let Some(ms) = soon {
+                            retry = retry.take().map(|r| r.sooner(deadline_ms("authority/cancel-forward-retry", *ms)));
                         }
                         refused.push(i);
                         refusal = Some(class);
@@ -780,12 +778,6 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                     break;
                 }
             }
-            _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-forward-retry", sleep_ms.unwrap_or(0)), if sleep_ms.is_some() => {}
-        }
-        if mycelium_core::sim_seam::mono_instant() >= receipt_at
-            && let Some(settle) = settle.take()
-        {
-            settle(unanswered(&refused, &refusal, sent));
         }
     }
     // Dropped with the set: no unanswered attempt outlives the forward.
@@ -959,7 +951,7 @@ impl CallSink {
     /// answer was noted in time — read as no stop seen.
     #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
     pub(crate) async fn forwarded_class(&self, after: u64, within_ms: u64) -> Option<CancelClass> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-forwarded", within_ms);
         loop {
             let noted = self.forwarded_note.notified();
             tokio::pin!(noted);
@@ -967,14 +959,7 @@ impl CallSink {
             if let Some(class) = self.answer_after(after) {
                 return Some(class);
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-forwarded", left.as_millis() as u64) => {}
-            }
+            deadline.unless(noted).await?;
         }
     }
 
@@ -1072,7 +1057,7 @@ pub(crate) fn not_to_be_sent(ctx: &TaskCtx, term: Option<&str>) -> bool {
 /// counted (`revokes_past_bound`). A write the disk refuses is logged, as before. Without the node's context to run it
 /// on (`CallIssuer::owner`, set at start) it runs here, unbounded, as before §9 O17.
 pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'static str) {
-    let started = mycelium_core::sim_seam::mono_instant();
+    let mut bound = mycelium_core::sim_seam::deadline_ms("authority/revoke-bound", cancel_answer_bound_ms(ctx));
     let report = move |term: &str, r: Result<bool, super::call_issuer::RevokeRefusal>| {
         if let Err(e) = r {
             tracing::warn!(term, site, "a call not sent could not be revoked on disk: {e:?}");
@@ -1094,13 +1079,9 @@ pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'stati
             let _ = tx.send(());
         }
     });
-    let left = (started + Duration::from_millis(cancel_answer_bound_ms(ctx))).saturating_duration_since(mycelium_core::sim_seam::mono_instant());
     // Written only on the task's own word: a sender dropped without it (the task dropped — spawned at shutdown, or
     // aborted) is not a write done, and is answered and counted as one past the bound (#1028's review, M5).
-    let written = tokio::select! {
-        done = done_rx => done.is_ok(),
-        _ = mycelium_core::sim_seam::sleep_ms("authority/revoke-bound", left.as_millis() as u64) => false,
-    };
+    let written = matches!(bound.unless(done_rx).await, Some(Ok(())));
     if !written {
         ctx.call_issuer.cancel_forwards.revokes_past_bound.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
@@ -1327,8 +1308,9 @@ fn admit(ctx: &TaskCtx, req: &super::rpc::RpcRequest) -> Result<Admitted, Vec<u8
     let Ok(v) = serde_json::from_slice::<Value>(&req.payload()) else {
         return Err(refused(ctx, "malformed", "the cancel-forward is not JSON"));
     };
-    let Some(signed) = v.get("checkpoint").cloned().and_then(|c| serde_json::from_value::<SignedRevocationCheckpoint>(c).ok()) else {
-        return Err(refused(ctx, "malformed", "the cancel-forward carries no revocation checkpoint"));
+    let Some(carried) = v.get("checkpoint") else { return Err(refused(ctx, "malformed", "the cancel-forward carries no revocation checkpoint")) };
+    let Ok(signed) = serde_json::from_value::<SignedRevocationCheckpoint>(carried.clone()) else {
+        return Err(refused(ctx, "malformed", "the cancel-forward's revocation checkpoint is not in the 3.0 form (docs/guide/deprecations.md §280)"));
     };
     let (sender, via_is_sender) = match super::gateway_caller::verify(ctx, req) {
         Ok(Some(c)) if matches!(c.attestation, super::gateway_caller::CallerAttestation::Signed { .. }) && c.principal == node_principal(&c.via) => {
@@ -1359,7 +1341,7 @@ fn predating(_ctx: &TaskCtx) -> bool {
 
 /// Hold the revocation, ask the work to stop, and say what happened — waiting up to [`CANCEL_CONFIRM_WAIT_MS`] for
 /// work whose agent promised to stop to end, if `wait`.
-async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckpoint, wait: bool) -> Vec<u8> {
+pub(super) async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckpoint, wait: bool) -> Vec<u8> {
     #[cfg(test)]
     if test_hooks::take_panic(&test_hooks::PANIC_IN_ANSWER, &ctx.node_id) {
         panic!("a test's planted panic in the provider's answer");
@@ -1371,7 +1353,7 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
         return json!({ "v": 1, "class": "not_registered" }).to_string().into_bytes();
     }
     let now = ctx.hlc.decision_now_ms();
-    let class = match authority.hold_call_revocation(by, signed, now, &super::gateway_member_keys(ctx)) {
+    let class = match authority.hold_call_revocation(by, signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx)) {
         CallRevocationHeld::Malformed => return refused(ctx, "malformed", "not a revoking checkpoint for one call: scope"),
         CallRevocationHeld::NotVerified => return refused(ctx, "not_verified", "the checkpoint does not verify under the issuing gateway's node key"),
         CallRevocationHeld::NotHeld => "not_held",
@@ -1397,7 +1379,7 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
                 (_, u) if u > 0 => "unbounded",
                 _ if !wait => "stop_requested",
                 _ => {
-                    let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(CANCEL_CONFIRM_WAIT_MS);
+                    let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-confirm", CANCEL_CONFIRM_WAIT_MS);
                     loop {
                         let ended = authority.work_ended();
                         // A registration whose agent promised to stop can still end as a release the provider cannot
@@ -1411,13 +1393,8 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
                             }
                             _ => {}
                         }
-                        let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-                        if left.is_zero() {
+                        if deadline.unless(ended).await.is_none() {
                             break "stop_requested";
-                        }
-                        tokio::select! {
-                            _ = ended => {}
-                            _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-confirm", left.as_millis() as u64) => {}
                         }
                     }
                 }
@@ -1544,7 +1521,7 @@ impl Answering {
 
     /// The answer, once given, waiting up to `within_ms` for it.
     async fn wait(&self, within_ms: u64) -> Option<Vec<u8>> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/cancel-answer-joined", within_ms);
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -1555,14 +1532,7 @@ impl Answering {
             if self.abandoned.load(Ordering::SeqCst) {
                 return None;
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-answer-joined", left.as_millis() as u64) => {}
-            }
+            deadline.unless(noted).await?;
         }
     }
 }

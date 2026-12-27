@@ -125,8 +125,8 @@ transition (Tier B), and an unauthorized caller rejected and sealed at a provide
 
 The strong mechanisms below the guardrail compose without new code:
 
-- **Self-sovereign key revocation** (`GossipAgent::revoke_identity_key`, `compliance`). A node revokes
-  one of *its own* Ed25519 keys; once the revocation gossips, that key fails verification fleet-wide
+- **Self-sovereign key revocation** (`GossipAgent::revoke_identity_key`, `compliance`). A node says
+  that one of *its own* earlier keys was stolen, and since when; once the revocation gossips, that key fails verification fleet-wide
   (`known_verifying_keys` minus the revoked set), and this flows transitively — a role claim or audit
   record signed by the revoked key reads back as void. This is the key-hygiene / compromise-recovery
   path. It is **self-sovereign** on purpose: no node can revoke another's key (that would be the
@@ -161,7 +161,8 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
 
 **The five gates** an agent-published function passes, and where each is enforced:
 
-1. **A publisher key is an identity.** The entry is signed (`mycelium-artifact publish --key`), and
+1. **A publisher key is an identity.** The entry is signed by a key pair (`mycelium-artifact keygen`, then `publish --key`),
+   until a date it states, and
    a host installs only what a key in `[hosts].trusted_publishers` vouched for — provenance, not just
    integrity (`Provisioner::require_provenance`) — and only in a namespace that key is bound to in
    `[hosts].publisher_namespaces` (`Provisioner::bind_publishers`). A trusted key no binding names provides
@@ -177,7 +178,7 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
 4. **A second signature before promotion** (D20). A description with `proposed = true` publishes an
    entry the host loads only into a **shadow lane** — advertised as `{ns}/{name}.shadow`, callable
    by name for comparison, never resolved by the requirer's filter, so it takes no demand — until a
-   key in `[hosts].trusted_reviewers` co-signs it (`mycelium-artifact accept`). A shadow keeps its state
+   key in `[hosts].trusted_reviewers` co-signs it (`mycelium-artifact accept`) for the host's fleet. A shadow keeps its state
    apart from the incumbent's: its KV subtree and signal family are those of the namespace `{ns}.shadow`,
    which no catalogue line may provide (`deprecations.md` §237). A forged acceptance
    fails `verify` and promotes nothing. *An agent proposed and a reviewer accepted* is then a fact in

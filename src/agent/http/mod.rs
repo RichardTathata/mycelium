@@ -169,6 +169,8 @@ use mcp_provide::*;
 use mesh::*;
 use node::*;
 use overlay::*;
+#[cfg(feature = "consensus")]
+pub(crate) use overlay::release_log_claims;
 use schedules::*;
 use signals::*;
 
@@ -560,6 +562,8 @@ pub(super) fn build_gateway(
     // cluster-wide exclusion already exist; this is the missing trigger surface.
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
+    #[cfg(feature = "tls")]
+    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/client-cert", post(gw_identity_client_cert));
@@ -998,6 +1002,10 @@ mod listener_tests;
 /// Post-360 hardening row E: the gateway remainder, one test per promise.
 #[cfg(test)]
 mod remainder_tests;
+
+/// The end of the lease that was decided, for a leader and for a log group's consumer (#1201).
+#[cfg(all(test, feature = "consensus"))]
+mod lease_end_tests;
 
 /// Adopter-surface Y12: a client's schedule run stream — runs received, acknowledged or not, a missed run decided
 /// while no client held, one key per slot under a partition.

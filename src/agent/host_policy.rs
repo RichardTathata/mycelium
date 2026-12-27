@@ -183,33 +183,24 @@ impl HostPolicy {
     /// Whether an entry signed by a publisher other than the operator can install here: a trusted key that is not an
     /// operator key, or any entry at all under `accept_unsigned`.
     pub fn admits_non_operator(&self) -> bool {
-        // #1044's review, L5: keys compared as keys — `ed25519:AB…` and `ed25519:ab…` are one publisher.
+        // #1044's review, L5: keys compared as keys — `pair:AB…` and `pair:ab…` are one publisher.
         let operators: Vec<PublisherKey> = self.operator_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
         self.accept_unsigned || self.trusted_publishers.iter().any(|k| !operators.contains(&PublisherKey::parse(k)))
     }
 }
 
-/// A publisher key as `[hosts]` writes it, compared by value: `ed25519:<64 hex>` decoded (hex in either case), anything
-/// else kept as written (the stem refuses such a key by name; here it only must not compare equal to a real one).
+/// A publisher key as `[hosts]` writes it, compared by value: `pair:<64 hex>` decoded (hex in either case) by the one parser
+/// ([`key_id_from_str`](crate::capability_config::key_id_from_str)), anything else kept as written (the stem refuses such a
+/// key by name; here it only must not compare equal to a real one).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PublisherKey {
-    Ed25519([u8; 32]),
+    Pair([u8; 32]),
     Unparsed(String),
 }
 
 impl PublisherKey {
     pub(crate) fn parse(s: &str) -> Self {
-        let hex = s.trim().strip_prefix("ed25519:").unwrap_or("");
-        let mut key = [0u8; 32];
-        let ok = hex.len() == 64
-            && (0..32).all(|i| match hex.get(2 * i..2 * i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()) {
-                Some(b) => {
-                    key[i] = b;
-                    true
-                }
-                None => false,
-            });
-        if ok { PublisherKey::Ed25519(key) } else { PublisherKey::Unparsed(s.to_string()) }
+        crate::capability_config::key_id_from_str(s).map_or_else(|_| PublisherKey::Unparsed(s.to_string()), PublisherKey::Pair)
     }
 }
 
@@ -614,7 +605,7 @@ mod tests {
     fn bounded_hosts() -> HostsDecl {
         HostsDecl {
             kinds: vec![WASM_COMPONENT_ARTIFACT.into(), "blob".into()],
-            trusted_publishers: vec!["ed25519:aa".into()],
+            trusted_publishers: vec!["pair:aa".into()],
             fuel_per_call: Some(1_000_000),
             ..HostsDecl::default()
         }
@@ -702,7 +693,7 @@ mod tests {
         assert!(missing(&attached(bounded(&no_fuel)), "host.component_bounded").contains("hosts.fuel_per_call"));
         let unsigned = HostsDecl { trusted_publishers: vec![], accept_unsigned: true, fuel_per_call: None, ..h.clone() };
         assert!(missing(&attached(bounded(&unsigned)), "host.component_bounded").contains("hosts.fuel_per_call"), "an unsigned entry is not the operator's");
-        let operator_only = HostsDecl { operator_publishers: vec!["ed25519:aa".into()], fuel_per_call: None, ..h.clone() };
+        let operator_only = HostsDecl { operator_publishers: vec!["pair:aa".into()], fuel_per_call: None, ..h.clone() };
         assert_eq!(state(&attached(bounded(&operator_only)), "host.component_bounded"), "enforced", "every trusted key is the operator's");
         for mem in [None, Some(0), Some(HOST_MEMORY_LIMIT_MAX_BYTES + 1)] {
             let r = attached(bounded(&h).with_memory_limit_bytes(mem));
@@ -759,7 +750,7 @@ mod tests {
     /// key was unbound, which 2.44.0 admitted.) Seen failing first against rev 1: `none` read `not_configured`.
     #[test]
     fn install_namespaced_reads_enforced_on_a_signed_host_bound_or_not_as_install_signed_does() {
-        let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
+        let (a, b) = (format!("pair:{}", "ab".repeat(32)), format!("pair:{}", "cd".repeat(32)));
         let h = HostsDecl { trusted_publishers: vec![a.clone(), b.clone()], ..bounded_hosts() };
         let bind = |keys: &[&String]| keys.iter().map(|k| (k.to_string(), vec!["text".to_string()])).collect();
         for (bindings, what) in [(bind(&[]), "no key bound"), (bind(&[&a]), "one key unbound"), (bind(&[&a, &b]), "every key bound")] {
@@ -858,7 +849,7 @@ mod tests {
     /// with `install_namespaced` planted back to rev 1's reading (`not_configured` while a trusted key is unbound).
     #[test]
     fn the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted() {
-        let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
+        let (a, b) = (format!("pair:{}", "ab".repeat(32)), format!("pair:{}", "cd".repeat(32)));
         let two = HostsDecl { trusted_publishers: vec![a.clone(), b.clone()], ..bounded_hosts() };
         let bind = |keys: &[&String]| keys.iter().map(|k| (k.to_string(), vec!["text".to_string()])).collect();
         let mut reports = vec![("no policy attached", agent(GossipConfig::default()).guarantee_report())];
@@ -938,11 +929,11 @@ mod tests {
     /// first with the string comparison: it read the two as different publishers.
     #[test]
     fn publisher_keys_compare_as_keys() {
-        let lower = format!("ed25519:{}", "ab".repeat(32));
-        let upper = format!("ed25519:{}", "AB".repeat(32));
+        let lower = format!("pair:{}", "ab".repeat(32));
+        let upper = format!("pair:{}", "AB".repeat(32));
         let h = HostsDecl { trusted_publishers: vec![lower.clone()], operator_publishers: vec![upper], ..HostsDecl::default() };
         assert!(!HostPolicy::from_hosts(&h).admits_non_operator(), "one key, two spellings");
-        let other = HostsDecl { trusted_publishers: vec![lower, format!("ed25519:{}", "cd".repeat(32))], ..h };
+        let other = HostsDecl { trusted_publishers: vec![lower, format!("pair:{}", "cd".repeat(32))], ..h };
         assert!(HostPolicy::from_hosts(&other).admits_non_operator(), "a second key is a non-operator publisher");
     }
 
@@ -1033,11 +1024,11 @@ mod tests {
     fn from_hosts_reads_the_table_and_leaves_the_host_facts_open() {
         let h = HostsDecl {
             kinds: vec!["blob".into()],
-            trusted_publishers: vec!["ed25519:aa".into(), "ed25519:bb".into()],
-            operator_publishers: vec!["ed25519:bb".into()],
+            trusted_publishers: vec!["pair:aa".into(), "pair:bb".into()],
+            operator_publishers: vec!["pair:bb".into()],
             fuel_per_call: Some(3),
             operator_fuel_per_call: Some(4),
-            trusted_reviewers: vec!["ed25519:cc".into()],
+            trusted_reviewers: vec!["pair:cc".into()],
             call_deadline_ms: Some(1_000),
             ..HostsDecl::default()
         };

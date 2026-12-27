@@ -2251,7 +2251,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
     assert_eq!(stats["sessions_closed_by_removal"], 0, "{stats}");
     assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
-        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0,
+        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0, "ended": 0,
     }), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
@@ -2813,12 +2813,14 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
     let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
-    let stale = b.task_ctx.transport_bounds.kv_identity_stale_refused.load(Ordering::Relaxed);
+    // By either name: a rotation also retires the old key, and where B knows that before the replay comes, it is refused as that.
+    let bounds = &b.task_ctx.transport_bounds;
+    let refused = bounds.kv_identity_stale_refused.load(Ordering::Relaxed) + bounds.kv_retired_key_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(received, "a copy of the replay reached B's reader");
     assert!(!b_holds_old, "REPLAY: a genuine pre-rotation sealed record, replayed unsigned with a fresh timestamp, replaced C's current one");
-    assert!(stale >= 1, "and the refusal is counted");
+    assert!(refused >= 1, "and the refusal is counted");
 }
 
 // ── Post-360 plan row Q: revocation reaches every verifier ──────────────────────────────────────
@@ -2837,13 +2839,18 @@ fn send_signed_as(a: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::Signing
     nonce
 }
 
-/// A signed revocation of `revoked` in `node`'s name, signed by `sk` — whoever holds it.
+/// A revocation of `node`'s key in `revoked` (its certificate record), signed by `x` with its own identity: `(path, bytes)`.
 #[cfg(all(feature = "tls", feature = "compliance"))]
-fn revocation_signed_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey) -> Vec<u8> {
-    use crate::agent::revocation::{RevocationEvent, SignedRevocation};
-    let event = RevocationEvent { node_id: node.clone(), hlc: 1, revoked_key: revoked, reason: None };
-    let sig = crate::tls::sign_bytes(sk, &mycelium_core::serde_fixint::to_vec(&event).unwrap()).to_vec();
-    SignedRevocation { event, sig }.encode().to_vec()
+fn revocation_from(x: &GossipAgent, node: &NodeId, revoked: &[u8]) -> (String, Vec<u8>) {
+    let tls = x.task_ctx.tls.get().unwrap();
+    let key = mycelium_core::tls::NodeRecord::parse(revoked).unwrap().identity.key;
+    crate::test_util::revocation_by(node, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (key, revoked), crate::RevocationKind::Stolen, x.task_ctx.hlc.tick())
+}
+
+/// Now, for a theft a test says happened.
+#[cfg(all(feature = "tls", feature = "compliance"))]
+fn just_now() -> u64 {
+    mycelium_core::sim_seam::wall_now_ms()
 }
 
 /// Whether `x` no longer trusts `old` for `node` and holds `new` for it — the revocation seen.
@@ -2851,7 +2858,9 @@ fn revocation_signed_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::Si
 async fn revocation_seen(x: &GossipAgent, node: &NodeId, old: [u8; 32], new: [u8; 32]) -> bool {
     for _ in 0..400 {
         let trusted = crate::agent::helpers::known_verifying_keys(&x.task_ctx, node);
-        if !trusted.contains(&old) && trusted.contains(&new) { return true; }
+        // Called stolen, and not only retired: the rotation says that first, and a frame under a retired key is counted apart.
+        let stolen = x.task_ctx.key_standing.end_of(node, &old).is_some_and(|e| e.stolen.is_some());
+        if stolen && !trusted.contains(&old) && trusted.contains(&new) { return true; }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     false
@@ -2876,7 +2885,7 @@ async fn a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_se
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-kv", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
     let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
@@ -2933,7 +2942,7 @@ async fn a_revoked_keys_certificate_is_refused_at_a_peers_handshake() {
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
     let b_server = || b.task_ctx.tls.get().unwrap().server_config();
     let before = mesh_handshake(Arc::clone(&thief), b_server());
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let stolen = mesh_handshake(thief, b_server());
     let current = mesh_handshake(c.task_ctx.tls.get().unwrap().client_config(), b_server());
@@ -2951,7 +2960,7 @@ async fn a_revoked_keys_certificate_is_refused_at_a_peers_handshake() {
 /// (`MAX_CERTS_PER_NODE`), so after C's compromise rotation and sixteen more, C's first key is no
 /// longer anchored at B — and the first cut of the rule (*anchored and revoked*) admitted the thief's
 /// handshake again, while every signature check still refused the key. The handshake now reads the
-/// revocations B **counted** (`NodeStanding::counted`), which no cap or saturation drops. Seen failing
+/// revocations B **counted** (`NodeStanding::ended`), which no cap or saturation drops. Seen failing
 /// first with the rule reading the anchored set.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
@@ -2959,7 +2968,7 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-handshake-cap", false).await;
     let thief = c.task_ctx.tls.get().unwrap().client_config();
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let mut newest = k1;
     for _ in 0..16 {
@@ -2968,7 +2977,7 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let k0_dropped = within_3s(|| b.task_ctx.key_standing.get(&nc).is_some_and(|s| {
         s.anchored.as_ref().is_some_and(|a| a.contains(&newest) && !a.contains(&k0))
     })).await;
-    let counted = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.counted.contains(&k0));
+    let counted = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.ended.contains_key(&k0));
     let stolen = mesh_handshake(thief, b.task_ctx.tls.get().unwrap().server_config());
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -2992,7 +3001,7 @@ async fn an_identity_record_chained_through_a_revoked_key_is_not_merged() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-chain", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let ka = ed25519_dalek::SigningKey::from_bytes(&[0x5a; 32]).verifying_key().to_bytes();
     let key = format!("sys/identity-signed/{nc}");
@@ -3020,7 +3029,7 @@ async fn a_sealed_record_signed_by_a_revoked_key_is_not_exempt() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-exempt", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let ka = ed25519_dalek::SigningKey::from_bytes(&[0x5b; 32]).verifying_key().to_bytes();
     let key = format!("sys/identity-signed/{nc}");
@@ -3061,7 +3070,7 @@ async fn a_revocation_still_filters_after_the_verifier_restarts() {
     }).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let b_cfg = b.config.clone();
     b.shutdown().await;
@@ -3118,8 +3127,8 @@ async fn a_member_cannot_revoke_another_members_key_by_rewriting_its_identity() 
     let k0 = c.identity_public_key().unwrap();
     let before = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
-    let rev_key = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(rev_key.clone(), revocation_signed_by(&nc, k0, &a_sk));
+    let (rev_key, bytes) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
+    let _ = a.kv().set(rev_key.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&rev_key).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let still = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
@@ -3148,8 +3157,8 @@ async fn a_key_one_member_claims_and_revokes_stays_trusted_for_its_owner() {
     let _ = a.kv().set(format!("sys/identity/{na}"), [ka, k0].concat());
     let _ = a.kv().set(format!("sys/identity-signed/{na}"), sealed_record(&[ka, k0], &a_sk));
     let claimed = within_3s(|| b.task_ctx.peer_keys.pin().get(&na).is_some_and(|k| k.contains(&k0))).await;
-    let rev_key = crate::agent::revocation::revocation_key(&na, &k0);
-    let _ = a.kv().set(rev_key.clone(), revocation_signed_by(&na, k0, &a_sk));
+    let (rev_key, bytes) = revocation_from(&a, &na, &c.task_ctx.tls.get().unwrap().node_record());
+    let _ = a.kv().set(rev_key.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&rev_key).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let still = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
@@ -3178,7 +3187,7 @@ async fn revoking_the_key_a_node_signs_with_is_refused() {
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     agent.start().await.unwrap();
     let current = agent.identity_public_key().unwrap();
-    let refused = agent.revoke_identity_key(current).is_err();
+    let refused = agent.revoke_identity_key(current, just_now()).is_err();
     tokio::time::sleep(Duration::from_millis(100)).await;
     let recorded = agent.revocation_head().is_some();
     agent.shutdown().await;
@@ -3210,37 +3219,9 @@ fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dal
     crate::test_util::endorsed(cert_dir, p.signed_by(&kp, &ca).unwrap().der())
 }
 
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "tls", any(feature = "compliance", feature = "test-frame-filter")))]
 fn hex_key(k: &[u8; 32]) -> String {
     k.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// A v2 revocation record of `revoked` for `node`, signed by `sk`, carrying `certs` — the layout
-/// `docs/design/revocation-authority.md` §2.3 fixes (the v1 bytes, a marker, the trailer), built here
-/// from the layout alone so the test does not lean on the module it tests. Returns `(path, bytes)`.
-#[cfg(feature = "tls")]
-pub(crate) fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
-    use sha2::{Digest, Sha256};
-    #[derive(serde::Serialize)]
-    struct Event { node_id: NodeId, hlc: u64, revoked_key: [u8; 32], reason: Option<String> }
-    #[derive(serde::Serialize)]
-    struct Signed<'a> { event: &'a Event, sig: Vec<u8> }
-    #[derive(serde::Serialize)]
-    struct Trailer { revoker: [u8; 32], certs: Vec<Vec<u8>>, sig: Vec<u8> }
-    let event = Event { node_id: node.clone(), hlc: 1, revoked_key: revoked, reason: None };
-    let canonical = mycelium_core::serde_fixint::to_vec(&event).unwrap();
-    let revoker = sk.verifying_key().to_bytes();
-    let mut h = Sha256::new();
-    h.update((canonical.len() as u32).to_le_bytes());
-    h.update(&canonical);
-    h.update(revoker);
-    for c in &certs { h.update((c.len() as u32).to_le_bytes()); h.update(c); }
-    let mut msg = b"mycelium.identity/revoke/2".to_vec();
-    msg.extend_from_slice(&h.finalize());
-    let mut out = mycelium_core::serde_fixint::to_vec(&Signed { event: &event, sig: crate::tls::sign_bytes(sk, &canonical).to_vec() }).unwrap();
-    out.extend_from_slice(b"MYCREV2\0");
-    out.extend_from_slice(&mycelium_core::serde_fixint::to_vec(&Trailer { revoker, certs, sig: crate::tls::sign_bytes(sk, &msg).to_vec() }).unwrap());
-    (format!("sys/revocation/{node}/{}/{}", hex_key(&revoked), hex_key(&revoker)), out)
 }
 
 /// Re-send a forgery from [`send_signed_as`] until `b`'s reader has read a copy (#1084): A's writer to a `b` that
@@ -3323,11 +3304,9 @@ async fn a_poisoned_identity_key_neither_revokes_nor_signs_for_an_anchored_membe
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
     let poisoned = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
-    let p1 = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(p1.clone(), revocation_signed_by(&nc, k0, &a_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
+    let (p2, v2) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
     let _ = a.kv().set(p2.clone(), v2);
-    let revocations = within_3s(|| b.kv().get(&p1).is_some() && b.kv().get(&p2).is_some()).await;
+    let revocations = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/as-c", b"by-ka").await;
     let plant = plant_lands(&c, &b, "poison/plant").await;
@@ -3368,8 +3347,7 @@ async fn a_first_sighted_key_after_a_restart_cannot_revoke_an_anchored_member() 
     // writes are shown to reach the restarted B, and the revocation itself is shown to arrive, before the negative
     // assertion is read. Not a stopgap: this stays when O2 is fixed.
     let a_reaches = plant_lands(&a, &b, "first/from-a").await;
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k0), revocation_signed_by(&nc, k0, &a_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
+    let (p2, v2) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
     let _ = a.kv().set(p2.clone(), v2);
     let p2_arrived = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3401,7 +3379,7 @@ async fn a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts() 
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_with("rev3-fork", true, |cfg, _| cfg.persistence = Some(persisted(&data))).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let thief = ed25519_dalek::SigningKey::from_bytes(&[0x6a; 32]);
     let ka = thief.verifying_key().to_bytes();
@@ -3440,13 +3418,12 @@ async fn a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts() 
 #[tokio::test]
 async fn a_retired_key_cannot_revoke_its_successor_and_rotation_continues() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev3-thief", false).await;
-    let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
-    let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k0 = c.identity_public_key().unwrap();
+    let (k0_pair, k0_record) = (c.task_ctx.tls.get().unwrap().identity_pair(), c.task_ctx.tls.get().unwrap().node_record());
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
-    let k0_cert = a.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&k0))).map(|b| b.to_vec()).into_iter().collect();
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k1), revocation_signed_by(&nc, k1, &k0_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k1, &k0_sk, k0_cert);
+    let k1_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (p2, v2) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&k0_pair, &k0_record), (k1, &k1_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(p2.clone(), v2);
     let _ = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3480,7 +3457,7 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_with("rev3-hide", false, |cfg, _| cfg.persistence = Some(persisted(&data))).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     c.shutdown().await;
@@ -3511,38 +3488,33 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     assert!(!landed, "HIDDEN: after B restarted, C's revoked key signed C's writes");
 }
 
-/// **A node built with `tls` and without `compliance` honours a revocation it receives** (row Q rev 3,
-/// #616's review finding 7). C rotates (`rotate_identity`, a `tls` verb) and writes its revocation of
-/// `k0` itself, signed by `k1` and carrying `k1`'s certificate. **Coverage, not a fail-first test:** it
-/// passes on e5c2c27e, whose revocation module was already compiled under `tls`; the review's finding
-/// was that no test exercised a `tls` build without `compliance`.
+/// **A replaced key signs nothing more for its node** once a peer has the record its node writes at the cut-over. Before, a
+/// rotation left the old key good for every live use until its certificate ended, so whoever kept a copy of it could go on
+/// writing as the node. The refusal is counted apart from a stolen key's. In a `tls` build, with no `compliance`: retiring is
+/// part of every rotation.
+///
+/// Seen failing first: the write landed.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn a_tls_only_node_honours_a_revocation() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev3-tls", false).await;
+async fn a_replaced_key_signs_no_more_live_writes() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("retired", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let _ = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let k1_sk = c.task_ctx.tls.get().unwrap().signing_key();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let k1_cert = mint_member_cert(&dir, &nc, &k1_sk, now);
-    let (path, bytes) = revocation_v2_by(&nc, k0, &k1_sk, vec![k1_cert]);
-    let _ = c.kv().set(path.clone(), bytes);
-    let _ = within_3s(|| b.kv().get(&path).is_some()).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
-    let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
-    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "tlsonly/as-c", b"by-k0").await;
-    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
-    let landed = b.kv().get("tlsonly/as-c").is_some();
-    let plant = plant_lands(&c, &b, "tlsonly/plant").await;
-    let a_losses = a_loss_counts(&a);
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0) && b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    let bounds = &b.task_ctx.transport_bounds;
+    let (retired0, revoked0) = (bounds.kv_retired_key_refused.load(Ordering::Relaxed), bounds.kv_revoked_key_refused.load(Ordering::Relaxed));
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "retired/as-c", b"by-k0").await;
+    let (retired, revoked) = (bounds.kv_retired_key_refused.load(Ordering::Relaxed) - retired0, bounds.kv_revoked_key_refused.load(Ordering::Relaxed) - revoked0);
+    let landed = b.kv().get("retired/as-c").is_some();
+    let plant = plant_lands(&c, &b, "retired/plant").await;
+    let (end, history) = (b.task_ctx.key_standing.end_of(&nc, &k0), b.task_ctx.history_keys(&nc).contains(&k0));
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(plant, "C's writes under k1 arrive at B");
-    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
-    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
-    assert!(!landed, "TLS-ONLY: C's revoked key still signs C's writes at B");
+    assert!(plant && received, "C's writes under k1 arrive at B ({plant}), and a copy of the forgery did ({received})");
+    assert!(!landed && ended, "REPLACED: C's old key still signs C's writes at B");
+    assert!(retired >= 1 && revoked == 0, "counted as a retired key's, and not as a stolen one's: {retired} {revoked}");
+    assert!(end.is_some_and(|e| e.stolen.is_none()) && history, "what C signed with it stays C's: {end:?} {history}");
 }
 
 /// **A certificate issued in the future outranks nothing** (row Q rev 3, the design review's attack 2).
@@ -3560,7 +3532,8 @@ async fn a_certificate_issued_in_the_future_outranks_nothing() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let future = mint_member_cert(&dir, &nc, &kx, now + 86_400_000);
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), future.clone());
-    let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![future]);
+    let c_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&crate::test_util::secret_pair(&kx), &future), (k0, &c_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let _ = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3594,7 +3567,8 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     p.custom_extensions = vec![crate::test_util::first_issue(now)];
     let legacy = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), legacy.clone());
-    let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![legacy]);
+    let c_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&crate::test_util::secret_pair(&kx), &legacy), (k0, &c_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let _ = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3706,7 +3680,7 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
     let key_path = dir.join(format!("{}.key", nc.as_str().replace([':', '.'], "_")));
     let backup = std::fs::read(&key_path).unwrap();
     let k0 = c.identity_public_key().unwrap();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
     let original = b.kv().get(&cert_key);
@@ -3741,9 +3715,9 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
 }
 
 /// **A node whose `key_pem` names a key a rotation retired refuses to start** (the final review's
-/// finding 2). `key_pem` keeps naming k0 after `rotate_identity_on_compromise` saved k1 to the
+/// finding 2). `key_pem` keeps naming k0 after a rotation saved k1 to the
 /// automatic path; the restart reloaded k0 and re-issued its certificate. The node's own records show
-/// k0 revoked, so it now refuses to start, by name. Seen failing first on 38da0472: "the restart with
+/// k0 ended, so it now refuses to start, by name. Seen failing first on 38da0472: "the restart with
 /// a revoked key succeeded".
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
@@ -3774,7 +3748,7 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     assert_eq!(a.identity_public_key(), Some(k0_sk.verifying_key().to_bytes()));
-    let _ = a.rotate_identity_on_compromise(Duration::from_millis(100)).await.unwrap();
+    let _ = a.rotate_identity(Duration::from_millis(100)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.shutdown().await;
     drop(a);
@@ -3785,41 +3759,42 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
     assert!(res.is_err(), "the restart with a revoked key succeeded");
 }
 
-/// **Junk revocation records keep a fold bounded** (the final review's finding 3). Five records for C,
-/// each carrying 2,000 copies of C's own certificate, made one fold CA-check 10,000 certificates
-/// (3.3 s in the review). A record may carry at most two certificates, judged certificates are cached
-/// by hash, and the caps apply before any check. The bound is on the certificates a fold asks about, cached ones
-/// included: the junk is one certificate many times over, so its chain is checked once with or without the cap, and the
-/// hash of each copy is the cost. It was 250 ms of wall clock, which a loaded machine spends on its own. Seen failing
-/// first on 38da0472, and with the cap planted away: 10,002 asked, against 2.
+/// **Junk revocation records keep a fold bounded, and do not hold up a genuine one signed by a known key.** A member writes 300 of them for C's key, each
+/// signed by another pair and showing C's own certificate twice or a stranger's; then C's own revocation of its first key
+/// comes. A fold checks a bounded number of records for the first time, remembers what it found, and checks those a known key
+/// signed first. The bound is on what it asks about, not on the time, which a loaded machine spends on its own.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn junk_revocation_records_keep_a_fold_bounded() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("q4-cost", false).await;
-    let k0 = c.identity_public_key().unwrap();
-    let cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
-    let _ = within_3s(|| b.kv().get(&cert_key).is_some()).await;
-    let cert = b.kv().get(&cert_key).map(|v| v.to_vec()).unwrap_or_else(|| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        mint_member_cert(&dir, &nc, &c.task_ctx.tls.get().unwrap().signing_key(), now)
-    });
-    for i in 0..5u8 {
-        let junk = ed25519_dalek::SigningKey::from_bytes(&[0x90 + i; 32]);
-        let (path, bytes) = revocation_v2_by(&nc, k0, &junk, vec![cert.clone(); 2_000]);
+    let (k0, k0_record, fleet) = (c.identity_public_key().unwrap(), c.task_ctx.tls.get().unwrap().node_record(), c.task_ctx.tls.get().unwrap().fleet());
+    let known = within_3s(|| b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
+    for i in 0..300u16 {
+        let junk = ed25519_dalek::SigningKey::from_bytes(&[[i as u8, (i >> 8) as u8 + 1].repeat(16)[..].try_into().unwrap()][0]);
+        // Genuine in all but who it is for: the CA certified this key for another node.
+        let record = if i.is_multiple_of(2) { k0_record.clone() } else { mint_member_cert(&dir, &a.node_id, &junk, just_now()) };
+        let (path, bytes) = crate::test_util::revocation_by(&nc, fleet, (&crate::test_util::secret_pair(&junk), &record), (k0, &k0_record), crate::RevocationKind::Stolen, 1);
         let _ = b.kv().set(path, bytes);
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let asked = || b.task_ctx.identity_ledger.certs_asked.load(Ordering::Relaxed);
-    let before = asked();
-    crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let asked = asked() - before;
-    let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
+    let (mut most, before) = (0, asked());
+    for _ in 0..8 {
+        let was = asked();
+        crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
+        most = most.max(asked() - was);
+    }
+    let all = asked() - before;
+    let k0_trusted = b.task_ctx.trusted_keys(&nc).contains(&k0);
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
+    let seen = revocation_seen(&b, &nc, k0, k1).await;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    println!("FOLD asked about {asked} certificates");
-    assert!(asked > 0, "the fold asked about no certificate: the junk was not there to be judged");
-    assert!(asked <= 24, "FOLD COST: one fold asked about {asked} certificates, of 5 records allowed 2 each");
-    assert!(k0_trusted, "and the junk revoked nothing");
+    assert!(known && k0_trusted, "the junk revoked nothing: {known} {k0_trusted}");
+    assert!(all > 0, "setup: the folds asked about no certificate");
+    // Two for each record looked at for the first time, and the nodes' own. The watcher's fold can run in between.
+    let (one, own) = (2 * crate::agent::revocation::FRESH_PER_FOLD as u64, 24);
+    assert!(most <= 2 * (one + own) && all <= 2 * 300 + 16 * own, "FOLD COST: one fold asked about {most} certificates, eight about {all}");
+    assert!(seen, "HIDDEN: C's own revocation was not reached behind the junk");
 }
 
 /// **A rotation after the clock steps back still outranks its predecessor** (the final review's finding
@@ -3833,7 +3808,7 @@ async fn a_rotation_after_the_clock_steps_back_still_outranks_its_predecessor() 
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("q4-step", false).await;
     let k0 = c.identity_public_key().unwrap();
     mycelium_core::sim_seam::step_wall_clock_for_test(-5_000);
-    let rotated = c.rotate_identity_on_compromise(Duration::from_millis(500)).await;
+    let rotated = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await;
     mycelium_core::sim_seam::step_wall_clock_for_test(0);
     let k1 = rotated.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
@@ -3843,9 +3818,8 @@ async fn a_rotation_after_the_clock_steps_back_still_outranks_its_predecessor() 
 }
 
 /// **An owner does not adopt a revocation planted through its raw identity** (the final review's
-/// finding 6). A writes C's bare `sys/identity/` as `k1 ‖ k0 ‖ kx` and a v1 revocation of C's retired,
-/// unrevoked k0 signed by its own kx; C restarted and, reading its history from the raw value, re-issued
-/// it as its own — revoking k0 fleet-wide. Only C's current or anchored keys sign what it adopts now.
+/// finding 6). A writes C's bare `sys/identity/` as `k1 ‖ k0 ‖ kx` and a record that calls C's retired k0 stolen, signed by
+/// itself; C restarted and, reading its history from the raw value, wrote it again as its own. It adopts only what counts.
 /// Seen failing first on 38da0472: "ADOPT: C re-issued a revocation A planted".
 #[cfg(all(feature = "tls", feature = "compliance", unix))]
 #[tokio::test]
@@ -3858,19 +3832,20 @@ async fn an_owner_does_not_adopt_a_revocation_planted_through_its_raw_identity()
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     let kx = ed25519_dalek::SigningKey::from_bytes(&[0x5e; 32]);
     let _ = a.kv().set(format!("sys/identity/{nc}"), [k1, k0, kx.verifying_key().to_bytes()].concat());
-    let v1_path = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(v1_path.clone(), revocation_signed_by(&nc, k0, &kx));
-    let _ = within_3s(|| c.kv().get(&v1_path).is_some()).await;
+    let k0_record = a.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&k0))).expect("k0's record at A");
+    let (planted, bytes) = revocation_from(&a, &nc, &k0_record);
+    let _ = a.kv().set(planted.clone(), bytes);
+    let _ = within_3s(|| c.kv().get(&planted).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let c = restart(c).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    let adopted = c.kv().get(&format!("sys/revocation/{nc}/{}/{}", hex_key(&k0), hex_key(&k1))).is_some();
-    let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
+    let adopted = c.kv().get(&format!("sys/revocation/{nc}/{}/{}/stolen", hex_key(&k0), hex_key(&k1))).is_some();
+    let end = b.task_ctx.key_standing.end_of(&nc, &k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
     assert!(!adopted, "ADOPT: C re-issued a revocation A planted");
-    assert!(k0_trusted, "and C's retired, unrevoked key still verifies at B");
+    assert!(end.is_some_and(|e| e.stolen.is_none()), "and C's first key is retired at B, and not stolen: {end:?}");
 }
 
 /// **A revocation is in force on this node when `revoke_identity_key` returns, even while another fold runs**
@@ -3915,8 +3890,8 @@ async fn a_revocation_is_in_force_here_when_revoke_returns_while_another_fold_ru
     let c = Arc::clone(&ctx);
     let other = std::thread::spawn(move || crate::agent::revocation::refresh(&c));
     started_rx.recv_timeout(Duration::from_secs(10)).expect("the other fold started");
-    a.revoke_identity_key(k0).unwrap();
-    let revoked_here = ctx.key_standing.get(&id).is_some_and(|s| s.revoked.contains(&k0));
+    a.revoke_identity_key(k0, just_now()).unwrap();
+    let revoked_here = ctx.key_standing.end_of(&id, &k0).is_some_and(|e| e.stolen.is_some());
     other.join().unwrap();
     ctx.identity_ledger.fold_plant.store(None);
     a.shutdown().await;
@@ -3924,10 +3899,8 @@ async fn a_revocation_is_in_force_here_when_revoke_returns_while_another_fold_ru
     assert!(revoked_here, "the revoked key was still trusted here when revoke_identity_key returned");
 }
 
-/// **Revoking one key twice writes one record** (the final review's finding 7). Each call re-signed a
-/// new record for the same `(P, S)`, and each was journaled — sixty-four calls saturated the node. The
-/// second call now keeps the first record. Seen failing first on 38da0472: "a second revocation of the
-/// same key re-signed the record".
+/// **An earlier time of theft holds, whatever is said after it**, and saying the same twice writes one record. Each call signs
+/// anew otherwise, and each would be journaled at every peer.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn revoking_one_key_twice_writes_one_record() {
@@ -3946,15 +3919,18 @@ async fn revoking_one_key_twice_writes_one_record() {
     a.start().await.unwrap();
     let k0 = a.identity_public_key().unwrap();
     let k1 = a.rotate_identity(Duration::from_millis(100)).await.unwrap();
-    let path = format!("sys/revocation/{id}/{}/{}", hex_key(&k0), hex_key(&k1));
-    a.revoke_identity_key(k0).unwrap();
-    let first = a.kv().get(&path);
-    a.revoke_identity_key(k0).unwrap();
-    let second = a.kv().get(&path);
+    let path = format!("sys/revocation/{id}/{}/{}/stolen", hex_key(&k0), hex_key(&k1));
+    let t = just_now();
+    let said: Vec<(u64, Option<Bytes>)> = [t, t, t - 60_000, t - 5_000].into_iter().map(|since| (a.revoke_identity_key(k0, since).unwrap(), a.kv().get(&path))).collect();
+    let to_come = a.revoke_identity_key(k0, just_now() + 3_600_000);
+    let held = a.task_ctx.key_standing.end_of(&id, &k0).and_then(|e| e.stolen).map(mycelium_core::hlc::physical_ms);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(first.is_some(), "the revocation was written");
-    assert_eq!(first, second, "a second revocation of the same key re-signed the record");
+    assert_eq!(said.iter().map(|(holds, _)| *holds).collect::<Vec<_>>(), [t, t, t - 60_000, t - 60_000], "the time that holds");
+    assert!(said[0].1.is_some() && said[0].1 == said[1].1, "a second revocation as of the same time signed the record again");
+    assert!(said[2].1 != said[1].1 && said[3].1 == said[2].1, "an earlier time is written, and a later one is not");
+    assert_eq!(held, Some(t - 60_000));
+    assert!(to_come.is_err(), "a time to come was taken");
 }
 
 // ── Row Q, the confirming review's N1 and N2 ───────────────────────────────────────────────────
@@ -3962,9 +3938,8 @@ async fn revoking_one_key_twice_writes_one_record() {
 /// **A thief's revocation judged before the successor's certificate arrives does not lock in** (the
 /// confirming review's N1, its probe T1). C rotates k0 → k1; B withholds C's certificate records, so
 /// the thief's revocation of k1 signed by the retired k0 (carrying k0's certificate) is judged while
-/// k1 has no anchor — and 39cfb571 recorded it as counted, for ever. A revocation of a key with no
-/// anchor now counts only provisionally and is re-judged every fold: once k1's certificate arrives, k1
-/// outranks k0 and is trusted. Seen failing first on 39cfb571: "LOCKED: k1 is not trusted after its
+/// k1 has no anchor — and 39cfb571 recorded it as counted, for ever. A revocation shows the revoked key's certificate itself, so
+/// k1's rank is known from it. Seen failing first on 39cfb571: "LOCKED: k1 is not trusted after its
 /// certificate arrived".
 #[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
@@ -3974,9 +3949,8 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     tokio::time::sleep(Duration::from_millis(300)).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k0_cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
-    let _ = within_3s(|| b.kv().get(&k0_cert_key).is_some()).await;
-    let k0_cert = b.kv().get(&k0_cert_key).map(|v| v.to_vec()).expect("k0's certificate at B");
+    let (k0_pair, k0_record) = (c.task_ctx.tls.get().unwrap().identity_pair(), c.task_ctx.tls.get().unwrap().node_record());
+    let known = within_3s(|| b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
     let prefix = format!("sys/identity-cert/{nc}/");
     b.task_ctx.kv_state.frame_filter.pin().insert(77, Arc::new(move |v: &FrameView<'_>| match v {
         FrameView::Kv { key, .. } => key.starts_with(prefix.as_str()),
@@ -3984,7 +3958,8 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     }));
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     let k1_cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k1));
-    let (path, bytes) = revocation_v2_by(&nc, k1, &k0_sk, vec![k0_cert]);
+    let k1_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&k0_pair, &k0_record), (k1, &k1_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -3999,7 +3974,7 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     let landed = plant_lands(&c, &b, "q5/after").await;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(arrived && withheld, "the thief's revocation reached B before k1's certificate");
+    assert!(known && arrived && withheld, "the thief's revocation reached B before k1's certificate");
     assert!(k1_trusted, "LOCKED: k1 is not trusted after its certificate arrived");
     assert!(landed, "and C's writes under k1 arrive at B");
 }
@@ -4037,7 +4012,7 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
     a.start().await.unwrap();
     let k0_sk = a.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k0_cert = a.kv().get(&format!("sys/identity-cert/{id}/{}", hex_key(&k0))).map(|v| v.to_vec()).expect("k0's record");
+    let (k0_pair, k0_record, fleet) = { let tls = a.task_ctx.tls.get().unwrap(); (tls.identity_pair(), tls.node_record(), tls.fleet()) };
     // The key the operator will re-issue the node with: it reaches the node's held set before its
     // certificate does (a sealed record chained from k0), and a revocation of it is planted under k0.
     let k2_sk = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
@@ -4045,7 +4020,8 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
     let _ = a.kv().set(format!("sys/identity-signed/{id}"), sealed_record(&[k0, k2], &k0_sk));
     let held = within_3s(|| a.task_ctx.peer_keys.pin().get(&id).is_some_and(|k| k.contains(&k2))).await;
     assert!(held, "precondition: k2 is held for the node before its certificate exists");
-    let (path, bytes) = revocation_v2_by(&id, k2, &k0_sk, vec![k0_cert]);
+    let k2_record = mint_member_cert(&base.join("certs"), &id, &k2_sk, mycelium_core::sim_seam::wall_now_ms() + 1);
+    let (path, bytes) = crate::test_util::revocation_by(&id, fleet, (&k0_pair, &k0_record), (k2, &k2_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path, bytes);
     tokio::time::sleep(Duration::from_millis(300)).await;
     crate::agent::revocation::refresh_through_for_test(&a.task_ctx);
@@ -4168,8 +4144,7 @@ async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
 /// NEW-2). C rotates k0 → k1 and revokes k0 under k1, then k1 → k2 and revokes k1 under k2; B learns
 /// k2's revocation of k1 first, then k1's revocation of k0. 4908ecd3 refused a signer it had counted as
 /// revoked, so k1's revocation of k0 never counted and k0 stayed trusted. A revoked signer's earlier
-/// revocations count: authority flows only to the past. (`rotate_identity` and records C writes itself,
-/// so the test needs `tls` and the frame filter, not `compliance`.) Seen failing first on 4908ecd3:
+/// revocations count: authority flows only to the past. (Each rotation retires the key before it.) Seen failing first on 4908ecd3:
 /// "ORDER: k0 is trusted after both revocations".
 #[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
@@ -4184,17 +4159,8 @@ async fn two_compromise_rotations_learned_out_of_order_leave_the_oldest_key_revo
         FrameView::Kv { key, .. } => key.starts_with(p2.as_str()),
         _ => false,
     }));
-    let revoke = |c: &GossipAgent, revoked: [u8; 32]| {
-        let sk = c.task_ctx.tls.get().unwrap().signing_key();
-        let me = sk.verifying_key().to_bytes();
-        let cert = c.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&me))).map(|v| v.to_vec()).expect("own certificate record");
-        let (path, bytes) = revocation_v2_by(&nc, revoked, &sk, vec![cert]);
-        let _ = c.kv().set(path, bytes);
-    };
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    revoke(&c, k0);
     let k2 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    revoke(&c, k1);
     let k1_revoked = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     b.task_ctx.kv_state.frame_filter.pin().remove(&55);
@@ -5585,6 +5551,7 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::All => "all".to_string(),
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
+            ForwardHint::Request(n, _) => format!("request:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -11816,7 +11783,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     assert!(verified_across_rotation, "WS5: B should verify A's chain across the rotation before revocation");
 
     // Now revoke the OLD key (signed by the current/new key). This is the compromise case.
-    a.revoke_identity_key(old_key).expect("revoke");
+    a.revoke_identity_key(old_key, just_now()).expect("revoke");
 
     // Once the revocation gossips to B, B must REFUSE to verify A's chain — the genesis record was
     // signed by the now-revoked key1.
@@ -12422,7 +12389,7 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
 
 /// WS-F M16-A prerequisite: the public node-identity signing surface (`sign_with_identity` +
 /// `identity_public_key`) lets a public-API consumer self-certify a document under the node
-/// identity and a fetcher verify it — the foundation AgentFacts emission builds on.
+/// identity and a fetcher verify it.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn test_wsf_public_identity_signing_round_trips() {
@@ -12442,7 +12409,7 @@ async fn test_wsf_public_identity_signing_round_trips() {
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.unwrap();
 
-    let doc = b"agent-facts-document-bytes";
+    let doc = b"a document's bytes";
     let sig = a.sign_with_identity(doc).expect("tls node signs");
     let pk = a.identity_public_key().expect("tls node has a public key");
 
@@ -12478,6 +12445,7 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let bare = GossipAgent::new(id.clone(), GossipConfig::default());
     assert_eq!(bare.sign_app("orders", b"x"), Err(SignAppError::NoIdentity));
+    assert_eq!(bare.sign_origin(&domain::FACTS_FIELD, b"x"), None);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.tls = Some({
@@ -12500,6 +12468,12 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     assert_eq!(sig::verify_app(fleet, &orders, &keys, b"x", &signed), Ok(&keys[0]));
     assert_eq!(sig::verify_app(fleet, &other, &keys, b"x", &signed), Err(Refusal::Signature));
     assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed), Err(Refusal::Signature));
+    // A record that states its fleet: under its own kind and its own fleet only.
+    let field = a.sign_origin(&domain::FACTS_FIELD, b"x").unwrap();
+    let stated = sig::OriginFleet(fleet);
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, stated, &keys, b"x", &field), Ok(&keys[0]));
+    assert_eq!(sig::verify(&domain::FACTS_DOCUMENT, stated, &keys, b"x", &field), Err(Refusal::Signature));
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, sig::OriginFleet(elsewhere), &keys, b"x", &field), Err(Refusal::Signature));
     for bad in ["", "Orders", "a/b"] {
         assert_eq!(a.sign_app(bad, b"x"), Err(SignAppError::Name), "{bad:?}");
     }
@@ -17663,7 +17637,7 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
     // 4. Rotate, then revoke the key that signed `by_a`: attribution survives, currency does not.
     let new_key = a.rotate_identity(Duration::from_millis(500)).await.expect("rotation");
     assert_ne!(new_key, old_key);
-    a.revoke_identity_key(old_key).expect("revoke");
+    a.revoke_identity_key(old_key, just_now()).expect("revoke");
     let mut revoked_seen = false;
     for _ in 0..200 {
         let v = verify_issuer(&by_a, &sig_a, &b.knowledge_member_keys(), &external);
@@ -17706,9 +17680,9 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -17795,7 +17769,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -17813,7 +17787,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(
         &holder_key,
         &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)),
@@ -17914,9 +17888,9 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -17986,7 +17960,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -17999,7 +17973,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &at(&me), &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     };
@@ -18074,9 +18048,9 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18184,7 +18158,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
     let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .expect("an authority is attached");
     let mandate = Mandate {
         holder: PrincipalId::new(CALLER).unwrap(),
@@ -18197,7 +18171,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("federation.call", resource, &digest)));
     let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
     let call = || async {
@@ -18236,9 +18210,9 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18316,7 +18290,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -18329,7 +18303,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     };
@@ -18481,8 +18455,8 @@ impl GrantNode {
     /// on none), its revocation standing offered: the `_meta` that presents it.
     fn grant(&self, term: &str, op: &str, resource: &str) -> serde_json::Value {
         use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-        use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-        use crate::mandate::grant::{possession_message, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+        use crate::mandate::authority::RevocationCheckpoint;
+        use crate::mandate::grant::{possession_message, GRANT_SCOPE_PREFIX};
         use crate::mandate::{Mandate, PrincipalId, TermId};
         use base64::Engine;
         let wall_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
@@ -18491,7 +18465,7 @@ impl GrantNode {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms, revoked: Default::default() };
         self.agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&self.authority_key, c, self.agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(Self::CALLER).unwrap(),
@@ -18504,7 +18478,7 @@ impl GrantNode {
             valid_from_ms: 0,
             valid_until_ms: wall_ms + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let grant = crate::mandate::test_sign::grant(&self.authority_key, mandate, self.agent.fleet_id().expect("a node with [tls]"));
         let proof = mycelium_core::tls::sign_bytes(&self.holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
         serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
     }
@@ -18629,9 +18603,9 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18719,7 +18693,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -18746,7 +18720,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
     let proof = agent
         .sign_with_identity(&possession_message(&grant.mandate, &possession_request("tools/call", &tool, &digest)))
@@ -18801,9 +18775,9 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -18878,7 +18852,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
 
@@ -18894,7 +18868,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let present = |op: &str, res: &str, arguments: &serde_json::Value| {
         let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap());
         let proof = agent.sign_with_identity(&possession_message(&grant.mandate, &possession_request(op, res, &digest))).unwrap();
@@ -18967,9 +18941,9 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
@@ -19040,7 +19014,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
         revoked: Default::default(),
     };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .unwrap();
 
     let text = "dispatch";
@@ -19061,7 +19035,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     assert!(mandate.is_current(an_hour_ago), "a decision on the frozen clock would admit it");
     assert!(!mandate.is_current(wall));
 
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)));
     let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
 
@@ -19196,7 +19170,8 @@ struct C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
     /// This node's evidence records, as [`decided_in`] reads them.
-    fn decided(&self) -> (usize, usize, usize) {
+    async fn decided(&self) -> (usize, usize, usize) {
+        self.agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
@@ -19382,8 +19357,8 @@ async fn c7_node(federation: bool) -> C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 async fn c7_bypass_matrix_arm(arm: C7Arm) {
     use crate::agent::gateway_authority::{possession_request, PresentedMandate};
-    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-    use crate::mandate::grant::{possession_message, SignedMandateGrant};
+    use crate::mandate::authority::RevocationCheckpoint;
+    use crate::mandate::grant::possession_message;
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use base64::Engine;
     use ed25519_dalek::SigningKey;
@@ -19396,7 +19371,8 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     let (c, m) = (&c_node, &m_node);
 
     let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let checkpoint = |seq: u64, revoked: &[&str]| {
+    // Each node is a fleet of its own: the authority signs for the one it speaks to.
+    let checkpoint = |to: &C7Node, seq: u64, revoked: &[&str]| {
         let cp = RevocationCheckpoint {
             authority: PrincipalId::new("operator:acme").unwrap(),
             scope: "depot".into(),
@@ -19404,13 +19380,13 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &cp.canonical_bytes()).to_vec(), checkpoint: cp }
+        crate::mandate::test_sign::checkpoint(&authority_key, cp, to.agent.fleet_id().expect("a node with [tls]"))
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 1, &[])).unwrap();
     }
 
-    let grant_for = |holder: &str| {
+    let grant_for = |at: &C7Node, holder: &str| {
         let mandate = Mandate {
             holder: PrincipalId::new(holder).unwrap(),
             established_by: PrincipalId::new("operator:acme").unwrap(),
@@ -19427,10 +19403,10 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate }
+        crate::mandate::test_sign::grant(&authority_key, mandate, at.agent.fleet_id().expect("a node with [tls]"))
     };
-    let client_grant = grant_for(C7_CALLER);
-    let member_grant = grant_for(&format!("node:{}", m.me));
+    let client_grant = grant_for(c, C7_CALLER);
+    let member_grant = grant_for(m, &format!("node:{}", m.me));
     assert_ne!(client_grant.mandate.digest(), member_grant.mandate.digest(), "two appointments, each verified on its own node");
     let digest_of = |v: &serde_json::Value| crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(v).unwrap());
     let client_mandate = |op: &str, res: &str, args: &serde_json::Value| {
@@ -19530,23 +19506,22 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         let mut answers: Vec<(String, String)> = Vec::new();
         let mut decided_by: Vec<(String, (usize, usize, usize))> = Vec::new();
         let before = (c.counts(), m.counts());
-        let mut mark = c.decided();
-        let mut note = |door: &str, mark: &mut (usize, usize, usize)| {
-            let now = c.decided();
+        let mut mark = c.decided().await;
+        let mut note = |door: &str, now: (usize, usize, usize), mark: &mut (usize, usize, usize)| {
             decided_by.push((door.to_string(), (now.0 - mark.0, now.1 - mark.1, now.2 - mark.2)));
             *mark = now;
         };
         answers.push(("/mcp tools/call".into(), mcp_call().await));
-        note("/mcp tools/call", &mut mark);
+        note("/mcp tools/call", c.decided().await, &mut mark);
         for method in A2A_SENDS {
             answers.push((format!("/a2a {method}"), a2a(method).await));
-            note(&format!("/a2a {method}"), &mut mark);
+            note(&format!("/a2a {method}"), c.decided().await, &mut mark);
         }
         let (status, body) = federation_call().await;
         answers.push(("/gateway/federation/call".into(), format!("{status} {body}")));
-        note("/gateway/federation/call", &mut mark);
+        note("/gateway/federation/call", c.decided().await, &mut mark);
         answers.push(("client envelope at C's provider".into(), client_envelope().await));
-        note("client envelope at C's provider", &mut mark);
+        note("client envelope at C's provider", c.decided().await, &mut mark);
         answers.push(("member mcp.invoke".into(), member_tool().await));
         answers.push(("member skill.invoke".into(), member_skill().await));
         answers.push(("member depot.custom (SDK serve)".into(), member_custom().await));
@@ -19586,7 +19561,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         C7Arm::Revoked => &["t1"],
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(2, revoked)).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 2, revoked)).unwrap();
     }
     let (answers, at_c, at_m, decided_by) = try_every_door().await;
     assert_decided(arm, "after seq 2", &decided_by, arm == C7Arm::Revoked);
@@ -22775,41 +22750,75 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
 }
 
-/// **Members that elect a leader at the same moment run out of ballots** (#877; #882's second shape). Three members call
-/// `elect_leader` together, 60 rounds. Each has three ballots, pre-empts the others' and is pre-empted, and answers
-/// `Timeout` in a fraction of a second, long before any phase's 5 s. 2026-12-26: in 59 of 60 rounds at least one member
-/// did, in 18 of them all three, so nobody led; the median `Timeout` took 0.16 s and no consensus message was lost. The
-/// gateway answers it `504`, which is what S12 saw. A reproduction, not a gate: the engine change that ends it is decided
-/// on #877 and not built.
+/// **Members that elect a leader at the same moment learn who leads** (#877; #882's second shape). Three and then five
+/// members call `elect_leader` together, 20 rounds each. Nobody names another leader, and nobody is told `Timeout` in a round
+/// somebody won. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
+/// meshes at once on a machine under a load of 65. So what is held is a bound, 10 of 40.
+/// Before proposers stood back for one another it was a third of the rounds with three and over half with five.
+/// `MYCELIUM_ELECT_ROUNDS` runs more, to measure.
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "reproduces #877: cargo test --lib members_that_elect_at_once_run_out_of_ballots -- --ignored --nocapture"]
-async fn members_that_elect_at_once_run_out_of_ballots() {
-    const ROUNDS: usize = 60;
-    let (agents, _l, _serial) = electorate_mesh(3, |_| {}).await;
-    let (mut rounds_with_a_timeout, mut rounds_with_no_leader, mut slowest) = (0, 0, Duration::ZERO);
-    for round in 0..ROUNDS {
+async fn members_that_elect_at_once_learn_who_leads() {
+    let rounds = std::env::var("MYCELIUM_ELECT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20);
+    let (mut told_timeout, mut no_leader) = (0, 0);
+    for members in [3, 5] {
+        let (t, n) = elect_at_once(members, members, rounds, false).await;
+        (told_timeout, no_leader) = (told_timeout + t, no_leader + n);
+    }
+    assert_eq!(told_timeout, no_leader, "a member was told Timeout in a round somebody won");
+    assert!(no_leader * 4 <= rounds * 2, "{no_leader} of {} rounds had no leader", rounds * 2);
+}
+
+/// **A rival that died after it was promised a ballot delays the next election and does not stop it** (#882). Every member's
+/// acceptor is promised to a node that will never speak again; one member then calls `elect_leader` and leads, after it has
+/// stood back once for the dead node.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_is_elected_although_a_promised_rival_died() {
+    for members in [3, 5] {
+        assert_eq!(elect_at_once(members, 1, 5, true).await, (0, 0), "{members} members: told Timeout for a rival that had died");
+    }
+}
+
+/// `rounds` elections by the first `callers` of `members` nodes at once — with `dead_rival`, each member's acceptor promised first to a
+/// node that is gone — and the rounds in which any was told `Timeout`, and in which all were.
+#[cfg(feature = "consensus")]
+async fn elect_at_once(members: usize, callers: usize, rounds: usize, dead_rival: bool) -> (usize, usize) {
+    let (agents, _l, _serial) = electorate_mesh(members, |_| {}).await;
+    let (mut with_timeout, mut with_no_leader, mut took) = (0, 0, Vec::new());
+    for round in 0..rounds {
         let group = format!("elect-{round}");
         for n in &agents { n.mesh().join_group(group.as_str()); }
         roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
-        let calls: Vec<_> = agents.iter().map(|a| {
-            let (consensus, group) = (a.consensus(), group.clone());
-            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
-        }).collect();
-        let mut timeouts = 0;
-        for call in calls {
-            match call.await.unwrap() {
-                (Err(crate::ConsistencyError::Timeout { .. }), took) => { timeouts += 1; slowest = slowest.max(took); }
-                (other, _) => assert!(other.is_ok(), "round {round}: {other:?}"),
+        if dead_rival {
+            let gone = NodeId::new("127.0.0.1", 15_700).unwrap().id_hash();
+            for n in &agents {
+                let promise = crate::consensus::AcceptorSlot { promised: 5, promised_to: Some(gone), ..Default::default() };
+                n.task_ctx.consensus_accepted.pin().insert(Arc::from(format!("leader/{group}")), promise);
             }
         }
-        rounds_with_a_timeout += usize::from(timeouts > 0);
-        rounds_with_no_leader += usize::from(timeouts == agents.len());
+        let calls: Vec<_> = agents.iter().take(callers).map(|a| {
+            let (consensus, group) = (a.consensus(), group.clone());
+            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader_receipt(&group).await, t.elapsed()) })
+        }).collect();
+        let mut told = Vec::new();
+        for call in calls { told.push(call.await.unwrap()); }
+        took.extend(told.iter().map(|(_, t)| t.as_millis()));
+        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
+        let timeouts = told.iter().filter(|(said, _)| matches!(said, Err(crate::ConsistencyError::Timeout { .. }))).count();
+        // Everything a reader needs to tell two leaders from one who was told late: each answer, and the slot as each member has it.
+        let all = || agents.iter().enumerate().map(|(i, n)| format!("\n  {}: told {:?}; reads {:?}", n.node_id(), told.get(i),
+            crate::consensus_life::read_slot(&n.task_ctx.kv_state, &format!("leader/{group}"), mycelium_core::sim_seam::wall_now_ms()))).collect::<String>();
+        assert!(leaders.len() <= 1, "round {round}: TWO LEADERS: {leaders:?}{}", all());
+        assert!(told.iter().all(|(said, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
+        with_timeout += usize::from(timeouts > 0);
+        with_no_leader += usize::from(timeouts == callers);
     }
-    let drops: Vec<_> = agents.iter().map(|a| a.system_stats().consensus_signal_drops).collect();
-    println!("{rounds_with_a_timeout} of {ROUNDS} rounds had a Timeout, {rounds_with_no_leader} no leader; slowest Timeout {slowest:?}; consensus messages lost: {drops:?}");
+    took.sort_unstable();
+    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+        if dead_rival { ", a promised rival dead" } else { "" }, took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
-    assert_eq!(rounds_with_a_timeout, 0, "members that contend for one slot are told Timeout");
+    (with_timeout, with_no_leader)
 }
 
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's
@@ -23959,13 +23968,13 @@ async fn a_bulk_call_after_rotate_and_revoke_presents_the_new_certificate() {
     let payload = Bytes::from(vec![4u8; 30_000]);
     let before = c.service().bulk_call(nb.clone(), "echo-bulk", payload.clone(), Duration::from_secs(10)).await;
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     // What B's handshake refuses is a *counted* revocation (`refuse_if_revoked`), which can land after
     // the key set changes: wait for it, or the old certificate would still verify and prove nothing.
     let mut counted = false;
     for _ in 0..400 {
-        if b.task_ctx.key_standing.is_counted_revoked(&nc, &k0) { counted = true; break; }
+        if b.task_ctx.key_standing.is_revoked(&nc, &k0) { counted = true; break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let after = c.service().bulk_call(nb, "echo-bulk", payload.clone(), Duration::from_secs(10)).await;
@@ -25536,6 +25545,421 @@ async fn a_refused_append_after_a_stall_clears_it_and_flags_the_journal_failed()
     assert_eq!(refused, (0, false, true), "the refusal clears the streak and the stall and flags the journal failed");
     assert_eq!(on_stats, (serde_json::json!(0), serde_json::json!(false), serde_json::json!(true)), "on /stats");
     assert_eq!(seqs, vec![0], "nothing after the stall was offered");
+}
+
+/// **#1088: the head journal starts anew after a failed append, without a restart.** The append of seq 1 fails part-way. Seqs 1
+/// and 2 are withheld and counted, and the flag is up. Once the backoff is over, the next record starts a fresh journal: it is
+/// journalled before the sink sees it, the flag is cleared, and the file holds the last entry acknowledged before the failure
+/// and the new one, and nothing of the torn frame. A restart after it signs no seq again. Seen failing first: nothing after
+/// seq 0 was ever offered.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn mirroring_resumes_without_a_restart_after_a_failed_append() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = GossipAgent::new(id.clone(), cfg.clone());
+    a.with_audit_sink(Arc::new(JournalFirstSink(path.clone(), Arc::clone(&seen))));
+    a.start().await.unwrap();
+    let audit = |a: &GossipAgent, t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = |a: &GossipAgent| a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = |a: &GossipAgent| a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit(&a, "t0");
+    poll_until(|| !seen.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit(&a, "t1");
+    audit(&a, "t2");
+    poll_until(|| unmirrored(&a) >= 2, 5_000).await;
+    assert!(failed(&a), "the journal is flagged while it is down");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit(&a, "t3");
+    audit(&a, "t4");
+    poll_until(|| seen.lock().unwrap().len() >= 3, 5_000).await;
+    let (offered, count, still) = (seen.lock().unwrap().clone(), unmirrored(&a), failed(&a));
+    let entries: Vec<u64> = crate::agent::journal::read_journal(&path).unwrap().iter()
+        .map(|b| serde_json::from_slice::<serde_json::Value>(b).unwrap()["seq"].as_u64().unwrap()).collect();
+    a.shutdown().await;
+    drop(a);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    assert_eq!(offered, vec![(0, true), (3, true), (4, true)], "each was in the journal before the sink saw it");
+    assert_eq!((count, still), (2, false), "the two withheld stay counted, and the flag is cleared");
+    assert_eq!(entries, vec![0, 3, 4], "the fresh file begins with the last entry acknowledged before the failure");
+    // Without its store, only the journal can say which seqs were offered.
+    std::fs::remove_dir_all(base.join("data").join(id.to_string()).join("kv")).unwrap();
+
+    let b = GossipAgent::new(id.clone(), cfg);
+    b.with_audit_sink(Arc::new(JournalFirstSink(path, Arc::clone(&seen))));
+    b.start().await.unwrap();
+    audit(&b, "after");
+    poll_until(|| seen.lock().unwrap().len() >= 4, 5_000).await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(seen.lock().unwrap()[3], (5, true), "no seq is signed again");
+}
+
+/// **#1088: the wait before the head journal is started anew** is 1 s, doubles with each failure up to a minute, and is 1 s again
+/// for a journal that has taken an append since.
+#[cfg(feature = "compliance")]
+#[test]
+fn the_wait_for_a_failed_head_journal_doubles_to_a_minute() {
+    use crate::agent::audit::HeadDown;
+    const S: u64 = 1_000_000_000;
+    let waits = |d: &HeadDown, at: u64| (1..=61).find(|s| d.due(at + s * S)).unwrap();
+    let (mut down, mut got) = (HeadDown::again(None, 7), Vec::new());
+    for _ in 0..8 {
+        got.push(waits(&down, 7));
+        down = HeadDown::again(Some(down), 7);
+    }
+    assert_eq!(got, [1, 2, 4, 8, 16, 32, 60, 60]);
+    assert!(!down.due(0), "a clock read before the failure's is no reason to try");
+    assert_eq!(waits(&HeadDown::again(None, 7), 7), 1);
+}
+
+/// A node with a head journal whose next append the test can make fail, and one record (seq 0) offered to its sink.
+#[cfg(all(feature = "compliance", unix))]
+struct HeadNode {
+    agent: GossipAgent,
+    cfg: GossipConfig,
+    id: NodeId,
+    base: std::path::PathBuf,
+    path: std::path::PathBuf,
+    fault: Arc<std::sync::atomic::AtomicBool>,
+    got: Arc<std::sync::Mutex<Vec<crate::SignedAuditRecord>>>,
+}
+
+#[cfg(all(feature = "compliance", unix))]
+impl HeadNode {
+    async fn up(tag: &str) -> Self {
+        let (id, cfg, base, _http) = audit_test_node(tag);
+        let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent = sink_node(&cfg, &id, &got).await;
+        let node = Self { agent, cfg, id, base, path, fault, got };
+        node.seal(1);
+        node.offered_are(1).await;
+        node
+    }
+    fn seal(&self, n: usize) {
+        for _ in 0..n {
+            self.agent.audit(crate::AuditAction::Invoke, "p", "t", crate::AuditOutcome::Success, None).unwrap();
+        }
+    }
+    fn offered(&self) -> Vec<u64> {
+        self.got.lock().unwrap().iter().map(|r| r.record.seq).collect()
+    }
+    async fn offered_are(&self, n: usize) {
+        poll_until(|| self.got.lock().unwrap().len() >= n, 5_000).await;
+    }
+    async fn withheld_are(&self, n: u64) {
+        poll_until(|| self.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= n, 5_000).await;
+    }
+    fn is_flagged(&self) -> bool {
+        self.agent.task_ctx.audit_chain.lock().unwrap().head_journal_failed
+    }
+    /// Stop it, and start it again over the same directory; `lose_the_store` first.
+    async fn again(&mut self, lose_the_store: bool) {
+        self.agent.shutdown().await;
+        if lose_the_store {
+            std::fs::remove_dir_all(self.base.join("data").join(self.id.to_string()).join("kv")).unwrap();
+        }
+        self.agent = sink_node(&self.cfg, &self.id, &self.got).await;
+    }
+    async fn down(self) {
+        self.agent.shutdown().await;
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&self.path.display().to_string());
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// **#1088: a journal that is not there is not started anew**: neither where its directory is missing, as with a volume that was
+/// unmounted, nor where the directory is there without the old file. The fresh one would land on another disk, and once
+/// the volume is back its older journal would let the node sign again what it had offered. The node stays down, and
+/// resumes when the volume is back. Seen failing first: the journal was made in the empty mount point, and after the volume came back
+/// and the store was lost the sink got seq 4 twice.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_is_not_there_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-gone").await;
+    node.seal(2);
+    node.offered_are(3).await;
+    let (dir, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("volume"));
+    std::fs::rename(&dir, &away).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(1);
+    node.withheld_are(2).await;
+    assert!(!dir.exists() && node.is_flagged(), "no directory is made, and it stays down");
+    std::fs::create_dir(&dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.withheld_are(3).await;
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none() && node.is_flagged(), "nor a file in an empty mount point");
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    node.seal(1);
+    node.offered_are(4).await;
+    assert!(!node.is_flagged(), "with the volume it resumes");
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(6).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!(offered, [0, 1, 2, 6, 7, 8], "no seq is offered twice");
+}
+
+/// **#1088: another journal of that name is not this one.** A start without its volume leaves a journal under the mount point; with
+/// the volume unmounted later that one is there, and it is not to be replaced. The node stays down, and resumes when its own
+/// is back. Seen failing first: it started anew over the old one and went on offering, record 4 first.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn another_head_journal_of_that_name_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-other").await;
+    let (dir, under, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("under"), node.base.join("volume"));
+    std::fs::create_dir(&under).unwrap();
+    std::fs::copy(&node.path, under.join("head.journal")).unwrap();
+    let old = std::fs::read(&node.path).unwrap();
+    node.seal(2);
+    node.offered_are(3).await;
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::rename(&under, &dir).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(2);
+    poll_until(|| node.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= 3 || node.offered().len() > 3, 5_000).await;
+    let (offered, flagged) = (node.offered(), node.is_flagged());
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+    let after = std::fs::read(dir.join("head.journal")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.offered_are(offered.len() + 1).await;
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(offered.len() + 3).await;
+    let all = node.offered();
+    node.down().await;
+    assert_eq!((offered, flagged), (vec![0, 1, 2], true), "nothing is offered over another journal");
+    assert_eq!((files, after == old), (vec!["head.journal".into()], true), "and it is as it was, with nothing beside it");
+    assert_eq!(all, [0, 1, 2, 6, 7, 8], "with its own back it resumes, and no seq is offered twice");
+}
+
+/// **#1088: where no record was ever acknowledged, a start names them all.** The first append failed, so the journal is there and
+/// holds nothing. A node's very first start names nothing. Seen failing first: the next start said nothing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn records_that_no_journal_took_are_named_at_the_next_start() {
+    let named = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let (id, cfg, base, _http) = audit_test_node("q1088-none");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let agent = sink_node(&cfg, &id, &got).await;
+    let mut node = HeadNode { agent, cfg, id, base, path, fault, got };
+    node.seal(2);
+    node.withheld_are(2).await;
+    let first = named(log.take());
+    node.again(false).await;
+    let second = named(log.take());
+    node.seal(1);
+    node.offered_are(1).await;
+    node.again(false).await;
+    let third = named(log.take());
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((first, second, third), (vec![], vec!["from=0 to=1".to_string()], vec![]));
+    assert_eq!(offered, [2]);
+}
+
+/// **#1088: a try that hangs at the disk is the only one**, however far it got: the lock on the journal comes after calls that can
+/// hang as well. While it is out no other begins, and what it opens in the end is what the next try takes. One that wakes after
+/// its node has gone writes nothing: the file may be another start's by then. Seen failing first: a second try hung as the first
+/// did, and the one that woke late put its older entry over a newer journal.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_new_start_that_hangs_is_waited_for_and_not_repeated() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::agent::journal::{HeldSync, HELD, REACHED};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-hang-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let hold = Arc::new(HeldSync::new(0));
+    test_hooks::HEAD_JOURNAL_HOLD.pin().insert(path.display().to_string(), Arc::clone(&hold));
+
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(1)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    assert_eq!(hold.load(Ordering::SeqCst), REACHED);
+    hold.store(HELD, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    let second = j.start_anew().await.expect_err("nor yet");
+    assert!(began.elapsed() < Duration::from_secs(1) && second.contains("has not ended"), "no second one hangs beside it: {second}");
+    assert_eq!(hold.swap(0, Ordering::SeqCst), HELD, "nor began");
+    let mut tries = 0;
+    while j.start_anew().await.is_err() {
+        tries += 1;
+        assert!(tries < 100, "what the first try opened is never taken");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    j.record(&agent.task_ctx, &record(2)).await.unwrap();
+
+    // Again, and this time its node goes while it hangs, and another start goes on.
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(3)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    drop(j);
+    let mut next = HeadJournal::open(&path, read_head_journal(&path).unwrap()).unwrap();
+    next.record(&agent.task_ctx, &record(9)).await.unwrap();
+    drop(next);
+    hold.store(0, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_HOLD.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(9), "the one that woke late wrote nothing");
+}
+
+/// **#1088: the node names every record it did not offer**, by the lowest and the highest seq: two seals can reach the drain
+/// swapped, and a node stopped while its journal was down names them when it starts. While the journal is down each record is
+/// counted and only the tries are logged. Seen failing first: with 1, 2 and 4 withheld and 3 the next to come, it named 1 to 2; after a
+/// restart it named nothing; and 500 records withheld were 500 warnings.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn the_records_not_offered_are_named_by_range() {
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let ranges = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let node = HeadNode::up("q1088-range").await;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let drain = node.agent.task_ctx.audit_sink_tx.get().unwrap().clone();
+    let arrive = |seq| drain.try_send(SignedAuditRecord::sign(AuditRecord { node_id: node.id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk)).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    [2, 4, 1].into_iter().for_each(arrive);
+    node.withheld_are(3).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    [3, 5].into_iter().for_each(arrive);
+    node.offered_are(3).await;
+    let swapped = ranges(log.take());
+    drop(drain);
+    node.down().await;
+
+    let mut node = HeadNode::up("q1088-range-restart").await;
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(500);
+    node.withheld_are(500).await;
+    let while_down = log.take().iter().filter(|l| l.contains("head journal")).count();
+    node.again(false).await;
+    let restarted = ranges(log.take());
+    node.seal(1);
+    node.offered_are(2).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((swapped, restarted), (vec!["from=1 to=4".to_string()], vec!["from=1 to=500".to_string()]));
+    assert_eq!(offered, [0, 501]);
+    assert!(while_down <= 2, "{while_down} warnings for 500 records");
+}
+
+/// **#1088: only a refusal is a reason to start the head journal anew.** An append it did not answer leaves its writer as it was,
+/// perhaps still writing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-answer-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let (fault, stall) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    test_hooks::HEAD_JOURNAL_STALL.pin().insert(path.display().to_string(), Arc::clone(&stall));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(1)).await.is_err() && !j.is_down(), "not answered");
+    fault.store(true, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(2)).await.is_err() && j.is_down(), "refused");
+    j.start_anew().await.unwrap();
+    assert!(!j.is_down());
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(3)).await.is_err() && !j.is_down(), "the fresh one, not answered");
+    j.record(&agent.task_ctx, &record(4)).await.unwrap();
+    drop(j);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_STALL.pin().remove(&path.display().to_string());
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(4));
+}
+
+/// **#1088: while the disk is still bad, the journal is tried again and not given up.** Something that cannot be replaced lies
+/// where the fresh file is written, so the first try fails: the record is withheld, the flag stays, and the next try is twice as
+/// far away. Once it is gone, a record after that resumes the mirroring. Seen failing first: nothing resumed.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_cannot_start_anew_is_tried_again() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen-again");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let audit = |t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = || a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = || a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit("t0");
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit("t1");
+    poll_until(|| unmirrored() >= 1, 5_000).await;
+    let in_the_way = path.with_extension("journal.compact");
+    std::fs::create_dir_all(in_the_way.join("x")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t2");
+    poll_until(|| unmirrored() >= 2, 5_000).await;
+    std::fs::remove_dir_all(&in_the_way).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t3");
+    poll_until(|| unmirrored() >= 3, 5_000).await;
+    let before = (failed(), got.lock().unwrap().len());
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t4");
+    poll_until(|| got.lock().unwrap().len() >= 2, 5_000).await;
+    let seqs: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
+    let after = failed();
+    a.shutdown().await;
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(before, (true, 1), "1.1 s after a try that failed is too soon for the next");
+    assert_eq!((seqs, after), (vec![0, 4], false), "and 2.2 s after it is not");
 }
 
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen

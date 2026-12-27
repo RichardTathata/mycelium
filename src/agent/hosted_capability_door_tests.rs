@@ -14,8 +14,8 @@ use super::action_evaluator::{AeEvidence, DecisionKind, RecordKind};
 use super::gateway_authority::{arguments_digest, possession_request, ExecutionAuthority, PresentedMandate};
 use super::gateway_caller::{frame_with_context_and_mandate, node_principal};
 use crate::knowledge::IssuerId;
-use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint};
+use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use ed25519_dalek::SigningKey;
 use super::provider_enforcement::{derive, protected_here, ENFORCEMENT_POINT_PROVIDER};
@@ -192,7 +192,7 @@ impl Door {
     /// The operator's first checkpoint for `depot`, revoking nothing: the authority has heard from it.
     fn offer_depot_checkpoint(&self) {
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: "depot".into(), seq: 1, issued_at_ms: self.a.task_ctx.hlc.decision_now_ms(), revoked: Default::default() };
-        let signed = SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.operator, &c.canonical_bytes()).to_vec(), checkpoint: c };
+        let signed = crate::mandate::test_sign::checkpoint(&self.operator, c, self.a.fleet_id().unwrap());
         self.a.offer_revocation_checkpoint(&signed).unwrap();
     }
     /// A `depot` mandate held by [`CLIENT`] for the tool `guarded`, its possession proof over **the MCP door's**
@@ -210,7 +210,7 @@ impl Door {
             valid_until_ms: self.a.task_ctx.hlc.decision_now_ms() + 3_000_000,
         };
         let proof = mycelium_core::tls::sign_bytes(&self.holder, &possession_message(&m, &possession_request("tools/call", &format!("tool:guarded@{}", self.me()), &arguments_digest(arguments))));
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.operator, &m.canonical_bytes()).to_vec(), mandate: m };
+        let grant = crate::mandate::test_sign::grant(&self.operator, m, self.a.fleet_id().unwrap());
         serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
     }
     /// The provider's decision records, as `(subject, operation, resource, decision)`.

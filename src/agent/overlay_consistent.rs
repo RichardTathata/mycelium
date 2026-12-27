@@ -85,6 +85,8 @@ pub enum LeadershipBasis {
     Decided,
     /// **Read from the converged slot** — somebody else decided, and this is what this node sees.
     ///
+    /// Also when the leader named is this node: its election was carried through by another proposer, and it counted no votes.
+    ///
     /// Sound for *following* a leader. It is **not** evidence that the cluster currently agrees:
     /// what this node reads is its own replica, and a newer decision may be in flight. A node that
     /// needs exclusivity must fence on [`Leadership::epoch`] at the resource rather than trust the
@@ -97,7 +99,10 @@ pub enum LeadershipBasis {
 /// Replaces the bare `NodeId` that `elect_leader` returns, which could not distinguish *"a quorum
 /// chose me"* from *"this is what my replica currently says"* — a distinction that decides whether
 /// two callers can act as leader at once.
+///
+/// `#[non_exhaustive]` since 3.0.0, with the end of its lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Leadership {
     /// The node this answer names as leader.
     pub leader: crate::node_id::NodeId,
@@ -110,9 +115,34 @@ pub struct Leadership {
     pub epoch: u64,
     /// Which rung this answer reached.
     pub basis: LeadershipBasis,
+    /// The end of the lease that was decided, on the wall clock every reader judges it by (milliseconds since the epoch).
+    /// `None`: permanent. It can have begun with an earlier call of [`elect_leader`](crate::ConsensusHandle::elect_leader)
+    /// than the one this answers.
+    pub expires_at_ms: Option<u64>,
+    /// **When the leader must stop, or have renewed**: that end as a monotonic instant of this node, and for this node's own
+    /// leadership no later than the term after the call began. `None`: permanent. For another node's leadership it is when
+    /// this node will read it as over.
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl Leadership {
+    /// `decided` as this node reads it, [`LeadershipBasis::Observed`]; `began` and `term` are this node's own call's.
+    pub(crate) fn read(
+        leader: crate::node_id::NodeId, decided: &crate::consensus::LiveDecision, me: &crate::node_id::NodeId,
+        began: std::time::Instant, term: LeaderTerm,
+    ) -> Self {
+        let own = term.lease_secs().filter(|_| leader == *me).map(|secs| (began, std::time::Duration::from_secs(secs)));
+        Self {
+            leader, epoch: decided.token, basis: LeadershipBasis::Observed, expires_at_ms: decided.expires_at_ms,
+            deadline: crate::consensus::lease_deadline(own, decided.expires_at_ms),
+        }
+    }
+
+    /// Whether [`deadline`](Self::deadline) has passed. Never, for a permanent leadership.
+    pub fn is_over(&self) -> bool {
+        self.deadline.is_some_and(|at| mycelium_core::sim_seam::mono_before(&at, &mycelium_core::sim_seam::mono_instant()))
+    }
+
     /// `true` only for [`LeadershipBasis::Decided`] — a quorum chose this node's value.
     ///
     /// Deliberately not named `is_leader`: the question *"am I the leader"* has no
@@ -181,15 +211,16 @@ impl LeaderTerm {
 ///
 /// **The lease is the holder's to keep track of.** [`expires_at_ms`](Self::expires_at_ms) is the
 /// lease's end on the wall clock every reader judges it by; [`deadline`](Self::deadline) is a
-/// **monotonic** local bound — the instant this node started the proposal plus the TTL — by which the
-/// holder must stop, whatever any clock says (review finding 4). Past it the lock may already be
+/// **monotonic** local bound — the instant this node started the try whose lease was decided plus the TTL, and never
+/// past that lease's end — by which the holder must stop, whatever any clock says (review finding 4). Past it the lock may already be
 /// someone else's; fence the resource on `token`.
 pub struct LockGuard {
     pub(super) ctx:      Arc<TaskCtx>,
     pub(super) name:     Arc<str>,
     /// The decision this guard was granted — what its release names (row A).
     pub(super) env:      crate::consensus_life::Envelope,
-    /// The monotonic local deadline: the proposal's start plus the TTL.
+    /// The monotonic local deadline: the start of the try whose envelope was decided plus the TTL, or that envelope's
+    /// lease end if it is earlier.
     pub(super) deadline: std::time::Instant,
     /// Fencing token: fixed by the decision's original proposer, after observing the prior decision's
     /// token (`docs/design/lock-lifecycle.md` §2.6). Stamp resource writes with it and have the
@@ -205,14 +236,23 @@ impl LockGuard {
     /// The lease's end, on the wall clock every reader judges it by (milliseconds since the epoch).
     pub fn expires_at_ms(&self) -> Option<u64> { self.env.expires_at_ms() }
 
-    /// The monotonic local deadline by which this holder must stop: the instant the acquisition
-    /// started plus the TTL. Earlier than the readers' wall-clock end, never later.
+    /// The monotonic local deadline by which this holder must stop: the instant the acquisition's decided try
+    /// started plus the TTL. Earlier than the readers' wall-clock end, never later. After a contended
+    /// [`lock`](crate::LockService::lock) that try may be an earlier one, and less than the TTL is left.
     pub fn deadline(&self) -> std::time::Instant { self.deadline }
 
     /// Whether [`deadline`](Self::deadline) has passed.
     pub fn is_expired(&self) -> bool {
         mycelium_core::sim_seam::mono_before(&self.deadline, &mycelium_core::sim_seam::mono_instant())
     }
+
+    /// What is left until [`deadline`](Self::deadline).
+    pub(super) fn left(&self) -> std::time::Duration {
+        self.deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant())
+    }
+
+    /// This guard's lease was renewed under another guard, which releases the lineage both name: this one releases nothing.
+    pub(super) fn renewed_by_another(mut self) { self.released = true; }
 
     fn do_release(&mut self) {
         if self.released {
@@ -393,8 +433,7 @@ mod tests {
         // Drop the STALE first guard — must no-op (its value/nonce is no longer the converged one).
         drop(g1);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let held = crate::consensus::live_committed_value(
-            &a.task_ctx.kv_state, "lock/z", mycelium_core::sim_seam::wall_now_ms()).is_some();
+        let held = crate::consensus::live_committed_value(&a.task_ctx.kv_state, "lock/z").is_some();
         assert!(held, "stale guard's drop cleared the live holder's claim");
         std::mem::forget(g2);
         a.shutdown().await;

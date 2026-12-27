@@ -679,7 +679,7 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
         MemberCall::Direct(_) => a.service().rpc_call(id.clone(), kind.clone(), payload, within).await,
         MemberCall::Mandated(_, scope) => {
             use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-            use crate::mandate::grant::{possession_message, SignedMandateGrant};
+            use crate::mandate::grant::possession_message;
             use crate::mandate::{Mandate, PrincipalId, TermId};
             let (ns, name) = crate::hosted_capability_of(&kind).expect("a hosted capability's kind");
             let (operation, key) = crate::hosted_capability_call(ns, name);
@@ -699,7 +699,7 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
             let node_key = a.task_ctx.tls.get().expect("the node has its identity key").signing_key();
             let proof = mycelium_core::tls::sign_bytes(&node_key, &possession_message(&m, &possession_request(operation, &resource, &arguments_digest(&arguments))));
             let operator = ed25519_dalek::SigningKey::from_bytes(&[60u8; 32]);
-            let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&operator, &m.canonical_bytes()).to_vec(), mandate: m };
+            let grant = crate::mandate::test_sign::grant(&operator, m, a.fleet_id().unwrap());
             let presented = serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap();
             a.service().rpc_call_with_mandate(id.clone(), kind.clone(), payload, &presented, &resource, within).await
         }

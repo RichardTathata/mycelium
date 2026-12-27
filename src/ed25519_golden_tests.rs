@@ -3,12 +3,12 @@
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins a member removal, a knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
+//! possession proof; this file pins a member removal, a knowledge record, and, under `compliance`, an audit record, an audit checkpoint and a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
 //! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
-//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, signed in the envelope
-//! (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
+//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, AgentFacts and the contract
+//! net's, signed in the envelope (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;
@@ -80,24 +80,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
         )
         .unwrap();
         out.push(("root.knowledge_record".into(), hex(&crate::tls::sign_bytes(&sk, &record.canonical_bytes()))));
-    }
-
-    // A grant-use record.
-    {
-        let mut r = crate::agent::grant_use::UseRecord {
-            v: 1,
-            kind: crate::agent::grant_use::UseKind::Use,
-            grant: "01a1bda0b40f0000-10.0.0.2:7946".into(),
-            door: "gateway".into(),
-            node: node().to_string(),
-            use_id: "u-1".into(),
-            at_ms: 1_794_000_000_456,
-            until_ms: 0,
-            signer: String::new(),
-            sig: String::new(),
-        };
-        r.sign_with(&sk);
-        out.push(("root.grant_use_record".into(), format!("{}|{}", r.signer, r.sig)));
     }
 
     #[cfg(feature = "compliance")]

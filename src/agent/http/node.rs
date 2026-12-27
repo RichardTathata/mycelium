@@ -70,11 +70,19 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
             })
         }
     };
-    Json(json!({
+    #[allow(unused_mut)]
+    let mut body = json!({
         "status":  "ok",
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
-    }))
+    });
+    // Alive, and perhaps soon believed by nobody: `status` stays, as for the disk.
+    #[cfg(feature = "tls")]
+    if let Some((ends, end)) = crate::agent::renewal::own_end(&ctx.agent_ctx) {
+        let days = crate::agent::renewal::days_left(ends, mycelium_core::sim_seam::wall_now_ms());
+        body["certificate"] = json!({ "state": end.as_str(), "ends_ms": ends, "days_left": days });
+    }
+    Json(body)
 }
 
 /// Readiness probe: returns 200 once soft-state keys (capabilities, locality)
@@ -137,29 +145,17 @@ pub(super) async fn consensus_slot_handler(
     if let Some(refused) = refuse_owned_slot_read(&slot) {
         return refused;
     }
-    let committed_key = format!("{}{}", crate::consensus::consensus_ns::COMMITTED, slot);
     let lease_key     = format!("{}{}", crate::consensus::consensus_ns::LEASE,     slot);
     let ballot_key    = format!("{}{}", crate::consensus::consensus_ns::BALLOT,    slot);
-    let live = crate::consensus::live_committed_value(
-        &ctx.agent_ctx.kv_state, &slot, crate::consensus::causal_now_ms(&ctx.agent_ctx.hlc),
-    );
+    let live = crate::consensus::live_committed_value(&ctx.agent_ctx.kv_state, &slot);
     let store = ctx.agent_ctx.kv_state.store.pin();
-    let raw_present = store.get(committed_key.as_str())
-        .and_then(|e| e.data.as_ref())
-        .is_some();
     let committed_b64 = live
         .map(|b| base64::engine::general_purpose::STANDARD.encode(&b));
-    // Row A: a decision whose record has ended (released, or its lease past) reads `lease_expired`;
-    // the raw committed key is consulted only for a slot with no decision record.
-    // Row A: a slot with a decision record says `lease_expired` exactly when its top record has ended
-    // (released, or its lease past) — not when a live top's large value has not arrived, and not for a
-    // slot whose top is not here yet (`Unknown`). Only a slot with no record reads the raw committed key.
-    let lease_expired = match crate::consensus_life::read_slot(
-            &ctx.agent_ctx.kv_state, &slot, mycelium_core::sim_seam::wall_now_ms()) {
-        crate::consensus_life::SlotView::Top(t) => t.ended,
-        crate::consensus_life::SlotView::Unknown => false,
-        crate::consensus_life::SlotView::NoRecord => raw_present && committed_b64.is_none(),
-    };
+    // `lease_expired` exactly when the slot's top record has ended (released, or its lease past): not when a live top's large
+    // value has not arrived, and not for a slot whose record is not here.
+    let lease_expired = matches!(
+        crate::consensus_life::read_slot(&ctx.agent_ctx.kv_state, &slot, mycelium_core::sim_seam::wall_now_ms()),
+        crate::consensus_life::SlotView::Top(t) if t.ended);
     let lease_ms = store.get(lease_key.as_str())
         .and_then(|e| e.data.clone())
         .and_then(|b| crate::consensus::decode_lease_ms(&b));
@@ -274,6 +270,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
+    // Copies of `Individual` frames (requests, replies, votes) this node dropped, by door; and the connections its peers
+    // closed, on which the last frames written may not have been read.
+    let lost = &ctx.agent_ctx.transport_bounds.individual_drops;
+    body["individual_frames_dropped"] = mycelium_core::bounds::IndividualDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(lost.at(*d))))
+        .collect::<serde_json::Map<String, serde_json::Value>>().into();
+    body["connections_closed_by_peer"] = json!(lost.closed_by_peer());
     // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
     // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
     // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).
@@ -348,6 +351,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["evidence_append_timeouts"] = json!(journal.map_or(0, |j| j.append_timeouts()));
         // Of the two, those the disk does not explain: the process had no thread or CPU for the journal.
         body["evidence_waits_not_the_disk"] = json!(journal.map_or(0, |j| j.waits_not_the_disk()));
+        // #1079: refusals answered and not recorded, by why. What a gap in the refusals is seen by.
+        body["evidence_refusals_not_recorded"] = json!({ "queue_room": journal.map_or(0, |j| j.refusals_without_room()) });
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.
@@ -474,7 +479,6 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["call_records_collected"] = json!(n(&c.call_records_collected));
         body["call_records_unverifiable"] = json!(n(&c.call_records_unverifiable));
         body["grant_records_collected"] = json!(n(&c.grant_records_collected));
-        body["grant_markers_without_window"] = json!(n(&c.markers_without_window));
         // Identity-and-lifecycle I4, PR 3: this gateway's cancel receipts by class — what each provider answered for
         // its own stop, or why there is no answer (`delivery_unknown` is never a negative); the cancel-forwards this
         // node refused as a provider, by reason; and the `/mcp` door's `notifications/cancelled` table: cancels made,
@@ -556,11 +560,16 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["kv_identity_exempt_frames"] = json!(load(&b.kv_identity_exempt));
         body["kv_identity_stale_refused"] = json!(load(&b.kv_identity_stale_refused));
         body["kv_revoked_key_refused"] = json!(load(&b.kv_revoked_key_refused));
+        body["kv_retired_key_refused"] = json!(load(&b.kv_retired_key_refused));
         // Post-360 plan row Q: certificate records issued past the skew bound (ignored), records past a
         // cap (skipped), and counted revocations the journal could not take (the node saturated).
         let l = &ctx.agent_ctx.identity_ledger;
         body["identity_cert_future"] = json!(load(&l.cert_future));
         body["identity_cert_refused"] = json!(load(&l.cert_refused));
+        if let Some((ends, _)) = crate::agent::renewal::own_end(&ctx.agent_ctx) {
+            body["identity_cert_ends_ms"] = json!(ends);
+            body["identity_cert_days_left"] = json!(crate::agent::renewal::days_left(ends, mycelium_core::sim_seam::wall_now_ms()));
+        }
         body["identity_records_over_cap"] = json!(load(&l.over_cap));
         body["revocation_journal_refused"] = json!(load(&l.journal_refused));
         // Identity-and-lifecycle I2 (PR 2a; #805's review F7): kept anchor certificates dropped because they fail this
@@ -650,4 +659,95 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { [None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
+}
+
+#[cfg(feature = "tls")]
+#[derive(Deserialize)]
+pub(super) struct RevokedQuery {
+    node: Option<String>,
+    #[serde(default)]
+    records: bool,
+}
+
+/// `GET /gateway/identity/revoked` (scope `transparency:read`): the keys this fleet's nodes have ended, as this node counts
+/// them, of every node or of `?node=`. Each has the node, the key, the `kind` (`retired`, `stolen`), the cut-off, when it was
+/// written, the key that signed it (`ca` for the fleet's CA) and the reason given. With `?records=true` each also has its `record`, base64: the
+/// signed bytes with both certificates, which prove themselves, so a reader trusts this gateway only for the list being
+/// whole.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<RevokedQuery>) -> Response {
+    use base64::Engine as _;
+    use crate::agent::revocation::{all_counted_revocations, counted_revocations};
+    let counted = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Ok(n)) => { let of = counted_revocations(&ctx.agent_ctx, &n); vec![(n, of)] }
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+        None => all_counted_revocations(&ctx.agent_ctx),
+    };
+    let hex = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut out = Vec::new();
+    for signed in counted.iter().flat_map(|(_, of)| of) {
+        let r = &signed.revocation;
+        let mut entry = json!({
+            "node": r.node_id.to_string(),
+            "revoked_key": hex(&r.revoked_key),
+            "kind": r.kind.as_str(),
+            "cut_off": r.cut_off,
+            "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+            "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+            "revoked_by": hex(&signed.revoker()),
+            "reason": r.reason,
+        });
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
+    for signed in counted.iter().flat_map(|(n, _)| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
+        let mut entry = ca_revocation_json(&signed);
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
+    // What `mycelium tls renew` needs, whose host sees no fleet: the members removed, and the fleet this list is of.
+    let removed: Vec<String> = ctx.agent_ctx.removed.nodes().iter().map(|n| n.to_string()).collect();
+    let fleet = ctx.agent_ctx.tls.get().map(|t| t.fleet().to_string());
+    // Whose list it is, and of when: a list of one node, or an old one, says nothing of the rest.
+    Json(json!({
+        "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed,
+    })).into_response()
+}
+
+#[cfg(feature = "tls")]
+fn ca_revocation_json(signed: &crate::SignedCaRevocation) -> serde_json::Value {
+    let r = &signed.revocation;
+    json!({
+        "node": r.node_id.to_string(),
+        "revoked_key": r.revoked_key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "kind": r.kind.as_str(),
+        "cut_off": r.cut_off,
+        "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+        "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+        "revoked_by": "ca",
+        "reason": r.reason,
+    })
+}
+
+/// `POST /gateway/identity/carry` (scope `identity:write`): carry a revocation made by the fleet's CA into the fleet. The body is
+/// the file `mycelium tls revoke` wrote. It counts by its own signature, whichever node it is given to: `422` when no CA this
+/// node trusts signed it. Answers what it says, as `GET /gateway/identity/revoked` lists it.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_carry(State(ctx): State<Arc<HttpCtx>>, body: String) -> Response {
+    // Off the executor: it waits, on this thread, until a fold has run.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    match tokio::task::spawn_blocking(move || crate::agent::ca_ended::carry(&tc, &body)).await {
+        Ok(Ok(signed)) => {
+            let said = ca_revocation_json(&signed);
+            #[cfg(feature = "compliance")]
+            super::govern::audit_govern(&ctx.agent_ctx, "identity/carry", said.to_string());
+            Json(said).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the revocation did not finish: {e}")}))).into_response(),
+    }
 }

@@ -135,7 +135,13 @@ Human-operator auth, not agent identity.
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
 `docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`) and **the
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
-messages (`src/consensus.rs` → `sign_payload`) and the CA's endorsement of a node's key. The other
+messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
+own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
+`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
+revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
+member view or its configured external issuers (`knowledge::issuer::verify_record_by`); and AgentFacts' two (document, field;
+`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only), and the contract net's six (announcement, offer,
+close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
@@ -158,6 +164,8 @@ sections of this page describe signatures a later change converts. The rules a c
   `federation::PartnerKeys` is the pattern where configuration holds raw keys: it reads each once and asks the
   configuration's own rule which are acceptable now, so there is one rule. A key that cannot be read gets a refusal of its
   own, never the author's *bad signature* — but only when the author has no usable key left, or every forger is told of it.
+- **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
+  id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
   `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
@@ -349,6 +357,42 @@ nobody has met. Audit verification still reads the history set.
   record. The reader of the second copy waits for the first one's judging (`connection::judged_elsewhere`); without that a call on
   the second connection was refused `unknown_signer`. It lets go of its own `judging` guard first, or two readers would wait for each
   other.
+- **A key has three standings, and each reader picks one** (§277). *Live* (`trusted_keys`): neither retired nor stolen; for whatever takes
+  effect now, mandates and grants included (`knowledge_keys::live_member_keys_of`). *Past* (`history_keys`, `past_identity_keys`,
+  `member_keys_of`): retired keys too, never a stolen one; for a record that stands and says when it was made. A new reader that takes
+  the past set for something live gives a replaced key back to whoever copied it.
+- **A replaced key retires because the node says so**, not because a newer certificate exists: `rotate_identity` after `activate`, and
+  `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
+  stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
+  back from a peer.
+- **Which of a key's certificates stands is one rule** (`tls::stands_over`, `KeptCert::stands`): the earliest first issue, then the latest
+  end. The owner publishes by it and a peer keeps by it; if the two differed, a peer could drop the certificate the owner stopped
+  publishing. The first issue comes first, so that a key certified as new by a CA that lost its list gains no rank.
+- **A renewed certificate is taken live, a new key at a start** (`src/agent/renewal.rs`): the same key and the same roots, so only what the
+  node presents changes (`NodeTls::renewal_material`). It holds `identity_owner`, as a rotation does.
+- **What a node presents and what it publishes can differ**, where it lost its files and the store has a certificate that ranks higher.
+  So the published one gives way when it nears its end (`publish_before_the_published_ends`): peers read the store, and not the handshake.
+- **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`). What the ended key
+  itself ended stands, unless that key was certified after the cut-off (`Ends::upholds`). Never decide it by a record's stamp: the thief
+  writes it. `EndedKeys` keeps the records of up to four signers for one key, since dropping an honest one that a thief's outbids would
+  bring the key back once the thief's falls.
+- **A slice of checks needs a memory that junk cannot empty, something that asks for the next slice** (`RecordMemory`, `IdentityLedger::more`),
+  **and a size that grows with the pile** (`ca_ended::slice`): every pass reads the pile, so a fixed slice costs its square. The large
+  slice is checked before the judging lock, which connections wait for.
+  Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
+  directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
+  answer never does, since it folds on its own thread.
+- **A scan for one node's records walks all of `sys/`** (`scan_kv_prefix` has an index by the first path segment only). In a loop over
+  nodes it costs the square, and names are free to invent: read once and group (`rows_by_node`, `all_counted_revocations`).
+- **A task that serves several channels in a fixed order starves the later ones** when a pass outlasts the pause between two changes: take
+  every channel that has something in each pass (`start_identity_watcher`).
+- **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
+  same records are offered to the anchors only when valid now.
+- **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).
+  Whatever is in the store may be the thief's, and signing it would launder it.
+- **Work limits on untrusted records count what is new, not what is there.** The fold looked at the first eight records of a key, in
+  an order a member could choose with the certificates it claimed. Now each is checked once and remembered, so junk delays a genuine
+  record and cannot hide it.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.
@@ -830,7 +874,15 @@ the node's *current* key over a set of roots with no CA key; `activate` swaps th
 generation (`Release`); a reader loads the generation (`Acquire`) before the verifier (`verify_member_cert_tagged`), and
 the revocation fold's and the client-certificate fold's verdict caches treat an older generation as a miss — **never
 clear such a cache at a change of roots instead**: a judgment running across `activate` inserts its old verdict after
-the clear. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
+the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
+while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
+(`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. A clock that is behind makes it forget the records dated ahead of that clock, which are
+refused before it is asked: one more check of each once the clock is right. **It is no
+defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
+4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
+10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
+until the certificate's end, a refusal made while a clock was far ahead or behind outlived the wrong clock. `fleet_server_verifier()` hands out one delegating verifier, so a client built once (the bulk fetch's)
 follows. `activate` is one writer at a time (`activate_lock`) and refuses same-CA rotation material built over
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
@@ -849,7 +901,7 @@ record is refused `client_signature_required` at the gateway's doors and at the 
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
 issuance, so interleaved feeds cannot restore a superseded key). **A client key is never an issuer's:**
-`verify_signed_by` reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
+`verify_record_by` (and `verify_signed_by`, for a record not in the envelope yet) reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
 possession step (`verify_client`) — so no mandate, checkpoint, cohort declaration, head, record or removal verifies
 under one. The issue signs the resource it evaluated into the grant (`bound:resource:`); the revocation evaluates that.
 The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A2aClient` with a `ClientSigner`; the
@@ -1216,6 +1268,13 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   (`NodeCapabilityConfig::validate`) unless `accept_unsigned = true` says otherwise on purpose — the 2.18.1
   rule: a setting a node cannot be seen to mean is refused, not run silently. The provisioner's own
   predicate (`provenance_ok`) still reads an empty list as *admit all*; the refusal lives at the unit file.
+- **A catalogue line is a pair-signed record with an expiry, and an acceptance names its fleets (2026-12-27).** A key is named by its
+  id (`pair:<hex>`, `sig::KeyId`) and the line carries the key, so a reader hashes the key, asks whether the id is trusted, and only
+  then reads it (`sig::KeyCache::pair`). ML-DSA signing is randomised, so **a signature's bytes identify nothing**: an acceptance is
+  over the line's content, a republish compares content (`same_content`), and nothing compares two encodings to learn whether they
+  are one line. A round reads each line several times, so verified signatures are remembered by the digest of everything they were
+  checked over (`catalog::verified`), successes only. Expiry is read after provenance, once a round (`now_ms`), by both passes and by
+  the contest: an expired line of the first publisher must not hold a name. It stops new installs only (D9).
 - **What an install decides, and what it does not (SR4's audit, 2026-12-19).** Integrity and authenticity are
   decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
   (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
@@ -1241,7 +1300,7 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
   an availability gap while it re-installs, or on restart), which re-decides; a hand-wired install chose before it
-  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` keeps only
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers, fleet)` keeps only
   lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
   cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
   and the coop demos choose through it, the unchecked host method went at 3.0.0, and `resolve_best` is
@@ -1355,17 +1414,17 @@ deliberate where it is used:
 - **Strict**, `mycelium_core::tls::verify_bytes` → `VerifyingKey::verify_strict`: refuses a weak (small-order) key and
   a mixed-order or non-canonical `R`. Every record the core and `mycelium` read uses it: consensus payloads, owner-signed
   KV records, identity, audit, role claims, grants, decisions and knowledge records. The signing envelope, and the
-  federation's records in it, verify strictly too, by its own rule.
+  federation's records, AgentFacts and the contract net's in it, verify strictly too, by its own rule.
 - **Lax**, `Verifier::verify` (cofactorless, not strict) in `src/agent/revocation.rs` and in the companions' readers:
-  `mycelium-commitment`, `mycelium-agentfacts`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
+  `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
   a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
   fixture). A reader that trusts a key only because it is *configured* is safe either way. A reader that would take the
-  key **from the record it verifies** must not use the lax mode. Of the lax readers, only `SignedFacts::verify`
-  (agentfacts) embeds its own key, and it states that trusting that key is the caller's decision.
+  key **from the record it verifies** must not use the lax mode; none of the lax readers does. `SignedFacts::verified_as_stated` (agentfacts)
+  reads its own record's key and is strict; trusting that key is the caller's decision.
 
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
 the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
-node key is written in, the records of eleven signing sites, and the strict/lax acceptance of eight edge shapes. The
+node key is written in, the records of nine signing sites, and the strict/lax acceptance of eight edge shapes. The
 other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the grant records, the knowledge heads and the wasm host's rights head) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
 to the bytes such a site builds is not caught here. Every fixture entry has an owning test, which fails on an entry it
 does not compute. The 914

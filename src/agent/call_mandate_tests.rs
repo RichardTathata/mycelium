@@ -77,10 +77,10 @@ impl Node {
     /// A call minted now by this node as its own gateway, valid for `ttl_ms`.
     fn mint(&self, term: &str, ttl_ms: u64) -> PresentedCallMandate {
         let now = self.now();
-        call_mint::mint(&self.key(), &self.gateway(), term, OP, &self.resource(), &args(), now, now + ttl_ms)
+        call_mint::mint((&self.key(), self.0.fleet_id().unwrap()), &self.gateway(), term, OP, &self.resource(), &args(), now, now + ttl_ms)
     }
     fn checkpoint(&self, term: &str, seq: u64, revoked: &[&str]) -> SignedRevocationCheckpoint {
-        call_mint::checkpoint(&self.key(), &self.gateway(), &format!("call:{term}"), seq, self.now(), revoked)
+        call_mint::checkpoint((&self.key(), self.0.fleet_id().unwrap()), &self.gateway(), &format!("call:{term}"), seq, self.now(), revoked)
     }
     /// Write `term`'s checkpoint to this node's KV, as the issuing gateway does.
     fn write(&self, term: &str, cp: &SignedRevocationCheckpoint) {
@@ -91,7 +91,7 @@ impl Node {
         let ctx = Arc::clone(&self.0.task_ctx);
         let members = super::gateway_member_keys(&ctx);
         self.1
-            .assess_call(&self.gateway(), OP, &self.resource(), &args(), c, now, &members, |key| mycelium_core::ops::kv_get(&ctx, key))
+            .assess_call(&self.gateway(), OP, &self.resource(), &args(), c, now, self.0.fleet_id(), &members, |key| mycelium_core::ops::kv_get(&ctx, key))
             .binding
             .map(|b| b.state)
     }
@@ -231,7 +231,7 @@ async fn a_node_holds_only_the_calls_it_admitted_and_only_for_their_windows() {
     n.write("r8", &n.checkpoint("r8", 2, &["r8"]));
     n.caught_up(N as u64 + 2).await;
     assert_eq!(n.reads(), reads, "a forgotten call's key is not read");
-    assert_eq!(n.1.offer_checkpoint(&n.checkpoint("r8", 3, &["r8"]), n.now(), &super::gateway_member_keys(&n.0.task_ctx)), crate::mandate::authority::CheckpointOffer::NotHeld);
+    assert_eq!(n.1.offer_checkpoint(&n.checkpoint("r8", 3, &["r8"]), n.now(), n.0.fleet_id(), &super::gateway_member_keys(&n.0.task_ctx)), crate::mandate::authority::CheckpointOffer::NotHeld);
     assert_eq!(n.1.view_sizes(), (0, 0, 0), "and it stays at zero");
     n.0.shutdown().await;
 }
@@ -318,7 +318,7 @@ async fn the_call_feeder_reads_only_the_key_that_changed_and_only_for_a_window_i
 async fn a_forged_misplaced_replayed_or_tombstoned_copy_of_a_calls_checkpoint_does_not_move_the_reader() {
     let n = node(2_000).await;
     let forger = ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]);
-    let forged = |term: &str, seq: u64| call_mint::checkpoint(&forger, &n.gateway(), &format!("call:{term}"), seq, n.now(), &[term]);
+    let forged = |term: &str, seq: u64| call_mint::checkpoint((&forger, n.0.fleet_id().unwrap()), &n.gateway(), &format!("call:{term}"), seq, n.now(), &[term]);
     let (refused, stale, missing) = (|| n.1.call_checkpoints_refused(), || n.1.call_checkpoints_stale(), || n.1.call_checkpoints_missing());
     let within = Duration::from_secs(30);
     // Every write and delete of a `call/…/checkpoint` key reaches the feeder as one key. They are counted here so

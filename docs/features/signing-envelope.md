@@ -6,16 +6,19 @@ One form for a signature. The signed bytes say what kind of record it is, which 
 so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
 identity key in this form, under a name of its own.
 
-**Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)); the
+**Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)), and
+the end of the window it gives a call; a door's record that a [grant](grants.md) was used; a
+[mandate](mandates.md)'s grant, and an authority's statement of what it revoked; the
 [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor —; the
-[consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; and an application's own data.
+[consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; [AgentFacts](agentfacts.md), a
+node's document and each field; the [contract net's](contract-net.md) announcements, offers, closes, awards, reports and assessments; and an application's own data.
 **Not built yet:** every other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not
 
 - **Use it when** an application needs a node to vouch for its data and a reader to check which node did.
 - **Not when** the reader is outside the fleet and checks a plain Ed25519 signature: it must build the envelope's bytes
-  first ([the format](../reference/signatures.md)).
+  first ([the format](../reference/signatures.md), [the steps for AgentFacts](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet)).
 
 ## Turn it on
 

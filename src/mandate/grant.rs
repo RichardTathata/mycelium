@@ -33,11 +33,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 
 use super::{Mandate, PrincipalId};
 use crate::knowledge::issuer::{
-    verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
+    verify_record_by, verify_signed_by, Authenticity, MemberKeySource, TrustedExternalIssuers, UnverifiableReason,
 };
 use crate::knowledge::IssuerId;
 
@@ -129,8 +130,8 @@ impl Mandate {
 }
 
 impl Mandate {
-    /// The exact bytes an establishing authority signs to grant this mandate. Tagged, so a grant
-    /// signature can never authenticate a knowledge record, a head or a cohort declaration.
+    /// What an establishing authority signs to grant this mandate, as `mandate/grant` in the signing envelope
+    /// ([`SignedMandateGrant::sign`]).
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn lp(out: &mut Vec<u8>, b: &[u8]) {
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -165,8 +166,27 @@ impl Mandate {
 pub struct SignedMandateGrant {
     /// The appointment.
     pub mandate: Mandate,
-    /// `established_by`'s signature over [`Mandate::canonical_bytes`].
-    pub signature: Vec<u8>,
+    /// `established_by`'s signature over [`Mandate::canonical_bytes`], as `mandate/grant` in the fleet it is for. One base64
+    /// string in JSON.
+    pub signature: sig::Signature,
+}
+
+impl SignedMandateGrant {
+    /// `mandate`, granted with `key` for `fleet`: the fleet whose nodes are to accept it (`GossipAgent::fleet_id`). An
+    /// authority of several fleets signs once for each.
+    pub fn sign(mandate: Mandate, key: &sig::SecretKey, fleet: sig::FleetId) -> Result<Self, sig::SignError> {
+        let signature = sig::sign(&sig::domain::MANDATE_GRANT, fleet, key, &mandate.canonical_bytes())?;
+        Ok(Self { mandate, signature })
+    }
+
+    /// Whether, and under which key, its `established_by` signed it for `fleet`. It says nothing of entitlement, window,
+    /// currency or possession: [`GrantVerifier::check`] does.
+    pub fn authenticity(&self, fleet: sig::FleetId, members: &impl MemberKeySource, external: &TrustedExternalIssuers) -> Authenticity {
+        match IssuerId::new(self.mandate.established_by.as_str()) {
+            Some(by) => verify_record_by(&by, &sig::domain::MANDATE_GRANT, fleet, &self.mandate.canonical_bytes(), &self.signature, members, external),
+            None => Authenticity::Unverifiable(UnverifiableReason::UntrustedExternal),
+        }
+    }
 }
 
 /// The message a holder signs to prove possession of `grant` for one specific `request`.
@@ -287,8 +307,8 @@ impl GrantVerifier {
         Self { entitlements, highest: BTreeMap::new() }
     }
 
-    /// **Check a presented grant** against the reader's key view, entitlement table and retained
-    /// epochs, at `now_ms`. `possession` is the presenter's signature over
+    /// **Check a presented grant** against the reader's fleet (`GossipAgent::fleet_id`), key view,
+    /// entitlement table and retained epochs, at `now_ms`. `possession` is the presenter's signature over
     /// [`possession_message`]`(grant, request)`.
     ///
     /// The order is the contract: issuance, entitlement, window, currency, possession. A grant that
@@ -302,14 +322,12 @@ impl GrantVerifier {
         request: &[u8],
         possession: Option<&[u8]>,
         now_ms: u64,
+        fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> GrantVerdict {
         let m = &grant.mandate;
-        let Some(authority) = IssuerId::new(m.established_by.as_str()) else {
-            return GrantVerdict::Unverifiable(UnverifiableReason::UntrustedExternal);
-        };
-        match verify_signed_by(&authority, &m.canonical_bytes(), &grant.signature, members, external) {
+        match grant.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
             Authenticity::Revoked { .. } => return GrantVerdict::SignedUnderRevokedKey,
             Authenticity::Unverifiable(r) => return GrantVerdict::Unverifiable(r),
@@ -352,7 +370,7 @@ impl GrantVerifier {
 }
 
 /// **Check a presented `call:` mandate** (identity-and-lifecycle I4, D-6) for the gateway whose envelope carried
-/// it. `gateway` is that gateway's principal, `node:{via}` — established by the receiver from the frame's verified
+/// it, in `fleet`, this node's. `gateway` is that gateway's principal, `node:{via}` — established by the receiver from the frame's verified
 /// sender, never from the mandate. The order is [`GrantVerifier::check`]'s, with **entitlement replaced by the
 /// issuer rule**: no table entitles a `call:` scope; the mandate counts only when its `established_by` and its
 /// `holder` are both `gateway`. So a member cannot issue one for another gateway's call, and
@@ -368,12 +386,14 @@ impl GrantVerifier {
 /// 5. **Possession.** The gateway's signature over [`possession_message`]`(grant, request)`.
 ///
 /// Nothing is retained: a `call:` scope is one appointment by construction, as a grant's is.
+#[allow(clippy::too_many_arguments)]
 pub fn check_call_mandate(
     grant: &SignedMandateGrant,
     gateway: &str,
     request: &[u8],
     possession: &[u8],
     now_ms: u64,
+    fleet: sig::FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> GrantVerdict {
@@ -398,7 +418,7 @@ pub fn check_call_mandate(
     if issuer.member_node().is_none_or(|node| format!("node:{node}") != gateway) {
         return GrantVerdict::NotEntitled;
     }
-    match verify_signed_by(&issuer, &m.canonical_bytes(), &grant.signature, members, external) {
+    match grant.authenticity(fleet, members, external) {
         Authenticity::Current { .. } => {}
         Authenticity::Revoked { .. } => return GrantVerdict::SignedUnderRevokedKey,
         Authenticity::Unverifiable(r) => return GrantVerdict::Unverifiable(r),
@@ -415,6 +435,7 @@ pub fn check_call_mandate(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::mandate::test_sign::{self, FLEET};
     use crate::knowledge::issuer::MemberKeys;
     use crate::mandate::TermId;
     use crate::node_id::NodeId;
@@ -457,8 +478,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn grant(w: &World, m: Mandate) -> SignedMandateGrant {
-        let signature = mycelium_core::tls::sign_bytes(&w.authority, &m.canonical_bytes()).to_vec();
-        SignedMandateGrant { mandate: m, signature }
+        test_sign::grant(&w.authority, m, FLEET)
     }
 
     pub(crate) fn possess(key: &SigningKey, m: &Mandate, request: &[u8]) -> Vec<u8> {
@@ -476,7 +496,7 @@ pub(crate) mod tests {
         let w = world();
         let g = grant(&w, mandate(&w, "cap/fleet", &["serve:tools/search"], 1));
         let p = possess(&w.holder, &g.mandate, b"req");
-        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, &w.members, &w.external), GrantVerdict::Valid);
+        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, FLEET, &w.members, &w.external), GrantVerdict::Valid);
     }
 
     /// An altered operation list no longer verifies: the signature covers the enumerated operations.
@@ -487,7 +507,7 @@ pub(crate) mod tests {
         g.mandate.operations.push("serve:tools/admin".into());
         let p = possess(&w.holder, &g.mandate, b"req");
         assert_eq!(
-            verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, &w.members, &w.external),
+            verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, FLEET, &w.members, &w.external),
             GrantVerdict::Unverifiable(UnverifiableReason::BadSignature)
         );
     }
@@ -497,7 +517,7 @@ pub(crate) mod tests {
         let w = world();
         let g = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 1));
         let p = possess(&w.holder, &g.mandate, b"req");
-        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 20_000, &w.members, &w.external), GrantVerdict::OutOfWindow);
+        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 20_000, FLEET, &w.members, &w.external), GrantVerdict::OutOfWindow);
     }
 
     /// **A signature proves who issued it, not that they may.** An authentic grant from an authority
@@ -507,7 +527,7 @@ pub(crate) mod tests {
         let w = world();
         let g = grant(&w, mandate(&w, "cap/other-scope", &["serve:x/y"], 1));
         let p = possess(&w.holder, &g.mandate, b"req");
-        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, &w.members, &w.external), GrantVerdict::NotEntitled);
+        assert_eq!(verifier("cap/fleet").check(&g, b"req", Some(&p), 1_000, FLEET, &w.members, &w.external), GrantVerdict::NotEntitled);
     }
 
     /// A grant presented by someone other than its holder is refused, and a possession proof made for
@@ -518,10 +538,10 @@ pub(crate) mod tests {
         let g = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 1));
         let impostor = SigningKey::from_bytes(&[99u8; 32]);
         let mut v = verifier("cap/fleet");
-        assert_eq!(v.check(&g, b"req", Some(&possess(&impostor, &g.mandate, b"req")), 1_000, &w.members, &w.external), GrantVerdict::WrongHolder);
-        assert_eq!(v.check(&g, b"req", None, 1_000, &w.members, &w.external), GrantVerdict::WrongHolder);
+        assert_eq!(v.check(&g, b"req", Some(&possess(&impostor, &g.mandate, b"req")), 1_000, FLEET, &w.members, &w.external), GrantVerdict::WrongHolder);
+        assert_eq!(v.check(&g, b"req", None, 1_000, FLEET, &w.members, &w.external), GrantVerdict::WrongHolder);
         let other_request = possess(&w.holder, &g.mandate, b"a different request");
-        assert_eq!(v.check(&g, b"req", Some(&other_request), 1_000, &w.members, &w.external), GrantVerdict::WrongHolder);
+        assert_eq!(v.check(&g, b"req", Some(&other_request), 1_000, FLEET, &w.members, &w.external), GrantVerdict::WrongHolder);
     }
 
     #[test]
@@ -530,9 +550,9 @@ pub(crate) mod tests {
         let mut v = verifier("cap/fleet");
         let newer = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 2));
         let older = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 1));
-        assert!(v.check(&newer, b"r", Some(&possess(&w.holder, &newer.mandate, b"r")), 1_000, &w.members, &w.external).is_valid());
+        assert!(v.check(&newer, b"r", Some(&possess(&w.holder, &newer.mandate, b"r")), 1_000, FLEET, &w.members, &w.external).is_valid());
         assert_eq!(
-            v.check(&older, b"r", Some(&possess(&w.holder, &older.mandate, b"r")), 1_000, &w.members, &w.external),
+            v.check(&older, b"r", Some(&possess(&w.holder, &older.mandate, b"r")), 1_000, FLEET, &w.members, &w.external),
             GrantVerdict::Superseded { held: 2 }
         );
     }
@@ -544,9 +564,9 @@ pub(crate) mod tests {
         let mut v = verifier("cap/fleet");
         let a = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 3));
         let b = grant(&w, mandate(&w, "cap/fleet", &["serve:x/z"], 3));
-        assert!(v.check(&a, b"r", Some(&possess(&w.holder, &a.mandate, b"r")), 1_000, &w.members, &w.external).is_valid());
+        assert!(v.check(&a, b"r", Some(&possess(&w.holder, &a.mandate, b"r")), 1_000, FLEET, &w.members, &w.external).is_valid());
         assert_eq!(
-            v.check(&b, b"r", Some(&possess(&w.holder, &b.mandate, b"r")), 1_000, &w.members, &w.external),
+            v.check(&b, b"r", Some(&possess(&w.holder, &b.mandate, b"r")), 1_000, FLEET, &w.members, &w.external),
             GrantVerdict::ConflictingAppointments
         );
     }
@@ -563,11 +583,11 @@ pub(crate) mod tests {
         members.insert(auth_node.clone(), MemberKeys { retained: vec![pk], revoked: [pk].into_iter().collect() });
         let mut m = mandate(&w, "cap/fleet", &["serve:x/y"], 1);
         m.established_by = PrincipalId::new(IssuerId::for_node(&auth_node).as_str()).unwrap();
-        let g = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&auth_key, &m.canonical_bytes()).to_vec(), mandate: m };
+        let g = test_sign::grant(&auth_key, m, FLEET);
         let mut t = EntitlementTable::new();
         t.entitle("cap/fleet", g.mandate.established_by.clone());
         assert_eq!(
-            GrantVerifier::new(t).check(&g, b"r", Some(&possess(&w.holder, &g.mandate, b"r")), 1_000, &members, &w.external),
+            GrantVerifier::new(t).check(&g, b"r", Some(&possess(&w.holder, &g.mandate, b"r")), 1_000, FLEET, &members, &w.external),
             GrantVerdict::SignedUnderRevokedKey
         );
     }
@@ -581,7 +601,7 @@ pub(crate) mod tests {
         w.external = ext;
         let g = grant(&w, mandate(&w, "cap/fleet", &["serve:x/y"], 1));
         assert_eq!(
-            verifier("cap/fleet").check(&g, b"r", Some(&possess(&w.holder, &g.mandate, b"r")), 1_000, &w.members, &w.external),
+            verifier("cap/fleet").check(&g, b"r", Some(&possess(&w.holder, &g.mandate, b"r")), 1_000, FLEET, &w.members, &w.external),
             GrantVerdict::Unverifiable(UnverifiableReason::BadSignature),
             "a key the reader does not hold for the authority does not verify"
         );
@@ -627,13 +647,82 @@ pub(crate) mod tests {
         ext.trust(IssuerId::new("token:gw/agent-1").unwrap(), holder.verifying_key().to_bytes()).unwrap();
         let members: HashMap<NodeId, MemberKeys> = HashMap::new();
         let mut v = GrantVerifier::new(t);
-        let sign = |m: &Mandate| SignedMandateGrant { mandate: m.clone(), signature: crate::tls::sign_bytes(&authority, &m.canonical_bytes()).to_vec() };
+        let sign = |m: &Mandate| test_sign::grant(&authority, m.clone(), FLEET);
         let proof = |m: &Mandate| crate::tls::sign_bytes(&holder, &possession_message(m, b"req")).to_vec();
         let g1 = mk("grant:r1", "r1");
         let g2 = mk("grant:r2", "r2");
-        assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 5_000, &members, &ext), GrantVerdict::Valid);
-        assert_eq!(v.check(&sign(&g2), b"req", Some(&proof(&g2)), 5_000, &members, &ext), GrantVerdict::Valid, "a second grant is its own appointment");
+        assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 5_000, FLEET, &members, &ext), GrantVerdict::Valid);
+        assert_eq!(v.check(&sign(&g2), b"req", Some(&proof(&g2)), 5_000, FLEET, &members, &ext), GrantVerdict::Valid, "a second grant is its own appointment");
         assert!(v.highest.is_empty(), "no per-scope epoch is kept for grants");
-        assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 10_001, &members, &ext), GrantVerdict::OutOfWindow, "a grant expires");
+        assert_eq!(v.check(&sign(&g1), b"req", Some(&proof(&g1)), 10_001, FLEET, &members, &ext), GrantVerdict::OutOfWindow, "a grant expires");
+    }
+
+    /// **What a grant and a checkpoint sign is what the vectors state**, made without this code.
+    #[test]
+    fn a_grants_and_a_checkpoints_payload_are_the_vectors() {
+        use crate::mandate::authority::RevocationCheckpoint;
+        let grants = include_str!("../../tests/fixtures/sig-v3/mandate__grant.json");
+        let checkpoints = include_str!("../../tests/fixtures/sig-v3/mandate__checkpoint.json");
+        let mandate = |states| serde_json::from_value::<Mandate>(states).unwrap().canonical_bytes();
+        let checkpoint = |states| serde_json::from_value::<RevocationCheckpoint>(states).unwrap().canonical_bytes();
+        for (file, payload) in [(grants, &mandate as &dyn Fn(serde_json::Value) -> Vec<u8>), (checkpoints, &checkpoint)] {
+            let file: serde_json::Value = serde_json::from_str(file).unwrap();
+            for vector in file["vectors"].as_array().unwrap() {
+                let ours: String = payload(vector["states"].clone()).iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(ours, vector["payload_hex"].as_str().unwrap(), "{}", file["domain"]);
+            }
+        }
+    }
+
+    /// **A grant, a `call:` mandate and a checkpoint count in the fleet they were signed for, and as what they were signed
+    /// as.** One authority can serve two fleets with one key, and two fleets can have a node of one name and key: what is
+    /// signed for the first establishes nothing, and revokes nothing, in the second. Nor does a grant's signature made as a
+    /// checkpoint's, or in the form that states no fleet, which does not even read.
+    ///
+    /// Seen failing first: the other fleet's grant, `call:` mandate and checkpoint each counted.
+    #[test]
+    fn a_grant_and_a_checkpoint_of_another_fleet_count_for_nothing() {
+        use crate::mandate::authority::{CheckpointOffer, ClockModel, FreshnessPolicy, RevocationCheckpoint, RevocationView, SignedRevocationCheckpoint};
+        let w = world();
+        let elsewhere = sig::FleetId::from_bytes([2; 32]).unwrap();
+        let unverifiable = GrantVerdict::Unverifiable(UnverifiableReason::BadSignature);
+
+        let m = mandate(&w, "cap/fleet", &["serve:x/y"], 1);
+        let proof = possess(&w.holder, &m, b"r");
+        let verdict = |g: &SignedMandateGrant| verifier("cap/fleet").check(g, b"r", Some(&proof), 1_000, FLEET, &w.members, &w.external);
+        let as_checkpoint = sig::sign(&sig::domain::MANDATE_CHECKPOINT, FLEET, &sig::SecretKey::ed25519(&w.authority), &m.canonical_bytes()).unwrap();
+        let grants = [
+            verdict(&test_sign::grant(&w.authority, m.clone(), FLEET)),
+            verdict(&test_sign::grant(&w.authority, m.clone(), elsewhere)),
+            verdict(&SignedMandateGrant { mandate: m.clone(), signature: as_checkpoint }),
+        ];
+        assert_eq!(grants, [GrantVerdict::Valid, unverifiable.clone(), unverifiable.clone()], "a grant: for this fleet, for another, signed as a checkpoint");
+        let bare = mycelium_core::tls::sign_bytes(&w.authority, &m.canonical_bytes());
+        for old in [serde_json::json!(bare.to_vec()), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bare).into()] {
+            assert!(serde_json::from_value::<SignedMandateGrant>(serde_json::json!({ "mandate": m, "signature": old })).is_err(), "a signature with no fleet reads");
+        }
+
+        // The holder is a node; as a gateway, it issues a `call:` mandate to itself.
+        let gateway = IssuerId::for_node(&w.holder_node).as_str().to_string();
+        let mut call = mandate(&w, "call:c1", &[], 1);
+        call.established_by = PrincipalId::new(&gateway).unwrap();
+        call.term = TermId::new("c1").unwrap();
+        let proof = possess(&w.holder, &call, b"r");
+        let calls = [FLEET, elsewhere].map(|f| check_call_mandate(&test_sign::grant(&w.holder, call.clone(), f), &gateway, b"r", &proof, 1_000, FLEET, &w.members, &w.external));
+        assert_eq!(calls, [GrantVerdict::Valid, unverifiable], "a call: mandate");
+
+        let revoking = RevocationCheckpoint {
+            authority: PrincipalId::new("operator:acme").unwrap(),
+            scope: "cap/fleet".into(),
+            seq: 1,
+            issued_at_ms: 1_000,
+            revoked: std::iter::once(TermId::new("t1").unwrap()).collect(),
+        };
+        let policy = FreshnessPolicy { freshness_ms: 10_000, interval_ms: 4_000, delivery_ms: 1_000 };
+        let offers = [FLEET, elsewhere].map(|f| {
+            let signed: SignedRevocationCheckpoint = test_sign::checkpoint(&w.authority, revoking.clone(), f);
+            RevocationView::new().offer(&signed, &policy, ClockModel { skew_ms: 100 }, 1_000, FLEET, &w.members, &w.external)
+        });
+        assert_eq!(offers, [CheckpointOffer::Accepted, CheckpointOffer::Unverifiable(UnverifiableReason::BadSignature)], "a checkpoint");
     }
 }

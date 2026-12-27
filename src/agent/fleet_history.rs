@@ -42,9 +42,8 @@
 //!
 //! **Growth.** A tally entry is withdrawn once its times age out, so tallies hold only actors active within a window.
 //! A seat is not collected: its decision record and the slot's sentinel are kept for good by design
-//! (`docs/design/lock-lifecycle.md` §2 — a slot that has had a record must never fall back to the legacy reading,
-//! where a committed value with no lease reads live for ever; §8 — the top record is what later decisions and the
-//! acceptors' shrunk floor are ordered against). So each (counter, kind of point, actor) that ever claims holds, on
+//! (`docs/design/lock-lifecycle.md` §8 — the top record is what later decisions and the acceptors'
+//! shrunk floor are ordered against). So each (counter, kind of point, actor) that ever claims holds, on
 //! every member, at most `count` slots of three to five keys (sentinel, top record, its marker, the legacy committed
 //! and lease keys) plus, on every voter, `count` shrunk acceptor entries. The reference evaluator bounds the actors by
 //! the policy: an exact fleet limit must name its actor, never `*`. And every counter is bounded wherever it is used:
@@ -264,6 +263,11 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
         committed_lease_secs: Some(super::consensus_handle::lease_secs_ceil(lease)),
         phase1_timeout: CLAIM_PHASE_TIMEOUT,
         max_ballots: CLAIM_MAX_BALLOTS,
+        // The lease's margin is derived from the ballots alone, so a claim waits for no other proposer: it reads the slot
+        // once its ballots are spent, and does not stand back between them.
+        rival_wait: std::time::Duration::ZERO,
+        // A seat is authority: only votes this node counted establish it.
+        counted_here: true,
         ballot_retry_jitter_ms: CLAIM_RETRY_JITTER_MS,
         ..ConsensusConfig::default()
     };
@@ -351,7 +355,11 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
                 let env = Box::new(top.env.clone());
                 return Claim::Seat(SeatClaim::new(c.key.clone(), slot, seat, top.env.token, expires), env);
             }
-            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {} // another attempt took it
+            ConsensusResult::Superseded { .. } => {} // another attempt took it
+            // This attempt's value holds the seat by a record that carries no votes (#1125).
+            ConsensusResult::AlreadyDecided { .. } => {
+                return Claim::NotEstablished(format!("seat {seat} is recorded as decided for this attempt, and this node did not count the votes (the seat stays held until its lease ends)"));
+            }
             ConsensusResult::Timeout { ballots_tried, .. } => {
                 return Claim::NotEstablished(format!(
                     "no quorum decided seat {seat} ({ballots_tried} ballots); without a quorum the fleet count \

@@ -1,0 +1,35 @@
+{
+  "schema": "mycelium.tls/1",
+  "command": "renew",
+  "certificates": [
+    {
+      "from": "${FROM}/127_0_0_1_9100.cert.pem",
+      "outcome": "renewed",
+      "names": "node:127.0.0.1:9100",
+      "to": "${OUT}/127_0_0_1_9100.cert.pem",
+      "ended_ms": "in an hour",
+      "ends_ms": 4070908800000,
+      "first_issued_ms": "before"
+    },
+    {
+      "from": "${FROM}/127_0_0_1_9101.cert.pem",
+      "outcome": "refused",
+      "reason": "<contains:its key was revoked>"
+    },
+    {
+      "from": "${FROM}/127_0_0_1_9102.cert.pem",
+      "outcome": "kept",
+      "names": "node:127.0.0.1:9102",
+      "ends_ms": 4070908800000
+    },
+    {
+      "from": "${FROM}/client-fleet-svc.cert.pem",
+      "outcome": "renewed",
+      "names": "token:fleet/svc",
+      "to": "${OUT}/client-fleet-svc.cert.pem",
+      "ended_ms": "in an hour",
+      "ends_ms": 4070908800000,
+      "first_issued_ms": "before"
+    }
+  ]
+}

@@ -78,6 +78,23 @@ fn the_acceptor_decides_one_value_inside_a_life() {
     explore("acceptor", SlotModel::acceptor(), 7_842_599, &[slot::DECIDED, slot::REDECIDED]);
 }
 
+/// **A proposer that lost a ballot stands back for its rival** (#882): one value is still decided, and a proposer with a
+/// ballot left can always come to draw it. Every schedule here is one of the run above with the waits left out, so safety
+/// needed no run; that nobody waits for ever does.
+#[test]
+fn a_proposer_that_stands_back_decides_one_value_and_can_propose_again() {
+    explore("standing back", SlotModel::acceptor().with_standing_back(), 9_938_235,
+        &[slot::DECIDED, slot::REDECIDED, slot::WAITED_AND_DECIDED]);
+}
+
+/// **One lock call of two tries, and the read of the slot after each** (#882): a later try's phase 1 may adopt the earlier
+/// one's envelope, and a rival's may carry either through. No second holder, and no guard past the lease that was decided.
+#[test]
+fn a_lock_call_of_two_tries_has_one_holder_inside_the_decided_lease() {
+    explore("two tries of one lock call", SlotModel::two_tries(), 520_647,
+        &[slot::DECIDED, slot::EARLIER_TRY_GRANTED, slot::CARRIED_AND_GRANTED, slot::REUSED_AFTER_LAPSE, slot::SECOND_HOLDER]);
+}
+
 /// Slot reuse after a lapsed lease, every message its own step.
 #[test]
 fn a_slot_is_reused_after_a_lapsed_lease_and_each_life_has_one_value() {
@@ -304,6 +321,28 @@ fn planted_a_vote_counted_from_outside_the_electorate_decides_two_values_in_one_
     assert!(last.nodes.iter().all(|n| n.clock == 0) && !last.net.iter().any(|m| matches!(m, slot::Msg::Marker { .. })),
         "and nothing ended the first: no clock moved, nothing was released");
     assert!(path.into_actions().iter().any(|a| matches!(a, slot::Action::Outsider(_))), "through the outsider's answer");
+}
+
+/// **Planted: a stand-back with no end but the rival's decision.** A rival that was promised a ballot and never decides
+/// leaves this proposer waiting with a ballot it can never draw.
+#[test]
+fn planted_a_stand_back_without_a_bound_can_never_propose_again() {
+    let path = counterexample(SlotModel::acceptor().with_standing_back_for_ever(), slot::MAY_PROPOSE_AGAIN);
+    let last = path.last_state();
+    assert!(decided(last).is_empty(), "nothing is decided: {last:?}");
+    assert!(last.nodes.iter().enumerate().any(|(n, s)| matches!(s.phase, slot::Phase::Between { waited: false, .. })
+        && s.acc.promised_to.is_some_and(|to| usize::from(to) != n)), "one proposer waits for the other: {last:?}");
+}
+
+/// **Planted: a guard's deadline counted from the last try.** The lease that was decided is an earlier try's and ends first:
+/// a second node is granted the lock while the first still acts as its holder. The engine did this until #1199's review.
+#[test]
+fn planted_a_deadline_from_the_last_try_grants_a_second_holder() {
+    let model = SlotModel::two_tries().with_the_deadline_from_the_last_try();
+    counterexample(model.clone(), slot::GUARD_INSIDE_LEASE);
+    let path = counterexample(model.clone(), slot::ONE_HOLDER);
+    let last = path.last_state();
+    assert_eq!(last.nodes.iter().filter(|n| slot::holding(n, model.margin)).count(), 2, "two nodes hold at once: {last:?}");
 }
 
 /// **Planted: a lease ended with no margin** — the engine as it stands, until CR11. A second holder is granted

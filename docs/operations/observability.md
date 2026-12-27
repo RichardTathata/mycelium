@@ -14,7 +14,7 @@ uncredentialed:
 
 | Endpoint | Tells you |
 |---|---|
-| `GET /health` | `200` = process alive (liveness probe). With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail), its `reason`, `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals; counted for the life of the process) and `uncovered_drops`, those of them that no finished snapshot has written since. While that is above 0 this node confirms no record to a peer that asks for replica sync |
+| `GET /health` | `200` = process alive (liveness probe). With `[tls]` the body carries a `certificate` block: `state` (`ok`, `ending` from 60 days before the end, `ended`), `ends_ms` and `days_left`; `status` stays `ok`, since the process is alive. With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail), its `reason`, `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals; counted for the life of the process) and `uncovered_drops`, those of them that no finished snapshot has written since. While that is above 0 this node confirms no record to a peer that asks for replica sync |
 | `GET /ready` | `200` = startup complete → serving KV/signals/membership (readiness probe). Capability discovery gossips independently and does **not** gate readiness — a node advertising no soft state is still ready (changed 2026-07-15) |
 | `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies` (ER35 PR B: an unsigned or unverified capauthz policy met by a caller-facing read), `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer; any signal frame resets it, so a pinned RPC pair (`connect_peer`) or a brief BecameAlive re-add can hide that condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`, `removed_member_frames_refused` with `removed_member_frames_refused_by_frame`, `wire_version` with `wire_digest`, `wire_version_refused` with `wire_version_refused_by_door`, `wire_unreadable` with `wire_unreadable_by_door`, `mesh_handshakes_refused` with `mesh_handshakes_refused_by_reason`, `sessions_closed_by_removal`, `signal_ttl_clamped` (received signals relayed with their hop budget clamped to this node's `default_ttl`: non-zero only when a peer has a larger one or a frame was built by hand)), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`) |
 | `GET /metrics` | Prometheus scrape (requires the `metrics` feature). Carries a `cluster` label on every series when `cluster_name` is set |
@@ -46,6 +46,14 @@ curl -s http://node:8080/stats | jq
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
+- `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
+  `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
+  `oversize`, `rate_limited`, `relay_late`, `left_to_relays`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
+  one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
+  or `signal_handler_drops` when the handler's queue was full.
+- `connections_closed_by_peer` — connections the peer closed under this node's writers. What was written just before may not
+  have been read; this node cannot tell, so no frame is counted lost. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
@@ -88,9 +96,10 @@ curl -s http://node:8080/stats | jq
   `no_identity_key` (no Ed25519 key: no member's certificate), `unreadable_names`, `client` / `consent` (a client or
   consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted),
   `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
-  fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
+  fleet's), `ended` (a certificate of this fleet that has ended: [renew it](cert-rotation.md#renewing-a-certificate); the log
+  names whose, once a minute at the most). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
   counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
-  key pointed at the gossip port; `revoked` = a revoked key still in use.
+  key pointed at the gossip port; `revoked` = a key its node retired or called stolen, still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out
   (identity-and-lifecycle §9 O15, #868). Above 1 = this node, or its path to a peer, is slow (CPU starvation, a
@@ -112,19 +121,19 @@ curl -s http://node:8080/stats | jq
   Remedy: pin the pair with `GossipAgent::connect_peer` — see
   [tuning §RPC-heavy pairs](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn).
   Since 2.44.0 (deprecations §226) it also counts a frame whose direct route's writer is **backing off** (logged
-  `…direct route is in its reconnect backoff; flooding via relay`: the peer is down, refusing this node, or reachable
-  only through relays, and pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
+  `…direct route is in its reconnect backoff; flooding via relay`: this node's dials to the peer time out, or it is still a member after refusing them for as long as
+  a dead one takes to be declared dead; pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
   backing-off pin's writer alone (logged `…no forwarding targets and its pin's writer is in its reconnect backoff…`),
   which floods nothing ([tuning](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)).
 - `grant_use` — what this node's doors found at a grant's use-marker key (`grant/…/used/{door}`) that was
-  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`, `legacy`,
+  neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`,
   `release_elsewhere`, `release_forged`, `release_replayed` — **each read as used, so none re-arms a grant** —
   and `superseded`, this door's own marker or release write that lost to a newer value (the call refused
   `grant_use_superseded`, or the grant left spent), and `not_stored`, its marker write refused by the node's
   store at `max_store_entries` (the call refused `grant_use_not_stored`). In memory; zero after a restart. On a fleet at one version
   a non-zero `tombstone`, `unverifiable`, `release_forged` or `release_replayed` means a member wrote a marker
   key that is not its own; `release_elsewhere` is ordinary when a client retries a refused call at another
-  gateway than the one that released it; `legacy` is expected only while doors older than 2.41 run. With
+  gateway than the one that released it. With
   `metrics`: `mycelium_grant_use_reads_total{reading}`. See [deprecations §106](../guide/deprecations.md).
 - `grant_decisions_refused` — grant decisions the decision and revoke routes (`POST /gateway/grants/{agent}/{request}`,
   `…/revoke`) refused on authority grounds before the evaluator ran, by refusal code (`not_the_decider`,
@@ -289,8 +298,9 @@ curl -s http://node:8080/.well-known/agent-facts.json | jq
 curl -s http://node:8080/.well-known/agent-facts/domain.json | jq '.nodes[].node'
 ```
 
-The document is self-signed (Ed25519) — a fetcher verifies it against
-`public_key_b64`, the key served beside it; trust is the fetcher's decision (no issuer authority). The
+The document is self-signed — a fetcher verifies it with
+`public_key_b64` and `fleet`, served beside it
+([the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet)); trust is the fetcher's decision (no issuer authority). The
 [coop demos](../../examples/coop/) all mount the lens, so while any of them runs
 you can `curl` the printed gateway port to inspect it live.
 

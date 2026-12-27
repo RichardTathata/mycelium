@@ -199,7 +199,7 @@ backend: [`unit-file.md` § `[activation.confine.egress]`](../reference/unit-fil
 | Object-store credentials (S3/GCS) | the environment, read by `object_store` | unchanged — request signing inside `object_store`'s client, not a header the gate can attach |
 | Wiki git mirror push | git's own credential helpers | unchanged — git's process, not an HTTP client of the node's |
 | OIDC | none sent (JWKS and discovery are public) | n/a |
-| Artifact signing keys (`mycelium-artifact`) | `--key` (a file) or `--key-env` (a variable) | unchanged — used to sign locally, never sent |
+| Artifact signing keys (`mycelium-artifact keygen`: a pair, written 0600) | `--key` (a file) or `--key-env` (a variable) | unchanged — used to sign locally, never sent |
 | An `[[activation]]` command | inherits the stem's whole environment — unless it is confined (`[activation.confine]`): every confined command starts with a cleared environment | **yes**, with `[activation.confine.egress] credentials = ["<binding>"]`: the stem's egress proxy attaches the value at the bound host and masks it in what comes back; every confined command starts with a cleared environment, and a binding whose value the command could read (a `value_env` or same-valued `env` entry, a `value_file` within its read paths) refuses the stem's start. **Unchanged** for an **unconfined** activation, which inherits the stem's whole environment (a `value_env` variable included — prefer `value_file`) and can read what the stem's user can; and not covered: a value an upstream returns transformed (re-encoded, hashed) rather than as its bytes |
 | Gateway tokens, mTLS keys | inbound credentials, not egress | n/a |
 

@@ -101,7 +101,8 @@
 //! | `sys/audit/{node}/{seq}`            | WS2 audit — per-node hash-chained, Ed25519-signed tamper-evident record (`compliance`) |
 //! | `audit/{ts_unix_nanos}/{node}`      | SkillRunner's **plain** audit trail *without* `compliance` (`src/bin/skillrunner/audit.rs`) — unsigned, time-keyed JSON; with `compliance` the same records go to `sys/audit/…` instead |
 //! | `sys/audit-checkpoint/{node}/{seq}` | WS-D audit — signed mid-chain boundary enabling export-then-prune retention (`compliance`) |
-//! | `sys/revocation/{node}/{key-hex}[/{revoker-hex}]` | WS-D — signed key revocation; post-360 row Q: keyed `(revoked, revoker)`, the v1 bytes then a trailer carrying the certificates it rests on; counts only when signed by an anchored key issued after the revoked one's; honoured by every verifier of a node's key (`tls`) |
+//! | `sys/revocation/{node}/{key-hex}/{revoker-hex}/{kind}` | One of a node's keys has ended, `retired` or `stolen`, and since when ([`SignedRevocation`]): signed by the node's newer key pair, with both keys' certificate records; honoured by every verifier of a node's key (`tls`) |
+//! | `sys/ca-revocation/{node}/{key-hex}/{digest-hex}` | The fleet's CA has ended one of a node's keys ([`SignedCaRevocation`]), signed by the CA's key pair (`mycelium tls revoke`) and written by any member (`tls`) |
 //! | `sys/identity-cert/{node}/{key-hex}` | post-360 row Q — a node's **certificate record**: a CA-issued certificate naming the node by `mycelium://<node>`, then the CA's endorsement of the node's key pair (`mycelium_core::tls::NodeRecord`); the only source of key standing (`tls`) |
 //! | `sys/client-cert/{principal-hex}/{key-hex}` | identity-and-lifecycle I1 — a service's **client certificate**: the DER of a CA-issued certificate naming `mycelium-client://{issuer}/{name}` for the principal `token:{issuer}/{name}`, issuance (ms) in the serial; published by `POST /gateway/identity/client-cert`, judged by the certificate, never by write time; the newest supersedes (`tls`). Also identity-and-lifecycle I7's **consent certificates**, `mycelium-consent://{issuer}/{name}` over a P-256 key with its grade, for `consent:{issuer}/{name}` — `{key-hex}` the 130-digit X9.63 point; each principal its own supersession |
 //! | `sys/ca-commit/{node}/{predecessor-hex}` | identity-and-lifecycle I2 (PR 2b) — a **CA commitment a node pinned**, one key per committing CA (`{predecessor-hex}` the SHA-256 of that CA's certificate), republished by that node while it trusts that CA: the `ca-commit.pem` document (the successor CA's certificate and the old CA's signature over it, `mycelium tls commit`). **For detection only**: a node pins a commitment from the file its operator placed (`{auto_cert_dir}/ca-commit.pem`) and from nowhere else — a copy here is never a source of a pin. **Verified at read**: a reader checks a copy against a root it trusts (the old CA signed it) and compares it with its own pin; one that fails is read as absent and counted (`GET /stats` `ca_commitment_unverified`), one that verifies and differs from the pin the reader holds for that copy's CA is refused and counted (`ca_commitment_conflict`) — two commitments from one CA are a mistake or a stolen CA key. Bounded against a member flooding the prefix: a value over 4 KiB is skipped unread, a scan reads 1,024 copies in key order, and what it left is a gauge (`ca_commitment_scan_skipped`). Absence means no detection, never a different trust (`tls`) |
@@ -114,9 +115,9 @@
 //! | `consensus/electorate-cert/{group}/{epoch}` · `…/{group}/retire` · `…/{group}/carried/{predecessor}` · `…/{group}/drop/{predecessor}` | Electorate certificates (P2) — the decided envelope and the signed votes that decided a genesis `electorate/{group}/{epoch}` (every member it names), a retirement `electorate/{group}/retire` (a strict majority of the retired electorate), a migration's completion `electorate/{group}/carried/{predecessor}` or a drop `electorate/{group}/drop/{predecessor}` (a strict majority of the successor), whose values are the `ElectorateDecl` / `Retirement` / `Completion` / `PredecessorDrop` under `consensus/committed/`; written by the deciding proposer; a node adopts a record only when its certificate verifies (`src/agent/electorate.rs`, `ELECTORATE_CERT_PREFIX`) |
 //! | `consensus/ballot/{slot}`           | Consensus — ballot tracking, a liveness aid; kept across commits (2.30.0) so a proposer usually draws above the last ballot; last-writer-wins, not monotonic across nodes — the decided floor and each acceptor's promise keep a draw above what it has seen |
 //! | `consensus/decided/{slot}`          | Consensus — the ballot the slot's latest commit was decided at (u64 LE); a floor below which acceptors refuse (2.30.0) |
-//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), still written for nodes older than 2.32.0 and read by an upgraded node only for a slot with no decision record; expiry is evaluated read-side |
+//! | `consensus/lease/{slot}`            | Consensus — the **legacy** epoch-lease window (u64 LE ms), written beside the decision record and reported by `GET /consensus/{slot}`; no reader decides by it |
 //! | `consensus/life/{slot}/{ballot}`    | Consensus (2.32.0, row A) — the **decision record**: the decision envelope (value, window or permanent, lineage, original proposer, fencing token) decided at that ballot, the same bytes from every writer; readers take the highest ballot. `{slot}` is escaped (`%`→`%25`, `/`→`%2F`). A record below the slot's top is tombstoned by collection (`docs/design/lock-lifecycle.md`) |
-//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records never falls back to the legacy reading |
+//! | `consensus/life/{slot}/s`           | Consensus (2.32.0) — the slot's **sentinel**: written with its first decision record, never collected, so a slot that has had records is told from one never decided |
 //! | `consensus/life/{slot}/end/{lineage}-{proposer}` | Consensus (2.32.0) — a **release marker**: ends the decision lineage it names; written by the holder, never by a record write |
 //! | `consensus/life/{slot}/v/{digest}`  | Consensus (2.32.0) — a decision value over 4 KiB, content-addressed |
 //! | `consensus/trust/{group}/{node}`    | Consensus — trust slices                                     |
@@ -137,7 +138,7 @@
 //! | `grant/{agent}/{request}/refused`  | a supervisor's refusal, with the issuer and reason |
 //! | `grant/{agent}/{request}/checkpoint` | the issuing node's revocation checkpoint for the grant's scope — sequence 1 at issue (nothing revoked), sequence 2 at revocation (the term named); every node's authority is fed it from the KV, so a grant issued or revoked at one node is known at every other |
 //! | `call/{gateway}/{term}/checkpoint` | identity-and-lifecycle I4 — a `call:` mandate's revocation checkpoint for its scope `call:{term}`, written by the gateway that issued the mandate (`{gateway}` its `node:` principal): sequence 1 at the mint, the next to cancel the call. A provider reads its own copy when it admits the call (`ExecutionAuthority::assess_call`) and is fed it afterwards only while it holds the call's window. Route-owned: the raw KV routes refuse the prefix (`protected_key`). **Verified at read**: any member can gossip a key here, so a copy is used only when its body names the gateway and scope of its key and is signed by that gateway's node key; one that fails is treated as absent and counted (`GET /stats` `call_checkpoints_refused`). Written durably by a gateway with `gateway_mint_call_mandates` before it sends the call, and again — sequence 2, the term revoked — to cancel it; the gateway re-asserts its own value when another lands at the key (`call_checkpoints_reasserted`). Collected past D-5's floor (`agent::call_issuer`) |
-//! | `call/{gateway}/{term}/window` | identity-and-lifecycle I4, PR 2 — the end of the `call:` mandate's window (`CallWindow`, signed by the issuing gateway's node key under `mycelium:call-window:v1\n`), written durably beside the first checkpoint: what any node reads D-5's retention floor from, the window's end + 2·skew + `max_drain_secs`. **Verified at read** (body against key, signature under the key's gateway); one that fails is absent, and the collector then keeps the pair to the checkpoint's `issued_at_ms` + `GRANT_TTL_CAP_SECS` + 2·skew + `max_drain_secs` — a forged record only delays collection. Route-owned with `call/` |
+//! | `call/{gateway}/{term}/window` | identity-and-lifecycle I4, PR 2 — the end of the `call:` mandate's window (`CallWindow`, signed by the issuing gateway's node key as `call/window`), written durably beside the first checkpoint: what any node reads D-5's retention floor from, the window's end + 2·skew + `max_drain_secs`. **Verified at read** (body against key, signature under the key's gateway); one that fails is absent, and the collector then keeps the pair to the checkpoint's `issued_at_ms` + `GRANT_TTL_CAP_SECS` + 2·skew + `max_drain_secs` — a forged record only delays collection. Route-owned with `call/` |
 //! | `grant/{agent}/{request}/consumed` | written by the agent's commit: the request's grant admitted one transition, so the same tool and arguments ask again |
 //! | `grant/{agent}/{request}/used/{door}` | written by an enforcement point (`gateway`, `provider`) that admitted a call under the grant: a grant admits one call at each door, and a second presentation there is refused `GrantUsed` (adopter-surface X3, second PR). Since critique plan row CR2 the value is a record signed by the door's node — a use, or the release of one — and a reader takes **anything but *never written*** at the key as used, a tombstone included; only the door that made a use, from its own journal, reads its release as unused (`agent::grant_use`) |
 //! | `grant/{agent}/{request}/revoked`  | the revocation, with the issuer, the reason and the checkpoint's sequence, written by `POST /gateway/grants/{agent}/{request}/revoke` (`grant:issue`) at the issuing node |
@@ -284,6 +285,14 @@ pub mod dev_consent;
 pub mod faults;
 #[cfg(feature = "tls")]
 pub mod tls_show;
+/// `mycelium identity` — the keys a fleet's nodes have ended, and calling one stolen.
+#[cfg(feature = "gateway")]
+pub mod identity_cli;
+#[cfg(any(feature = "gateway", feature = "tls"))]
+pub mod cost_of_the_time;
+/// `mycelium tls renew` — certificates made again before they end.
+#[cfg(feature = "tls")]
+pub mod tls_renew;
 // Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
 // through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
 pub mod schedule;
@@ -328,10 +337,13 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's are signed in this form so far.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`].
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
+/// **A key pair in a file**, Ed25519 and ML-DSA-65: what a pair record of [`sig`] is signed with. `mycelium-artifact keygen`
+/// makes one for a publisher or a reviewer.
+#[cfg(feature = "tls")]
+pub use mycelium_core::tls::key_file::{KeyFileError, PairKey};
 #[cfg(feature = "tls")]
 pub use agent::SignAppError;
 /// Issue a node certificate **off-node** — on the host that holds the fleet CA's key, never on the node
@@ -340,12 +352,14 @@ pub use agent::SignAppError;
 /// `tls_writable_by_others` names a certificate directory or `ca-cert.pem` another local user could replace, with
 /// the `chmod` that closes it.
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{issue_node_cert, mint_ca, writable_by_others as tls_writable_by_others};
+pub use mycelium_core::tls::ca_revocation::{CaRevocation, SignedCaRevocation, CA_REVOCATION_PREFIX};
+#[cfg(feature = "tls")]
+pub use mycelium_core::tls::{revoke_node_key, RevokedKey, issue_node_cert, mint_ca, writable_by_others as tls_writable_by_others};
 /// **A fleet's id and the marker that carries it** on a CA certificate made for 3.0: `fleet_profile` reads and checks a CA
 /// certificate, `first_fleet_id` is how a first CA's keys make the id, and [`GossipAgent::fleet_id`] is this node's
 /// (`docs/reference/oid-arcs.md`).
 #[cfg(feature = "tls")]
-pub use mycelium_core::tls::{first_fleet_id, fleet_profile, FleetProfile, FleetProfileError};
+pub use mycelium_core::tls::{first_fleet_id, fleet_of_ca_pem, fleet_profile, FleetProfile, FleetProfileError};
 /// **The CA's commitment to its successor** (identity-and-lifecycle I2): `commit_successor` is `mycelium tls commit` —
 /// on the issuer's host, the old CA mints its successor and signs `ca-commit.pem`, the file an operator copies into
 /// each node's certificate directory; a node pins the first it is given and refuses another. The successor has new keys
@@ -569,9 +583,10 @@ pub use agent::{
 #[cfg(feature = "compliance")]
 pub use agent::{
     checkpoint_key, leaf_hash, merkle_root, verify_inclusion, AuditCheckpoint, ProofStep,
-    RevocationEvent, SignedAuditCheckpoint, SignedRevocation, AUDIT_CHECKPOINT_PREFIX,
-    REVOCATION_PREFIX,
+    SignedAuditCheckpoint, AUDIT_CHECKPOINT_PREFIX,
 };
+#[cfg(feature = "tls")]
+pub use agent::{Revocation, RevocationKind, RevocationRefused, SignedRevocation, MAX_REVOCATION_REASON, REVOCATION_PREFIX};
 #[cfg(feature = "compliance")]
 pub use agent::OidcConfig;
 pub use capability::{
@@ -935,6 +950,17 @@ mod control_lane_tests;
 /// #864: a node's own RPC request waits for room toward its target, or is answered `NotSent`.
 #[cfg(test)]
 mod request_room_tests;
+
+/// #746, #990: a request or reply to a peer that restarted, and what a healthy fleet must not drop.
+#[cfg(test)]
+mod restarted_peer_tests;
+
+/// A node that restarts empty gets the fleet's state at its first tick or the next, not at the periodic pull.
+#[cfg(test)]
+mod late_joiner_tests;
+
+#[cfg(all(test, feature = "tls"))]
+mod restarted_tls_tests;
 
 #[cfg(test)]
 mod swim_oracle_tests;

@@ -7,7 +7,7 @@ use tokio_stream::StreamExt as _;
 
 fn alloc_port() -> u16 { crate::test_util::alloc_port() }
 
-async fn gateway_agent() -> (Arc<GossipAgent>, String, reqwest::Client) {
+pub(super) async fn gateway_agent() -> (Arc<GossipAgent>, String, reqwest::Client) {
     let gossip_port = alloc_port();
     let http_port   = alloc_port();
     let mut cfg = GossipConfig::default();
@@ -70,7 +70,7 @@ async fn client_timer_periods_are_bounded_at_both_routes() {
     // what will run the unit, the node does nothing with it; with a stem section the file is still refused (422).
     let with_runtime = "principal = \"p\"\nruntime = \"python\"\n[[capability]]\nns = \"plan\"\nname = \"route\"\nttl_secs = 30\n";
     assert_eq!(post_status(&client, &units, serde_json::json!({"toml": with_runtime})).await, 200, "a runtime key is accepted and ignored");
-    let hosting = "principal = \"p\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n";
+    let hosting = "principal = \"p\"\nruntime = \"python\"\n[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449\"]\nplacement_root = \"/var/lib/mycelium/artifacts\"\n";
     assert_eq!(post_status(&client, &units, serde_json::json!({"toml": hosting})).await, 422, "a stem section is a stem's, whatever the runtime");
     agent.shutdown().await;
 }
@@ -218,7 +218,7 @@ async fn two_gateways_delivering_at_one_stamp_both_arrive() {
 // ── Promises 2 and 5: the log-group subscribe ─────────────────────────────────
 
 #[cfg(feature = "consensus")]
-fn put_log(agent: &GossipAgent, stream: &str, hlc: u64, node: &str, value: &str) {
+pub(super) fn put_log(agent: &GossipAgent, stream: &str, hlc: u64, node: &str, value: &str) {
     assert!(agent.kv().set(format!("log/{stream}/{hlc:016x}/{node}"), value.as_bytes().to_vec()));
 }
 
@@ -322,7 +322,7 @@ async fn a_full_log_group_stream_ends_at_shutdown() {
         put_log(&agent, "hk.sd", 0x100 + i as u64, "10.0.0.1:1", v);
     }
     let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (mut rx, task) = super::log_group_task(Arc::clone(&agent.task_ctx), "hk.sd".into(), "g".into(), active, 1);
+    let (mut rx, task) = super::log_group_task(Arc::clone(&agent.task_ctx), "hk.sd".into(), "g".into(), super::log_consumer(&agent.task_ctx), active, 1, Duration::from_secs(30));
     // Structurally: the claim is won and one entry queued, so the task is parked in its second send.
     tokio::time::timeout(Duration::from_secs(10), async { while rx.is_empty() { tokio::task::yield_now().await; } })
         .await.expect("the claim is won and one entry queued");

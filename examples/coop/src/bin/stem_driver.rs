@@ -156,13 +156,13 @@ async fn wave3(
     providers: &HashMap<String, String>,
     killed: &NodeId,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use ed25519_dalek::SigningKey;
+    use mycelium::PairKey;
     use mycelium::Capability;
-    use mycelium_wasm_host::{publish_installable, shadow_name, ArtifactId, FsLibrarySource, InstallableEntry, Manifest, MANIFEST_FILE};
+    use mycelium_wasm_host::{Audience, publish_installable, shadow_name, ArtifactId, FsLibrarySource, InstallableEntry, Manifest, MANIFEST_FILE};
     const V1: &[u8] = include_bytes!("../../../../mycelium-wasm-host/tests/fixtures/echo_component.wasm");
     const V2: &[u8] = include_bytes!("../../../../mycelium-wasm-host/tests/fixtures/unit_convert_component.wasm");
     let (agent_key, reviewer, stranger) =
-        (SigningKey::from_bytes(&[0x43; 32]), SigningKey::from_bytes(&[0x44; 32]), SigningKey::from_bytes(&[0x45; 32]));
+        (PairKey::for_demo(0x43), PairKey::for_demo(0x44), PairKey::for_demo(0x45));
     let lib = std::path::Path::new("/lib");
 
     // Settle: the killed provider's advertisement ages out; what remains are the incumbents.
@@ -189,7 +189,7 @@ async fn wave3(
     let proposal = InstallableEntry::new(Capability::new("route", "optimize"), v2_id)
         .with_cost(V2.len() as u64, 1)
         .as_proposed()
-        .signed_by(&agent_key);
+        .valid_for_days(365).signed_by(&agent_key).unwrap();
     assert!(publish_installable(&agent.kv(), &proposal));
     println!("[phase 4] an agent published a PROPOSED v2 under its own key");
     let shadow = CapFilter::new("route", shadow_name("optimize"));
@@ -219,7 +219,7 @@ async fn wave3(
     println!("[phase 4] wave 3a: {served}/{N} served by the incumbent(s); the shadow answered a sample with {:?}", String::from_utf8_lossy(&shadow_out));
 
     // A stranger's acceptance changes nothing.
-    assert!(publish_installable(&agent.kv(), &proposal.clone().accepted_by(&stranger)?));
+    assert!(publish_installable(&agent.kv(), &proposal.clone().accepted_by(&stranger, Audience::any_fleet())?));
     tokio::time::sleep(Duration::from_millis(2000)).await;
     assert_eq!(live_optimizers(agent), incumbents, "a forged acceptance does not promote the proposal");
     assert!(!agent.capabilities().resolve(&shadow).is_empty(), "still a shadow under a forged acceptance");
@@ -227,7 +227,7 @@ async fn wave3(
 
     // The reviewer's acceptance promotes it; the operator retires v1 from the manifest, and the
     // librarian tombstones its catalogue line.
-    assert!(publish_installable(&agent.kv(), &proposal.clone().accepted_by(&reviewer)?));
+    assert!(publish_installable(&agent.kv(), &proposal.clone().accepted_by(&reviewer, Audience::any_fleet())?));
     assert!(wait_until(30, || agent.capabilities().resolve(&shadow).is_empty()).await, "accepted: the shadow is withdrawn");
     let manifest_path = lib.join(MANIFEST_FILE);
     let m = Manifest::load(&manifest_path)?;

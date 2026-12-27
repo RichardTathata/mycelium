@@ -53,6 +53,7 @@ use mycelium::mandate::authority::{
 };
 use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+use mycelium::sig::SecretKey;
 use mycelium::{
     arguments_digest, possession_request, read_evidence_journal, ActionEnvelope, AeEvidence, DecisionKind,
     EvidenceJournal, EvidenceProfile, Execution, ExecutionAuthority, GossipAgent, GossipConfig, NodeId,
@@ -162,6 +163,8 @@ async fn main() {
     let journal = EvidenceJournal::open(&journal_path, EvidenceProfile::Strict).expect("journal");
     agent.with_evidence_journal(Arc::clone(&journal));
     agent.start().await.expect("start");
+    // What the authority signs counts in this fleet and no other.
+    let fleet = agent.fleet_id().expect("a node with [tls] is in a fleet");
 
     // Revocation checkpoints keep the strict gate's view fresh; nothing is revoked here.
     {
@@ -174,7 +177,7 @@ async fn main() {
                 issued_at_ms: wall_ms(),
                 revoked: Default::default(),
             };
-            let signed = SignedRevocationCheckpoint { signature: key.sign(&c.canonical_bytes()).to_bytes().to_vec(), checkpoint: c };
+            let signed = SignedRevocationCheckpoint::sign(c, &SecretKey::ed25519(&key), fleet).expect("an Ed25519 key signs");
             agent.offer_revocation_checkpoint(&signed);
         };
         issue();
@@ -253,7 +256,7 @@ async fn main() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: authority_key.sign(&mandate.canonical_bytes()).to_bytes().to_vec(), mandate };
+    let grant = SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&authority_key), fleet).expect("an Ed25519 key signs");
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{http}/mcp");
     let health = format!("http://127.0.0.1:{http}/health");

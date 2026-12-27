@@ -1,0 +1,30 @@
+{
+  "schema": "mycelium.identity/1",
+  "command": "revocations",
+  "revocations": [
+    {
+      "node": "${NODE}",
+      "revoked_key": "${OLD}",
+      "kind": "stolen",
+      "cut_off": 117440512000000000,
+      "cut_off_ms": 1792000000000,
+      "written_ms": "<ms>",
+      "revoked_by": "${NEW}",
+      "reason": "lost laptop"
+    },
+    {
+      "node": "${NODE}",
+      "revoked_key": "${OLD}",
+      "kind": "retired",
+      "cut_off": "${RETIRED}",
+      "cut_off_ms": "<ms>",
+      "written_ms": "<ms>",
+      "revoked_by": "${NEW}",
+      "reason": null
+    }
+  ],
+  "fleet_id": "<sha256>",
+  "removed_members": [],
+  "node": "${NODE}",
+  "listed_at_ms": "<ms>"
+}

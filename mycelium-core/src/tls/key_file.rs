@@ -42,7 +42,7 @@ impl std::fmt::Display for KeyFileError {
 }
 impl std::error::Error for KeyFileError {}
 
-/// The two private halves of a CA's or a node's key.
+/// The two private halves of a CA's, a node's, a publisher's or a reviewer's key.
 pub struct PairKey {
     ed25519: SigningKey,
     seed: Zeroizing<[u8; 32]>,
@@ -57,7 +57,7 @@ impl PairKey {
     }
 
     /// Two fresh, independent halves from the operating system's random source.
-    pub(crate) fn generate() -> Result<Self, String> {
+    pub fn generate() -> Result<Self, String> {
         let ed25519 = crate::sim_seam::generate_signing_key().map_err(|e| e.to_string())?;
         let mut seed = Zeroizing::new([0u8; 32]);
         crate::sim_seam::os_random_fill(&mut seed[..]).map_err(|e| e.to_string())?;
@@ -72,6 +72,21 @@ impl PairKey {
     /// The pair, for signing.
     pub fn secret(&self) -> &SecretKey {
         &self.secret
+    }
+
+    /// The id a configuration names this key by.
+    pub fn id(&self) -> crate::sig::KeyId {
+        *self.secret.public().id()
+    }
+
+    /// The pair whose two halves are both `n` thirty-two times: a key **anyone can make**, for an example or a test.
+    pub fn for_demo(n: u8) -> Self {
+        Self::from_seeds(SigningKey::from_bytes(&[n; 32]), Zeroizing::new([n; 32])).expect("any 32 bytes are a seed of either half")
+    }
+
+    /// Its Ed25519 half, and the pair.
+    pub fn into_parts(self) -> (SigningKey, SecretKey) {
+        (self.ed25519, self.secret)
     }
 
     /// The file's text.

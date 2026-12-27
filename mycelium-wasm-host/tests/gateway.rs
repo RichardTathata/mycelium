@@ -8,13 +8,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::{alloc_port, CapFilter, Capability, GatewayToken, GossipAgent, GossipConfig, NodeId};
 use mycelium_wasm_host::{artifact_router_with_bindings, ArtifactId, InstallableCatalog, InstallableEntry, PublisherBindings};
 
 /// #1060: the route admits a trusted key only inside its binding (a key bound nowhere is refused, `deprecations.md`
 /// §243); these tests publish under `route`.
-fn bound_to_route(keys: &[[u8; 32]]) -> PublisherBindings {
+fn bound_to_route(keys: &[mycelium::sig::KeyId]) -> PublisherBindings {
     let mut b = PublisherBindings::new();
     for k in keys {
         b.bind(*k, vec![mycelium::capability::NamespacePattern::parse("route").expect("a pattern")]).expect("bound once");
@@ -29,10 +29,10 @@ fn hex(bytes: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     let (ga, ha, gb) = (alloc_port(), alloc_port(), alloc_port());
-    let trusted_key = SigningKey::from_bytes(&[51u8; 32]);
-    let stranger = SigningKey::from_bytes(&[52u8; 32]);
-    let librarian_key = SigningKey::from_bytes(&[53u8; 32]);
-    let trusted = trusted_key.verifying_key().to_bytes();
+    let trusted_key = PairKey::for_demo(51);
+    let stranger = PairKey::for_demo(52);
+    let librarian_key = PairKey::for_demo(53);
+    let trusted = trusted_key.id();
 
     let mut cfg_a = GossipConfig::default();
     cfg_a.bind_port = ga;
@@ -44,9 +44,9 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", ga).unwrap(), cfg_a));
     a.with_http_routes(artifact_router_with_bindings(
         Arc::clone(&a),
-        vec![trusted, librarian_key.verifying_key().to_bytes()],
-        bound_to_route(&[trusted, librarian_key.verifying_key().to_bytes()]),
-        Some(librarian_key.verifying_key().to_bytes()),
+        vec![trusted, librarian_key.id()],
+        bound_to_route(&[trusted, librarian_key.id()]),
+        Some(librarian_key.id()),
     ));
     a.start().await.unwrap();
     let mut cfg_b = GossipConfig::default();
@@ -78,11 +78,11 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     let line = |e: &InstallableEntry| serde_json::json!({ "entry_hex": hex(&e.encode()) });
 
     // The plant: a trusted publisher's signed line is written, and a second node sees it.
-    let signed = entry("optimize").signed_by(&trusted_key);
+    let signed = entry("optimize").valid_for_days(365).signed_by(&trusted_key).unwrap();
     let (status, body) = post("artpub", line(&signed)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["key"], signed.kv_key());
-    assert_eq!(body["signer"], format!("ed25519:{}", hex(&trusted)));
+    assert_eq!(body["signer"], mycelium_wasm_host::key_name(&trusted));
     let mut seen_on_b = false;
     for _ in 0..200 {
         let cat = InstallableCatalog::from_kv(&b.kv());
@@ -101,13 +101,21 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     // Refusals, each by name.
     let (status, body) = post("artpub", line(&entry("unsigned"))).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("unsigned entry")), "{body}");
-    let (status, body) = post("artpub", line(&entry("foreign").signed_by(&stranger))).await;
+    let (status, body) = post("artpub", line(&entry("foreign").valid_for_days(365).signed_by(&stranger).unwrap())).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("untrusted publisher")), "{body}");
-    let mut tampered = entry("tampered").signed_by(&trusted_key);
+    let mut tampered = entry("tampered").valid_for_days(365).signed_by(&trusted_key).unwrap();
     tampered.provides.name = Arc::from("tampered-after-signing");
     let (status, body) = post("artpub", line(&tampered)).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("provenance does not verify")), "{body}");
-    let (status, body) = post("artpub", line(&entry("mirrored").signed_by(&librarian_key))).await;
+    // #1128: a name or a namespace of the shadow lane's; and a line past its expiry. A node installs none of them.
+    let mut namespace = entry("optimize");
+    namespace.provides.namespace = Arc::from("route.shadow");
+    let expired = entry("late").with_validity(1, 1, 1);
+    for (e, reason) in [(entry("optimize.shadow").valid_for_days(365), "shadow_name"), (namespace.valid_for_days(365), "shadow_namespace"), (expired, "line_expired")] {
+        let (status, body) = post("artpub", line(&e.signed_by(&trusted_key).unwrap())).await;
+        assert_eq!((status, body["error"].as_str()), (403, Some(reason)), "{body}");
+    }
+    let (status, body) = post("artpub", line(&entry("mirrored").valid_for_days(365).signed_by(&librarian_key).unwrap())).await;
     assert_eq!((status, body["error"].as_str()), (409, Some("librarian-managed signer")), "{body}");
     let (status, body) = post("artpub", serde_json::json!({ "entry_hex": "zz" })).await;
     assert_eq!((status, body["error"].as_str()), (400, Some("malformed entry")), "{body}");
@@ -129,7 +137,7 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_with_no_trusted_publishers_admits_nothing() {
     let (g, h) = (alloc_port(), alloc_port());
-    let key = SigningKey::from_bytes(&[54u8; 32]);
+    let key = PairKey::for_demo(54);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = g;
     cfg.http_port = Some(h);
@@ -144,7 +152,7 @@ async fn a_node_with_no_trusted_publishers_admits_nothing() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let signed = InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(b"x")).signed_by(&key);
+    let signed = InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(b"x")).valid_for_days(365).signed_by(&key).unwrap();
     let r = http
         .post(format!("http://127.0.0.1:{h}/gateway/artifacts/publish"))
         .bearer_auth("artpub")

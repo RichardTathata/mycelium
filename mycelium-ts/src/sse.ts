@@ -95,6 +95,13 @@ export async function* sseStream<T>(
     }
     throw new Error(`SSE request failed: ${resp.status} ${resp.statusText}`);
   }
+  // A page in place of the stream, a proxy's login say, would be read to its end as a stream with no event.
+  const content = resp.headers.get("content-type") ?? "";
+  if (content.split(";")[0].trim().toLowerCase() !== "text/event-stream") {
+    options.signal?.removeEventListener("abort", onAbort);
+    controller.abort();
+    throw new Error(`not an event stream: HTTP ${resp.status}, content type "${content}" (a proxy's page?)`);
+  }
   options.onOpen?.();
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();

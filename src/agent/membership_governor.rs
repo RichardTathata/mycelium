@@ -477,8 +477,9 @@ impl GossipAgent {
             let mut groups: HashMap<String, GroupState> = HashMap::new();
             loop {
                 // Jitter each pass so nodes don't all roll against the same instantaneous view —
-                // from the `jitter` stream and through the timer seam, so a replay jitters the same.
-                let jitter_ms = mycelium_core::sim_seam::rng_u64_below("jitter", 250);
+                // from a stream of its own, not the health monitor's `jitter`: two tasks that draw from one stream take each
+                // other's draws, and a stream advances (#891). Through the timer seam, so a replay waits the same.
+                let jitter_ms = mycelium_core::sim_seam::rng_u64_below("membership/jitter", 250);
                 mycelium_core::sim_seam::sleep_ms("membership/jitter", jitter_ms).await;
                 converge(&ctx, &kv, &spec, &mut groups);
                 tokio::select! {
@@ -681,5 +682,27 @@ mod tests {
         assert_eq!(decide(true, false, 0.0, 0.6, 0.7), MembershipAction::Hold);
         // a member is never told to "join"; a non-member never to "leave" (absent drain).
         assert_eq!(decide(true, false, 0.9, 0.0, 0.1), MembershipAction::Hold);
+    }
+
+    /// **The governor's jitter is its own stream**, beside the health monitor's, so that neither moves the other's draws in a recording
+    /// (#891).
+    #[cfg(feature = "sim")]
+    #[tokio::test]
+    async fn the_governors_jitter_is_a_stream_of_its_own_in_a_replay() {
+        use mycelium_core::sim_seam::{install, sleep_ms, take, SimContext};
+        install(SimContext { kernel: mycelium_sim::Kernel::recording(), sources: mycelium_sim::Sources::seeded(3, 1_700_000_000_000), node: "n".into(), offsets: Default::default() });
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.unwrap();
+        agent.start_membership_governor();
+        // Both draw before their first wait.
+        sleep_ms("test/settle", 50).await;
+        agent.shutdown().await;
+        let trace = take().expect("installed").kernel.trace().clone();
+        let draws = |stream: &str| trace.entries().iter().filter(|c| c.kind == mycelium_sim::trace::ChoiceKind::Rng && c.stream == stream).count();
+        // The monitor draws once, the governor at each pass.
+        assert!(draws("jitter") == 1 && draws("membership/jitter") >= 1, "the monitor's one, and the governor's:\n{}", trace.to_text());
     }
 }
