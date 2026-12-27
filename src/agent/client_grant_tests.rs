@@ -216,6 +216,39 @@ fn presented(grant: &crate::mandate::grant::SignedMandateGrant, resource: &str, 
     serde_json::json!({"mandate": {"grant": grant, "possession": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof)}})
 }
 
+/// **A mandate that is there and does not parse is refused by its form, not as missing** (§280): the forecaster's genuine
+/// grant with its signature as the array 2.x wrote, and something that is no grant at all, each at `/mcp` under a rule that
+/// requires one. Nothing runs, the answer says which form is wanted, and the grant as it was issued then runs once.
+///
+/// Seen failing first: both answers said that no mandate was presented.
+#[tokio::test]
+async fn a_mandate_in_the_old_form_is_refused_by_its_form() {
+    let dir = scratch("old-form");
+    let http_port = alloc_port();
+    let (a, ran) = started(&dir, http_port).await;
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Lyon", "days": 3});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let meta = presented(&grant, asked["resource"].as_str().unwrap(), &args, &key);
+    let mut old = meta.clone();
+    old["mandate"]["grant"]["signature"] = serde_json::json!(vec![7u8; 64]);
+    let mut said = Vec::new();
+    for meta in [old, serde_json::json!({"mandate": "a mandate"}), serde_json::json!({"mandate": null})] {
+        said.push(mcp_call(http_port, &args, Some(meta)).await.to_string());
+    }
+    let ran_before = ran.load(Ordering::SeqCst);
+    let honest = mcp_call(http_port, &args, Some(meta)).await;
+    let ran_after = ran.load(Ordering::SeqCst);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    for answer in &said[..2] {
+        assert!(answer.contains("authority_not_established") && answer.contains("the presented mandate is not in the 3.0 form") && answer.contains("§280"), "{answer}");
+    }
+    assert!(!said[2].contains("3.0 form") && said[2].contains("mandate not established"), "none presented: {}", said[2]);
+    assert_eq!(ran_before, 0, "none of them ran");
+    assert!(honest.get("result").is_some() && ran_after == 1, "the grant is unspent: {honest}");
+}
+
 /// Ask for a grant as the forecaster and have the treasurer issue it, through the SDKs' URL shape (the record's
 /// `agent` — the principal — percent-encoded). Returns the request's answer and the grant.
 async fn ask_and_issue(http_port: u16, args: &serde_json::Value) -> (serde_json::Value, crate::mandate::grant::SignedMandateGrant) {

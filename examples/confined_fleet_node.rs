@@ -181,7 +181,7 @@ impl Operator {
 async fn operator() {
     let op = Arc::new(Operator {
         key: SigningKey::from_bytes(&key_from_hex(&env("AUTHORITY_SEED"))),
-        fleet: FleetId::from_bytes(key_from_hex(&env("FLEET_ID"))).expect("FLEET_ID is a fleet's id"),
+        fleet: env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id"),
         seq: AtomicU64::new(0),
         revoked_at: AtomicU64::new(0),
         latest: Mutex::new(None),

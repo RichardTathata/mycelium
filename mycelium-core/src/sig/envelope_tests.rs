@@ -886,3 +886,17 @@ mod recorded {
         sign_both(b"q");
     }
 }
+
+/// A fleet's id is read from the text it is written as, and from no other.
+#[test]
+fn a_fleets_id_reads_from_the_text_it_is_written_as() {
+    let mut bytes = [0u8; 32];
+    bytes.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 37) as u8);
+    let id = FleetId::from_bytes(bytes).unwrap();
+    let text = id.to_string();
+    assert_eq!(text.parse(), Ok(id));
+    let nearly = [String::new(), text[1..].into(), format!("{text}0"), text.to_uppercase(), format!("0x{}", &text[2..]), format!("{} ", &text[1..]), "0".repeat(64)];
+    for other in nearly {
+        assert_eq!(other.parse::<FleetId>(), Err(NotAFleetId), "{other:?}");
+    }
+}

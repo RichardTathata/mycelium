@@ -853,7 +853,7 @@ record is refused `client_signature_required` at the gateway's doors and at the 
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
 issuance, so interleaved feeds cannot restore a superseded key). **A client key is never an issuer's:**
-`verify_signed_by` reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
+`verify_record_by` (and `verify_signed_by`, for a record not in the envelope yet) reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
 possession step (`verify_client`) — so no mandate, checkpoint, cohort declaration, head, record or removal verifies
 under one. The issue signs the resource it evaluated into the grant (`bound:resource:`); the revocation evaluates that.
 The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A2aClient` with a `ClientSigner`; the

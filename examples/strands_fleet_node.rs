@@ -171,7 +171,7 @@ impl Operator {
 
 async fn operator() {
     let key = SigningKey::from_bytes(&key_from_hex(&env("AUTHORITY_SEED")));
-    let fleet = FleetId::from_bytes(key_from_hex(&env("FLEET_ID"))).expect("FLEET_ID is a fleet's id");
+    let fleet = env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id");
     // Whom the co-op appoints, and to what: configuration, not whoever asks.
     let mandate = Mandate {
         holder: PrincipalId::new(format!("token:{ISSUER}/{}", env("APPOINT"))).unwrap(),

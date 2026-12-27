@@ -34,7 +34,8 @@ encoding must have that property too; each record's does or will.
 The **key id** is `SHA-256("mycelium/key/v3" 0x00 ‖ suite ‖ public key bytes)`. The verifier computes it from the key it
 chose, so a signature cannot be presented under another key.
 
-**The fleet id** is `SHA-256("mycelium/fleet/v3" 0x00 ‖ Ed25519 key ‖ ML-DSA-65 key)` over the keys of the fleet's first CA. Every CA
+**The fleet id** is written as 64 lowercase hex digits; `mycelium tls show` prints it, and in Rust
+`"…".parse::<mycelium::sig::FleetId>()` reads it. It is `SHA-256("mycelium/fleet/v3" 0x00 ‖ Ed25519 key ‖ ML-DSA-65 key)` over the keys of the fleet's first CA. Every CA
 certificate of the fleet carries it ([oid-arcs.md](oid-arcs.md#the-fleet-profile)), and a node reads it there.
 
 ## Suites
@@ -230,6 +231,9 @@ for the node the record names. A window that fails is absent. A use record that 
 |---|---|
 | `mandate/grant` | `text` `mycelium.mandate/grant/1` · `text` holder · `text` the authority that established it · `text` purpose · `text` scope · `u32` count of operations, and each as `text` · `u64` epoch · `text` term · `u64` valid from (ms) · `u64` valid until (ms) |
 | `mandate/checkpoint` | `text` `mycelium.mandate/revocation-checkpoint/1` · `text` authority · `text` scope · `u64` sequence · `u64` issued at (ms) · `u32` count of revoked terms, and each as `text`, in ascending order of their bytes |
+
+In JSON the signature stands beside what it signs: `{"mandate": {…}, "signature": "<base64>"}` for a grant and
+`{"checkpoint": {…}, "signature": "<base64>"}` for a checkpoint, with the names of the Rust types' fields inside.
 
 The holder's proof of possession is over the SHA-256 of the first payload; it is signed as before.
 

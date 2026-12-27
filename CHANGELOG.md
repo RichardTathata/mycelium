@@ -156,7 +156,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A gateway that restarted can cancel an earlier call from either of its two signed records**, the call's window or its checkpoint. One
   that a member had written over made the call unknown.
 - **A node with a grant journal of 2.x does not start** (§280). `grants/uses.journal` and `grants/decisions.journal` mark their entries as
-  3.0's; the refusal, and `mycelium doctor`, name the file and what to do.
+  3.0's; the refusal, and `mycelium doctor`, name the file and what to do. A journal that cannot be read, or that a later version wrote,
+  refuses too.
+- **A presented mandate that does not parse is refused by its form** (§280), where it was taken for none presented.
+- **`sig::FleetId` reads from its 64 hex digits** (`FromStr`).
 - **A gateway's record of a call's window, and a door's record that a grant was used, count in their own fleet only.** Both are
   signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
   the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and

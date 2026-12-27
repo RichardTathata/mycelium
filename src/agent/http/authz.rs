@@ -1268,22 +1268,19 @@ async fn ae_decide_verified(
     // **authenticated** caller, P2's grant checks and A1's execution gate — instead of `None`.
     let assessment = match ctx.execution_authority.get() {
         Some(authority) => {
-            let presented: Option<super::gateway_authority::PresentedMandate> =
-                serde_json::from_value(params["_meta"]["mandate"].clone()).ok();
-            // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
-            if let Some(p) = &presented {
-                super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+            let assess = |presented: Option<&super::gateway_authority::PresentedMandate>| {
+                let fleet = super::super::fleet_of(ctx);
+                authority.assess_arguments(&actor, operation, resource, arguments, presented, now_ms, fleet, &super::gateway_member_keys(ctx))
+            };
+            match super::gateway_authority::Presented::read(params, &actor) {
+                super::gateway_authority::Presented::None => assess(None),
+                super::gateway_authority::Presented::Unread(finding) => finding,
+                super::gateway_authority::Presented::Mandate(p) => {
+                    // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
+                    super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
+                    assess(Some(&p))
+                }
             }
-            authority.assess_arguments(
-                &actor,
-                operation,
-                resource,
-                arguments,
-                presented.as_ref(),
-                now_ms,
-                super::super::fleet_of(ctx),
-                &super::gateway_member_keys(ctx),
-            )
         }
         None => super::gateway_authority::Assessment { binding: None, valid_until_ms: None },
     };

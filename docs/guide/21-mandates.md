@@ -260,7 +260,7 @@ use mycelium::mandate::grant::SignedMandateGrant;
 use mycelium::sig::SecretKey;
 
 let key = SecretKey::ed25519(&authority_key);                      // an ed25519_dalek::SigningKey
-let grant = SignedMandateGrant::sign(mandate, &key, fleet)?;       // `fleet`: a `mycelium::sig::FleetId`
+let grant = SignedMandateGrant::sign(mandate, &key, fleet)?;       // `fleet`: `"<64 hex digits>".parse::<mycelium::sig::FleetId>()?`
 let checkpoint = SignedRevocationCheckpoint::sign(checkpoint, &key, fleet)?;
 ```
 

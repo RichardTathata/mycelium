@@ -743,8 +743,6 @@ fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str,
 
 /// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
 /// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-/// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
-/// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
 fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
     let g: SignedMandateGrant = serde_json::from_slice(bytes).ok()?;
     let m = &g.mandate;
