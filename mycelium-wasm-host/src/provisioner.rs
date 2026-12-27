@@ -865,7 +865,7 @@ impl Provisioner {
     /// The verdict on `entry`, if it is a line of the catalogue, to the byte, and was checked.
     fn verdict_of(&self, entry: &InstallableEntry) -> Option<Verdict> {
         let lines = self.catalog.entries();
-        let at = self.judged.places.get(&line_name(entry))?.iter().copied().find(|&i| std::ptr::eq(&lines[i], entry) || lines[i] == *entry)?;
+        let at = self.judged.places.get(&line_name(entry))?.iter().copied().find(|&i| std::ptr::eq(&lines[i], entry) || lines[i].is_same(entry))?;
         self.judged.verdicts[at]
     }
 
@@ -7331,6 +7331,27 @@ mod signed_line_round_tests {
         assert_eq!(checks(), 4, "one acceptance each");
         prov.provision_round();
         assert_eq!(checks(), 0);
+    }
+
+    /// A verdict is of the bytes: `0.0` equals `-0.0` and is not what was signed, so a copy altered to it does not have the line's verdict.
+    #[test]
+    fn a_line_that_is_equal_and_not_the_same_has_no_verdict() {
+        let now = mycelium::sim_seam::wall_now_ms();
+        let id = mycelium::NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let agent = Arc::new(GossipAgent::new(id, mycelium::GossipConfig::default()));
+        let with = |e: &InstallableEntry, score: f64| InstallableEntry { provides: Capability::new("data", "pack").with("score", mycelium::CapValue::Float(score)), ..e.clone() };
+        let mut source = InMemorySource::new();
+        let good = with(&line(b"pack", &mut source, 1, now + DAY_MS, false), 0.0).signed_by(&PairKey::for_demo(7)).unwrap();
+        let mut prov = provisioner(&agent, vec![good.clone()], source);
+        prov.provision_round();
+        assert!(prov.provenance_ok(&good));
+        let altered = with(&good, -0.0);
+        assert_eq!(altered, good, "equal, as numbers are");
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(altered.clone());
+        prov.refresh_catalog(catalog);
+        prov.provision_round();
+        assert!(!prov.provenance_ok(&altered), "FORGED: an altered line took the genuine one's verdict");
     }
 
     /// Where artifacts are fetched beside the rounds, a line waits for its bytes, by name, and a smaller one that waits does not keep

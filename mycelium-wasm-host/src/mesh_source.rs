@@ -173,7 +173,7 @@ struct Holders {
 struct Pull {
     holder: NodeId,
     size: Option<u64>,
-    /// Who gave bytes of it.
+    /// Whose word the result rests on: who said the size, and who gave bytes.
     gave: Vec<NodeId>,
 }
 
@@ -262,7 +262,7 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
                 && let Ok(arr) = <[u8; 8]>::try_from(reply.as_ref())
             {
                 let size = u64::from_be_bytes(arr);
-                self.holders.lock().unwrap().pulls.insert(*id, Pull { holder: provider, size: Some(size), gave: Vec::new() });
+                self.holders.lock().unwrap().pulls.insert(*id, Pull { holder: provider.clone(), size: Some(size), gave: vec![provider] });
                 return Ok(Some(size));
             }
         }
@@ -309,7 +309,7 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
             WrongBytes => match pull.gave.as_slice() {
                 [] => known.wrong_bytes(&pull.holder, id, now),
                 [one] => known.wrong_bytes(one, id, now),
-                // Bytes of several, and no telling whose were wrong.
+                // The size of one and the bytes of another, or bytes of several: no telling who was wrong.
                 _ => { known.alone.insert(*id); }
             },
         }
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!((fresh().wait_for(MESH_RANGE_CHUNK_BYTES).as_secs(), slow.wait_for(MESH_RANGE_CHUNK_BYTES).as_secs(), slow.wait_for(0).as_secs()), (17, 65, 1));
         // It said a size that was refused, and gave nothing.
         let f = fresh();
-        pulled(&f, &y, &[], PullEnd::WrongBytes);
+        pulled(&f, &y, &[&y], PullEnd::WrongBytes);
         assert_eq!(f.candidates(&a), [x]);
     }
 
@@ -474,6 +474,44 @@ mod tests {
         let a = Arc::new(GossipAgent::new(id, cfg));
         a.start().await.expect("agent start");
         a
+    }
+
+    /// A member that says a smaller size than the artifact has, and gives no bytes, does not get the honest holder passed over for the wrong
+    /// hash that comes of it. Asked first, with the size known from the line and without.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_holder_that_understates_the_size_gets_no_other_passed_over() {
+        let port = alloc_port();
+        let (honest, liar, node) = (agent(port, None).await, agent(alloc_port(), Some(port)).await, agent(alloc_port(), Some(port)).await);
+        for _ in 0..200 {
+            if node.peers().len() == 2 && liar.peers().len() == 2 { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let mut source = InMemorySource::new();
+        let id = source.insert(b"the operator's pack".to_vec());
+        let _serve = serve_artifacts(Arc::clone(&honest), Arc::new(source) as Arc<dyn ArtifactSource + Send + Sync>);
+        let (mut sizes, mut ranges, l) = (liar.service().rpc_rx(ARTIFACT_SIZE_KIND), liar.service().rpc_rx(ARTIFACT_RANGE_KIND), Arc::clone(&liar));
+        let _lies = crate::task::AbortOnDrop::new(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    Some(q) = sizes.recv() => { l.service().rpc_respond(&q, 3u64.to_be_bytes().to_vec()); }
+                    Some(q) = ranges.recv() => { l.service().rpc_respond(&q, Vec::new()); }
+                    else => break,
+                }
+            }
+        }));
+        let mut staged = Vec::new();
+        for hint in [19, 0] {
+            let dir = std::env::temp_dir().join(format!("mycelium-understates-{hint}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let holders = vec![liar.node_id().clone(), honest.node_id().clone()];
+            let stage = crate::DiskStagedSource::open(Arc::new(MeshRangedFetcher::new(Arc::clone(&node), holders, Duration::from_secs(2))), &dir).unwrap();
+            let mut tries = 0;
+            while tries < 5 && stage.try_stage(&id, hint).await != crate::http_source::StageOutcome::Staged { tries += 1; }
+            staged.push((hint, tries < 5));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        for a in [honest, liar, node] { a.shutdown().await; }
+        assert_eq!(staged, [(19, true), (0, true)]);
     }
 
     /// Zero-gaps Z3 (D3): a blob **past the frame cap** crosses the mesh in ranges — `artifact.size`

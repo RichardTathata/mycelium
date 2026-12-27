@@ -187,7 +187,7 @@ payload. Integers are little-endian.
 | `catalogue/acceptance` | the publisher's key id (32) · **the fleets it is for**: `00` for any, or `01`, a count of 1 to 64 (1 byte) and that many ids (32 each), ascending and without a repeat · the `catalogue/entry` payload |
 
 A line carries the signer's public key beside the signature. A reader first asks whether it trusts that key's id. The one field
-of a line outside its signature is the install estimate. A line with bytes after its end is not read, and in the catalogue it counts only at the key
+of a line outside its signature is the install estimate. A line with bytes after its end, or with an attribute that is NaN, is not read, and in the catalogue it counts only at the key
 its own name and content address give.
 
 ### What a consensus payload holds

@@ -630,11 +630,12 @@ impl DiskStagedSource {
     /// from an attempt that failed ([`StageOutcome::Failed`]), so a caller backing off retries
     /// can back off only the second.
     pub async fn try_stage(&self, id: &ArtifactId, size_hint: u64) -> StageOutcome {
-        self.try_stage_among(id, size_hint, &Vec::new).await
+        self.try_stage_among(id, size_hint, false, &Vec::new).await
     }
 
-    /// [`try_stage`](Self::try_stage), where a full stage may drop the files `spare` names, in that order.
-    pub(crate) async fn try_stage_among(&self, id: &ArtifactId, size_hint: u64, spare: &(dyn Fn() -> Vec<ArtifactId> + Sync)) -> StageOutcome {
+    /// [`try_stage`](Self::try_stage), where a full stage may drop the files `spare` names, in that order. With `stated`,
+    /// the size is a signed line's word, and a holder that says any other is wrong.
+    pub(crate) async fn try_stage_among(&self, id: &ArtifactId, size_hint: u64, stated: bool, spare: &(dyn Fn() -> Vec<ArtifactId> + Sync)) -> StageOutcome {
         use sha2::{Digest, Sha256};
         use tokio::io::AsyncWriteExt;
 
@@ -649,6 +650,12 @@ impl DiskStagedSource {
                 return StageOutcome::Failed;
             }
         };
+        if stated && size_hint > 0 && total != size_hint {
+            tracing::warn!(artifact = %id, total, size_hint, "cannot stage: the holder says another size than the signed line — refused before any byte");
+            metrics::counter!("mycelium_artifact_stage_refused_total", "reason" => "size_not_the_lines").increment(1);
+            self.fetcher.pull_ended(id, PullEnd::WrongBytes);
+            return StageOutcome::Failed;
+        }
         let ceiling = if size_hint > 0 { size_hint.min(self.max_stage_bytes) } else { self.max_stage_bytes };
         if total > ceiling {
             tracing::warn!(artifact = %id, total, ceiling, size_hint, max_stage_bytes = self.max_stage_bytes,
@@ -1145,7 +1152,7 @@ mod tests {
         assert_eq!(a, StageOutcome::Staged);
         assert_eq!(staged.try_stage(&first, 0).await, StageOutcome::Failed, "so does the file");
         assert_eq!(staged.stage().list().unwrap(), [slow]);
-        assert_eq!(staged.try_stage_among(&second, 0, &|| vec![slow]).await, StageOutcome::Staged);
+        assert_eq!(staged.try_stage_among(&second, 0, false, &|| vec![slow]).await, StageOutcome::Staged);
         assert_eq!(staged.stage().list().unwrap(), [second], "the spare one made room");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1177,13 +1184,42 @@ mod tests {
         let staged = open().unwrap();
         let all = || vec![foreign, first, second];
         // 96 of 100 held. Even without its own twelve bytes the 95 do not fit, so nothing goes.
-        assert_eq!(staged.try_stage_among(&huge, 0, &all).await, StageOutcome::Failed);
+        assert_eq!(staged.try_stage_among(&huge, 0, false, &all).await, StageOutcome::Failed);
         assert_eq!(staged.stage().list().unwrap().len(), 3);
-        assert_eq!(staged.try_stage_among(&third, 0, &all).await, StageOutcome::Staged);
+        assert_eq!(staged.try_stage_among(&third, 0, false, &all).await, StageOutcome::Staged);
         let held = |id: &ArtifactId| staged.stage().dir().join(id.to_hex()).exists();
         assert_eq!((held(&foreign), held(&first), held(&second), held(&third)), (true, false, true, true), "one of its own, and no other's");
         std::fs::write(dir.join(crate::catalog::MANIFEST_FILE), b"").unwrap();
         assert!(open().err().is_some_and(|e| e.to_string().contains("it is a library")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A signed line's size is held to before a byte is asked for, a smaller one too, and the fetcher hears who was wrong. An unsigned line's
+    /// is a ceiling and no more.
+    #[tokio::test]
+    async fn a_size_that_is_not_the_signed_lines_is_refused_before_a_byte() {
+        #[derive(Default)]
+        struct Three(Mutex<Vec<PullEnd>>);
+        #[async_trait::async_trait]
+        impl BlobFetcher for Three {
+            async fn fetch_remote(&self, _id: &ArtifactId) -> Result<Option<Bytes>, String> { Ok(None) }
+        }
+        #[async_trait::async_trait]
+        impl RangedBlobFetcher for Three {
+            async fn size(&self, _id: &ArtifactId) -> Result<Option<u64>, String> { Ok(Some(3)) }
+            async fn fetch_range(&self, _id: &ArtifactId, _o: u64, _l: u64) -> Result<Option<Bytes>, String> { Ok(Some(Bytes::from_static(b"abc"))) }
+            fn pull_ended(&self, _id: &ArtifactId, how: PullEnd) { self.0.lock().unwrap().push(how); }
+        }
+        let dir = std::env::temp_dir().join(format!("mycelium-stage-stated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Three::default());
+        let staged = DiskStagedSource::open(Arc::clone(&store) as Arc<_>, &dir).unwrap();
+        let id = ArtifactId::of(b"abc");
+        for wrong in [2, 4] {
+            assert_eq!(staged.try_stage_among(&id, wrong, true, &Vec::new).await, StageOutcome::Failed);
+        }
+        assert_eq!(*store.0.lock().unwrap(), [PullEnd::WrongBytes; 2]);
+        assert_eq!(staged.try_stage_among(&id, 4, false, &Vec::new).await, StageOutcome::Staged);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

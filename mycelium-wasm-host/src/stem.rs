@@ -607,7 +607,7 @@ impl Stem {
                         if let (Some(m), Some((wanted, _))) = (&mesh, &staging) {
                             // Every line this stem could install (`stageable`), once: a component whole, a blob in ranges, each
                             // bounded by the line's size and the stage's limits.
-                            wanted.send_replace(prov.catalog().entries().iter().filter(|e| stageable(&prov, e)).map(|e| (e.artifact, e.size_bytes)).collect());
+                            wanted.send_replace(prov.catalog().entries().iter().filter(|e| stageable(&prov, e)).map(|e| (e.artifact, e.size_bytes, e.is_signed())).collect());
                             // Once the stage holds something, say so: a peer holder, not the
                             // library of record.
                             if cache_cap.is_none() && m.stage().list().map(|l| !l.is_empty()).unwrap_or(false) {
@@ -846,11 +846,11 @@ const UNWANTED_FOR: Duration = Duration::from_secs(300);
 /// How many artifacts a stem pulls at once.
 const PULLS_AT_ONCE: usize = 4;
 
-/// Pull what `wanted` names into the stage until its sender goes: [`PULLS_AT_ONCE`] at a time, the artifact never tried before the one
+/// Pull what `wanted` names, each with its size and whether a signed line states it, into the stage until its sender goes: [`PULLS_AT_ONCE`] at a time, the artifact never tried before the one
 /// tried longest ago, each at most once a round and a failed one after its [`StageBackoff`]. So a line whose holder is silent costs the
 /// others one place among the pulls for the length of a request, and a new line goes ahead of it. Every round sends `wanted`, changed
 /// or not, and that is the clock here.
-async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watch::Receiver<Vec<(crate::artifact::ArtifactId, u64)>>, unwanted_for: Duration) {
+async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watch::Receiver<Vec<(crate::artifact::ArtifactId, u64, bool)>>, unwanted_for: Duration) {
     use std::collections::HashMap;
     let mut backoff = StageBackoff::default();
     let mut tried: HashMap<crate::artifact::ArtifactId, u64> = HashMap::new();
@@ -878,7 +878,7 @@ async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watc
             }
         }
         let mut next = wanted.borrow_and_update().clone();
-        let named: std::collections::HashSet<_> = next.iter().map(|(id, _)| *id).collect();
+        let named: std::collections::HashSet<_> = next.iter().map(|(id, ..)| *id).collect();
         backoff.retain(|id| named.contains(id));
         tried.retain(|id, _| named.contains(id));
         let now = mycelium::sim_seam::mono_now_ns();
@@ -890,9 +890,9 @@ async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watc
         let mut spare: Vec<_> = unwanted.iter().filter(|(_, since)| u128::from(now - **since) >= unwanted_for.as_nanos()).map(|(id, since)| (*since, *id)).collect();
         spare.sort_by_key(|(since, _)| *since);
         let spare: Arc<[_]> = spare.into_iter().map(|(_, id)| id).collect();
-        next.retain(|(id, _)| tried.get(id).is_none_or(|at| *at < round) && backoff.due(id, round));
-        next.sort_by_key(|(id, _)| tried.get(id).copied().unwrap_or(0));
-        for (id, size) in next {
+        next.retain(|(id, ..)| tried.get(id).is_none_or(|at| *at < round) && backoff.due(id, round));
+        next.sort_by_key(|(id, ..)| tried.get(id).copied().unwrap_or(0));
+        for (id, size, stated) in next {
             if pulls.len() >= PULLS_AT_ONCE {
                 break;
             }
@@ -903,8 +903,8 @@ async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watc
             let (stage, wanted, spare) = (Arc::clone(&stage), wanted.clone(), Arc::clone(&spare));
             let task = pulls.spawn(async move {
                 // As it is when the room is made: a line may have come since.
-                let spare = || { let named = wanted.borrow(); spare.iter().filter(|id| !named.iter().any(|(w, _)| w == *id)).copied().collect() };
-                stage.try_stage_among(&id, size, &spare).await
+                let spare = || { let named = wanted.borrow(); spare.iter().filter(|id| !named.iter().any(|(w, ..)| w == *id)).copied().collect() };
+                stage.try_stage_among(&id, size, stated, &spare).await
             });
             running.insert(task.id(), id);
         }
@@ -1643,7 +1643,7 @@ mod tests {
             for round in 0..40u32 {
                 // The first run stages the first file; then the line of the other artifact comes.
                 let line = if left.is_empty() && round < 10 { first } else { second };
-                tx.send_replace(vec![(line, 6)]);
+                tx.send_replace(vec![(line, 6, true)]);
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             left.push(stage.stage().list().unwrap());
@@ -1661,7 +1661,7 @@ mod tests {
         }
         let heard = std::time::Instant::now();
         while stage.stage().list().unwrap() != [first] {
-            tx.send_replace(vec![(first, 6)]);
+            tx.send_replace(vec![(first, 6, true)]);
             tokio::time::sleep(Duration::from_millis(20)).await;
             assert!(heard.elapsed() < Duration::from_secs(60), "the room is made in the end");
             assert!(heard.elapsed() >= wait || stage.stage().list().unwrap() == [second], "removed {:?} after the first word", heard.elapsed());

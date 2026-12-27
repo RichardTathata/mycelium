@@ -439,7 +439,8 @@ the longer a holder that means harm can keep one of the four places.
 
 The stage has a limit in all, 256 GiB unless `--stage-limit-gib` says otherwise. When an artifact would not fit, the stem removes files from the stage, one
 at a time, until it does. It removes only files it fetched itself (`.staged` lists them) and that no line it could install has named for five minutes, and none if that would not
-be enough. A `--stage-dir` that holds a `manifest` is a library, and the stem does not start with it. If the artifact
+be enough. **Where `.staged` is missing, or the files were there before a stem that keeps it, it removes nothing**, and a full stage refuses every artifact: stop
+the stem, empty the directory and start it. A `--stage-dir` that holds a `manifest` is a library, and the stem does not start with it. If the artifact
 still does not fit, it is refused (`mycelium_artifact_stage_refused_total{reason="stage_full"}`) and asked for again later.
 
 **What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest

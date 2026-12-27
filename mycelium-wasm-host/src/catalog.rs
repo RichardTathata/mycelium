@@ -359,9 +359,21 @@ impl InstallableEntry {
         if self.expires_at_ms == 0 {
             return Err("a signed line says when it stops being good: call with_validity or valid_for_days before signing".into());
         }
+        if self.has_nan() {
+            return Err("an attribute is NaN, which equals nothing, itself included: no node reads such a line".into());
+        }
         self.signature = sign(&domain::CATALOGUE_ENTRY, publisher.secret(), &self.signed_payload())?;
         self.signer = publisher.secret().public().as_bytes().to_vec();
         Ok(self)
+    }
+
+    fn has_nan(&self) -> bool {
+        self.provides.attributes.values().any(|v| matches!(v, mycelium::CapValue::Float(f) if f.is_nan()))
+    }
+
+    /// Whether `other` is this line to the byte. Equality is not that: `0.0` equals `-0.0`.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self == other && self.provides.encode() == other.provides.encode()
     }
 
     /// Whether the line carries a publisher's key and signature. It says nothing of either being good.
@@ -537,7 +549,8 @@ impl InstallableEntry {
             acceptance,
         };
         // One spelling: nothing after the capability, and nothing the capability's own reader passes over.
-        (line.encode() == bytes).then_some(line)
+        // Nor a NaN, by which a line would not equal itself.
+        (!line.has_nan() && line.encode() == bytes).then_some(line)
     }
 
     /// Whether these are a 2.x line's bytes: format 1 or 2. For saying so, not for reading it.
@@ -1880,6 +1893,16 @@ mod signed_line_tests {
         for bad in [list(0, &[]), list(2, &[2, 1]), list(2, &[1, 1]), list(1, &[0]), list(2, &[1]), vec![2], vec![], list(65, &(1..=65).collect::<Vec<_>>())] {
             assert_eq!(read(&bad), None, "{bad:?}");
         }
+    }
+
+    /// NaN is not equal to itself, so a line that held one was new at every look. No publisher signs one, and none is read.
+    #[test]
+    fn a_line_with_a_nan_is_neither_signed_nor_read() {
+        let nan = || InstallableEntry { provides: Capability::new("route", "optimize").with("score", mycelium::CapValue::Float(f64::NAN)), ..entry() };
+        assert!(nan().with_validity(1, 1, 1_000).signed_by(&PairKey::for_demo(7)).is_err_and(|e| e.contains("NaN")));
+        assert!(InstallableEntry::decode(&nan().encode()).is_none());
+        let number = InstallableEntry { provides: Capability::new("route", "optimize").with("score", mycelium::CapValue::Float(1.5)), ..entry() };
+        assert_eq!(InstallableEntry::decode(&number.encode()), Some(number));
     }
 
     /// A line has one spelling: with a byte added at its end it is not read.
