@@ -134,10 +134,7 @@ impl Entry {
             if self.abandoned.load(Ordering::SeqCst) {
                 return None;
             }
-            if deadline.passed() {
-                return None;
-            }
-            let _ = deadline.unless(noted).await;
+            deadline.unless(noted).await?;
         }
     }
 }

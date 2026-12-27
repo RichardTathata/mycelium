@@ -56,10 +56,11 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
   ([inventory §3.1.6](../design/replay-nondeterminism-inventory.md), #1107).
 - **A named random stream advances with every draw of a recording** (#891), per node, so its loops do not all wait the same
   jitter and its messages do not all carry the same nonce. A replay reads the recorded values, so an older recording replays as
-  before. Two tasks that draw from one stream depend on the order they draw in: the health monitor's jitter and the
+  before, but for one of a node with a membership governor: its draws have a stream of their own now, and it is recorded again. Two tasks that draw from one stream depend on the order they draw in: the health monitor's jitter and the
   membership governor's have a stream each.
 - **A bounded wait for work replays as recorded, whoever won it** (#833): `sim_seam::Deadline`, on every such wait of a cancelled
-  call's path ([inventory §3.1.7](../design/replay-nondeterminism-inventory.md)).
+  call's path; work that does not come in the replay diverges by name, after a minute, and a recording older than this, of a run with a cancelled or
+  repeated call, is recorded again ([inventory §3.1.7](../design/replay-nondeterminism-inventory.md)).
 
 - No guarantee or rule id: replay is the repository's harness, not a node's runtime behaviour, so nothing in the
   [guarantee catalogue](../reference/guarantee-catalogue.md) describes it.

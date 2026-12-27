@@ -579,13 +579,35 @@ work beat writes nothing. A replay asks what its stream holds next: a wait, and 
 meanwhile; nothing, and it waits for the work. Each `Deadline` has a stream of its own, `site#n`, `n` its number under this
 kernel, because several cancels wait at once and a stream's next entry is all that says whose it is.
 
+**`None` is the answer.** A loop that reads its state once more after the bound ran out can find the work ended, above all in a
+replay, where work takes no time: another outcome than the recording's, and no divergence. So the loops answer on `None`. Outside a
+replay this changes no answer but one: work that ends between the bound and the loop's next look, microseconds, is "ran out".
+
+**A replay that has departed says so.** Work that the recording saw end and that does not come (another build, or a trace that stops
+there) diverges by the bound's name after sixty seconds of the machine's time in which no choice was made; the message names a machine that
+was held for as long as the other possible cause. A recording older than the
+numbers is refused at once, by the stream's name.
+
+**Several bounds at once** (`first_of`): the cancel-forward waits for its next attempt and for its receipt, each a `Deadline`; the first in
+the trace is the next to run out. Outside a replay it is the one due first, and of two due at the same instant the first in the list,
+the next attempt; the receipt follows at once, on the loop's next round.
+
 **On it:** every bounded wait on a cancel's path — `authority/cancel-confirm`, `…/cancel-answer-bound`, `…/cancel-forward-joined`,
-`…/cancel-forwarded`, `…/cancel-answer-joined`, `…/revoke-bound`, `…/exact-repeat-joined`. Pinned by
-`sim_seam::tests::a_bounded_wait_replays_whoever_won_it` (who wins, how often the loop comes round, both clocks) with its two
-`before_833_*` plants, and by `a_recorded_answer_to_a_cancel_replays`, a provider's real answer. **Limit:** `n` is the order
-in which one site's bounds were made, so two of one site made in another order in the replay take each other's streams.
-**Not on it:** the waits raced against a *stop* (#1107), and the expiry waits of the watch streams, whose other side is a change
-of the watched records.
+`…/cancel-forward-retry`, `…/cancel-forward-receipt`, `…/cancel-forwarded`, `…/cancel-answer-joined`, `…/revoke-bound`,
+`…/exact-repeat-joined`. Pinned in `sim_seam::tests` by `a_bounded_wait_replays_whoever_won_it` (who wins, how often the loop comes
+round, both clocks) with its two `before_833_*` plants, `a_bound_replays_over_work_that_was_slow_on_the_wall`,
+`bounds_of_one_site_that_wait_at_once_replay_their_own_outcomes`, `the_first_of_two_bounds_replays_in_order` and the three that
+diverge by name; on a node by `a_recorded_answer_to_a_cancel_replays` and `a_recorded_forward_that_nobody_answers_replays`.
+
+**Limits.** `n` is the order in which one site's bounds were made: two of one site made in the other order in the replay take each
+other's outcomes, **and nothing says so**. A replay that takes a bound's running out does not poll the other side, so a `Deadline` or a
+recorded reading inside that side, or a recorded reading in the loop round it, diverges though nothing departed.
+
+**Not on it**, from `grep -rnE "sleep_ms\(" src mycelium-core/src mycelium-wasm-host/src` read site by site: no other wait takes its
+length from what is left on the machine's clock. The expiry waits (`…/watch-expiry`, `…/opacity-expiry`, `emergent/own-age-out`,
+`group/requires-expiry`, `grants/stream-expiry`, `agent/grant-wait`) and `rpc-request-room` compute theirs from a recorded reading, so a
+replay asks for the same number; the others have a fixed length. All are still races whose loser leaves no entry, so only a paused
+replay holds them. The waits raced against a *stop* are #1107.
 
 ## 4. Sleeps whose duration is a correctness assumption
 
