@@ -11,4 +11,18 @@ node opens a link to whomever it calls, callers alone would.
   byte; inside a frame, cancelling the read would lose it.
 - The writer's rule for a peer that accepts and closes had to learn the difference: a connection that lasted 250 ms was served.
 
+## [2026-12-27] ingest | 3.0: a node's own call goes straight to its target
+
+#1194, second part. Past about nine nodes a newcomer is in nobody's forwarding set until a health tick, and a call to it flooded
+among nodes that could not hand it over. The caller now opens a link of its own, to a node it has reason to know.
+
+- **Test under four processes at once.** One test process on an idle machine showed no double run in a rule that ran requests
+  twice in one to six runs of 16 under load. A rule about where a call goes is compared with the code before it, in turn, under one load.
+- **A writer may give a call back only at a first contact.** Four versions of "a peer that shows life has turned this node away, so
+  its calls go to relays" (#1198) ran requests twice in 6, 3, 1 and 3 runs of 16: a peer that restarts looks the same as one that turns
+  this node away. What is left is a fact, not a judgement: this process has never had a connection to the peer.
+- **The load gate found what the quiet run did not**: a configured node that has not started leaves the forwarding set at the first
+  health tick, so a rule for "peers outside the set" was one for every fleet's start. Forced in the test, it failed 13 times of 13.
+- A stopping node held its SWIM port for 275 ms past `shutdown()`, by a probe in flight, and answered probes meanwhile.
+
 Pages: `architecture/runtime-invariants.md`, `docs/operations/{what-is-proven,tuning,metrics}.md`, `docs/guide/deprecations.md` §285.

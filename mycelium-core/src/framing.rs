@@ -476,6 +476,11 @@ pub enum ForwardHint {
     /// [`Individual`](Self::Individual), for a request whose caller waits until this instant (monotonic nanoseconds): a
     /// shard that has no route for it holds it no longer than that.
     Request(crate::node_id::NodeId, u64),
+    /// As [`Request`](Self::Request), a reply: its target is whoever a request named as its sender, which nobody has vouched for.
+    Reply(NodeId, u64),
+    /// This node's own request, reply or vote, given up unsent by its target's writer at a first contact that failed or was
+    /// slow: to every target but that one, or to nobody.
+    Relays(NodeId),
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.

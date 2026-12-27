@@ -549,6 +549,12 @@ pub async fn handle_connection(
     let session_key: Option<[u8; 32]> = session.as_ref().and_then(|(_, der)| crate::tls::ed25519_key_from_cert_der(der));
     #[cfg(feature = "tls")]
     let mut removal_judged: u64 = u64::MAX;
+    // The node its certificate names, exactly one: whose connection this is ([`Calls::called_by`](crate::outbound::Calls::called_by)).
+    #[cfg(feature = "tls")]
+    let session_node: Option<String> = session.as_ref().and_then(|(_, der)| crate::tls::cert_identity(der)).and_then(|id| {
+        let mut named = id.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://"));
+        named.next().filter(|_| named.next().is_none()).map(str::to_owned)
+    });
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -1175,6 +1181,14 @@ pub async fn handle_connection(
                     continue;
                 }
                 stamp_alive(&task_ctx, sender.id_hash());
+                if addressed_here && let Some(calls) = task_ctx.transport_bounds.calls.get() {
+                    let by_address = || sender.to_socket_addr().ip().to_canonical() == peer_addr.ip().to_canonical();
+                    #[cfg(feature = "tls")]
+                    let its_own = if tls.is_some() { session_node.as_deref() == Some(sender.as_str()) } else { by_address() };
+                    #[cfg(not(feature = "tls"))]
+                    let its_own = by_address();
+                    calls.called_by(&sender, its_own);
+                }
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
                 if let Some(seq) = hlc_seq {

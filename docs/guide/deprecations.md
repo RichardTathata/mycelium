@@ -224,6 +224,7 @@ the notice.
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 | 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
+| 285 | Rust code that builds a `SystemStats` literal, calls `mycelium_core::connection::handle_connection`, or matches `mycelium_core::framing::ForwardHint`, or builds a `WriterTiming` literal; a node that more others call than it has `max_connections` for | 3.0.0 (#1194) | add `inbound_call_links_closed`; pass `InboundLinks::opened`'s guard; add arms for `Reply` and `Relays`; add `calls` to a `WriterTiming` literal | **Yes** for the Rust items; no for the rest ([§285](#285-a-node-calls-its-target-straight-and-keeps-room-for-its-members-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -12576,11 +12577,12 @@ the number of frames dropped since the last. While a peer's process is gone (its
 connection) a frame for it no longer floods but waits for this node's next dial, until the peer would have been declared dead, so
 `individual_flood_fallbacks` rises less when a node restarts. **A peer that turns away this node alone** — it refuses its dials, or
 closes its connections, as one at `max_connections` or `max_connections_per_source` does — is taken for gone too: this node's
-calls to it, which went by relay in 2.x, fail for up to about 30 s before they do (39 of 99 answered, against 99 of 100), and the time
+calls to it, which went by relay in 2.x, fail for half a minute and more before they do (measured: 29 to 31 s with a call every 500 ms, 39 of 99
+answered against 99 of 100; 37 s with calls back to back and a health tick of 10 s), and the time
 can start again when the writer is replaced (#1198). Under TLS too (a refused port 29.3 s, a peer that closes after the handshake 29.8 s);
 only one that cuts the handshake off, as at its cap, costs a single dial, 2.5 s. Every health tick pulls state from at least one member.
 
-**How soon the first call is answered.** Within 15 ms after a quiet restart, and within about a second and a half if
+**How soon the first call is answered.** Within 15 ms after a quiet restart in plaintext, 0.6 to 1.4 s at most under TLS, and within about a second and a half if
 frames met the node down meanwhile. If the stopping node cut a TLS handshake off, the next dial waits 2.25 to 2.75 s and the first call
 with it (2.3 to 2.7 s measured): a caller with a shorter timeout loses it, and nothing is counted, since nothing was dropped.
 
@@ -12993,6 +12995,38 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
   `f2_a_renewal_adopts_a_higher_foreign_acceptance`, which pinned the `Observed` of 2.46 and pins the `Timeout` now.
 - **Code:** `src/consensus.rs` (`settle`, `stand_back`, `ConsensusConfig::rival_wait`), `src/agent/lock_service.rs` (`lock`); `_CONSENSUS_TIMEOUT`
   in `mycelium-py/src/mycelium/agent.py`, `CONSENSUS_TIMEOUT_MS` in `mycelium-ts/src/agent.ts`.
+
+## 285. A node calls its target straight, and keeps room for its members (3.0.0)
+
+**What changes.** A node's own request or reply goes straight to its target whether or not the target is in the forwarding set
+([signal mesh](../features/signal-mesh.md)). Past about nine nodes a first call to a node that had just joined was lost, half of them
+in a fleet of seventeen, and so was the reply to one that called first. For such a call the node opens a link, which closes after
+2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
+address of its choosing.
+
+When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
+nothing but calls to it, so that its members can always connect. The caller loses no call and dials again at its next one.
+`SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
+
+`shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an
+application that started its node again met its own port in use. A node that is stopping answers no probe.
+
+**A peer that only relays reach** (behind address translation, or a firewall) is called through them, as before. This node tries the
+straight road first: when nothing has answered its dial for 500 ms, the calls that wait go to the relays, and later ones go there at
+once while it dials on. So the first call takes up to 500 ms longer, and again after a while without calls. A dial that is refused
+gives them its calls too, but only for a member outside the forwarding set: one in the set, or a configured one that nobody has heard from, may not have
+started yet, and its calls wait for the next dial. This holds for a peer this process has never had a connection to; for one it has,
+[§271](#271-a-writer-notices-that-its-peer-has-gone-300) says when a call waits and when it floods.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (one new field), calls
+`mycelium_core::connection::handle_connection` (one new argument, a guard from `InboundLinks::opened`), or matches `ForwardHint`
+without a `_` arm (`Reply`, `Relays`), or builds a `WriterTiming` literal (`calls`).
+
+**Will the compiler tell me?** Yes for the three Rust items. No for the rest.
+
+- ***Check:*** `cargo test --lib -- one_road_tests inbound_room_tests`.
+- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`), `mycelium-core/src/outbound.rs` (`Calls`, `Known`), `mycelium-core/src/bounds.rs`
+  (`InboundLinks`), `mycelium-core/src/swim_health.rs` (`stop`).
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

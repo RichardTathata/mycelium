@@ -218,6 +218,8 @@ pub(super) struct GossipShardContext {
     pub(super) shutdown_tx:                Arc<watch::Sender<bool>>,
     pub(super) hot:                        Arc<mycelium_core::context::HotConfig>,
     pub(super) tls:                        Option<Arc<NodeTls>>,
+    /// The links this node opens to call peers outside its forwarding set; `None` in tests that call nobody.
+    pub(super) calls:                      Option<mycelium_core::outbound::Calls>,
 }
 
 /// **Test-only** pause, per node (`NodeId` as a string), after a shard worker dequeues a frame and before
@@ -297,7 +299,7 @@ pub(super) async fn run_gossip_shard(
         self_id, bootstrap_peers, peer_writers, pinned_peers, electorate_routes, prefix_index, grp_generation,
         self_locality, peer_localities, backoff, idle_timeout, max_forwarding_peers,
         group_aware_forwarding, epidemic_extra_peers, dropped_frames, unsent,
-        individual_flood_fallbacks, shutdown_tx, hot, tls,
+        individual_flood_fallbacks, shutdown_tx, hot, tls, calls,
     } = ctx;
     alive.store(true, Ordering::Relaxed);
     let _alive_guard = AliveGuard(Arc::clone(&alive));
@@ -493,6 +495,11 @@ pub(super) async fn run_gossip_shard(
             targets.clear();
             targets.extend(cached_peer_list.iter().take(max_forwarding_peers).cloned());
             sender_cache.retain(|k, _| targets.contains(k));
+            // A peer called from outside the set that is in it now has a member's link, which does not close after a call.
+            for t in &targets {
+                if let Some(e) = peer_writers.pin().get(t) && e.link.is_called() { e.link.set_called(false); }
+                if let Some(c) = calls.as_ref() { c.in_the_set(t); }
+            }
             // Whoever reads the change routes the held frames again: a new frame may read it before the `changed` arm.
             again.extend(parked.take_all());
         }};
@@ -513,14 +520,14 @@ pub(super) async fn run_gossip_shard(
     // An `Individual` frame that had no peer to go to (none was tried). This node's own waits for the forwarding set to
     // change; another node's ends here, and is counted.
     macro_rules! settle {
-        ($data:expr, $sender_hash:expr, $hint:expr, $since:expr, $until:expr) => {
+        ($data:expr, $sender_hash:expr, $hint:expr, $since:expr, $until:expr, $reply:expr) => {
             if hand_offs == 0
                 && let ForwardHint::Individual(target) = &$hint
                 && target.id_hash() != $sender_hash
             {
                 if $sender_hash != self_id.id_hash() {
                     note_individual(IndividualDoor::RelayNoRoute, target);
-                } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), since: $since, until: $until }) {
+                } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), since: $since, until: $until, reply: $reply }) {
                     note_individual(IndividualDoor::NoRoute, target);
                 }
             }
@@ -535,11 +542,12 @@ pub(super) async fn run_gossip_shard(
                 match retried {
                     Some(f) => Some((f, unsent.held_none())),
                     None => gossip_rx.recv().await.map(|((data, sender_hash, hint), held)| {
-                        let (hint, until) = match hint {
-                            ForwardHint::Request(target, until) => (ForwardHint::Individual(target), Some(until)),
-                            hint => (hint, None),
+                        let (hint, until, reply) = match hint {
+                            ForwardHint::Request(target, until) => (ForwardHint::Individual(target), Some(until), false),
+                            ForwardHint::Reply(target, until) => (ForwardHint::Individual(target), Some(until), true),
+                            hint => (hint, None, false),
                         };
-                        (ParkedFrame { data, sender_hash, hint, since: None, until }, held)
+                        (ParkedFrame { data, sender_hash, hint, since: None, until, reply }, held)
                     }),
                 }
             } => {
@@ -555,7 +563,7 @@ pub(super) async fn run_gossip_shard(
                     if let ForwardHint::Individual(target) = &frame.hint { note_individual(IndividualDoor::NoRoute, target); }
                     continue;
                 }
-                let ParkedFrame { data, sender_hash, hint, since, until } = frame;
+                let ParkedFrame { data, sender_hash, hint, since, until, reply } = frame;
                 #[cfg(test)]
                 {
                     let pause = TEST_SHARD_PAUSE_MS.pin().get(&self_id.to_string()).copied();
@@ -572,7 +580,7 @@ pub(super) async fn run_gossip_shard(
                 #[cfg(all(test, feature = "consensus"))]
                 let _done = tally_label.as_ref().map(|(t, l)| send_tally::Done(Arc::clone(t), l.clone()));
 
-                individual = matches!(hint, ForwardHint::Individual(_));
+                individual = matches!(hint, ForwardHint::Individual(_) | ForwardHint::Relays(_));
                 hand_offs = 0;
                 taken.set(0);
 
@@ -592,6 +600,17 @@ pub(super) async fn run_gossip_shard(
                     && *target == self_id {
                         continue;
                     }
+
+                // Its target's writer has given it up unsent, so this is its one road.
+                if let ForwardHint::Relays(target) = &hint {
+                    for peer in targets.iter().filter(|p| *p != target) { send_to_peer!(peer, data); }
+                    note_individual(if hand_offs == 0 || taken.get() == 0 { IndividualDoor::NoRoute } else { IndividualDoor::LeftToRelays }, target);
+                    nudge!(target);
+                    continue;
+                }
+
+                // This node's own request or reply.
+                let own_call = until.is_some() && sender_hash == self_id.id_hash();
 
                 if targets.is_empty() {
                     // A flood frame with no peers is normal during startup;
@@ -619,7 +638,7 @@ pub(super) async fn run_gossip_shard(
                             send_to_peer!(target, data);
                         }
                     }
-                    settle!(data, sender_hash, hint, since, until);
+                    settle!(data, sender_hash, hint, since, until, reply);
                     continue;
                 }
 
@@ -653,14 +672,32 @@ pub(super) async fn run_gossip_shard(
                                 // node could not dial the target, even with relays that reach it.
                                 // A forwarding target or a pin by §226's rule; a peer that is only routed while its
                                 // writer is connected (`route_connected!`, #1013's review).
-                                let direct = if is_target || pinned {
+                                //
+                                // **This node's own call goes straight to its target whether or not it is one of these**
+                                // (#1194), as a first contact does: past about nine nodes a newcomer is in nobody's
+                                // forwarding set, and a call left to the others ended with them.
+                                let in_set = is_target || pinned;
+                                let calls = calls.as_ref().filter(|_| own_call);
+                                if let Some(c) = calls.filter(|_| in_set || routed) { c.in_the_set(target); }
+                                let direct = if in_set {
                                     direct_route_usable!(target)
                                 } else {
-                                    routed && route_connected!(target)
+                                    routed && route_connected!(target) || calls.is_some_and(|c| {
+                                        if peer_writers.pin().get(target).is_some_and(|e| e.is_live()) {
+                                            direct_route_usable!(target)
+                                        } else {
+                                            sender_cache.remove(target);
+                                            c.may_open(target, reply, &peer_writers)
+                                        }
+                                    })
                                 };
                                 if direct {
                                     // Direct route: the targeted-send optimization.
+                                    if let Some(c) = calls.filter(|_| !in_set && !routed) { c.used(target); }
                                     send_to_peer!(target, data);
+                                    if calls.is_some() && let Some(e) = peer_writers.pin().get(target) {
+                                        e.link.set_called(!in_set && !routed);
+                                    }
                                 } else if is_target || pinned || routed {
                                     // A direct route whose writer is backing off (or, for a peer that is only
                                     // routed, not connected): flood, as below, counted as a fallback. The
@@ -728,11 +765,16 @@ pub(super) async fn run_gossip_shard(
                                     for peer in targets.iter().filter(|p| p.id_hash() != sender_hash) {
                                         send_to_peer!(peer, data);
                                     }
+                                    if own_call && taken.get() > 0 {
+                                        note_individual(IndividualDoor::LeftToRelays, target);
+                                        // A link opened for calls dials on, if there is one.
+                                        if peer_writers.pin().get(target).is_some_and(|e| e.is_live()) { nudge!(target); }
+                                    }
                                 }
                             }
                         }
                         // Taken as `Individual` where the frame was received.
-                        ForwardHint::Request(..) => {}
+                        ForwardHint::Request(..) | ForwardHint::Reply(..) | ForwardHint::Relays(_) => {}
                         ForwardHint::Group(name) => {
                             // Acquire: pairs with Release in store.rs grp_generation.fetch_add.
                             // Ensures that a new gen value is only observed after the grp/ KV
@@ -793,7 +835,7 @@ pub(super) async fn run_gossip_shard(
                         }
                     }
                 }
-                settle!(data, sender_hash, hint, since, until);
+                settle!(data, sender_hash, hint, since, until, reply);
             }
             // Parked frames wait for the forwarding set to change…
             changed = peer_list_rx.changed(), if peer_list_open && parked.first_left_ms().is_some() => match changed {
@@ -1036,6 +1078,8 @@ fn retire_links(
 #[allow(clippy::too_many_arguments)]
 /// Context for the health monitor (spawned once) — same idiom as `GossipShardContext`.
 pub(super) struct HealthMonitorContext {
+    /// Remembers the members that time out (`SwimHealth::left`).
+    pub(super) health:          Arc<mycelium_core::swim_health::SwimHealth>,
     // identity + peer state
     pub(super) node_id:         NodeId,
     pub(super) bootstrap_peers: Arc<[NodeId]>,
@@ -1080,7 +1124,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
         dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
-        health_monitor_alive, depin_rounds, electorate_routes, tls,
+        health_monitor_alive, depin_rounds, electorate_routes, tls, health,
     } = ctx;
     let bootstrap_set: AHashSet<NodeId> = bootstrap_peers.iter().cloned().collect();
     let mut shutdown_rx = shutdown_tx.subscribe();
@@ -1579,6 +1623,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                         );
                         if removed {
                             warn!("Peer {} timed out, removing", id);
+                            health.left(id);
                             evict_links(&peer_writers, &control_lane, id);
                         }
                     }
@@ -2155,6 +2200,7 @@ mod shard_drop_tests {
             shutdown_tx:    Arc::clone(&shutdown),
             hot:            Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
             tls:            None,
+            calls:          None,
         };
         let (peers, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
         let rx = CountedRx::new(rx, unsent.clone());

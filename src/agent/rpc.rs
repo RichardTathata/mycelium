@@ -10,13 +10,14 @@
 //! distinguishes concurrent in-flight calls.
 
 use crate::node_id::NodeId;
-use crate::signal::{Signal, SignalScope, signal_kind};
+use crate::signal::{Signal, signal_kind};
+#[cfg(test)]
+use crate::signal::SignalScope;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Duration};
 use tokio::sync::mpsc;
 
 use super::TaskCtx;
-use super::emit_signal;
 
 // ── RpcRequest newtype ────────────────────────────────────────────────────────
 
@@ -650,11 +651,13 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
         );
         return;
     }
-    emit_signal(
+    // How long the caller waits is not on the wire: a reply is taken for awaited as long as one with no road is held.
+    mycelium_core::ops::emit_reply(
         ctx,
         Arc::from(signal_kind::RPC_RESULT),
-        SignalScope::Individual(request.0.sender.clone()),
+        request.0.sender.clone(),
         buf.freeze(),
+        super::parked::PARKED_MS,
     );
 }
 

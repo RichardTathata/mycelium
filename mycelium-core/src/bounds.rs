@@ -67,6 +67,8 @@ pub struct TransportBounds {
     /// claimed for a sender the connection handler has already found in `peers`, and is removed when
     /// the reply's last frame is gone.
     replying_to: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The links this node opens to call peers outside its forwarding set. Set once, as the node is built.
+    pub calls: std::sync::OnceLock<crate::outbound::Calls>,
     /// The inbound connections open now, and the calls' connections closed to make room for a member's.
     pub inbound_links: Arc<InboundLinks>,
     /// Inbound connections refused because their source address was at `max_connections_per_source`
@@ -216,8 +218,8 @@ pub enum IndividualDoor {
     /// Another node's frame, waiting here when its target closed the connection: another relay may have delivered it to the
     /// process that has gone, so it is not carried to the next one.
     RelayLate,
-    /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
-    /// if no relay reaches the target either; no node can tell.
+    /// This node's own request, reply or vote for a target whose writer is backing off and which may be alive, or a call for one no
+    /// link could be opened to: relays have it. Lost if none reaches the target either; no node can tell.
     LeftToRelays,
 }
 

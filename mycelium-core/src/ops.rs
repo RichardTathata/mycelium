@@ -176,6 +176,14 @@ pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::n
     emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint)
 }
 
+/// Emits the reply to a request of `target`'s: as [`emit_signal_while_awaited`], but no link is opened to an address only the
+/// request vouches for ([`ForwardHint::Reply`]).
+pub fn emit_reply(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64) -> bool {
+    let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
+    let hint = ForwardHint::Reply(target.clone(), until);
+    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint)
+}
+
 fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint) -> bool {
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
     let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed

@@ -5555,6 +5555,8 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
             ForwardHint::Request(n, _) => format!("request:{n}"),
+            ForwardHint::Reply(n, _) => format!("reply:{n}"),
+            ForwardHint::Relays(n) => format!("relays:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }

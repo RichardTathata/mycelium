@@ -1590,6 +1590,7 @@ impl GossipAgent {
             shutdown_tx:    Arc::clone(&self.shutdown_tx),
             hot:            Arc::clone(&self.task_ctx.hot),
             tls:            self.task_ctx.tls.get().cloned(),
+            calls:          self.task_ctx.transport_bounds.calls.get().cloned(),
         };
 
         let rxs = self.gossip_rxs
@@ -1684,6 +1685,7 @@ impl GossipAgent {
 
     fn start_health_monitor(&self) {
         self.spawn_task(run_health_monitor(super::tasks::HealthMonitorContext {
+            health:          Arc::clone(&self.task_ctx.swim_health),
             node_id:         self.node_id.clone(),
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peers:           Arc::clone(&self.peers),

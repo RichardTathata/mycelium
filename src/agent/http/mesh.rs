@@ -694,7 +694,6 @@ pub(super) async fn gw_rpc_respond(
 /// answer's status).
 fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum::response::Response {
     use base64::Engine as _;
-    use crate::signal::SignalScope;
 
     let nonce_hex = match body["nonce_hex"].as_str() {
         Some(s) => s,
@@ -795,12 +794,7 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
     let mut buf = BytesMut::with_capacity(8 + result.len());
     buf.put_u64_le(nonce);
     buf.put(result);
-    super::helpers::emit_signal(
-        &ctx.agent_ctx,
-        Arc::from(crate::signal::signal_kind::RPC_RESULT),
-        SignalScope::Individual(sender),
-        buf.freeze(),
-    );
+    mycelium_core::ops::emit_reply(&ctx.agent_ctx, Arc::from(crate::signal::signal_kind::RPC_RESULT), sender, buf.freeze(), crate::agent::parked::PARKED_MS);
 
     Json(json!({ "ok": true })).into_response()
 }

@@ -316,6 +316,7 @@ pub mod egress_credentials;
 pub(crate) use bulk::BulkTransport;
 #[allow(unused_imports)]
 pub(crate) use capability_ops::FilterOpacityRegistry;
+#[cfg(any(feature = "consensus", test))]
 pub(crate) use helpers::emit_signal;
 #[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal_async;
@@ -2346,6 +2347,13 @@ impl GossipAgent {
             mailbox_in_flight: Default::default(),
             electorate_routes: Arc::clone(&electorate_routes),
         });
+        let _ = task_ctx.transport_bounds.calls.set(mycelium_core::outbound::Calls::new(
+            task_ctx.node_id.id_hash(), task_ctx.gossip_txs.clone(),
+            mycelium_core::outbound::Known {
+                members: Arc::clone(&task_ctx.peers), removed: Arc::clone(&task_ctx.removed), life: Arc::clone(&task_ctx.swim_health),
+                bootstrap: Arc::clone(&bootstrap_peers), pinned: Arc::clone(&pinned_peers),
+            },
+        ));
         // The acceptor's forgotten-promise detector watches inbound copies of this node's own acceptor records
         // (`acceptor_guard`); installed before any connection exists, once, on the core seam.
         #[cfg(feature = "consensus")]

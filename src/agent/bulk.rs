@@ -74,7 +74,9 @@
 use crate::node_id::NodeId;
 use crate::signal::signal_kind;
 #[cfg(feature = "gateway")]
-use crate::signal::{Signal, SignalScope};
+use crate::signal::Signal;
+#[cfg(test)]
+use crate::signal::SignalScope;
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{Arc, atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::oneshot;
@@ -83,6 +85,7 @@ use tracing::warn;
 
 use super::TaskCtx;
 #[cfg(feature = "gateway")]
+#[cfg(test)]
 use super::emit_signal;
 use super::rpc::PendingReply;
 
@@ -575,12 +578,7 @@ where
         let mut buf = BytesMut::with_capacity(8 + result.len());
         buf.put_u64_le(nonce);
         buf.put(result);
-        emit_signal(
-            &ctx_clone,
-            Arc::from(signal_kind::BULK_RESULT),
-            SignalScope::Individual(sender),
-            buf.freeze(),
-        );
+        mycelium_core::ops::emit_reply(&ctx_clone, Arc::from(signal_kind::BULK_RESULT), sender, buf.freeze(), super::parked::PARKED_MS);
     });
 }
 

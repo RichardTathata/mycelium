@@ -693,6 +693,20 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
   member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
   twice in a backoff's time would take a node that is there for gone.
+- **A node's own call goes straight to its target, in the forwarding set or not** (#1194; `ForwardHint::{Request, Reply}`,
+  `src/agent/tasks.rs`). Past about nine nodes a newcomer is in nobody's set until a health tick, and a call left to relays ended with
+  them as duplicates, counted by no door. One road: the link, or the flood when none may be opened, never both.
+  - **One door decides whom a link may be opened to** (`Calls::may_open`, `outbound::Known`): a gateway client names targets, and a
+    request's `sender` is unauthenticated. Every call passes it, whichever route brought the target.
+  - **Three doors send replies and must all say so** (`ops::emit_reply`): `rpc::respond`, `bulk_serve`, the gateway's `rpc/respond`.
+    Sent as any signal, a reply to a newcomer is lost.
+  - **The writer gives a call back at a first contact only** (`Calls::first_contact`): this process has never had a connection to
+    the peer, another member may reach it, and either no TCP answer came for 500 ms or it refused and is a member outside the set.
+    A refusal is also what a fleet's start looks like, in the set and, once a health tick has taken a configured node nobody
+    has heard from out of it, outside (the first call after its start was lost in 13 runs of 13); a slow TLS handshake is a peer that is there. What is given up was never
+    written, and one task does both, so the call has one road. Tried and rejected for a peer once connected: under four
+    test processes at once 16 of 242 requests ran twice, since a flood is several copies and can meet two processes.
+  - Test a join at twelve nodes and more: below nine every node is in every set.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

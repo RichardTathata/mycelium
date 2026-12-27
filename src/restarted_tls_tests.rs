@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// A fleet's TLS directory, kept for the process: the fleets run as tasks.
-fn tls_dir(tag: &str) -> &'static Path {
+pub(crate) fn tls_dir(tag: &str) -> &'static Path {
     let d = std::env::temp_dir().join(format!("myc-restart-tls-{tag}-{}-{}", std::process::id(), alloc_port()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -25,7 +25,7 @@ fn tls_dir(tag: &str) -> &'static Path {
 }
 
 /// Every node over one directory, so each keeps its key across a restart and trusts the one CA.
-fn over(dir: &'static Path) -> impl Fn(&mut GossipConfig) + Copy + Send + 'static {
+pub(crate) fn over(dir: &'static Path) -> impl Fn(&mut GossipConfig) + Copy + Send + 'static {
     move |c| {
         let mut t = crate::TlsConfig::default();
         t.auto_cert_dir = dir.to_path_buf();
@@ -157,6 +157,8 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
                 0 | 1 => {
                     let (from, to, given, way) = if what == 0 { (&nodes[0], &back, &given_back, "to") } else { (&back, &nodes[0], &given_first, "from") };
                     match first_call(from, to, given, format!("{n} nodes, round {round}, step {step}, the first call {way} it")).await {
+                        // Without a cut handshake nothing makes a first call wait: a slowdown is a failure, not a line in a log.
+                        Ok(ms) if down != Down::HandshakeCut && ms > 5_000 => wrong.push(format!("{n} nodes, round {round}, step {step}: a first call took {ms} ms")),
                         Ok(ms) => slowest_call = slowest_call.max(ms),
                         Err(story) => wrong.push(story),
                     }
