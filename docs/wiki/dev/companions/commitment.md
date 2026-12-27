@@ -96,6 +96,12 @@ Design: `docs/plans/v3-contracts-axis.md` §6.9 (CN1–CN3, D39). Key facts:
   announcement drops the earlier offers, on both paths. The head is one LWW key anybody writes, so the `_verified` readers take the
   announcement the **caller holds**: had they read the head, one write would hide a settled award. `offer_signed` and `close` do compare
   (`HeadDiffers`). Restart: `announce_again(&kept)`, or the same words, which return the standing announcement unwritten.
+- **A declarer decides once, and holds what it decided** (`Minted`). The review of 3.0's change hid an award by writing over its plain key and
+  deleting the winner's offer, and the next plan chose another driver: two awards, both good, for one announcement. A plan now refuses beside an
+  award the handle holds, and `award_again` gives it back after a restart. The consensus slot is decided for the fleet and needs no memory, so
+  it is what the pages recommend where work must not be done twice. **It must be fed only a proven award**: an unsigned one spent the name.
+- **Several keys for one name.** `resolve` gives an `Option` or a `Vec`. A replaced key's records stand, a stolen key's do not, and the
+  declarer signs the same records again: digests leave the signature out.
 - **What the signatures leave open** is pinned by one test, `what_a_member_can_still_do_when_every_signature_is_checked`: a head
   overwritten or deleted (a refusal, not a steer); an older signed announcement put back, which `announcement_since` refuses by
   `announced_at_ms` for a caller that holds the newer, at no state of the crate's own, and a newcomer cannot tell; a named offer deleted.

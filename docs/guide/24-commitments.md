@@ -124,14 +124,25 @@ nothing; the unsigned path works there. An offer, an award or a close from anoth
 text, so when the hub announces other terms, or the same terms with another deadline, the offers made on the earlier text do not count
 and the drivers are asked again. That holds on the unchecked path too.
 
-**What the hub keeps over a restart** is the `Announcement` that `announce_signed` returned, and the `Close`. `announce_again` puts
-the first back and `reassert_close` the second; announcing what already stands writes nothing. A hub that announces the very same words gets
+**What the hub keeps over a restart** is the `Announcement` that `announce_signed` returned, the `Close`, and the `Award` that
+`commit_award` returned. `announce_again`, `reassert_close` and `award_again` put them back, and decide nothing new. A hub that announces the very same words gets
 the standing announcement back, with its offers. A deadline worked out anew from the clock is not the same words.
 
 **A caller holds its announcement.** The head `cn/{requirement}` is one key that any member can overwrite. So the checked readers
-take the announcement you hold, and an award stays readable whatever is written there. Where the present matters, in
+take the announcement you hold, and nothing written there hides an award. Where the present matters, in
 `offer_signed` and `close`, the answer is `HeadDiffers`: the head differs from the one you hold. `announcement_since` then
 gives you the declarer's later announcement if there is one, and refuses an older one put back.
+
+**An award can be hidden, too.** On the plain path it lies at one key, `cn/{requirement}/award`, that any member can write over. A
+member that also deletes the winner's offer leaves offers that name another driver. The hub does not choose again: it answers `AlreadyAwarded`
+with the award it holds, and `award_again` puts that back. But a hub that restarted and did not keep its award would send a second
+driver. **So where the work must not be done twice, commit with `commit_award_linearizable_verified`.** Its slot is decided once
+for the fleet. It checks the award before it goes in: one that is unsigned, or about another announcement, is refused and does not
+spend the name.
+
+**When the hub's key changes.** The directory you pass may give several keys for one name. Give a key that was merely replaced beside the
+new one, and what it signed still counts. Leave out one that was stolen: nothing it signed counts, and the hub signs the same announcement,
+close and award again under the new key and puts them back. Every offer still answers, because a record is named without its signature.
 
 **What a verifying signature buys, precisely.** It proves the holder of that key made the record, as that kind of record, here.
 Whether the key belongs to the participant it names is the identity layer's question: for a member, the
@@ -157,6 +168,8 @@ pub enum CommitmentRefusal {
     HeadDiffers { head, older },  // the head is not the announcement you hold
     AnnouncementUnproven,         // not signed by the declarer you name
     AwardAnswersAnotherAnnouncement(Box<Award>),
+    AwardUnproven,                // not signed by the declarer you name: not put into the slot
+    AwardNotWritten { standing }, // a reader would not find it
     NoFleet,                      // a key, or a check, on a node with no [tls] identity
     // … and the close's own refusals
 }
@@ -250,6 +263,10 @@ offer carries information, and not merely to make a queue feel deliberate.
   and the award made on it. Who holds the newer one refuses it; who never saw it cannot tell. A new name for each requirement
   leaves no older one to put back.
 - **Not that an offer stays.** A member can delete an offer that a close names, and the award then goes to another.
+- **Not, on the plain path, one award in all circumstances.** A member can write over an award and delete the winner's offer. A declarer
+  that restarted without its award then gives the work to another. The linearizable path has no such case.
+- **Not that a name can be awarded.** A member can take the consensus slot of a requirement first. Both paths then refuse, and say
+  whose record stands there; announce under another name.
 - **Not exactly-once effect.** The award is durable to the rung its receipt names. Making the *work*
   exactly-once is the destination's job — chapter 18's rung 4.
 - **Not fairness.** `LowestParticipant` is deterministic, which is a different property from fair. It
