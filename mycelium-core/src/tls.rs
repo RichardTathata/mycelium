@@ -1881,6 +1881,8 @@ thread_local! {
     /// A plant for the check's race with a CA being created: run once on this thread between the check's look at the lock
     /// and its look at the two files.
     static CA_AT_REST_PLANT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// How many steps this thread waits for a CA lock, for a test whose lock nobody will release.
+    static CA_WAIT_STEPS_HERE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "tls")]
@@ -1898,8 +1900,18 @@ mod imp {
     };
     use std::{fs, path::Path, sync::Arc};
 
-    /// How long a node waits for another process that is generating the shared CA: 300 × 100 ms.
-    const CA_WAIT_STEPS: u32 = if cfg!(test) { 5 } else { 300 };
+    /// One step of the wait for another process that is generating the shared CA.
+    const CA_WAIT_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// How many steps a node waits: 30 s, in a test build too. A test that leaves a lock nobody holds shortens its own thread's
+    /// wait ([`super::CA_WAIT_STEPS_HERE`]); one that waits for another thread must not, since a loaded machine holds that up.
+    fn ca_wait_steps() -> u32 {
+        #[cfg(test)]
+        if let Some(steps) = super::CA_WAIT_STEPS_HERE.get() {
+            return steps;
+        }
+        300
+    }
 
     /// A CA's private key: the pair, and its Ed25519 half as the certificate library takes it.
     pub(crate) struct CaKey {
@@ -1987,13 +1999,15 @@ mod imp {
 
     /// One step of the bounded wait for another process that is creating the CA, or the refusal at its end.
     fn wait_for_ca_lock(lock_path: &Path, waited: &mut u32) -> Result<(), GossipError> {
-        if *waited >= CA_WAIT_STEPS {
+        let steps = ca_wait_steps();
+        if *waited >= steps {
             return Err(GossipError::InvalidField { field: "tls", reason: format!(
-                "TLS: another process holds {lock_path:?} and no CA appeared within 30s; \
-                 if that process crashed while generating the CA, remove the lock and restart"
+                "TLS: another process holds {lock_path:?} and no CA appeared within {:?}; \
+                 if that process crashed while generating the CA, remove the lock and restart",
+                CA_WAIT_STEP * steps,
             ) });
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(CA_WAIT_STEP);
         *waited += 1;
         Ok(())
     }
@@ -4611,6 +4625,7 @@ mod ca_race_tests {
     /// node's key before it looked for the CA.
     #[test]
     fn an_abandoned_ca_lock_is_refused_and_nothing_is_written() {
+        super::CA_WAIT_STEPS_HERE.set(Some(3));
         let dir = fresh_dir("abandoned-lock");
         std::fs::write(dir.join("ca.lock"), b"").unwrap();
         let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
@@ -4620,7 +4635,7 @@ mod ca_race_tests {
         let left = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(checked, started);
-        assert!(started.as_ref().is_err_and(|e| e.contains("ca.lock")), "{started:?}");
+        assert!(started.as_ref().is_err_and(|e| e.contains("ca.lock") && e.contains("within 300ms")), "the lock, and the wait there was: {started:?}");
         assert_eq!(left, 1, "the lock alone");
     }
 
@@ -4651,6 +4666,35 @@ mod ca_race_tests {
             let _ = std::fs::remove_dir_all(d);
         }
         assert_eq!(checked, Ok(()));
+    }
+
+    /// A creation that holds the lock for longer than half a second is waited for, by the check and by the start. Seen failing
+    /// first: a test build waited five steps, so a creating thread that a loaded machine held up made this module's race
+    /// test fail.
+    #[test]
+    fn a_creation_that_takes_its_time_is_waited_for() {
+        let made = fresh_dir("slow-made");
+        super::mint_ca(&made).unwrap();
+        for start in [false, true] {
+            let dir = fresh_dir("slow");
+            std::fs::write(dir.join("ca.lock"), b"").unwrap();
+            let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+            let waited = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    for f in ["ca-key.pem", "ca-cert.pem"] {
+                        std::fs::copy(made.join(f), dir.join(".tmp")).unwrap();
+                        std::fs::rename(dir.join(".tmp"), dir.join(f)).unwrap();
+                    }
+                    std::fs::remove_file(dir.join("ca.lock")).unwrap();
+                });
+                let done = if start { load_or_create_ca(&cfg).map(|_| ()) } else { super::check_identity_files(&cfg, &crate::NodeId::new("127.0.0.1", 9410).unwrap()) };
+                done.map_err(|e| e.to_string())
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(waited, Ok(()), "start: {start}");
+        }
+        let _ = std::fs::remove_dir_all(&made);
     }
 
     /// The check, run over and over while another thread creates the CA, never reads the half that is published first as a
@@ -4762,6 +4806,7 @@ mod ca_race_tests {
     /// second, different CA.
     #[test]
     fn a_stale_lock_is_an_error_not_a_second_ca() {
+        super::CA_WAIT_STEPS_HERE.set(Some(3));
         let dir = fresh_dir("stale");
         std::fs::write(dir.join("ca.lock"), b"").unwrap();
         let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };

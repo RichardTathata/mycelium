@@ -1726,7 +1726,6 @@ mod pinned_line {
 #[cfg(test)]
 mod signed_line_tests {
     use super::*;
-    use ed25519_dalek::Signer as _;
 
     fn entry() -> InstallableEntry {
         InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(b"bytes")).with_cost(5, 1)
@@ -1749,10 +1748,10 @@ mod signed_line_tests {
             bad.signature[half.clone()].fill(0);
             assert!(!bad.verify_provenance(&[key.id()]), "{half:?}");
         }
-        // An Ed25519 key and signature, as 2.x wrote them, in the fields and on the wire.
+        // An Ed25519 key and signature of 2.x's lengths, the genuine half of the pair's, in the fields; and 2.x's formats.
         let mut alone = good.clone();
         alone.signer.truncate(32);
-        alone.signature = key.ed25519().sign(&good.signed_payload()).to_bytes().to_vec();
+        alone.signature = good.signature[9..9 + 64].to_vec();
         assert!(!alone.is_signed() && alone.signer_id().is_none() && !alone.verify_provenance(&[key.id()]));
         for version in [1, 2] {
             let mut old = good.encode();
