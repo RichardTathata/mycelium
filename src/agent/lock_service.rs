@@ -95,7 +95,8 @@ impl LockService {
     /// backoff on contention; returns the guard as soon as this node wins. If `wait` elapses first it
     /// returns what the last try found: [`ConsistencyError::Superseded`] while another holds the lock,
     /// [`ConsistencyError::Timeout`] when nobody had been decided. A `Timeout` for want of a quorum is
-    /// returned at once. `wait == 0` is exactly [`try_lock`](Self::try_lock).
+    /// returned at once. `wait == 0` is one try that waits for nobody; [`try_lock`](Self::try_lock) gives other acquirers up
+    /// to 1 s to finish.
     ///
     /// `ttl` is the acquired lock's lease (see the leased-lock discipline in `agent/lock_service.rs`); it is
     /// independent of `wait` (how long you are willing to queue for it). **After contention less than `ttl` may be left**,

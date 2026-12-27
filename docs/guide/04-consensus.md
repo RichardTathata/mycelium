@@ -796,6 +796,10 @@ a dead leader was named for ever: a role that escaped evaporation, which the phi
 litmus rules out. 30 s is the default anti-entropy interval (a lease shorter than that can lapse on a
 node before the node has seen it) and the lease the log-consumer claim and the gateway lock default to.
 
+**The lease may have begun with an earlier call.** When a first `elect_leader` ended in `Timeout`, a second one can commit
+what the first proposed, and its lease counts from the first. `Leadership` does not show when it ends. So call again early,
+and fence on `epoch`.
+
 ```rust
 use mycelium::LeaderTerm;
 use std::time::Duration;
