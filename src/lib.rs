@@ -288,6 +288,9 @@ pub mod tls_show;
 /// `mycelium identity` — the keys a fleet's nodes have ended, and calling one stolen.
 #[cfg(feature = "gateway")]
 pub mod identity_cli;
+/// `mycelium audit` — an audit log as a file that proves itself, and its check.
+#[cfg(feature = "compliance")]
+pub mod audit_cli;
 #[cfg(any(feature = "gateway", feature = "tls"))]
 pub mod cost_of_the_time;
 // Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
@@ -572,7 +575,7 @@ pub use agent::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use agent::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditBasis, AuditDoubt, AuditKeyState, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditStanding,
-    AuditTally, AuditVerifyError, JudgedRecord, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET,
+    verify_evidence, AskedNote, AuditTally, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA, AuditVerifyError, JudgedRecord, WitnessNote, WITNESS_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use agent::{

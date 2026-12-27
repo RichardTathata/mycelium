@@ -1,0 +1,173 @@
+//! An evidence file: what it shows, what it does not let anybody change, and what it says it cannot show.
+
+use super::*;
+use crate::agent::audit::{AuditAction, AuditOutcome, AuditRecord};
+use crate::agent::audit_history::tests::{at, fresh, node, T};
+use mycelium_core::tls::key_file::PairKey;
+use std::path::Path;
+
+/// A key of `n` and its certificate record, made by the CA in `ca`.
+struct Certified {
+    key: PairKey,
+    record: Vec<u8>,
+}
+
+fn certified(ca: &Path, n: &NodeId, tag: &str) -> Certified {
+    let (cert, key) = mycelium_core::tls::issue_node_cert(ca, n, &ca.join(tag)).unwrap();
+    Certified { key: PairKey::parse(&std::fs::read(key).unwrap()).unwrap(), record: mycelium_core::tls::node_record::from_pem(&std::fs::read_to_string(cert).unwrap()).unwrap() }
+}
+
+fn ca_der(ca: &Path) -> Vec<u8> {
+    mycelium_core::tls::certificates_in_pem(&std::fs::read_to_string(ca.join("ca-cert.pem")).unwrap()).unwrap().remove(0)
+}
+
+fn fleet_of(ca: &Path) -> mycelium_core::sig::FleetId {
+    mycelium_core::tls::fleet_profile(&ca_der(ca)).unwrap().fleet
+}
+
+fn record(n: &NodeId, seq: u64, ms: u64, prev: [u8; 32], target: &str, detail: Option<String>) -> AuditRecord {
+    AuditRecord { node_id: n.clone(), seq, hlc: at(ms), principal: "mycelium".into(), action: AuditAction::Admin, target: target.into(), outcome: AuditOutcome::Success, detail, prev_hash: prev }
+}
+
+/// Records of `n`, each by its key at its time.
+fn stream(fleet: mycelium_core::sig::FleetId, n: &NodeId, by: &[(&Certified, u64)]) -> Vec<SignedAuditRecord> {
+    let mut prev = [0; 32];
+    by.iter().enumerate().map(|(i, (k, ms))| {
+        let r = record(n, i as u64, *ms, prev, &format!("t/{i}"), None);
+        prev = r.content_hash();
+        SignedAuditRecord::sign(r, fleet, k.key.ed25519()).unwrap()
+    }).collect()
+}
+
+/// A note of `witness` that it saw `r` at `ms`.
+fn noted(fleet: mycelium_core::sig::FleetId, witness: &NodeId, k: &Certified, r: &SignedAuditRecord, ms: u64) -> SignedAuditRecord {
+    let hash: String = r.record.content_hash().iter().map(|b| format!("{b:02x}")).collect();
+    let detail = format!("{{\"saw\":[{{\"node\":\"{}\",\"seq\":{},\"content_hash\":\"{hash}\",\"at_ms\":{ms}}}]}}", r.record.node_id, r.record.seq);
+    SignedAuditRecord::sign(record(witness, 40, ms, [5; 32], WITNESS_TARGET, Some(detail)), fleet, k.key.ed25519()).unwrap()
+}
+
+fn file(n: &NodeId, parts: Vec<Part>) -> String {
+    let mut lines = vec![serde_json::to_string(&Header { schema: EVIDENCE_SCHEMA.into(), node: n.to_string(), made_by: "10.0.0.9:1".into(), made_at_ms: 1 }).unwrap()];
+    let end = Part::End { parts: parts.len() };
+    lines.extend(parts.iter().chain([&end]).map(|p| serde_json::to_string(p).unwrap()));
+    lines.join("\n") + "\n"
+}
+
+fn records_of(r: &[SignedAuditRecord]) -> Vec<Part> {
+    r.iter().map(|r| Part::Record(B64.encode(r.encode()))).collect()
+}
+
+fn cert(c: &Certified) -> Part {
+    Part::Certificate(B64.encode(&c.record))
+}
+
+fn standing(r: &EvidenceReport) -> Vec<(&str, u64)> {
+    r.standing.iter().map(|(k, n)| (k.as_str(), *n)).collect()
+}
+
+fn ca_dir(tag: &str) -> std::path::PathBuf {
+    let (dir, _) = fresh(tag);
+    mycelium_core::tls::mint_ca(&dir).unwrap();
+    dir
+}
+
+/// **After a theft.** What a witness saw five minutes before it stands on the witness's word, though the reader has the file alone; the last stretch
+/// is the node's own word. The report names each signer's CA, who saw what, and from which seq nobody did.
+#[test]
+fn a_file_shows_who_saw_what_before_a_theft_and_says_from_where_on_nobody_did() {
+    let ca = ca_dir("ev-theft");
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let (old, wk) = (certified(&ca, &n, "old"), certified(&ca, &w, "w"));
+    std::thread::sleep(std::time::Duration::from_millis(5)); // two first issues in one millisecond have no order
+    let new = certified(&ca, &n, "new");
+    let since = mycelium_core::sim_seam::wall_now_ms() - 60_000;
+    let r = stream(fleet, &n, &[(&old, since - 9_000_000), (&old, since - 8_000_000), (&old, since - 1_000), (&new, since + 9_000)]);
+    let pem = mycelium_core::tls::node_record::to_pem(&old.record).unwrap();
+    let theft = mycelium_core::tls::revoke_node_key(&ca, &n, mycelium_core::tls::RevokedKey::Certificate(&pem), mycelium_core::removal::RevocationKind::Stolen, since, None).unwrap();
+    let mut parts = vec![cert(&old), cert(&new), cert(&wk), Part::CaRevocation(B64.encode(theft.encode())), Part::Note(B64.encode(noted(fleet, &w, &wk, &r[1], since - 7_000_000).encode()))];
+    parts.extend(records_of(&r));
+    let report = verify_evidence(&file(&n, parts), &[ca_der(&ca)]).unwrap();
+    let text = report.text();
+    let _ = std::fs::remove_dir_all(&ca);
+    assert_eq!(standing(&report), [("attested:current_key", 1), ("attested:own_word", 1), ("attested:witnessed", 2)]);
+    assert!(report.holds() && report.breaks.is_empty());
+    assert_eq!((report.noted_up_to, report.notes.len(), report.notes[0].witness.as_str()), (Some(1), 1, "127.0.0.1:7101"));
+    let states: Vec<(&str, &str)> = report.signers.iter().map(|s| (s.node.as_str(), s.state)).collect();
+    assert_eq!(states, [("127.0.0.1:7100", "newest"), ("127.0.0.1:7100", "stolen"), ("127.0.0.1:7101", "newest")]);
+    assert!(report.signers.iter().all(|s| s.ca.contains("generation 0")), "{:?}", report.signers);
+    for says in ["ONLY THE NODE'S OWN", "from seq 2 on", "That it is complete", "word of 1 other node", "That the time given for the theft is right", "if the CA's own key was stolen"] {
+        assert!(text.contains(says), "the report does not say `{says}`:\n{text}");
+    }
+}
+
+/// **Two CAs.** Records under the earlier one are checked with its certificate, and each signer is shown under its own; without it they are neither forged
+/// nor good, and the report asks for it.
+#[test]
+fn a_history_across_two_cas_names_the_ca_of_each_signer() {
+    let (one, two) = (ca_dir("ev-ca-1"), fresh("ev-ca-2").0);
+    let _ = std::fs::remove_dir_all(&two);
+    mycelium_core::tls::commit_successor(&one, &two).unwrap();
+    let (fleet, n) = (fleet_of(&one), node());
+    let first = certified(&one, &n, "n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = certified(&two, &n, "n");
+    let r = stream(fleet, &n, &[(&first, T), (&first, T + 1), (&second, T + 2)]);
+    let text = file(&n, [vec![cert(&first), cert(&second)], records_of(&r)].concat());
+    let both = verify_evidence(&text, &[ca_der(&two), ca_der(&one)]).unwrap();
+    let new_only = verify_evidence(&text, &[ca_der(&two)]).unwrap();
+    let stranger = ca_dir("ev-ca-3");
+    let mixed = verify_evidence(&text, &[ca_der(&two), ca_der(&stranger)]);
+    let strange = verify_evidence(&text, &[ca_der(&stranger)]).unwrap();
+    for d in [one, two, stranger] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert_eq!(standing(&both), [("attested:current_key", 1), ("attested:linked_by_current_key", 2)]);
+    assert!(both.signers[0].ca.contains("generation 1") && both.signers[1].ca.contains("generation 0"), "{:?}", both.signers);
+    assert_eq!((standing(&new_only), new_only.unknown_certificates, new_only.holds()), (vec![("attested:current_key", 1), ("unattested:signer_unknown", 2)], 1, false));
+    assert!(new_only.text().contains("pass the fleet's earlier one too"));
+    assert!(mixed.is_err_and(|e| e.contains("not all of one fleet")));
+    assert!(!strange.holds() && strange.signers.is_empty(), "under a stranger's CA nothing stands");
+}
+
+/// Whoever carries the file can change nothing in it unseen: not a record, a certificate, a note or the end; nor put one in or take one out of the middle.
+#[test]
+fn a_file_that_was_touched_does_not_hold() {
+    let ca = ca_dir("ev-touch");
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let (k, wk, foreign) = (certified(&ca, &n, "n"), certified(&ca, &w, "w"), certified(&ca, &NodeId::new("127.0.0.1", 7102).unwrap(), "x"));
+    let r = stream(fleet, &n, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
+    let note = |k: &Certified| Part::Note(B64.encode(noted(fleet, &w, k, &r[1], T + 9).encode()));
+    let cas = [ca_der(&ca)];
+    let of = |parts: Vec<Part>| verify_evidence(&file(&n, parts), &cas);
+    let good = of([vec![cert(&k), cert(&wk), note(&wk)], records_of(&r)].concat()).unwrap();
+    let whole = file(&n, [vec![cert(&k), cert(&wk), note(&wk)], records_of(&r)].concat());
+    // Every byte of the first record, and one of each other part.
+    let mut slipped = Vec::new();
+    let bytes = r[0].encode();
+    for i in 0..bytes.len() {
+        let mut b = bytes.to_vec();
+        b[i] ^= 1;
+        let mut parts = [vec![cert(&k)], records_of(&r)].concat();
+        parts[1] = Part::Record(B64.encode(b));
+        if of(parts).is_ok_and(|r| r.holds()) {
+            slipped.push(i);
+        }
+    }
+    let other = SignedAuditRecord::sign(record(&n, 1, T + 1, r[0].record.content_hash(), "swapped", None), fleet, foreign.key.ed25519()).unwrap();
+    let without = |i: usize| { let mut left = r.clone(); left.remove(i); of([vec![cert(&k)], records_of(&left)].concat()).unwrap() };
+    let swapped = of([vec![cert(&k), cert(&foreign)], records_of(&[r[0].clone(), other, r[2].clone()])].concat()).unwrap();
+    let cut = verify_evidence(&whole[..whole[..whole.len() - 1].rfind('\n').unwrap() + 1], &cas);
+    let missing_line = verify_evidence(&whole.lines().enumerate().filter(|(i, _)| *i != 5).map(|(_, l)| format!("{l}\n")).collect::<String>(), &cas);
+    // A note by a key that is not the witness's says nothing.
+    let forged_note = of([vec![cert(&k), cert(&wk), note(&foreign)], records_of(&r)].concat()).unwrap();
+    let twice = of([vec![cert(&k)], records_of(&[r[0].clone(), r[0].clone()])].concat());
+    let (no_cert, empty) = (of(records_of(&r)).unwrap(), of(vec![]).unwrap());
+    let _ = std::fs::remove_dir_all(&ca);
+    assert!(good.holds() && good.noted_up_to == Some(1));
+    assert_eq!(slipped, Vec::<usize>::new(), "a byte of a record could be changed");
+    assert_eq!((without(1).breaks, without(0).breaks, without(1).holds()), (vec![2], vec![1], false));
+    assert!(without(2).holds() && without(2).last_seq == Some(1), "the end can be left out, which is why the report says so");
+    assert!(!swapped.holds() && swapped.standing.contains_key("unattested:not_signed"));
+    assert!(cut.is_err_and(|e| e.contains("cut short")) && missing_line.is_err_and(|e| e.contains("parts")));
+    assert!(forged_note.notes.is_empty() && twice.is_err() && !no_cert.holds() && !empty.holds());
+}

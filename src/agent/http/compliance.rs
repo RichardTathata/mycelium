@@ -81,6 +81,11 @@ pub(super) async fn gw_audit(
             "count":        records.len(),
             "standing":     tally,
             "conflict_from_seq": judged.conflict,
+            // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw.
+            "notes": tc.audit_history.notes_on(tc, &node).iter().map(|n| json!({
+                "witness": n.witness.to_string(), "seq": n.seq, "content_hash": hex32(&n.content_hash), "at_ms": n.at_ms,
+                "agrees": !judged.disagreeing.contains(n),
+            })).collect::<Vec<_>>(),
             "verify_error": verify.err().map(|e| format!("{e:?}")),
             // Post-360 plan row Q: which records verify (the prefix and the tail linked to it) and
             // which do not — kept, never sealed over.
@@ -102,14 +107,59 @@ pub(super) async fn gw_audit(
     Json(json!({ "streams": streams })).into_response()
 }
 
+#[cfg(feature = "compliance")]
+#[derive(serde::Deserialize)]
+pub(super) struct EvidenceQuery {
+    node: Option<String>,
+}
+
+/// `GET /gateway/audit/evidence?node=<host:port>` (scope `audit:read`): a node's audit stream, this node's own by default, as an evidence
+/// file ([`crate::verify_evidence`]), one JSON object a line.
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_audit_evidence(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<EvidenceQuery>) -> Response {
+    let tc = Arc::clone(&ctx.agent_ctx);
+    let node = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        None => tc.node_id.clone(),
+        Some(Ok(node)) => node,
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+    };
+    let held = !super::audit::read_stream(&tc, &node).is_empty();
+    if !held {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": format!("this node holds no audit record of {node}")}))).into_response();
+    }
+    match tokio::task::spawn_blocking(move || super::audit_evidence::evidence(&tc, &node)).await {
+        Ok(file) => ([(axum::http::header::CONTENT_TYPE, "application/x-ndjson")], file).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+/// `POST /gateway/audit/note` (scope `audit:write`): ask three other nodes to note this node's audit stream now
+/// ([`GossipAgent::audit_note_now`](crate::GossipAgent::audit_note_now)).
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_audit_note(State(ctx): State<Arc<HttpCtx>>) -> Response {
+    match super::audit_witness::ask_now(&ctx.agent_ctx).await {
+        Ok((seq, asked)) => Json(json!({
+            "node": ctx.agent_ctx.node_id.to_string(),
+            "seq": seq,
+            "noted_by": asked.iter().filter(|a| a.answer.is_ok()).count(),
+            "asked": asked.iter().map(|a| match &a.answer {
+                Ok((upto, at_ms)) => json!({ "witness": a.witness.to_string(), "seq": upto, "at_ms": at_ms }),
+                Err(why) => json!({ "witness": a.witness.to_string(), "error": why }),
+            }).collect::<Vec<_>>(),
+        })).into_response(),
+        Err(why) => (StatusCode::CONFLICT, Json(json!({"error": why}))).into_response(),
+    }
+}
+
 /// A record's standing as every answer here shows it: whether it counts, on what basis, and what is known of the key.
 #[cfg(feature = "compliance")]
 fn standing_json(s: &crate::AuditStanding) -> serde_json::Value {
-    let at = match s {
-        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => Some(at_ms),
-        _ => None,
+    let (at, witnesses) = match s {
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => (Some(at_ms), None),
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::Witnessed { witnesses, at_ms }, .. } => (Some(at_ms), Some(witnesses)),
+        _ => (None, None),
     };
-    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at })
+    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at, "witnesses": witnesses })
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log

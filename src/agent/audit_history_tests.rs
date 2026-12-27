@@ -5,35 +5,35 @@ use super::*;
 use crate::agent::audit::{AuditAction, AuditCheckpoint, AuditOutcome, AuditVerifyError};
 use mycelium_core::sig::{FleetId, SecretKey};
 
-const T: u64 = 1_800_000_000_000;
+pub(crate) const T: u64 = 1_800_000_000_000;
 
-fn fleet() -> FleetId {
+pub(crate) fn fleet() -> FleetId {
     FleetId::from_bytes([3; 32]).unwrap()
 }
 
-fn node() -> NodeId {
+pub(crate) fn node() -> NodeId {
     NodeId::new("127.0.0.1", 7100).unwrap()
 }
 
-fn at(ms: u64) -> u64 {
+pub(crate) fn at(ms: u64) -> u64 {
     mycelium_core::hlc::pack(ms, 0)
 }
 
-struct Key(ed25519_dalek::SigningKey, SecretKey);
+pub(crate) struct Key(pub(crate) ed25519_dalek::SigningKey, pub(crate) SecretKey);
 
-fn key(n: u8) -> Key {
+pub(crate) fn key(n: u8) -> Key {
     let ed = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
     let pair = SecretKey::pair(&ed, &[n; 32]).unwrap();
     Key(ed, pair)
 }
 
 impl Key {
-    fn raw(&self) -> [u8; 32] {
+    pub(crate) fn raw(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
 
     /// First certified at `first`, its certificate not looked at.
-    fn signer(&self, first: u64, state: AuditKeyState, end: Option<KeyEnd>) -> Signer {
+    pub(crate) fn signer(&self, first: u64, state: AuditKeyState, end: Option<KeyEnd>) -> Signer {
         Signer {
             key: self.raw(),
             ed25519: PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &self.raw()).unwrap(),
@@ -47,12 +47,12 @@ impl Key {
     }
 }
 
-fn signers(keys: Vec<Signer>) -> Signers {
+pub(crate) fn signers(keys: Vec<Signer>) -> Signers {
     Signers { fleet: fleet(), keys, unchecked: Vec::new() }
 }
 
 /// Records on top of `(seq, hash)`: each by its key, at its time.
-fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRecord> {
+pub(crate) fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRecord> {
     let (mut seq, mut prev) = from.map_or((0, [0; 32]), |(s, h)| (s + 1, h));
     by.iter()
         .map(|(k, ms)| {
@@ -66,7 +66,7 @@ fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRe
         .collect()
 }
 
-fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+pub(crate) fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     r.last().map(|r| (r.record.seq, r.record.content_hash()))
 }
 
@@ -79,7 +79,7 @@ fn point(r: &SignedAuditRecord, k: &Key, at_ms: u64) -> Chain {
     Chain { points: vec![Point { seq: r.record.seq, hash: r.record.content_hash(), key: k.raw(), at_ms }] }
 }
 
-fn names(j: &Judged) -> Vec<&'static str> {
+pub(crate) fn names(j: &Judged) -> Vec<&'static str> {
     j.records.iter().map(|r| r.standing.basis()).collect()
 }
 
@@ -92,11 +92,11 @@ fn a_past_keys_records_count_by_what_is_linked_on_top_of_them() {
     let mut r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2), (&new, T + 3)]);
     let late = chain(end(&r), &[(&old, T + 1)]);
     r.extend(late);
-    let j = judge_with(&node(), r, &[], &keys, &[]);
+    let j = judge_with(&node(), r, &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "linked_by_current_key", "current_key", "current_key", "not_linked"]);
     // With no current key and nothing seen, a signature is all there is, and it is not enough.
     let gone = signers(vec![old.signer(1, AuditKeyState::Past, None)]);
-    assert_eq!(names(&judge_with(&node(), chain(None, &[(&old, T)]), &[], &gone, &[])), ["not_linked"]);
+    assert_eq!(names(&judge_with(&node(), chain(None, &[(&old, T)]), &[], &gone, &[], &[])), ["not_linked"]);
 }
 
 /// Only the current key's checkpoint stands behind the records before it.
@@ -106,9 +106,9 @@ fn a_checkpoint_counts_under_the_current_key_only() {
     let keys = signers(vec![new.signer(2, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Past, None)]);
     let r = chain(None, &[(&old, T), (&old, T + 1)]);
     let (_, head) = end(&r).unwrap();
-    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&old, 2, head)], &keys, &[])), ["not_linked"; 2]);
-    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&new, 2, [9; 32])], &keys, &[])), ["not_linked"; 2], "of another chain");
-    assert_eq!(names(&judge_with(&node(), r, &[checkpoint(&new, 2, head)], &keys, &[])), ["linked_by_current_key"; 2]);
+    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&old, 2, head)], &keys, &[], &[])), ["not_linked"; 2]);
+    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&new, 2, [9; 32])], &keys, &[], &[])), ["not_linked"; 2], "of another chain");
+    assert_eq!(names(&judge_with(&node(), r, &[checkpoint(&new, 2, head)], &keys, &[], &[])), ["linked_by_current_key"; 2]);
 }
 
 /// The table of the runbook, §3: a stolen key's record by what there is to show for it.
@@ -123,7 +123,7 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
         if current {
             r.extend(chain(end(&r), &[(&new, T + 5)]));
         }
-        names(&judge_with(&node(), r, &[], &keys(current), points))[..2].to_vec()
+        names(&judge_with(&node(), r, &[], &keys(current), points, &[]))[..2].to_vec()
     };
     let seen = |ms| [point(&before[1], &k, ms)];
     assert_eq!(judged(&[], false), ["key_stolen"; 2]);
@@ -138,19 +138,19 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
     for (ms, basis) in [(T - THEFT_MARGIN_MS, "seen_here"), (T - THEFT_MARGIN_MS + 1, "own_word"), (T - 1, "own_word"), (T, "own_word"), (T + 1, "own_word")] {
         for on_top in [point(&r[1], &k, ms), point(&r[2], &new, ms)] {
             let whose = on_top.points[0].seq;
-            let j = judge_with(&node(), r.clone(), &[], &keys(true), &[on_top]);
+            let j = judge_with(&node(), r.clone(), &[], &keys(true), &[on_top], &[]);
             assert_eq!(names(&j), [basis, basis, "current_key"], "a point of record {whose}, seen {} ms from the theft", ms as i64 - T as i64);
         }
     }
     // Two points, one from before the theft and one after it: the early one counts.
     let both = [point(&r[1], &k, T - THEFT_MARGIN_MS), point(&r[2], &new, T + 6)];
-    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &both)), ["seen_here", "seen_here", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &both, &[])), ["seen_here", "seen_here", "current_key"]);
     // A point reaches down through the links, never up.
     assert_eq!(judged(&[point(&before[0], &k, T - 3_000_000)], false), ["seen_here", "key_stolen"]);
     // After the stated time nothing counts, not even linked under the new key; what is before it does.
     let mut r = chain(None, &[(&k, T - 1), (&k, T + 1)]);
     r.extend(chain(end(&r), &[(&new, T + 2)]));
-    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &[])), ["own_word", "after_key_ended", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &[], &[])), ["own_word", "after_key_ended", "current_key"]);
 }
 
 /// A retired key is the node's own: up to its end it counts as any past key does.
@@ -158,7 +158,7 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
 fn a_retired_keys_record_counts_up_to_its_end() {
     let (old, new) = (key(1), key(2));
     let keys = signers(vec![new.signer(2, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Retired, Some(KeyEnd::retired(at(T))))]);
-    let j = judge_with(&node(), chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]), &[], &keys, &[]);
+    let j = judge_with(&node(), chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "after_key_ended", "current_key"]);
     assert_eq!(j.records[0].standing.key(), Some("retired"));
 }
@@ -171,11 +171,11 @@ fn nothing_reaches_a_record_through_a_broken_link() {
     let r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]);
     let mut other = r.clone();
     other[1] = chain(end(&r[..1]), &[(&old, T + 9)]).remove(0);
-    assert_eq!(names(&judge_with(&node(), other, &[], &keys(), &[])), ["not_linked", "not_linked", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), other, &[], &keys(), &[], &[])), ["not_linked", "not_linked", "current_key"]);
     let mut planted = r.clone();
     planted[1] = chain(end(&r[..1]), &[(&stranger, T + 1)]).remove(0);
-    assert_eq!(names(&judge_with(&node(), planted, &[], &keys(), &[])), ["not_linked", "not_signed", "current_key"]);
-    assert_eq!(names(&judge_with(&NodeId::new("127.0.0.1", 7101).unwrap(), r, &[], &keys(), &[])), ["not_signed"; 3]);
+    assert_eq!(names(&judge_with(&node(), planted, &[], &keys(), &[], &[])), ["not_linked", "not_signed", "current_key"]);
+    assert_eq!(names(&judge_with(&NodeId::new("127.0.0.1", 7101).unwrap(), r, &[], &keys(), &[], &[])), ["not_signed"; 3]);
 }
 
 /// A record under a key whose certificate this node cannot check is neither forged nor unsigned, and says so. It carries nothing.
@@ -184,7 +184,7 @@ fn a_record_this_node_cannot_check_has_a_name_of_its_own() {
     let (earlier, new, stranger) = (key(1), key(2), key(3));
     let mut keys = signers(vec![new.signer(2, AuditKeyState::Current, None)]);
     keys.unchecked.push(PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &earlier.raw()).unwrap());
-    let j = judge_with(&node(), chain(None, &[(&earlier, T), (&stranger, T + 1), (&new, T + 2)]), &[], &keys, &[]);
+    let j = judge_with(&node(), chain(None, &[(&earlier, T), (&stranger, T + 1), (&new, T + 2)]), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["signer_unknown", "not_signed", "current_key"]);
     assert!(j.records[0].standing.explain().contains("CA this node does not trust"));
 }
@@ -197,14 +197,14 @@ fn two_branches_with_support_are_a_conflict_from_the_fork_on() {
     let honest = chain(None, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
     let mut forked = honest[..1].to_vec();
     forked.extend(chain(end(&forked), &[(&k, T + 7), (&k, T + 8)]));
-    let j = judge_with(&node(), forked, &[], &keys, &[point(&honest[1], &k, T + 3)]);
+    let j = judge_with(&node(), forked, &[], &keys, &[point(&honest[1], &k, T + 3)], &[]);
     assert_eq!((j.conflict, names(&j)), (Some(1), vec!["current_key", "two_branches", "two_branches"]));
-    assert!(judge_with(&node(), honest.clone(), &[], &keys, &[point(&honest[1], &k, T + 3)]).conflict.is_none());
+    assert!(judge_with(&node(), honest.clone(), &[], &keys, &[point(&honest[1], &k, T + 3)], &[]).conflict.is_none());
 }
 
 fn look_with(h: &AuditHistory, records: &[SignedAuditRecord], keys: &Signers, now: u64) -> Judged {
     let chains = h.lock().chains.get(&node()).cloned().unwrap_or_default();
-    let j = judge_with(&node(), records.to_vec(), &[], keys, &chains);
+    let j = judge_with(&node(), records.to_vec(), &[], keys, &chains, &[]);
     let held = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
     h.remember(&node(), &j, keys, &held, now);
     j
@@ -313,7 +313,7 @@ async fn what_was_seen_survives_a_restart() {
 
 // ── On nodes ────────────────────────────────────────────────────────────────────────────────
 
-fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipConfig {
+pub(crate) fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipConfig {
     let mut cfg = crate::GossipConfig::default();
     cfg.bind_port = port;
     let mut tls = crate::TlsConfig::default();
@@ -327,13 +327,13 @@ fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipCon
     cfg
 }
 
-async fn started(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipAgent {
+pub(crate) async fn started(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipAgent {
     let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), config(dir, port, persisted));
     a.start().await.unwrap();
     a
 }
 
-fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
+pub(crate) fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
     let port = crate::test_util::alloc_port();
     let dir = std::env::temp_dir().join(format!("myc-audit-standing-{tag}-{port}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -341,7 +341,7 @@ fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
     (dir, port)
 }
 
-fn seal(a: &crate::GossipAgent, target: &str) {
+pub(crate) fn seal(a: &crate::GossipAgent, target: &str) {
     a.audit(AuditAction::Write, "p", target, AuditOutcome::Success, None).unwrap();
 }
 
@@ -544,4 +544,33 @@ async fn an_export_carries_the_certificates_that_check_it() {
     for d in [dir, stranger] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// What a look costs, by how many records are held: `cargo test --release --lib --features compliance,a2a -- --ignored --nocapture what_a_look_costs`.
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn what_a_look_costs() {
+    let (dir, port) = fresh("cost");
+    let a = started(&dir, port, false).await;
+    let id = a.node_id().clone();
+    let (fleet, k) = (a.fleet_id().unwrap(), a.task_ctx.tls.get().unwrap().signing_key());
+    let (mut prev, mut seq) = ([0u8; 32], 0u64);
+    for upto in [1_000u64, 10_000, 100_000] {
+        while seq < upto {
+            let r = AuditRecord { node_id: id.clone(), seq, hlc: at(T + seq), principal: "10.0.0.3:8080".into(), action: AuditAction::Invoke, target: "orders/place".into(), outcome: AuditOutcome::Success, detail: Some("{\"duration_ms\":12}".into()), prev_hash: prev };
+            (prev, seq) = (r.content_hash(), seq + 1);
+            assert!(a.kv().set(crate::audit_key(&id, seq - 1), SignedAuditRecord::sign(r, fleet, &k).unwrap().encode()));
+        }
+        let time = |what: &str, f: &dyn Fn()| {
+            let from = std::time::Instant::now();
+            f();
+            println!("LOOK {upto} records: {what} {:?}", from.elapsed());
+        };
+        time("read", &|| drop(crate::agent::audit::read_stream(&a.task_ctx, &id)));
+        time("first look", &|| drop(look_at(&a.task_ctx, &id)));
+        time("second look", &|| drop(look_at(&a.task_ctx, &id)));
+        time("audit_verify", &|| drop(a.audit_verify(&id)));
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

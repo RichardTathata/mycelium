@@ -226,6 +226,7 @@ the notice.
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13032,8 +13033,7 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
 | `GET /gateway/audit`: `streams[].verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing` |
 | `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
 
-**Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline
-command are a change of their own. A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
+**Not covered.** What nobody but the node saw before a theft ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)). A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
 ([what-is-proven](../operations/what-is-proven.md#audit-standing-outside-the-fleet)).
 
 **Who is affected.** Whoever reads, exports, verifies or prunes the audit log.
@@ -13061,3 +13061,25 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 291. Other nodes note each audit stream, and a stream can be checked from a file (3.0.0)
+
+**What changed.**
+
+- **Every node with `[tls]` and `compliance` notes three or so other nodes' audit streams in its own**, every six hours where there is something new: a record with the target `audit/witness` and the
+  principal `mycelium`, which says the seq and the hash it saw, and when. `audit_witness_secs` sets how often; `0` stops this node's notes.
+- **A record can stand as `witnessed`**, on the word of other nodes, where it stood on the node's own word or not at all ([the table](../operations/audit.md#3-verifying-evidence)).
+- **`mycelium audit evidence`** writes a stream to a file, and **`mycelium audit verify`** checks it with the CA's certificate and nothing else.
+- **`mycelium audit note`**, or `POST /gateway/audit/note` with the new scope `audit:write`, asks for notes now.
+
+**Why.** After a theft nobody but the robbed node could say what its log had been, and nobody without a node could check any of it.
+
+**What you do.** Nothing for the notes. A program that counts the records of a stream, or expects none but its own, leaves out those with the target `audit/witness`, as it does `audit/key`. For an auditor: give them the CA's
+certificate by another way than the file.
+
+**Who is affected.** Whoever reads `sys/audit/`, the sink or `GET /gateway/audit` record by record. On every node of a fleet of 100 the notes take about 0.3 MB a day.
+
+**Will the compiler tell me?** **No.** `AuditBasis` and `AuditTally` are `#[non_exhaustive]`.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_witness audit_evidence`; `cargo test --features compliance --test audit_offline`.
+- **Code:** `src/agent/audit_witness.rs` (`round`, `ask_now`), `src/agent/audit_evidence.rs` (`evidence`, `verify_evidence`), `src/audit_cli.rs`.

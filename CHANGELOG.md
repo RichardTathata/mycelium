@@ -99,6 +99,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An audit log can be checked from a file** (2026-12-27, `deprecations.md` §291): `mycelium audit evidence` writes a node's stream with its certificates, revocations and notes, and `mycelium audit
+  verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
+- **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
+  can stand on more than the robbed node's word.
 - **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
   `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as

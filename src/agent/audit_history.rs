@@ -12,6 +12,7 @@
 //! genuine before and kept it. So the history signed under a CA that was dropped stays readable where it was read before, and that
 //! CA, whoever holds its key, makes nothing new count: neither a certificate this node had not seen, nor anything as a current key.
 
+use super::audit_witness::{Notes, WitnessNote};
 use super::audit::{AuditRecord, SignedAuditCheckpoint, SignedAuditRecord};
 use super::TaskCtx;
 use crate::node_id::NodeId;
@@ -23,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// How much earlier than a stated theft this node must have seen a point for it to count: clocks differ.
-const THEFT_MARGIN_MS: u64 = 300_000;
+pub(crate) const THEFT_MARGIN_MS: u64 = 300_000;
 /// The most chains of one stream this node remembers points of, and as many whose records are gone.
 const MAX_CHAINS: usize = 8;
 /// The most points of one chain it remembers: close together near now, further apart the older they are.
@@ -32,6 +33,9 @@ const MAX_POINTS: usize = 16;
 const VERDICTS_MAX: usize = 4_096;
 /// How often a node looks at the streams it holds.
 pub(crate) const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long after its start it looks for the first time, so that it knows the notes there are.
+const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 
 const STREAM: &str = "audit/history";
 
@@ -47,6 +51,10 @@ pub enum AuditBasis {
     LinkedByCurrentKey,
     /// This node saw it in the stream, linked under a key that was good then, at this time (Unix ms, by its own clock).
     SeenHere { at_ms: u64 },
+    /// This many other nodes say that they saw it in the stream, the first of them at this time (Unix ms, by its own clock), and the
+    /// note of each stands in its own stream ([`audit_witness`](super::audit_witness)). It is their word: who they are is part of the answer
+    /// ([`GossipAgent::audit_notes`](super::GossipAgent::audit_notes)).
+    Witnessed { witnesses: u32, at_ms: u64 },
     /// The key that signed it was stolen since, and the node's newer key links it: **the node's own word**, given after the
     /// theft. It is worth nothing if the thief had the node and not only its key.
     OwnWord,
@@ -118,6 +126,7 @@ impl AuditStanding {
             Self::Attested { basis: AuditBasis::CurrentKey, .. } => "current_key",
             Self::Attested { basis: AuditBasis::LinkedByCurrentKey, .. } => "linked_by_current_key",
             Self::Attested { basis: AuditBasis::SeenHere { .. }, .. } => "seen_here",
+            Self::Attested { basis: AuditBasis::Witnessed { .. }, .. } => "witnessed",
             Self::Attested { basis: AuditBasis::OwnWord, .. } => "own_word",
             Self::Unattested(AuditDoubt::NotSigned) => "not_signed",
             Self::Unattested(AuditDoubt::SignerUnknown) => "signer_unknown",
@@ -134,6 +143,7 @@ impl AuditStanding {
             Self::Attested { basis: AuditBasis::CurrentKey, .. } => "signed by the node's current key",
             Self::Attested { basis: AuditBasis::LinkedByCurrentKey, .. } => "a record or checkpoint under the node's current key is linked on top of it",
             Self::Attested { basis: AuditBasis::SeenHere { .. }, .. } => "this node saw it in the stream while its key was good",
+            Self::Attested { basis: AuditBasis::Witnessed { .. }, .. } => "other nodes say that they saw it in the stream while its key was good",
             Self::Attested { basis: AuditBasis::OwnWord, .. } => "its key was stolen since, and only the node's own newer key vouches for it",
             Self::Unattested(AuditDoubt::NotSigned) => "no key certified for this node signed it",
             Self::Unattested(AuditDoubt::SignerUnknown) => {
@@ -186,12 +196,43 @@ pub(crate) struct Signer {
 }
 
 impl Signer {
+    fn new(key: [u8; 32], ed25519: PublicKey, pair: PublicKey, record: Arc<[u8]>, first_issued_ms: u64, ends_ms: u64, end: Option<KeyEnd>) -> Self {
+        let state = match end {
+            Some(e) if e.stolen.is_some() => AuditKeyState::Stolen,
+            Some(_) => AuditKeyState::Retired,
+            None => AuditKeyState::Past,
+        };
+        Self { key, ed25519, pair, record, first_issued_ms, ends_ms, state, end }
+    }
+
+    /// Of two certificates of one key, the one that ends later, with the earlier first issue.
+    fn merge(found: &mut HashMap<[u8; 32], Self>, one: Self) {
+        found
+            .entry(one.key)
+            .and_modify(|had| {
+                let first = had.first_issued_ms.min(one.first_issued_ms);
+                if one.ends_ms > had.ends_ms {
+                    *had = one.clone();
+                }
+                had.first_issued_ms = first;
+            })
+            .or_insert(one);
+    }
+
     pub(crate) fn certificate(&self) -> &[u8] {
         &self.record
     }
 
     pub(crate) fn ed25519(&self) -> &PublicKey {
         &self.ed25519
+    }
+
+    pub(crate) fn first_issued_ms(&self) -> u64 {
+        self.first_issued_ms
+    }
+
+    pub(crate) fn stolen_since_ms(&self) -> Option<u64> {
+        self.end.and_then(|e| e.stolen).map(mycelium_core::hlc::physical_ms)
     }
 
     /// Whether `r` can be this node's own, for a node that takes up its own stream at a start: always, but under a stolen key only up to
@@ -211,6 +252,30 @@ pub(crate) struct Signers {
 }
 
 impl Signers {
+    /// The keys in these certificate records, which the caller has judged genuine and the node's, with what `ended` says of each: for a
+    /// reader with no node. **The newest that has not ended is current**: it is all such a reader can know.
+    pub(crate) fn from_records<'a>(
+        fleet: mycelium_core::sig::FleetId, records: impl Iterator<Item = &'a [u8]>, unchecked: Vec<PublicKey>, ended: &dyn Fn(&[u8; 32]) -> Option<KeyEnd>,
+    ) -> Self {
+        let mut found: HashMap<[u8; 32], Signer> = HashMap::new();
+        for record in records {
+            let Ok(r) = NodeRecord::parse(record) else { continue };
+            let key = r.identity.key;
+            let (Some(pair), Ok(ed25519)) = (r.pair(), PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &key)) else { continue };
+            let ends_ms = mycelium_core::tls::cert_not_after_ms(r.cert).unwrap_or(0);
+            Signer::merge(&mut found, Signer::new(key, ed25519, pair, record.into(), r.first_issued_ms, ends_ms, ended(&key)));
+        }
+        Self { fleet, keys: newest_first(found, |_| true), unchecked }
+    }
+
+    pub(crate) fn certificates(&self) -> impl Iterator<Item = &[u8]> {
+        self.keys.iter().map(Signer::certificate)
+    }
+
+    pub(crate) fn all(&self) -> &[Signer] {
+        &self.keys
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
@@ -266,34 +331,24 @@ pub(crate) fn signers(ctx: &TaskCtx, node: &NodeId) -> Signers {
         let (Some(pair), Some(ed25519)) = (r.pair(), ctx.sig_keys.ed25519(&key)) else { continue };
         let ends_ms = mycelium_core::tls::cert_not_after_ms(r.cert).unwrap_or(0);
         let end = standing.as_ref().and_then(|s| s.ended.get(&key)).copied();
-        let state = match end {
-            Some(e) if e.stolen.is_some() => AuditKeyState::Stolen,
-            Some(_) => AuditKeyState::Retired,
-            None => AuditKeyState::Past,
-        };
-        let one = Signer { key, ed25519, pair, record: Arc::clone(record), first_issued_ms: r.first_issued_ms, ends_ms, state, end };
-        found
-            .entry(key)
-            .and_modify(|had| {
-                let first = had.first_issued_ms.min(one.first_issued_ms);
-                if one.ends_ms > had.ends_ms {
-                    *had = one.clone();
-                }
-                had.first_issued_ms = first;
-            })
-            .or_insert(one);
+        Signer::merge(&mut found, Signer::new(key, ed25519, pair, Arc::clone(record), r.first_issued_ms, ends_ms, end));
     }
+    let keys = newest_first(found, |key| live.contains(key));
+    Signers { fleet: tls.fleet(), keys, unchecked }
+}
+
+/// Newest first. Only the newest may be current, and only while it has not ended and `live` says so: one that was replaced anchors nothing, though
+/// its certificate has not ended.
+fn newest_first(found: HashMap<[u8; 32], Signer>, live: impl Fn(&[u8; 32]) -> bool) -> Vec<Signer> {
     let mut keys: Vec<Signer> = found.into_values().collect();
     keys.sort_by(|a, b| b.first_issued_ms.cmp(&a.first_issued_ms).then(a.key.cmp(&b.key)));
-    // Only the newest key known may be current, and only while it is trusted: one that was replaced anchors nothing, though its
-    // certificate has not ended.
     if let Some(newest) = keys.first_mut()
         && newest.end.is_none()
-        && live.contains(&newest.key)
+        && live(&newest.key)
     {
         newest.state = AuditKeyState::Current;
     }
-    Signers { fleet: tls.fleet(), keys, unchecked }
+    keys
 }
 
 fn no_fleet() -> mycelium_core::sig::FleetId {
@@ -305,12 +360,28 @@ fn no_fleet() -> mycelium_core::sig::FleetId {
 /// A stream as this node judges it.
 pub(crate) struct Judged {
     pub(crate) records: Vec<JudgedRecord>,
+    /// What witnesses say of another record at the seq of one that stands. A note alone makes no conflict: one member could make every stream
+    /// one.
+    pub(crate) disagreeing: Vec<WitnessNote>,
     /// The lowest seq at which two branches both have support.
     pub(crate) conflict: Option<u64>,
     /// The ends of what stands under the current key now: what this node will remember.
     tips: Vec<Tip>,
     /// The keys that signed a record or a checkpoint held here.
     used: HashSet<[u8; 32]>,
+}
+
+impl Judged {
+    /// Whether the record at `seq` has this hash, and stands.
+    pub(crate) fn has(&self, seq: u64, hash: &[u8; 32]) -> bool {
+        let at = self.records.binary_search_by_key(&seq, |r| r.signed.record.seq);
+        at.is_ok_and(|i| self.records[i].standing.is_attested() && self.records[i].signed.record.content_hash() == *hash)
+    }
+
+    /// The newest record that stands under the node's current key.
+    pub(crate) fn newest_under_current(&self) -> Option<(u64, [u8; 32])> {
+        self.tips.iter().map(|t| (t.seq, t.hash)).max_by_key(|t| t.0).filter(|(seq, hash)| self.has(*seq, hash))
+    }
 }
 
 /// The end of a linked run, with the hashes of the run and what it is linked to.
@@ -325,10 +396,13 @@ struct Tip {
 pub(crate) fn judge(ctx: &TaskCtx, node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[SignedAuditCheckpoint]) -> Judged {
     let signers = signers(ctx, node);
     let chains = ctx.audit_history.lock().chains.get(node).cloned().unwrap_or_default();
-    judge_with(node, records, checkpoints, &signers, &chains)
+    let notes = ctx.audit_history.notes_on(ctx, node);
+    judge_with(node, records, checkpoints, &signers, &chains, &notes)
 }
 
-fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[SignedAuditCheckpoint], signers: &Signers, chains: &[Chain]) -> Judged {
+pub(crate) fn judge_with(
+    node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[SignedAuditCheckpoint], signers: &Signers, chains: &[Chain], notes: &[WitnessNote],
+) -> Judged {
     let mut used = HashSet::new();
     let hashes: Vec<[u8; 32]> = records.iter().map(|r| r.record.content_hash()).collect();
     let by: Vec<Option<&Signer>> = records
@@ -355,6 +429,13 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
         }))
         .map(|p| (p.hash, p.at_ms))
         .collect();
+    // What each witness says it saw, by the record. A node is no witness of itself.
+    let mut noted: HashMap<(u64, [u8; 32]), Vec<&WitnessNote>> = HashMap::new();
+    for n in notes.iter().filter(|n| &n.witness != node) {
+        noted.entry((n.seq, n.content_hash)).or_default().push(n);
+    }
+    // The witnesses of this record or of one above it, each with the earliest time it gave.
+    let mut witnesses: HashMap<&NodeId, u64> = HashMap::new();
     // From the newest record down: what stands above a record, through the links.
     #[derive(Clone, Copy, Default)]
     struct Support {
@@ -376,10 +457,16 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
         };
         let linked = above.filter(|(prev, _)| *prev == hashes[i]).map(|(_, s)| s);
         let mut has = linked.unwrap_or_default();
+        if linked.is_none() {
+            witnesses.clear();
+        }
+        for n in noted.get(&(r.seq, hashes[i])).into_iter().flatten() {
+            witnesses.entry(&n.witness).and_modify(|at| *at = (*at).min(n.at_ms)).or_insert(n.at_ms);
+        }
         let own = signer.state == AuditKeyState::Current;
         has.current |= own || vouched.contains_key(&hashes[i]);
         has.seen = [has.seen, seen.get(&hashes[i]).copied()].into_iter().flatten().min();
-        standing[i] = stands(r, signer, has.current, has.seen);
+        standing[i] = stands(r, signer, has.current, has.seen, &witnesses);
         if has.current {
             if linked.is_none_or(|l| !l.current) {
                 tips.push(Tip { seq: r.seq, hash: hashes[i], key: vouched.get(&hashes[i]).copied().unwrap_or(signer.key), run: HashSet::new() });
@@ -408,7 +495,11 @@ fn judge_with(node: &NodeId, records: Vec<SignedAuditRecord>, checkpoints: &[Sig
             }
         }
     }
-    Judged { records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), conflict, tips, used }
+    let mut disagreeing: Vec<WitnessNote> = notes.iter().filter(|n| &n.witness != node).filter(|n| {
+        records.binary_search_by_key(&n.seq, |r| r.record.seq).is_ok_and(|i| standing[i].is_attested() && hashes[i] != n.content_hash)
+    }).cloned().collect();
+    disagreeing.sort_by_key(|n| (n.seq, n.at_ms));
+    Judged { disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), conflict, tips, used }
 }
 
 /// Whether what was seen at `at_ms` was there before a theft at `since` (HLC), with room for clocks that differ.
@@ -416,7 +507,7 @@ fn before_theft(at_ms: u64, since: u64) -> bool {
     at_ms.saturating_add(THEFT_MARGIN_MS) <= mycelium_core::hlc::physical_ms(since)
 }
 
-fn stands(r: &AuditRecord, signer: &Signer, current: bool, seen: Option<u64>) -> AuditStanding {
+fn stands(r: &AuditRecord, signer: &Signer, current: bool, seen: Option<u64>, witnesses: &HashMap<&NodeId, u64>) -> AuditStanding {
     if signer.state == AuditKeyState::Current {
         return AuditStanding::Attested { basis: AuditBasis::CurrentKey, key: AuditKeyState::Current };
     }
@@ -426,15 +517,23 @@ fn stands(r: &AuditRecord, signer: &Signer, current: bool, seen: Option<u64>) ->
     let key = signer.state;
     let stolen = key == AuditKeyState::Stolen;
     // The point may be of a newer key on top, seen after the theft: then it shows nothing of what a stolen key signed.
-    let seen = seen.filter(|at| signer.end.and_then(|e| e.stolen).is_none_or(|since| before_theft(*at, since)));
-    match (current, seen) {
-        // Seen before the theft is more than the node's word after it.
-        (_, Some(at_ms)) if stolen => AuditStanding::Attested { basis: AuditBasis::SeenHere { at_ms }, key },
-        (true, _) if stolen => AuditStanding::Attested { basis: AuditBasis::OwnWord, key },
-        (true, _) => AuditStanding::Attested { basis: AuditBasis::LinkedByCurrentKey, key },
-        (false, Some(at_ms)) => AuditStanding::Attested { basis: AuditBasis::SeenHere { at_ms }, key },
-        (false, None) if stolen => AuditStanding::Unattested(AuditDoubt::KeyStolen),
-        (false, None) => AuditStanding::Unattested(AuditDoubt::NotLinked),
+    let in_time = |at: &u64| signer.end.and_then(|e| e.stolen).is_none_or(|since| before_theft(*at, since));
+    let seen = seen.filter(in_time);
+    let witnessed = || {
+        let at: Vec<u64> = witnesses.values().copied().filter(in_time).collect();
+        at.iter().min().map(|at_ms| AuditBasis::Witnessed { witnesses: at.len() as u32, at_ms: *at_ms })
+    };
+    // Under a good key the node's own link is enough. After a theft it is the least: what was seen before is more, by this node or by others.
+    let basis = match (stolen, current, seen) {
+        (false, true, _) => Some(AuditBasis::LinkedByCurrentKey),
+        (_, _, Some(at_ms)) => Some(AuditBasis::SeenHere { at_ms }),
+        (true, true, None) => witnessed().or(Some(AuditBasis::OwnWord)),
+        (_, false, None) => witnessed(),
+    };
+    match basis {
+        Some(basis) => AuditStanding::Attested { basis, key },
+        None if stolen => AuditStanding::Unattested(AuditDoubt::KeyStolen),
+        None => AuditStanding::Unattested(AuditDoubt::NotLinked),
     }
 }
 
@@ -457,9 +556,15 @@ pub(crate) struct Chain {
     pub(crate) points: Vec<Point>,
 }
 
+impl Point {
+    pub(crate) fn new(seq: u64, hash: [u8; 32], key: [u8; 32], at_ms: u64) -> Self {
+        Self { seq, hash, key, at_ms }
+    }
+}
+
 impl Chain {
     /// Remember `p`, and let go of the point whose loss leaves the smallest gap for its age. The first and the last stay.
-    fn push(&mut self, p: Point) {
+    pub(crate) fn push(&mut self, p: Point) {
         self.points.push(p);
         if self.points.len() > MAX_POINTS {
             let gap = |i: usize| {
@@ -502,6 +607,8 @@ pub(crate) struct Remembered {
     /// The streams with a conflict, or whose chains found no place, as last looked at: each is said once.
     conflicts: HashMap<NodeId, u64>,
     full: HashSet<NodeId>,
+    /// The notes this node wrote on request, by stream: up to which seq, and when.
+    on_request: HashMap<NodeId, (u64, u64)>,
 }
 
 /// See the module.
@@ -511,6 +618,8 @@ pub(crate) struct AuditHistory {
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,
     pub(crate) wake: tokio::sync::Notify,
+    /// What witnesses said of every stream, as the last look found it. `None` before the first.
+    notes: arc_swap::ArcSwapOption<Notes>,
 }
 
 /// A history journal opened and read ([`AuditHistory::open`]).
@@ -588,6 +697,43 @@ impl AuditHistory {
     /// The last point of its own stream this node remembers having seen.
     pub(crate) fn last_seen(&self, node: &NodeId) -> Option<Point> {
         self.lock().chains.get(node)?.iter().filter_map(|c| c.points.last()).max_by_key(|p| p.at_ms).copied()
+    }
+
+    /// The notes on `node`'s stream that count here: not one under a key called stolen since.
+    pub(crate) fn notes_on(&self, ctx: &TaskCtx, node: &NodeId) -> Vec<WitnessNote> {
+        let notes = self.notes.load();
+        let on = notes.as_ref().and_then(|n| n.get(node)).cloned().unwrap_or_default();
+        on.into_iter().filter(|n| ctx.key_standing.end_of(&n.witness, &n.key).is_none_or(|e| e.stolen.is_none())).collect()
+    }
+
+    /// A note this node has just written, before it reads it back.
+    pub(crate) fn take_in(&self, stream: NodeId, note: WitnessNote) {
+        self.notes.rcu(|had| {
+            let mut notes = had.as_deref().cloned().unwrap_or_default();
+            notes.entry(stream.clone()).or_default().push(note.clone());
+            Some(Arc::new(notes))
+        });
+    }
+
+    /// Whether this node has looked at all.
+    #[cfg(test)]
+    pub(crate) fn has_looked(&self) -> bool {
+        self.notes.load().is_some()
+    }
+
+    /// Look again without waiting for the next turn.
+    pub(crate) fn look_again_soon(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn noted_lately(&self, node: &NodeId, now: u64, within_ms: u64) -> Option<(u64, u64)> {
+        self.lock().on_request.get(node).copied().filter(|(_, at)| now.saturating_sub(*at) < within_ms)
+    }
+
+    pub(crate) fn noted_on_request(&self, node: NodeId, seq: u64, now: u64) {
+        let mut inner = self.lock();
+        inner.on_request.retain(|_, (_, at)| now.saturating_sub(*at) < LOOK_EVERY.as_millis() as u64);
+        inner.on_request.insert(node, (seq, now));
     }
 
     /// The streams in which two branches have support, and those with a chain that found no place.
@@ -717,23 +863,62 @@ impl AuditHistory {
     }
 }
 
-/// Look at every stream held here, and remember what stands.
+/// Look at every stream held here, remember what stands, take in what witnesses say, and note what is due.
 pub(crate) fn look(ctx: &TaskCtx) {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let before = ctx.audit_history.notes.load_full();
+    let (mut notes, mut owed): (Notes, Vec<_>) = Default::default();
     for node in super::audit::stream_nodes(ctx) {
-        look_at(ctx, &node);
+        let (judged, said) = look_at(ctx, &node);
+        for (stream, note) in said {
+            notes.entry(stream).or_default().push(note);
+        }
+        // By the notes of the look before this one. At the first look there is none, so nothing is owed yet.
+        if before.is_some() {
+            owed.extend(super::audit_witness::owed(ctx, &node, &judged, &ctx.audit_history.notes_on(ctx, &node), now));
+        }
+    }
+    let wrote = super::audit_witness::round(ctx, owed, &mut notes, now);
+    ctx.audit_history.notes.store(Some(Arc::new(notes)));
+    if wrote {
+        ctx.audit_history.look_again_soon();
     }
 }
 
-pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) {
+/// The notes on `node`'s stream as they are in the store now, not as the last look found them: for a file that is made just after a note was asked
+/// for. Only the streams that speak of it are judged.
+pub(crate) fn notes_now(ctx: &TaskCtx, node: &NodeId) -> Vec<WitnessNote> {
+    let speaks = |w: &NodeId| super::audit::read_stream(ctx, w).iter().any(|r| super::audit_witness::read(&r.record, [0; 32]).iter().any(|(stream, _)| stream == node));
+    super::audit::stream_nodes(ctx)
+        .iter()
+        .filter(|w| *w != node && speaks(w))
+        .flat_map(|w| look_at(ctx, w).1)
+        .filter(|(stream, n)| stream == node && ctx.key_standing.end_of(&n.witness, &n.key).is_none_or(|e| e.stolen.is_none()))
+        .map(|(_, n)| n)
+        .collect()
+}
+
+/// Look at one stream: what is judged of it, and what its owner says there of others' streams. A note counts where it stands without the
+/// help of other notes, and not on its owner's word after a theft.
+pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) -> (Judged, Vec<(NodeId, WitnessNote)>) {
     let (records, _) = super::audit::read_stream_checked(ctx, node);
     let held: HashSet<[u8; 32]> = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
     let signers = signers(ctx, node);
     let chains = ctx.audit_history.lock().chains.get(node).cloned().unwrap_or_default();
-    let judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains);
+    let judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains, &[]);
     ctx.audit_history.remember(node, &judged, &signers, &held, mycelium_core::sim_seam::wall_now_ms());
+    let said = judged
+        .records
+        .iter()
+        .filter(|r| super::audit_witness::is_note(&r.signed.record))
+        .filter(|r| matches!(r.standing, AuditStanding::Attested { basis, .. } if basis != AuditBasis::OwnWord))
+        .filter_map(|r| Some(super::audit_witness::read(&r.signed.record, signers.of_record(&r.signed)?.key)))
+        .flatten()
+        .collect();
+    (judged, said)
 }
 
-/// The node's look at the streams: every [`LOOK_EVERY`], when a checkpoint was made, and once at the end.
+/// The node's look at the streams: shortly after its start, every [`LOOK_EVERY`], when a checkpoint was made or a note, and once at the end.
 pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receiver<bool>) {
     // Whoever starts this node again in this process opens the journal anew, whatever still holds the context.
     struct Closes(Arc<TaskCtx>);
@@ -745,10 +930,11 @@ pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receive
     let _closes = Closes(Arc::clone(&ctx));
     let mut looks = 0u32;
     loop {
+        let wait = if looks == 0 { FIRST_LOOK } else { LOOK_EVERY };
         let last = tokio::select! {
             _ = stop.wait_for(|v| *v) => true,
             () = ctx.audit_history.wake.notified() => false,
-            () = mycelium_core::sim_seam::sleep_ms("audit.look", LOOK_EVERY.as_millis() as u64) => false,
+            () = mycelium_core::sim_seam::sleep_ms("audit.look", wait.as_millis() as u64) => false,
         };
         let at = Arc::clone(&ctx);
         if tokio::task::spawn_blocking(move || look(&at)).await.is_err() {
@@ -767,4 +953,4 @@ pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receive
 
 #[cfg(test)]
 #[path = "audit_history_tests.rs"]
-mod tests;
+pub(crate) mod tests;

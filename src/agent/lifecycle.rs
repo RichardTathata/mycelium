@@ -1499,6 +1499,8 @@ impl GossipAgent {
         // not — any node can hold a replica, so any node may be asked. The loop ends on its own
         // when the agent shuts down (`rpc_rx` yields `None`), so it holds nothing open.
         super::replica_sync::serve(self);
+        #[cfg(feature = "compliance")]
+        super::audit_witness::serve(self);
         // Identity-and-lifecycle I4, PR 3: serve the cancel-forward — a gateway cancelling a call it sent here. Every
         // node, so a node with no execution authority answers `no_authority` rather than leaving the gateway to time
         // out.

@@ -137,6 +137,8 @@ A signature shows which key signed a record and not when. So a thief's records a
 |---|---|---|
 | a record or a checkpoint written with an old key, with any date | it stands only if the node's current key links it, or a reader saw it while the key was good | a reader that holds neither says `not_linked`: it does not call it forged |
 | a false history written with the stolen current key | once the key is called stolen, what no reader saw five minutes before the stated time does not stand on what was seen | until it is called stolen, it reads as the node's own; the node's word for the records of its last ten minutes (`own_word`) is worthless if the thief had the node too |
+| a member that says it saw what was not there | its note counts as one witness, by name, and never makes a conflict or a history the node's key does not support | with a stolen key **and** a lying witness a false history can read `witnessed`: look at how many witnesses there are, and who |
+| an evidence file with the end, a revocation or a note left out | the report says that no file can show it | a second file from another node, compared by hand |
 | a second branch beside the true one | both have support: `conflict`, and nobody chooses | a member that saw neither branch before sees one history |
 | a checkpoint that makes a node delete its records | a node prunes only to a checkpoint it made and remembers | — |
 | a planted stream, for the node to go on from at its restart | the node takes up nothing a stolen key signed after the stated time, nor beyond the last record it remembers of itself | without `[persistence]` it remembers nothing |

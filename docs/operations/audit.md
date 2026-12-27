@@ -124,6 +124,7 @@ with any date in it. So there is no plain *verified* here. Each record has a **s
 | `attested` | `current_key` | the node's current key signed it |
 | `attested` | `linked_by_current_key` | an older key signed it, and a record or checkpoint under the current key is linked on top of it. The node itself stands by it |
 | `attested` | `seen_here` | this node saw it in the stream while its key was good, at `seen_at_ms` by this node's clock |
+| `attested` | `witnessed` | its key is not current or was called stolen since, and `witnesses` other nodes say that they saw it while the key was good, the first of them at `seen_at_ms` by its own clock ([notes](#notes-by-other-nodes)). It is their word |
 | `attested` | `own_word` | its key has been called stolen since, and only the node's newer key vouches for it. **Worth nothing if the thief had the node and not only its key** |
 | `unattested` | `not_signed` | no key certified for the node signed it: edited, or forged |
 | `unattested` | `signer_unknown` | it is signed, and this node cannot check by whom: the certificate of the key is under a CA this node does not trust. **Neither a forgery nor an unsigned record**; an earlier CA of the fleet is the likely one ([after a new CA](#after-the-fleets-ca-was-replaced)) |
@@ -139,7 +140,31 @@ a screen: `own_word` is not `seen_here`.
 three things: a few points of each chain, with the time it saw them; the certificate of each key that signed a record it holds; and the
 checkpoints it made itself. With `[persistence]` they are in `{base_path}/{node}/audit/history.journal`; without it they end with the
 process, and a node that comes back judges by the current keys alone. A point seen less than five minutes before a stated theft does not
-count, since clocks differ. So **the last ten minutes before a theft, or as long as no other node was up, rest on the node's own word.**
+count, since clocks differ. So a node knows the streams it holds up to ten minutes back. What another reader can be shown is less: the [notes](#notes-by-other-nodes).
+
+### Notes by other nodes
+
+What a node saw it keeps for itself, and somebody outside the fleet has to be told. So **other nodes note each stream in their own audit log**: a record with the target
+`audit/witness` that says which stream they saw, up to which seq, with which hash, and when. Nothing more: a note is no opinion on what the records say.
+
+- **Who.** Nobody appoints witnesses, and there is nothing to set. For each stream every member has a rank, from a hash of both names, and the first three note it. Where
+  one is down, or is built without `compliance`, the next one steps in, a quarter of the interval later.
+- **How often.** Every six hours (`audit_witness_secs`), where the stream has something new. **That is the stretch of a node's log that nobody but the node can vouch for
+  after its key is stolen.** With one hour instead it is one hour, and in a fleet of 100 nodes the notes take about 1.5 MB a day on every node instead of about 0.3 MB.
+- **A small fleet has fewer.** Three nodes: each stream has two witnesses. Two nodes: one. A node alone has none, and after a theft its log is its own word. With one or two witnesses,
+  whoever takes one more node can take the witness: send the log to a [sink](#4-export-to-an-external-siem--worm-soc-2-ws-c) outside the fleet as well.
+- **What a witness is worth.** It is a member's word. A member that helps a thief can say that it saw what was not there. So the answer says how many there are, `notes` in `GET /gateway/audit` says who,
+  and one that saw *another* record at a seq is shown with `agrees: false`. That alone makes no conflict, or any member could make every stream one.
+
+**Before planned work, ask for a note now:**
+
+```bash
+mycelium audit note --gateway http://NODE:PORT        # scope audit:write, or POST /gateway/audit/note
+# the audit log of 10.0.0.7:8080 is at seq 1421; 3 other node(s) noted it now:
+#   10.0.0.3:8080  saw it up to seq 1421 at 2026-12-27T09:30:04Z
+```
+
+It exits 1 when no node noted it. In code: `agent.audit_note_now().await`.
 
 **The link record.** At a rotation, and at a start whose newest record is under another key, the node seals a record of its own, target
 `audit/key`, principal `mycelium`: it names the record below it, and puts the history under the new key. It is one record more a rotation.
@@ -157,6 +182,31 @@ records it held, and those records keep their standing. The dropped CA makes not
 cannot check the records signed under it: `signer_unknown`. There is no setting that lets a node trust an old CA for history alone. So
 **before you drop the old CA, let every node that must be able to check the history be up, with `[persistence]`, for one look (ten minutes), or export the history with its
 certificates (§4)**.
+
+### A file that proves itself
+
+For an auditor who has no node:
+
+```bash
+mycelium audit evidence --node 10.0.0.7:8080 --out orders.evidence --gateway http://NODE:PORT   # scope audit:read, or GET /gateway/audit/evidence?node=…
+mycelium audit verify orders.evidence --ca ca-cert.pem                                          # anywhere, with no node and no network
+```
+
+The file holds the records and checkpoints of one stream, the certificates of the keys that signed them, the revocations, and the notes with the witnesses' certificates. `verify` needs
+that and the CA's certificate, **which the auditor must get from the operator and not with the file**. It reads nothing else. Where the fleet has had two CAs, give both, `--ca ca-cert.pem --ca old-ca-cert.pem`:
+the report names the CA of each signer, and what stands under one that was not given is `signer_unknown`, not forged.
+
+| Exit | Meaning |
+|---|---|
+| 0 | every record in the file stands and follows on from the one before it. **On what basis is in the report**: `own_word` is exit 0 too |
+| 1 | something does not stand, is missing in between, or a witness saw another record |
+| 2 | it is no evidence file, it is cut short, or no CA certificate was given |
+
+"The node's current key" in this report is the newest key in the file, since the file is all there is.
+
+**What a file cannot show, the report says each time.** Above all: whoever makes the file can leave out the end of the log, a key that was called stolen since, or a note that disagrees. **Ask a second node for the
+same file and compare the last seq and its hash.** Nor can it show that the witnesses tell the truth, that the stated time of a theft is right, that all that happened was recorded, or anything
+at all if the CA's own key was stolen.
 
 ### `verify_error`
 
@@ -349,6 +399,8 @@ by design (the chain is meant to notice).
 | `/gateway/audit` → 403 | token lacks `audit:read` | grant the scope (or `*`) on the token |
 | `verify_error` `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
 | `verify_error` `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
+| `notes` of a stream is empty for longer than the interval | the fleet has one node, the others are built without `compliance` or have `audit_witness_secs = 0`, or the stream has only notes in it | ask for a note with `mycelium audit note`: it says why each node did not |
+| a note with `agrees: false` | that member saw another record at the seq: the node's log was replaced after it, or the member does not tell the truth | treat as an incident: compare with the other witnesses and the sink's copy |
 | records read `signer_unknown` | their certificate is under a CA this node does not trust: usually the fleet's earlier CA, for a node that joined later or restarted without `[persistence]` | read them on a node that was up while that CA was trusted, or check an export with the old CA's certificate (§4) |
 | `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a persistence directory restored from an older backup, two processes with one identity), or somebody with its key did | treat as an incident; compare with the sink's archive from `conflict_from_seq` on |
 | `audit_streams_full` above 0; a `warn`: `audit: this node remembers points of 8 separate chains …` | a stream falls into more than eight runs that link to nothing: records deleted, or planted by a holder of the current key | look at the stream; until it is one chain again, new runs are judged without this node's memory |

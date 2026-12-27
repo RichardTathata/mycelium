@@ -14,6 +14,10 @@ this reader having seen it while its key was good, or the node's own word after 
 branches with support are a conflict. `GET /gateway/audit` and `audit_history` give it for each record
 ([the table](../operations/audit.md#3-verifying-evidence)).
 
+Other nodes note each stream every six hours in their own ([notes](../operations/audit.md#notes-by-other-nodes)), so after a theft there is more than the node's own word. And
+`mycelium audit evidence` writes a stream to a file that somebody with only that file and the CA's certificate can check, with no node and no network:
+`mycelium audit verify` ([a file that proves itself](../operations/audit.md#a-file-that-proves-itself)). It says what the file does not show.
+
 ## When to use it, and when not
 
 - **Use it when** you must show who changed the fleet's governance and that the record was not edited afterwards,
@@ -39,6 +43,7 @@ identity, which the records are sealed with.
   start, and `mycelium doctor` names that refusal in the same words without starting the node (#1074).
 - [`audit_checkpoint`](../../src/agent/mod.rs) and [`audit_prune_to_checkpoint`](../../src/agent/mod.rs): the
   retention flow; export before you prune, because pruning is irreversible on the node. A node prunes only to a checkpoint it made itself and remembers.
+- [`audit_witness_secs`](../reference/configuration.md#audit_witness_secs): how often this node notes the others' streams; `0` for never.
 - [`persistence`](../reference/configuration.md#persistence): what the node saw of each stream is kept in `audit/history.journal` and survives a restart.
 - The snippets in [audit § 4](../operations/audit.md#4-export-to-an-external-siem--worm-soc-2-ws-c) and § 5 are not
   run as written; the tests below run the same calls.
@@ -73,7 +78,7 @@ edited, and can you erase one person, each answered by running the mechanism. CI
   ([deprecations §225](../guide/deprecations.md)), and at most one record per `seq`: a slot held by anything but the
   node's record is never sealed at, and is counted on `/stats` as `audit_held_slots`; across a restart, with
   `[persistence]` (§245).
-- **Not built:** somebody outside the fleet cannot check when a record was there without trusting a node
+- **Not built:** nothing shows what the maker of an evidence file left out, and a witness's note is a member's word
   ([ledger](../operations/what-is-proven.md#audit-standing-outside-the-fleet)); the chain is per node and proves a record was not edited, not that a node recorded everything it
   did; a seal that fails does not refuse the action it records (it is warned about, and a governance change counted
   `governance_unaudited`); the sink's mirror copy can be dropped under back-pressure, and nothing re-sends it; without
@@ -94,4 +99,5 @@ edited, and can you erase one person, each answered by running the mechanism. CI
   [shared-responsibility matrix](../operations/shared-responsibility-matrix.md) says which controls are the
   substrate's and which the operator's.
 - **Code:** [`src/agent/audit.rs`](../../src/agent/audit.rs) (records, chain verification, checkpoints, the sink
-  trait), [`src/agent/audit_history.rs`](../../src/agent/audit_history.rs) (what a record's standing rests on).
+  trait), [`src/agent/audit_history.rs`](../../src/agent/audit_history.rs) (what a record's standing rests on), [`src/agent/audit_witness.rs`](../../src/agent/audit_witness.rs) (notes), [`src/agent/audit_evidence.rs`](../../src/agent/audit_evidence.rs)
+  (the file and its check).

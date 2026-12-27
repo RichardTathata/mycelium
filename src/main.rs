@@ -110,6 +110,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("identity") => std::process::exit(identity_cli(std::env::args().skip(2).collect())),
         #[cfg(not(feature = "gateway"))]
         Some("identity") => { eprintln!("identity talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
+        // `mycelium audit evidence | note | verify` — an audit log as a file, and its check, which reads the file and the CA's certificate and
+        // nothing else.
+        #[cfg(feature = "compliance")]
+        Some("audit") => std::process::exit(audit_cli(std::env::args().skip(2).collect())),
+        #[cfg(not(feature = "compliance"))]
+        Some("audit") => { eprintln!("audit logs are in a build with the `compliance` feature"); std::process::exit(2) }
         Some("rules") => std::process::exit(rules_cli(std::env::args().skip(2).collect())),
         Some("test") => std::process::exit(test_cli(std::env::args().skip(2).collect())),
         Some("explain") => std::process::exit(explain_cli(std::env::args().skip(2).collect())),
@@ -468,6 +474,87 @@ fn identity_cli(args: Vec<String>) -> i32 {
             0
         }
         Err(e) => { eprintln!("identity revoke: {e}"); 1 }
+    }
+}
+
+/// `mycelium audit evidence | note | verify` ([`mycelium::audit_cli`]). `verify` opens the files it is named and nothing else.
+#[cfg(feature = "compliance")]
+fn audit_cli(args: Vec<String>) -> i32 {
+    use mycelium::{audit_cli as au, identity_cli::Gateway};
+    const USAGE: &str = "Usage: mycelium audit verify <file> --ca <ca-cert.pem> [--ca <earlier-ca-cert.pem>]... [--format text|json]
+       mycelium audit evidence [--node <host:port>] [--out <file>] [--gateway <url>] [--token <bearer>]
+       mycelium audit note [--gateway <url>] [--token <bearer>] [--format text|json]
+  verify    check an evidence file. It reads the file and the CA certificates, and nothing else: no node, no network
+            exit 0: every record stands and follows on from the one before it; 1: not all do; 2: it cannot be read
+  evidence  a node's audit log, the gateway's own by default, with all that `verify` needs beside the CA's certificate
+  note      ask three other nodes to note the gateway's node's log now, as before planned work";
+    let mut it = args.into_iter();
+    let verb = it.next().unwrap_or_default();
+    if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
+    if !matches!(verb.as_str(), "verify" | "evidence" | "note") { eprintln!("{USAGE}"); return 2; }
+    let (mut gateway, mut token) = ("http://127.0.0.1:8300".to_string(), std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
+    let (mut file, mut cas, mut node, mut out, mut json) = (None, Vec::new(), None, None, false);
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
+        match (verb.as_str(), a.as_str()) {
+            (_, "-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
+            ("evidence" | "note", "--gateway") => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
+            ("evidence" | "note", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("verify" | "note", "--format") => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("evidence", "--node") => match value("--node") { Ok(v) => node = Some(v), Err(c) => return c },
+            ("evidence", "--out") => match value("--out") { Ok(v) => out = Some(v), Err(c) => return c },
+            ("verify", "--ca") => match value("--ca") { Ok(v) => cas.push(v), Err(c) => return c },
+            ("verify", f) if file.is_none() && !is_option(f) => file = Some(f.to_string()),
+            _ => { eprintln!("unknown argument `{a}` for `audit {verb}`\n{USAGE}"); return 2; }
+        }
+    }
+    if verb == "verify" {
+        let Some(file) = file else { eprintln!("{USAGE}"); return 2; };
+        let read = |path: &str| {
+            let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
+            if size > au::FILE_MAX { return Err(format!("{path}: it is over {} bytes", au::FILE_MAX)); }
+            std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+        };
+        let checked = read(&file).and_then(|text| {
+            let cas = cas.iter().map(|c| Ok((c.clone(), read(c)?))).collect::<Result<Vec<_>, String>>()?;
+            au::check(&text, &cas)
+        });
+        return match checked {
+            Ok(report) => {
+                let holds = report.holds();
+                if json { print_json(&au::document("verify", serde_json::json!({ "holds": holds, "report": report }))); } else { print!("{}", report.text()); }
+                i32::from(!holds)
+            }
+            Err(e) => { eprintln!("audit verify: {e}"); 2 }
+        };
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => { eprintln!("audit {verb}: {e}"); return 1; }
+    };
+    let gw = match Gateway::new(&gateway, token) {
+        Ok(g) => g,
+        Err(e) => { eprintln!("audit {verb}: {e}"); return 1; }
+    };
+    if verb == "evidence" {
+        return match rt.block_on(au::evidence(&gw, node.as_deref())) {
+            Ok(text) => match out {
+                Some(path) => match std::fs::write(&path, &text) {
+                    Ok(()) => { eprintln!("wrote {path}: check it with `mycelium audit verify {path} --ca <ca-cert.pem>`"); 0 }
+                    Err(e) => { eprintln!("{path}: {e}"); 1 }
+                },
+                None => { print!("{text}"); 0 }
+            },
+            Err(e) => { eprintln!("audit evidence: {e}"); 1 }
+        };
+    }
+    match rt.block_on(au::note(&gw)) {
+        Ok(v) => {
+            let noted = v["noted_by"].as_u64().unwrap_or(0);
+            if json { print_json(&au::document("note", v)); } else { print!("{}", au::note_text(&v)); }
+            i32::from(noted == 0)
+        }
+        Err(e) => { eprintln!("audit note: {e}"); 1 }
     }
 }
 
