@@ -304,6 +304,19 @@ impl NodeTls {
         (generation, member.record(record, self.fleet))
     }
 
+    /// [`verify_node_record`](NodeTls::verify_node_record) for a caller that keeps what was found of **this same record's**
+    /// endorsement: `known` is used in place of the signature check where it was reached with the CA keys that may endorse the
+    /// record now, and ignored otherwise. The chain and the dates are judged every time. Also what is now known, to keep;
+    /// `None` where the endorsement was not reached.
+    #[doc(hidden)]
+    pub fn verify_node_record_knowing(
+        &self, record: &NodeRecord<'_>, known: Option<EndorsementVerdict>,
+    ) -> (u64, Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
+        let (generation, member) = self.member_check();
+        let (verdict, known) = member.record_knowing(record, self.fleet, known);
+        (generation, verdict, known)
+    }
+
     /// What judges a member's certificate, and the roots generation, loaded **before** it.
     fn member_check(&self) -> (u64, std::sync::Arc<MemberCheck>) {
         let generation = self.roots_generation();
@@ -353,6 +366,17 @@ impl NodeTls {
     }
 }
 
+/// Whether one record's endorsement is genuine, and under which keys that was found: a function of the record's bytes, the
+/// fleet and those keys, so it holds across a change of roots that leaves them, for a refusal as for an acceptance.
+#[cfg(feature = "tls")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndorsementVerdict {
+    /// The hash of the fleet's id and the ids of the CA keys tried, in their order.
+    under: [u8; 32],
+    genuine: bool,
+}
+
 /// What judges a member's certificate, built from one set of roots: the chain, and the keys that endorse.
 #[cfg(feature = "tls")]
 #[derive(Clone)]
@@ -376,12 +400,23 @@ impl MemberCheck {
     }
 
     fn record(&self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId) -> Result<(), NodeRecordError> {
+        self.record_knowing(record, fleet, None).0
+    }
+
+    /// `known`: what was found of this record's endorsement before. See [`NodeTls::verify_node_record_knowing`].
+    fn record_knowing(
+        &self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, known: Option<EndorsementVerdict>,
+    ) -> (Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
         if !self.chains(record.cert) {
-            return Err(NodeRecordError::Chain);
+            return (Err(NodeRecordError::Chain), None);
         }
         let issuer = tbs_name(record.cert, TbsName::Issuer);
         let cas: Vec<_> = self.cas.iter().filter(|(subject, _)| Some(subject.as_slice()) == issuer).map(|(_, key)| key.clone()).collect();
-        if record.endorsed_by(fleet, &cas) { Ok(()) } else { Err(NodeRecordError::Endorsement) }
+        let mut named = fleet.as_bytes().to_vec();
+        cas.iter().for_each(|ca| named.extend_from_slice(ca.id().as_bytes()));
+        let under = sha256(&named);
+        let found = known.filter(|k| k.under == under).unwrap_or_else(|| EndorsementVerdict { under, genuine: record.endorsed_by(fleet, &cas) });
+        (if found.genuine { Ok(()) } else { Err(NodeRecordError::Endorsement) }, Some(found))
     }
 }
 

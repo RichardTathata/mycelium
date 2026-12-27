@@ -289,6 +289,38 @@ mod tests {
         assert_eq!(both.record(&NodeRecord::parse(&by_next).unwrap(), tls.fleet()), Err(NodeRecordError::Endorsement));
     }
 
+    /// **What was found of an endorsement holds for the keys it was found under and no others**, a refusal as well: a CA key
+    /// trusted later is tried, and one no longer trusted endorses nothing. Another fleet's finding is not used either.
+    #[test]
+    fn a_known_endorsement_is_bound_to_the_keys_it_was_tried_against() {
+        let (tls, ca, ca_cert) = node("known");
+        let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap();
+        let r = NodeRecord::parse(&record).unwrap();
+        let right = MemberCheck::new(tls.cert_verifier.load().chain.clone(), std::slice::from_ref(&ca_cert));
+        let mut wrong = right.clone();
+        wrong.cas[0].1 = pair(9).secret().public().clone();
+        let (fleet, refused) = (tls.fleet(), Err(NodeRecordError::Endorsement));
+
+        let (verdict, genuine) = right.record_knowing(&r, fleet, None);
+        assert_eq!(verdict, Ok(()));
+        let (verdict, not) = wrong.record_knowing(&r, fleet, None);
+        assert_eq!(verdict, refused);
+        assert_eq!(right.record_knowing(&r, fleet, not), (Ok(()), genuine), "a refusal under another key: tried again");
+        assert_eq!(wrong.record_knowing(&r, fleet, genuine), (refused, not), "an acceptance under another key: tried again");
+        let other_fleet = FleetId::from_bytes([9; 32]).unwrap();
+        assert_eq!(right.record_knowing(&r, other_fleet, genuine).0, refused, "another fleet");
+
+        // Under the same keys it is used, and nothing is checked: the opposite of the truth is believed.
+        let turned = genuine.map(|k| super::super::EndorsementVerdict { genuine: false, ..k });
+        assert_eq!(right.record_knowing(&r, fleet, turned), (refused, turned));
+        let turned = not.map(|k| super::super::EndorsementVerdict { genuine: true, ..k });
+        assert_eq!(wrong.record_knowing(&r, fleet, turned), (Ok(()), turned));
+
+        let other = imp::generate_ca_at_generation_for_test(fleet, 0);
+        let strangers = MemberCheck::new(node("known-other").0.cert_verifier.load().chain.clone(), &[other.0.as_ref().to_vec()]);
+        assert_eq!(strangers.record_knowing(&r, fleet, genuine), (Err(NodeRecordError::Chain), None), "the chain is judged whatever is known");
+    }
+
     /// A certificate file reads back as the record, to a TLS library as the one certificate, and says what is missing.
     #[test]
     fn a_certificate_file_holds_the_record() {
