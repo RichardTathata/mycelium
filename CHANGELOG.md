@@ -257,7 +257,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   record carries the digest of the announcement it answers**, so a changed announcement drops the offers made on the earlier one, on
   the unsigned path too, and terms a member rewrote bind nobody. **A declarer keeps its `Announcement` over a restart**, and
   `announce_again` puts it back; announcing the same words gives back the one that stands. The checked readers take the
-  announcement the caller holds, so overwriting the head hides no award. **Signing or checking needs a node with a `[tls]` identity**
+  announcement the caller holds, so overwriting the head hides no award. **It keeps its `Award` too**: one a member hid is put back
+  (`award_again`) and never chosen anew, which gave the same work to two. `commit_award_linearizable_verified` lets only an award the
+  declarer signed into the slot; `commit_award` answers `Ok` only for one a reader finds. **Signing or checking needs a node with a `[tls]` identity**
   (`CommitmentRefusal::NoFleet`). A record 2.x wrote is not read. **Source breaks**, each named by the compiler: §284 has the table.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses

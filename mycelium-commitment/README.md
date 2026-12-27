@@ -23,7 +23,7 @@ never true-by-absence.
 **No component assigns another participant's obligation — and since 2026-09-23 that rule has a
 mechanism.** An offer names its participant in a field, so anyone able to append could post an offer
 naming somebody else and the deterministic rule would award them work they never offered. Sign offers
-(`offer_signed`) and award from `offers_verified(requirement, resolve)`, where an offer signed by its
+(`offer_signed`) and award from `offers_verified(&announcement, resolve)`, where an offer signed by its
 forger fails because the key checked is the *named participant's*. Unsigned stays legal
 (`offers()` + `plan_award`) — provenance is the declarer's decision, not this crate's policy.
 
@@ -32,13 +32,14 @@ forger fails because the key checked is the *named participant's*. Unsigned stay
 with a `[tls]` identity (`fleet_id()`); on one without, a key is refused as `NoFleet` and nothing is written.
 Every record after the announcement carries its digest: change the terms or the deadline, and the offers must be made again.
 
-**Keep over a restart** the `Announcement` that `announce_signed` returned and the `Close`; `announce_again(&kept)` and
-`reassert_close(&kept, &close)` put them back. The checked readers take the announcement you hold, not the head, which any member can
+**Keep over a restart** the `Announcement` that `announce_signed` returned, the `Close` and the `Award`; `announce_again(&kept)`,
+`reassert_close(&kept, &close)` and `award_again(&award)` put them back. A declarer that restarts without its award can be led to give the
+work twice; where that must not happen, use `commit_award_linearizable_verified`. The checked readers take the announcement you hold, not the head, which any member can
 overwrite; a participant gets one with `announcement_of_verified`.
 
 **The declarer closes; an award counts only what the close names (post-360 row H, 2026-10-12).** No stamp an offerer
 writes decides lateness — not `offered_at_ms`, and not the HLC in its log key, which any member can write. At or after
-the deadline on its own clock the declarer calls `close(requirement, key, now_ms)`, appending a record of every offer
+the deadline on its own clock the declarer calls `close(&announcement, key, now_ms)`, appending a record of every offer
 its node holds to `cn/{requirement}/closes`; an award is refused `NotClosed` before that. Sign the close: the checked
 path takes the earliest close (by its signed `closed_at_ms`) your key signed, so a forged one cannot pre-empt it. Keep
 the `Close` that `close` returns: an overwritten close is recovered by re-asserting it — `close` again on the same

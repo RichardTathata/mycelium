@@ -226,7 +226,7 @@ the notice.
 | 278 | code that gives up on a proposal, a lock or `elect_leader` in less than about 6 s and reads `Timeout` as "contended, at once"; code that handles `ConsensusResult::AlreadyDecided`; an alert on `504` answers | 3.0.0 | set `ConsensusConfig::rival_wait` to what is left of the deadline; read `Superseded` as another value | **No** ([§278](#278-a-contended-proposal-can-take-longer-and-its-answer-says-what-was-decided-300)) |
 | 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
 | 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 without the node's 2.x data, and keep the certificates; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
-| 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement` and the `Close` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
+| 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 
@@ -13124,6 +13124,16 @@ were not signed at all.
   criteria and deadline gives back the one that stands.
 - **The checked readers take the announcement you hold**, signed by the declarer you name, and never read the head
   `cn/{requirement}`, which any member can overwrite. `offer_signed` and `close` do compare it, and refuse with `HeadDiffers`.
+- **A close with a key needs an announcement signed with the same key.** An unsigned one that stands is announced again with
+  `announce_signed`, and is then another announcement.
+- **A declarer keeps its `Award` too**, and `award_again(&kept)` puts it back. A member can write over the plain award key and delete the
+  winner's offer. A declarer that holds its award refuses to choose again; one that restarted without it gives the work twice. Where that
+  must not happen, use the linearizable path.
+- **`commit_award_linearizable_verified` checks what goes in**: an award not signed by the declarer you name, or of another announcement, is
+  refused before the round (`AwardUnproven`, `AwardNotForThisAnnouncement`). It spent the name before.
+- **`commit_award` answers `Ok` only for an award a reader finds** (`AwardNotWritten`): one that lost to a record in the consensus slot was
+  reported as made.
+- **A requirement's name has no `/`** and is not empty (`CommitmentRefusal::Name`): `r/award` hid the award of `r`.
 - **A linearizable award is decided once for a name.** After a changed announcement the slot holds the earlier award, and the
   commit is refused as `AwardAnswersAnotherAnnouncement`: use a new name.
 - **Signing and checking need a node with a `[tls]` identity**, whose CA certificate says which fleet it is of. On a node without
@@ -13140,6 +13150,8 @@ were not signed at all.
 | `offer_signed(requirement, …)`: `Option<u64>` | `offer_signed(&announcement, …)`: `Result<u64, CommitmentRefusal>` |
 | `close(requirement, …)`, `reassert_close(&close)` | `close(&announcement, …)`, `reassert_close(&announcement, &close)` |
 | `offers_verified`, `close_of_verified`, `plan_award_verified`, `award_of_verified` `(requirement, …)` | `(&announcement, …)` |
+| `commit_award_linearizable_verified(award, declarer, resolve)` | `(&announcement, award, declarer, resolve)` |
+| `resolve: Fn(&str) -> Option<[u8; 32]>` | also a `Vec<[u8; 32]>`: a replaced key beside the new one |
 | `report(requirement, outcome, operation_id, now_ms)`: `u64` | `report(&award, outcome, key, now_ms)`: `Result<u64, CommitmentRefusal>` |
 | `assess(requirement, …)`: `u64` | `assess(&announcement, …)`: `Result<u64, CommitmentRefusal>` |
 | `award.signed(&key)` | `award.signed(fleet, &key)`; the other five records have it too |
@@ -13148,11 +13160,12 @@ were not signed at all.
 | an `Offer`, `Award`, `Report` or `Assessment` literal | has `announcement_sha256`; `Announcement` and `Report` have `signature` |
 | `key.sign(&record.canonical_bytes())` | `record.signed(fleet, &key)`; the bytes are the envelope's payload, without a `signature` member |
 
-New: `ContractNet::{announce_signed, announce_again, announcement_of_verified, announcement_since, reports_verified, assessments_verified,
+New: `ContractNet::{announce_signed, announce_again, award_again, announcement_of_verified, announcement_since, reports_verified, assessments_verified,
 fleet_id}`, `verify_announcement`, `verify_report`. A checker off the node takes the fleet's id from its CA certificate
 (`mycelium tls show`).
 
-**Not covered.** A member can overwrite or delete the head, which the declarer puts back; put back an older announcement the declarer
+**Not covered.** A member can overwrite or delete the head, which the declarer puts back; overwrite or delete the award at its plain key,
+which a declarer that kept it puts back; take the consensus slot first, which spends the name; put back an older announcement the declarer
 signed, which `announcement_since` refuses for a caller that holds the newer one and a newcomer cannot tell; and delete an offer that
 a close names.
 
@@ -13161,7 +13174,7 @@ a close names.
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for a node without `[tls]`, nor for a declarer that announces with a new
 deadline at each start.
 
-**What you do.** Give each node that signs or checks a `[tls]` identity. Store the `Announcement` and the `Close` where the declarer finds
+**What you do.** Give each node that signs or checks a `[tls]` identity. Store the `Announcement`, the `Close` and the `Award` where the declarer finds
 them after a restart. Announce again what was open: its offers must be made again.
 
 - ***Check:*** `cargo test -p mycelium-commitment`; `cargo run -p mycelium-commitment --example redistribution_cn`.
