@@ -1266,6 +1266,9 @@ impl GossipAgent {
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
             super::audit::restore_chain_head(&self.task_ctx);
+            if audit_head_journal.as_ref().is_some_and(|j| j.found_empty) {
+                super::audit::name_the_never_journaled(&self.task_ctx);
+            }
         }
 
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's

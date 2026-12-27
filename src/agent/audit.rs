@@ -775,6 +775,10 @@ pub(crate) fn head_journal_unreadable(e: String) -> crate::GossipError {
 /// The head journal the sink drain writes, one entry per record before it is offered.
 pub(crate) struct HeadJournal {
     path: std::path::PathBuf,
+    /// Which file it is, also while there is no handle: only that one is replaced by a new start.
+    which: std::sync::Arc<super::journal::Which>,
+    /// The file was there when this was opened, and held no entry: what was sealed before was never acknowledged.
+    pub(crate) found_empty: bool,
     /// `None` between letting go of a poisoned journal and starting it anew.
     journal: Option<std::sync::Arc<super::journal::Journal>>,
     /// The entry with the highest seq the journal has acknowledged: what a journal started anew begins with.
@@ -828,12 +832,13 @@ impl HeadDown {
 impl HeadJournal {
     /// Open (or create) the journal at `path`; the caller has already read it (`read_head_journal`), and `head` is what it said.
     pub(crate) fn open(path: &std::path::Path, head: Option<(u64, [u8; 32])>) -> std::io::Result<Self> {
+        let found_empty = head.is_none() && path.is_file();
         #[cfg(test)]
         let journal = super::journal::Journal::open_with_hooks(path, HEAD_STREAM, test_hooks::fault(path), test_hooks::stall(path))?;
         #[cfg(not(test))]
         let journal = super::journal::Journal::open(path, HEAD_STREAM)?;
         let last = head.map(|(seq, hash)| HeadEntry { v: HEAD_ENTRY_VERSION, seq, hash });
-        Ok(Self { path: path.to_path_buf(), journal: Some(journal), last, since_compact: 0, refused: false, starting: None, wanted: std::sync::Arc::new(true.into()) })
+        Ok(Self { path: path.to_path_buf(), which: std::sync::Arc::clone(journal.which()), found_empty, journal: Some(journal), last, since_compact: 0, refused: false, starting: None, wanted: std::sync::Arc::new(true.into()) })
     }
 
     /// **Start the journal anew** after its writer was poisoned or lost (#1088): a fresh file that begins with the last entry
@@ -867,7 +872,7 @@ impl HeadJournal {
 
     fn begin(&self) -> Result<Starting, String> {
         let (path, record) = (self.path.clone(), self.last.map(|e| serde_json::to_vec(&e)).transpose().map_err(|e| e.to_string())?);
-        let wanted = std::sync::Arc::clone(&self.wanted);
+        let (wanted, which) = (std::sync::Arc::clone(&self.wanted), std::sync::Arc::clone(&self.which));
         Ok(tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             test_hooks::wait_where_held(&path);
@@ -875,7 +880,7 @@ impl HeadJournal {
             let hooks = super::journal::Hooks::on_append(test_hooks::fault(&path), test_hooks::stall(&path));
             #[cfg(not(test))]
             let hooks = Default::default();
-            super::journal::Journal::open_anew(&path, HEAD_STREAM, record.as_slice(), hooks, &wanted)
+            super::journal::Journal::open_anew(&path, HEAD_STREAM, record.as_slice(), hooks, &wanted, &which)
         }))
     }
 
@@ -1433,6 +1438,17 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
             next_seq = head.next_seq, verified = head.verified,
             "audit: chain head recovered from the persisted stream; sealing resumes at seq {}", head.next_seq
         ),
+    }
+}
+
+/// The head journal was there at this start and held no entry (#1088): its first append failed, or nothing was sealed while a sink
+/// was attached. Name what the chain holds: no sink is known to have been offered any of it.
+pub(crate) fn name_the_never_journaled(ctx: &TaskCtx) {
+    let next_seq = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).next_seq;
+    if let Some(from) = read_stream(ctx, &ctx.node_id).first().map(|r| r.record.seq).filter(|from| *from < next_seq) {
+        tracing::warn!(node = %ctx.node_id, from, to = next_seq - 1,
+            "audit export: this node's head journal holds no record, so none of the records from `from` to `to` is known to have been \
+             offered to the sink: re-export them from sys/audit/");
     }
 }
 

@@ -13,6 +13,9 @@
   owner has gone asks before it renames. (3) A wait on this host's disk does not belong in a recording: inside a `select!` the
   recorded sleep takes a place in the trace even when it did not run out. (4) Two seals can reach the drain swapped, so a range is a
   lowest and a highest, not a first and a last.
+- **A path does not say which file.** A start without its volume leaves a journal under the mount point, and "there" was true of it. The
+  journal remembers its device and inode, taken again at each rename of its own, the moment it is done: a start that fails after its
+  rename must know its own file at the next try. A compaction asks the same before it replaces anything, for every journal.
 - With no new audit record nothing is retried.
 - **A captured warning can go missing in a full test run:** with one subscriber registered, `tracing` asks the thread that reaches a call
   site first, and another test's thread has none, which switches the site off for all. `test_util::Warnings` registers a second.

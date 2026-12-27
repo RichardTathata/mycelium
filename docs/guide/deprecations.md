@@ -11172,8 +11172,8 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
   its writer being gone), so mirroring stops, said once at `error` and flagged on `/stats` as
   `audit_head_journal_failed`. **Since 3.0.0 it resumes without a restart**: with the first record that comes at least 1 s after
   the failure (doubling to 60 s while it fails again) the node starts the journal anew, a fresh file holding the last entry
-  it had acknowledged, and clears the flag when that file takes an append. It does so only where the journal and its directory are
-  still there. The records sealed meanwhile are not offered; a `warn`
+  it had acknowledged, and clears the flag when that file takes an append. It does so only over its own file:
+  not where that is missing, and not over another of that name (by device and inode; on a platform that is not Unix, by name only). The records sealed meanwhile are not offered; a `warn`
   names their `seq`s for re-export, when mirroring resumes or at the next start. In 2.45 and 2.46 only a restart did this. A full queue or a lost acknowledgement leaves the writer running, so only that record is
   withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). A lost
   acknowledgement can hide a poisoning on the same append; the next record's refusal raises the flag. A hung disk

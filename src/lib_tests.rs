@@ -25709,6 +25709,74 @@ async fn a_head_journal_that_is_not_there_is_not_started_anew() {
     assert_eq!(offered, [0, 1, 2, 6, 7, 8], "no seq is offered twice");
 }
 
+/// **#1088: another journal of that name is not this one.** A start without its volume leaves a journal under the mount point; with
+/// the volume unmounted later that one is there, and it is not to be replaced. The node stays down, and resumes when its own
+/// is back. Seen failing first: it started anew over the old one and went on offering, record 4 first.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn another_head_journal_of_that_name_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-other").await;
+    let (dir, under, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("under"), node.base.join("volume"));
+    std::fs::create_dir(&under).unwrap();
+    std::fs::copy(&node.path, under.join("head.journal")).unwrap();
+    let old = std::fs::read(&node.path).unwrap();
+    node.seal(2);
+    node.offered_are(3).await;
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::rename(&under, &dir).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(2);
+    poll_until(|| node.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= 3 || node.offered().len() > 3, 5_000).await;
+    let (offered, flagged) = (node.offered(), node.is_flagged());
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+    let after = std::fs::read(dir.join("head.journal")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.offered_are(offered.len() + 1).await;
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(offered.len() + 3).await;
+    let all = node.offered();
+    node.down().await;
+    assert_eq!((offered, flagged), (vec![0, 1, 2], true), "nothing is offered over another journal");
+    assert_eq!((files, after == old), (vec!["head.journal".into()], true), "and it is as it was, with nothing beside it");
+    assert_eq!(all, [0, 1, 2, 6, 7, 8], "with its own back it resumes, and no seq is offered twice");
+}
+
+/// **#1088: where no record was ever acknowledged, a start names them all.** The first append failed, so the journal is there and
+/// holds nothing. A node's very first start names nothing. Seen failing first: the next start said nothing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn records_that_no_journal_took_are_named_at_the_next_start() {
+    let named = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let (id, cfg, base, _http) = audit_test_node("q1088-none");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let agent = sink_node(&cfg, &id, &got).await;
+    let mut node = HeadNode { agent, cfg, id, base, path, fault, got };
+    node.seal(2);
+    node.withheld_are(2).await;
+    let first = named(log.take());
+    node.again(false).await;
+    let second = named(log.take());
+    node.seal(1);
+    node.offered_are(1).await;
+    node.again(false).await;
+    let third = named(log.take());
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((first, second, third), (vec![], vec!["from=0 to=1".to_string()], vec![]));
+    assert_eq!(offered, [2]);
+}
+
 /// **#1088: a try that hangs at the disk is the only one**, however far it got: the lock on the journal comes after calls that can
 /// hang as well. While it is out no other begins, and what it opens in the end is what the next try takes. One that wakes after
 /// its node has gone writes nothing: the file may be another start's by then. Seen failing first: a second try hung as the first

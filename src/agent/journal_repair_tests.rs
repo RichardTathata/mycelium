@@ -204,7 +204,8 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     fault.store(true, std::sync::atomic::Ordering::SeqCst);
     old.append(b"three".to_vec()).await.unwrap_err();
     let before = std::fs::read(&path).unwrap();
-    let anew = |records: &[&[u8]], hooks| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), hooks, &true.into());
+    let which = Arc::clone(old.which());
+    let anew = |records: &[&[u8]], hooks| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), hooks, &true.into(), &which);
 
     let owned = anew(&[b"one"], Hooks::default()).err().expect("the old handle owns it");
     assert_eq!((owned.kind(), std::fs::read(&path).unwrap()), (std::io::ErrorKind::WouldBlock, before.clone()));
@@ -215,6 +216,9 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     assert_eq!(std::fs::read(&path).unwrap(), before);
     std::fs::remove_dir_all(&in_the_way).unwrap();
 
+    // One that fails after its rename has replaced the file, and the next try knows it again.
+    let stopped = anew(&[b"one"], Hooks { crash: Some(Arc::new(2.into())), ..Hooks::default() }).err().expect("stopped after its rename");
+    assert!(stopped.to_string().contains("after its rename"), "{stopped}");
     let (tx, rx) = std::sync::mpsc::channel();
     let j = anew(&[b"one"], Hooks { trace: Some(tx), ..Hooks::default() }).unwrap();
     // The directories above it are synced too, as at every open.
@@ -226,6 +230,31 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     drop(anew(&[], Hooks::default()).unwrap());
     assert!(read_journal(&path).unwrap().is_empty(), "with nothing to say it is empty");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A compaction replaces only the file its writer writes to** (#1088): another of that name, under the mount point of an unmounted
+/// volume, stays as it is, and the writer goes on with its own. Seen failing first: the other was compacted, and the writer went on in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_compaction_leaves_another_file_of_that_name_alone() {
+    let d = dir("compact-other");
+    let (vol, away) = (d.join("volume"), d.join("away"));
+    let path = vol.join("head.journal");
+    let j = Journal::open(&path, "test/journal").unwrap();
+    for r in ["one", "two"] {
+        j.append(r.into()).await.unwrap();
+    }
+    std::fs::create_dir_all(d.join("under")).unwrap();
+    std::fs::copy(&path, d.join("under").join("head.journal")).unwrap();
+    std::fs::rename(&vol, &away).unwrap();
+    std::fs::rename(d.join("under"), &vol).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    let said = j.rewrite(Box::new(|r: &[u8]| r != b"one")).await;
+    j.append(b"three".to_vec()).await.unwrap();
+    let (other, own) = (std::fs::read(&path).unwrap(), read_journal(&away.join("head.journal")).unwrap());
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(matches!(&said, Ok(RewriteOutcome::Unchanged(why)) if why.contains("another file")), "{said:?}");
+    assert_eq!((other == old, own), (true, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]));
 }
 
 /// **The consumer that carries v2.15.0's property.** An epoch floor recorded after a torn tail
