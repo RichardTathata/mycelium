@@ -101,6 +101,14 @@ pub(crate) const ACK_TIMEOUT: std::time::Duration =
 /// instead of the one the operator chose.
 const QUEUE_DEPTH: usize = 1024;
 
+/// How many records nothing waits for, refusals', may wait in the queue ([`Journal::append_where_there_is_room`], #1079). The other
+/// places are for a permit's and an execution's.
+///
+/// Few, because a place is not enough: a permit's record is written after those ahead of it, each with a sync of its own, and
+/// its action is refused once it has waited [`ACK_TIMEOUT`]. A disk that takes 20 ms a sync writes these in about half that time.
+#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+const REFUSALS_WAITING: usize = 128;
+
 /// Why an append did not establish durability.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JournalError {
@@ -380,6 +388,17 @@ impl Journal {
     /// The content hash is computed here, over the exact bytes written, so a citation cannot name
     /// something other than what landed.
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
+        self.append_leaving(bytes, 0).await
+    }
+
+    /// [`append`](Self::append) for a record that nothing waits on: [`Saturated`](JournalError::Saturated) once
+    /// [`REFUSALS_WAITING`] records wait, so that a flood of them leaves room for the others and does not hold them up for long.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) async fn append_where_there_is_room(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
+        self.append_leaving(bytes, QUEUE_DEPTH - REFUSALS_WAITING).await
+    }
+
+    async fn append_leaving(&self, bytes: Vec<u8>, leave: usize) -> Result<Appended, JournalError> {
         let content_hash: [u8; 32] = Sha256::digest(&bytes).into();
         let (ack_tx, ack_rx) = oneshot::channel();
 
@@ -388,10 +407,11 @@ impl Journal {
         // Routed through the replay seam (item 6 PR 3). This queue's saturation behaviour is a
         // *stated guarantee* — a full queue is refused, never silently dropped — so being able to
         // replay the saturation is how that guarantee gets tested rather than asserted.
-        match mycelium_core::sim_seam::chan_try_send(
+        match mycelium_core::sim_seam::chan_try_send_leaving(
             self.stream,
             &self.tx,
             Msg::Append { bytes, ack: ack_tx, owner: self.lock.clone() },
+            leave,
         ) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
@@ -854,10 +874,10 @@ struct Hooks {
 
 /// A disk that takes a frame and does not answer its sync until told to: `HELD` when set, `REACHED` once a sync waits at
 /// it, `0` to let it go. The wait blocks its thread, as the system call would, for at most ten seconds.
-type HeldSync = std::sync::atomic::AtomicU8;
+pub(crate) type HeldSync = std::sync::atomic::AtomicU8;
 #[cfg(test)]
 pub(crate) const HELD: u8 = 1;
-const REACHED: u8 = 2;
+pub(crate) const REACHED: u8 = 2;
 
 fn wait_at(hold: &HeldSync) {
     use std::sync::atomic::Ordering::SeqCst;

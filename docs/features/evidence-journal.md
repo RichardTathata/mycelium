@@ -64,8 +64,17 @@ gateway call. Reading one record back by its hash is
   the journal (`held_by`, `evidence_waits_not_the_disk`; "disk" is the time inside the write and sync calls). The write and its sync run on a thread of the blocking pool, so a disk
   that does not answer holds no worker of the runtime, and a permit is still never answered before its record is on disk
   (`a_sync_that_waits_leaves_the_worker_free_and_the_append_unanswered`, `src/agent/journal_repair_tests.rs`).
-- **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. Every decision an
-  enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
+- **A flood of refusals does not stop the permits.** The journal takes 1,024 records waiting for the disk, and a refusal's
+  record only while fewer than 128 wait; the other places are for the records an action waits for, a permit's and an
+  execution's. So few, because a permit's record is written after those ahead of it and must be on disk within the journal's
+  bound, five seconds by default: a disk that takes more than about 39 ms for each sync can still be too slow behind them.
+  A refusal without a place is answered as it would be otherwise and is **not recorded**: no journal record, no
+  reference in the audit chain, and no attempt in the actor's history, so a rule that counts refusals counts too few then. It is
+  counted (`/stats` `evidence_refusals_not_recorded`, by why; `mycelium_evidence_refusals_not_recorded_total{reason}`) and
+  warned of once a minute. This holds at every door that records, a provider's included
+  (`a_flood_of_refusals_leaves_room_for_a_permit`, `src/agent/http/ae_seam_tests.rs`).
+- **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. While the disk keeps up, every
+  decision an enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
   the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the
   evaluator ([grants](grants.md)) — each fsynced, and under `compliance` each chained by a gossiped reference. A record
   names its subject, so a flood is attributable; it is not throttled (#1079).

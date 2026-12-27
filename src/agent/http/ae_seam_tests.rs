@@ -864,3 +864,96 @@ async fn an_unreadable_journal_is_counted_on_stats() {
     let _ = std::fs::remove_dir_all(&cert_dir);
     let _ = std::fs::remove_dir_all(journal_path.parent().unwrap());
 }
+
+/// **A flood of refusals takes no permit's place in the evidence journal** (#1079). The disk does not answer, and 1,100 refusals
+/// come at once: through a gateway door, through the provider's, and as grant decisions refused before the evaluator. The journal's
+/// queue holds 1,024. 128 refusals wait there; each of the others is answered with its own refusal at once, counted, and neither
+/// recorded nor chained. A permit then still finds room, behind few enough records to be written in time: it waits for the disk, is
+/// recorded, and proceeds. Seen failing first: the refusals filled the queue, and the permit was refused at once as
+/// `evidence_not_recorded`; and with 768 of them waiting it was refused too, after five seconds behind them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_of_refusals_leaves_room_for_a_permit() {
+    use super::super::action_evaluator::{PreflightRefusal, Verdict};
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    use super::super::journal::{HeldSync, HELD, REACHED};
+    use super::super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
+    use super::authz::{ae_preflight, Preflight, ENFORCEMENT_POINT_MCP};
+    use super::grants::{record_refusal, GrantRefusal};
+    const FLOOD: usize = 1_100;
+    const WAITING: usize = 128;
+    let port = alloc_port();
+    let dir = std::env::temp_dir().join(format!("ae-flood-{port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = crate::TlsConfig::default();
+        tls.auto_cert_dir = dir.join("certs");
+        tls
+    });
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    let hold = Arc::new(HeldSync::new(HELD));
+    let path = dir.join("evidence.log");
+    agent.with_evidence_journal(EvidenceJournal::held_for_test(&path, EvidenceProfile::Strict, Arc::clone(&hold)));
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-flood")
+            .with_catalogue("cat-test", "1")
+            .map_action("tools/call", "tool:allowed")
+            .map_action("tools/call", "tool:denied")
+            .allow(Rule::new(crate::PRINCIPAL_ANONYMOUS, "tools/call", "tool:allowed"))
+            .prohibit(Rule::new("*", "tools/call", "tool:denied")),
+    ));
+    agent.start().await.unwrap();
+    let call = |resource: &'static str, point: &'static str| {
+        let ctx = Arc::clone(&agent.task_ctx);
+        async move { ae_preflight(&ctx, None, "tools/call", resource, &serde_json::json!({}), &serde_json::Value::Null, point).await }
+    };
+    // The first is at the disk, and no longer in the queue.
+    let first = tokio::spawn(call("tool:denied", ENFORCEMENT_POINT_MCP));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while hold.load(Ordering::SeqCst) != REACHED {
+        assert!(std::time::Instant::now() < deadline, "the first record never reached the disk");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let mut flood = tokio::task::JoinSet::new();
+    for i in 0..FLOOD {
+        match i % 3 {
+            0 => flood.spawn(call("tool:denied", ENFORCEMENT_POINT_MCP)),
+            1 => flood.spawn(call("tool:denied", ENFORCEMENT_POINT_PROVIDER)),
+            _ => {
+                let ctx = Arc::clone(&agent.task_ctx);
+                flood.spawn(async move {
+                    let refusal = GrantRefusal::authority(axum::http::StatusCode::FORBIDDEN, "not_a_decider", "a test's", Verdict::Deny);
+                    record_refusal(&ctx, "relay", "issue", "127.0.0.1:1", "r1", &refusal, None).await;
+                    Preflight::Inert
+                })
+            }
+        };
+    }
+    let (mut at_once, mut as_themselves) = (0, 0);
+    while let Ok(Some(done)) = tokio::time::timeout(Duration::from_secs(1), flood.join_next()).await {
+        at_once += 1;
+        as_themselves += usize::from(matches!(done.unwrap(), Preflight::Inert | Preflight::Refuse(PreflightRefusal::Denied(_))));
+    }
+    let permit = tokio::spawn(call("tool:allowed", ENFORCEMENT_POINT_MCP));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let answered_before_the_disk = permit.is_finished();
+    hold.store(0, Ordering::SeqCst);
+    let permit = permit.await.unwrap();
+    first.await.unwrap();
+    while flood.join_next().await.is_some() {}
+    let counted = agent.task_ctx.evidence_journal.get().unwrap().refusals_without_room();
+    let chained = agent.audit_stream(agent.node_id()).iter().filter(|r| crate::AeReference::from_detail(r.record.detail.as_deref()).is_some()).count();
+    agent.shutdown().await;
+    let recorded = super::super::evidence_journal::read_evidence_journal(&path).unwrap().len();
+    let _ = std::fs::remove_dir_all(&dir);
+    let permit = match permit {
+        Preflight::Proceed { .. } => "proceeds".to_string(),
+        Preflight::Refuse(r) => format!("refused: {r:?}"),
+        Preflight::Inert => "nothing decided".into(),
+    };
+    assert!(!answered_before_the_disk, "the permit found no room and was answered at once: {permit}");
+    assert_eq!(permit, "proceeds", "it is written in time, behind the refusals that wait");
+    assert_eq!((at_once, as_themselves), (FLOOD - WAITING, FLOOD - WAITING), "past those a refusal is answered at once, as itself");
+    assert_eq!((counted, recorded, chained), ((FLOOD - WAITING) as u64, 1 + WAITING + 1, 1 + WAITING + 1));
+}

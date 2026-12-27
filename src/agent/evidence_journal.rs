@@ -98,6 +98,15 @@ pub enum EvidenceProfile {
 pub struct EvidenceJournal {
     inner:   Arc<Journal>,
     profile: EvidenceProfile,
+    refusals_without_room: std::sync::atomic::AtomicU64,
+    /// One warning a minute for them, however many.
+    warned: mycelium_core::bounds::SharedWarnGate,
+}
+
+impl EvidenceJournal {
+    fn over(inner: Arc<Journal>, profile: EvidenceProfile) -> Arc<Self> {
+        Arc::new(Self { inner, profile, refusals_without_room: Default::default(), warned: Default::default() })
+    }
 }
 
 impl EvidenceJournal {
@@ -106,7 +115,7 @@ impl EvidenceJournal {
         path: impl AsRef<Path>,
         profile: EvidenceProfile,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Ok(Arc::new(Self { inner: Journal::open(path, STREAM)?, profile }))
+        Ok(Self::over(Journal::open(path, STREAM)?, profile))
     }
 
     /// A journal whose writer accepts nothing, so every append ends as
@@ -119,7 +128,7 @@ impl EvidenceJournal {
     // audit chain, which needs it. Without that gate it is dead in a test build with no chain.
     #[cfg(all(test, feature = "compliance"))]
     pub(crate) fn stalled(profile: EvidenceProfile) -> Arc<Self> {
-        Arc::new(Self { inner: Journal::stalled(STREAM), profile })
+        Self::over(Journal::stalled(STREAM), profile)
     }
 
     /// The operator's chosen failure behaviour.
@@ -160,6 +169,31 @@ impl EvidenceJournal {
     /// and under [`EvidenceProfile::Strict`] each refused its action.
     pub fn append_timeouts(&self) -> u64 {
         self.inner.waits().timed_out(mycelium_core::local_wait::LocalWait::JournalAppend)
+    }
+
+    /// How many refusals were answered and **not recorded**, because as many as may wait for the disk already did, and the
+    /// rest of the queue is for permits and execution records (#1079). The journal and the audit chain hold no trace of them: this count is all there is.
+    pub fn refusals_without_room(&self) -> u64 {
+        self.refusals_without_room.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Append a refusal's record unless as many as may wait already do; then `None`, and counted. Nothing runs on a refusal, so its answer does not depend on its record: a flood of them must
+    /// not refuse the permits that do.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) async fn append_refusal(&self, bytes: Vec<u8>) -> Option<Result<Appended, JournalError>> {
+        match self.inner.append_where_there_is_room(bytes).await {
+            Err(JournalError::Saturated) => {
+                self.refusals_without_room.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                #[cfg(feature = "metrics")]
+                metrics::counter!("mycelium_evidence_refusals_not_recorded_total", "reason" => "queue_room").increment(1);
+                if let Some(unsaid) = self.warned.admit(mycelium_core::sim_seam::mono_now_ns(), 60_000_000_000) {
+                    tracing::warn!(unsaid, "as many refusals as may wait for the evidence journal's disk do, so more are answered and not \
+                        recorded (counted in evidence_refusals_not_recorded; said once a minute, `unsaid` more since)");
+                }
+                None
+            }
+            other => Some(other),
+        }
     }
 
     /// Append one evidence record, returning only once it is fsynced.
@@ -218,8 +252,14 @@ impl EvidenceJournal {
     /// `profile`. For tests whose verdict is decided on the journal's acknowledged records but whose subject is not
     /// durability — a real file makes such a verdict depend on fsync finishing inside the journal's 5 s, under either
     /// profile. Durability and the `Strict` refusal are tested on real files and with [`EvidenceJournal::stalled`].
+    /// A journal on a disk that does not answer while `hold` says so (`Journal::open_with_held_sync`).
+    #[cfg(feature = "compliance")]
+    pub(crate) fn held_for_test(path: &Path, profile: EvidenceProfile, hold: Arc<super::journal::HeldSync>) -> Arc<Self> {
+        Self::over(Journal::open_with_held_sync(path, STREAM, hold).unwrap(), profile)
+    }
+
     pub(crate) fn in_memory_for_test(profile: EvidenceProfile) -> Arc<Self> {
-        Arc::new(Self { inner: Journal::in_memory(STREAM), profile })
+        Self::over(Journal::in_memory(STREAM), profile)
     }
 
     /// The records an [`in_memory_for_test`](Self::in_memory_for_test) journal has acknowledged, in order — what

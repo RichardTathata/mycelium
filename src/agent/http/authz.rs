@@ -1729,7 +1729,9 @@ impl Settling {
         // the journal, an abort leaves its delivery unknown — the record may be on disk — so the permit stays counted
         // rather than being taken back from under a record that exists. The retractions below are the only ones.
         provisional.armed = false;
-        let recorded = ae_record(ctx, &evidence).await;
+        // A door on the shadow rung admits what was refused: the action waits for this record as for a permit's.
+        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal } else { Recording::Awaited };
+        let recorded = ae_record(ctx, &evidence, recording).await;
         let journal_sha256 = match recorded {
             Ok(hash) => hash,
             Err(e) => {
@@ -1828,7 +1830,7 @@ pub(crate) async fn ae_record_execution(
     execution: super::action_evaluator::Execution,
 ) {
     let Preflight::Proceed { evidence: decided, .. } = preflight else { return };
-    if let Err(e) = ae_record(ctx, &decided.as_execution(execution)).await {
+    if let Err(e) = ae_record(ctx, &decided.as_execution(execution), Recording::Awaited).await {
         // Whatever the outcome was has happened; the evidence for it has not. For `Execution::None` the outcome is
         // that nothing ran: the journal is left holding the permit's `Attempted` with no record saying otherwise.
         if execution == super::action_evaluator::Execution::None {
@@ -1848,6 +1850,16 @@ pub(crate) async fn ae_record_execution(
     }
 }
 
+/// What waits for a record ([`ae_record`]).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recording {
+    /// An action: a permit's record, or an execution's.
+    Awaited,
+    /// Nothing: a refusal's.
+    OfRefusal,
+}
+
 /// Record one AE decision: **journal first, then a reference into the chain** (AE0 §5).
 ///
 /// The decision document goes to the node-local [journal](super::evidence_journal) — durable,
@@ -1855,6 +1867,10 @@ pub(crate) async fn ae_record_execution(
 /// [`AeReference`](super::action_evaluator::AeReference): the verdict, the identities, the policy
 /// revision, the catalogue id, and the journal record's **content hash**. Nothing else, because the
 /// chain reaches every node and the evidence is not for every node.
+///
+/// `recording` says whether anything waits for the record. A permit's and an execution's always find a place in the journal's
+/// queue before a refusal's does. A refusal that finds none is answered all the same: it is counted, and neither recorded nor
+/// chained, and the histories do not count it (#1079).
 ///
 /// `Err` means *refuse the dispatch*. Which failures refuse is the operator's
 /// [`EvidenceProfile`](super::evidence_journal::EvidenceProfile): the strict profile gates the
@@ -1864,17 +1880,26 @@ pub(crate) async fn ae_record_execution(
 pub(super) async fn ae_record(
     ctx: &Arc<TaskCtx>,
     evidence: &super::action_evaluator::AeEvidence,
+    recording: Recording,
 ) -> Result<Option<String>, String> {
     use super::action_evaluator::{AeReference, EvidenceState};
     use super::evidence_journal::{EvidenceProfile, JournalError};
 
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
-    let (journal_sha256, state, refuse) = match ctx.evidence_journal.get() {
+    let appended = match ctx.evidence_journal.get() {
+        None => None,
+        Some(journal) if recording == Recording::OfRefusal => match journal.append_refusal(bytes).await {
+            Some(appended) => Some((journal, appended)),
+            None => return Ok(None),
+        },
+        Some(journal) => Some((journal, journal.append(bytes).await)),
+    };
+    let (journal_sha256, state, refuse) = match appended {
         // No journal: nothing is recorded, and the reference says exactly that rather than being
         // absent. `with_action_evaluator` warns at attach time so this is never a surprise.
         None => (None, EvidenceState::NotConfigured, None),
-        Some(journal) => match journal.append(bytes).await {
+        Some((journal, appended)) => match appended {
             Ok(appended) => {
                 #[cfg(test)]
                 {

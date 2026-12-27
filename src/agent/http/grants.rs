@@ -264,7 +264,7 @@ pub(super) const GRANT_DECISION_BODY_LIMIT: usize = 64 * 1024;
 /// Nothing here bounds the journal: each refusal costs one appended record, as each evaluator refusal at `/mcp` or
 /// `/a2a` does. The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
 /// (`docs/features/grants.md`).
-async fn record_refusal(
+pub(super) async fn record_refusal(
     ctx: &Arc<TaskCtx>,
     subject: &str,
     decision: &str,
@@ -317,7 +317,7 @@ async fn record_refusal(
     let decided = ae::Decision::new(*verdict, detail, "").checking(checked);
     let mut evidence = ae::AeEvidence::for_decision(&envelope, &decided, ae::Execution::None, ENFORCEMENT_POINT_GRANT_ISSUE);
     evidence.signed_decision = signed_decision;
-    if let Err(e) = ae_record(ctx, &evidence).await {
+    if let Err(e) = ae_record(ctx, &evidence, super::authz::Recording::OfRefusal).await {
         // The refusal stands either way: nothing runs on it.
         tracing::warn!(code, subject, error = ?e, "a grant decision's refusal could not be recorded in the evidence journal; it is refused all the same");
     }
@@ -600,7 +600,7 @@ impl GrantRefusal {
     }
 
     /// A refusal on authority grounds before the evaluator, with the verdict its record carries (#911).
-    fn authority(status: StatusCode, code: &'static str, detail: impl Into<String>, verdict: super::action_evaluator::Verdict) -> Self {
+    pub(super) fn authority(status: StatusCode, code: &'static str, detail: impl Into<String>, verdict: super::action_evaluator::Verdict) -> Self {
         GrantRefusal::Authority { status, code, detail: detail.into(), verdict, evaluated: None }
     }
 
