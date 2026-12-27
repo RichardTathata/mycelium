@@ -359,6 +359,44 @@ fn a_stolen_key_is_never_forgotten_for_a_retired_one() {
     assert!(!keeps(&first) && keeps(&earlier));
 }
 
+/// **More signers than are remembered do not bring a key back.** Of more than four that ended one key, those certified last leave first.
+/// A record falls only with a signer dated ahead, and that is certified last: what stays stands, whoever signed it. A thief with
+/// several of the node's older keys can push an honest record out, and only by leaving records that stand.
+#[test]
+fn a_fifth_signer_pushes_out_no_record_that_must_stand() {
+    use super::revocation::EndedKeys;
+    let node: NodeId = "127.0.0.1:9000".parse().unwrap();
+    let (ca, fleet) = shared_ca();
+    let old = record_of(ca, &node, &key(1), T, 2099);
+    let signed = |by: u8, first: u64, cut_off: u64| {
+        let r = record_of(ca, &node, &key(by), first, 2099);
+        SignedRevocation::decode(&revocation_by(&node, *fleet, (&secret_pair(&key(by)), &r), (public(&key(1)), &old), RevocationKind::Stolen, cut_off).1).unwrap()
+    };
+    // Three older keys in a thief's hands, the honest one, and two dated ahead, whose word is the earliest and will fall.
+    let ahead = mycelium_core::sim_seam::wall_now_ms() + 86_400_000;
+    let ahead_ca = fresh("ahead-ca");
+    for f in ["ca-cert.pem", "ca-key.pem"] {
+        std::fs::copy(ca.join(f), ahead_ca.join(f)).unwrap();
+    }
+    let records = [signed(2, T + 1, 50), signed(3, T + 2, 50), signed(4, T + 3, 50), signed(5, T + 4, 40), signed(6, ahead, 2), signed(7, ahead + 1, 1)];
+    for turn in 0..records.len() {
+        let ended = EndedKeys::default();
+        for i in 0..records.len() {
+            ended.add_for_test(&node, &records[(turn + i) % records.len()]);
+        }
+        assert_eq!(ended.signers_for_test(&node), 4);
+        let ends = super::ca_ended::CaEnded::default();
+        for (key, first) in [(6, ahead), (7, ahead + 1)] {
+            // Made while that date was to come, so its time is not raised.
+            let word = by_ca(&ahead_ca, &node, &record_of(&ahead_ca, &node, &self::key(key), first, 2099), RevocationKind::Stolen, T);
+            ends.add_for_test(&word);
+        }
+        ended.uphold(&node, &ends.of(&node), &std::collections::HashMap::new());
+        assert!(ended.keys_for_test(&node).contains(&public(&key(1))), "BACK: with the records from {turn} on");
+    }
+    let _ = std::fs::remove_dir_all(&ahead_ca);
+}
+
 /// **A theft is recorded with its time or not at all**, through the route an operator uses; and the other route lists what this node
 /// counts, each with the record that proves it.
 ///
@@ -448,8 +486,8 @@ async fn a_retired_key_is_for_the_past_and_a_stolen_one_for_nothing() {
     assert!(said_again, "the role claim is gone with the key that signed it");
 }
 
-/// **A pile of junk delays a genuine record and never hides it**, also when no key that signed one is known here: a fold checks so
-/// many records for the first time and remembers what it found, so the next one goes on where it stopped.
+/// **Junk delays a genuine record**, also when no key that signed one is known here: a fold checks so many records for the first time and
+/// remembers what it found while they are in the store, so the next one goes on where it stopped.
 ///
 /// Seen failing first with nothing remembered: each fold checked the same records, and never came to the others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -546,32 +584,174 @@ async fn a_stolen_key_dated_ahead_takes_no_name_over_once_the_ca_has_ended_it() 
     assert_eq!(seen, [([false, true], [false, true]); 2], "TAKEN OVER: (stolen, live) trusted, with the CA's word first and last, and after a restart");
 }
 
-/// **What a node ended before the theft stays ended** when the CA ends the key it did that with: an earlier key does not come
-/// back to life with it.
+/// The record by which `by` ends the key certified in `of`.
+fn ended_by(ca: &Path, node: &NodeId, by: (&SigningKey, &[u8]), of: &[u8], cut_off: u64, stamp: u64) -> (String, Vec<u8>) {
+    let e = super::revocation_record::Ending { node, kind: RevocationKind::Stolen, cut_off, stamp, reason: None, revoker_record: by.1.to_vec(), revoked_record: of.to_vec() };
+    let r = SignedRevocation::sign(fleet_of(ca), &secret_pair(by.0), e).unwrap();
+    (r.path(), r.encode().to_vec())
+}
+
+fn certificate(node: &NodeId, sk: &SigningKey, record: &[u8]) -> (String, Vec<u8>) {
+    (revocation::cert_record_key(node, &public(sk)), record.to_vec())
+}
+
+/// **Ending a key brings back none that it ended**: not one the node ended with it honestly, whatever time the operator gives for the
+/// theft, and not an older one that the thief ended, which cannot be told from it. A key certified after the ended one is out of
+/// its reach.
+///
+/// Seen failing first: with a time between the two, the key the node had called stolen was trusted again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ending_a_key_brings_back_none_that_it_ended_before() {
-    let dir = fresh("before");
-    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+async fn ending_a_key_brings_back_none_that_it_ended() {
     let node: NodeId = "127.0.0.1:9100".parse().unwrap();
-    let (old, next) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099));
-    let cut_off = pack(T + 2_000, 0);
-    put(&a, revocation_by(&node, fleet_of(&dir), (&secret_pair(&key(2)), &next), (public(&key(1)), &old), RevocationKind::Retired, cut_off));
-    a.carry_ca_revocation(&by_ca(&dir, &node, &next, RevocationKind::Stolen, T + 5_000)).unwrap();
-    // The thief ends another key that was there before the theft, and says so after it.
-    let live = record_of(&dir, &node, &key(3), T + 500, 2099);
-    put(&a, (revocation::cert_record_key(&node, &public(&key(3))), live.clone()));
-    put(&a, revocation_by(&node, fleet_of(&dir), (&secret_pair(&key(2)), &next), (public(&key(3)), &live), RevocationKind::Stolen, pack(T + 9_000, 0)));
-    let ends = [1, 2, 3].map(|k| end_of(&a, &node, &key(k)));
-    // A node with no room for another stolen key is trusted by its newest key alone, and the ended one is not that.
-    a.task_ctx.identity_ledger.saturated.pin().insert(node.clone());
-    revocation::refresh_through_for_test(&a.task_ctx);
-    let newest = a.task_ctx.trusted_keys(&node);
+    let mut seen = Vec::new();
+    // Before the key was certified, between that and what it ended, and after both.
+    for since in [T + 900, T + 2_500, T + 9_500] {
+        let dir = fresh("before");
+        let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+        let of = |seed: u8, first: u64| record_of(&dir, &node, &key(seed), first, 2099);
+        let (old, next, other, live) = (of(1, T), of(2, T + 1_000), of(3, T + 500), of(4, T + 1_500));
+        for (seed, r) in [(1, &old), (2, &next), (3, &other), (4, &live)] {
+            put(&a, certificate(&node, &key(seed), r));
+        }
+        put(&a, ended_by(&dir, &node, (&key(2), &next), &old, pack(T + 800, 0), pack(T + 3_000, 0)));
+        put(&a, ended_by(&dir, &node, (&key(2), &next), &other, 1, pack(T + 9_000, 0)));
+        put(&a, ended_by(&dir, &node, (&key(2), &next), &live, 1, pack(T + 9_000, 0)));
+        a.carry_ca_revocation(&by_ca(&dir, &node, &next, RevocationKind::Stolen, since)).unwrap();
+        let ended = [1, 2, 3, 4].map(|k| end_of(&a, &node, &key(k)).is_some());
+        // A node with no room for another stolen key is trusted by its newest key alone, and one the CA ended is not that.
+        put(&a, certificate(&node, &key(5), &of(5, T + 900)));
+        a.task_ctx.identity_ledger.ca_ended.add_for_test(&by_ca(&dir, &node, &live, RevocationKind::Stolen, T + 1_500));
+        a.task_ctx.identity_ledger.saturated.pin().insert(node.clone());
+        revocation::refresh_through_for_test(&a.task_ctx);
+        let newest = a.task_ctx.trusted_keys(&node);
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        seen.push(ended);
+        assert_eq!(newest, [public(&key(5))], "a full node's newest key");
+    }
+    assert_eq!(seen, [[true, true, true, false]; 3], "BACK: (honestly ended, ended by the CA, ended by the thief, certified later) ended");
+}
+
+/// **A thief's record does not stand in for an honest one**: it ends the same key with an earlier cut-off, a delete marker covers the
+/// honest record, and then the CA ends the thief's key, whose word falls with it, since that key was dated ahead. The key that was
+/// honestly ended stays ended.
+///
+/// Seen failing first: only the record with the earliest cut-off was remembered, and the older key was trusted again.
+#[cfg(not(feature = "sim"))]
+#[tokio::test]
+async fn a_thiefs_record_does_not_stand_in_for_an_honest_one() {
+    use mycelium_core::sim_seam::{step_wall_clock_for_test as step, wall_now_ms};
+    const DAY: u64 = 86_400_000;
+    let dir = fresh("masked");
+    let certs = dir.join("tls");
+    let mut cfg = config(alloc_port(), &certs, vec![]);
+    cfg.persistence = Some(persisted(dir.join("data")));
+    let (id, a) = started(cfg.clone()).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let now = wall_now_ms();
+    let of = |seed: u8, first: u64| record_of(&certs, &node, &key(seed), first, 2099);
+    let (old, next, ahead) = (of(1, T), of(2, T + 1_000), of(3, now + DAY));
+    for (seed, r) in [(1, &old), (2, &next), (3, &ahead)] {
+        put(&a, certificate(&node, &key(seed), r));
+    }
+    let honest = ended_by(&certs, &node, (&key(2), &next), &old, pack(T + 800, 0), pack(T + 2_000, 0));
+    put(&a, honest.clone());
+    // Made before that key's date: after it, the CA could not tell that it was dated ahead.
+    let word = by_ca(&certs, &node, &ahead, RevocationKind::Stolen, now - DAY);
+    step(2 * DAY as i64);
+    put(&a, ended_by(&certs, &node, (&key(3), &ahead), &old, 1, pack(now + DAY, 0)));
+    let _ = a.kv().delete(honest.0);
+    a.carry_ca_revocation(&word).unwrap();
+    let there = end_of(&a, &node, &key(1));
     a.shutdown().await;
+    drop(a);
+    let again = GossipAgent::new(id, cfg);
+    again.start().await.unwrap();
+    revocation::refresh_through_for_test(&again.task_ctx);
+    let restarted = end_of(&again, &node, &key(1));
+    again.shutdown().await;
+    step(0);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(ends[2], None, "ENDED: by a thief, after the theft");
-    assert_eq!(newest, [public(&key(3))], "a full node's newest key");
-    assert_eq!(ends[1].map(|e| e.stolen), Some(Some(pack(T + 5_000, 0))));
-    assert_eq!(ends[0].map(|e| e.cut_off), Some(cut_off), "BACK: the key that was replaced before the theft");
+    assert_eq!((there, restarted).0.map(|e| e.cut_off), Some(pack(T + 800, 0)), "BACK: the honestly ended key");
+    assert_eq!(restarted, there, "and after a restart");
+}
+
+/// **Junk holds up no record that is carried, and hides none that arrives.** A member has written thousands of records beside it: bytes
+/// that are none, and well-formed ones no CA signed. The CA's record carried at a node is in force there when that returns; one that
+/// comes over gossip, and a node's own, are found once the junk has been looked at.
+///
+/// Seen failing first: the carried key was still trusted, and past 4,096 pieces of junk no record was ever found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn junk_holds_up_no_carried_record_and_hides_none() {
+    let dir = fresh("pile");
+    let (ia, a) = started(config(alloc_port(), &dir, vec![])).await;
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia])).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let of = |seed: u8, first: u64| record_of(&dir, &node, &key(seed), first, 2099);
+    let (old, stolen, next) = (of(1, T), of(2, T + 1_000), of(3, T + 500));
+    let file = by_ca(&dir, &node, &stolen, RevocationKind::Stolen, T + 2_000);
+    let good = crate::SignedCaRevocation::from_pem(&file).unwrap();
+    // Into B's store alone, before anything genuine: garbage under both prefixes, and records that parse.
+    let put_b = |path: String, value: Vec<u8>| drop(mycelium_core::ops::kv_set(&b.task_ctx, path.into(), value.into()));
+    let ours = ended_by(&dir, &node, (&key(2), &stolen), &old, 1, 2);
+    let mut forged = SignedRevocation::decode(&ours.1).unwrap();
+    for i in 0..4_300u64 {
+        put_b(good.path().rsplit_once('/').map(|(base, _)| format!("{base}/{i:064x}")).unwrap(), vec![1; 8]);
+        put_b(format!("{REVOCATION_PREFIX}{node}/{i:064x}/{}/stolen", revocation::hex32(&public(&key(2)))), vec![1; 8]);
+    }
+    for i in 0..300u64 {
+        let mut r = good.clone();
+        r.revocation.reason = Some(format!("junk {i}"));
+        put_b(r.path(), r.encode());
+        forged.revocation.reason = Some(format!("junk {i}"));
+        forged.revoker_record = record_of(&dir, &node, &SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[9; 24]].concat().try_into().unwrap()), T + 9_000, 2099);
+        forged.revocation.revoker_certificate = mycelium_core::tls::sha256(&forged.revoker_record);
+        put_b(forged.path(), forged.encode().to_vec());
+    }
+    for (seed, r) in [(1, &old), (2, &stolen), (3, &next)] {
+        put(&a, certificate(&node, &key(seed), r));
+    }
+    let known = within(20, || b.task_ctx.trusted_keys(&node).len() == 3).await;
+    // Carried at B, over the junk there.
+    let third = by_ca(&dir, &node, &next, RevocationKind::Stolen, T + 600);
+    let carried = b.carry_ca_revocation(&third).is_ok() && end_of(&b, &node, &key(3)).is_some();
+    // Arriving at B from A.
+    put(&a, ours);
+    a.carry_ca_revocation(&file).unwrap();
+    let arrived = within(60, || [1, 2].iter().all(|k| end_of(&b, &node, &key(*k)).is_some())).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(known, "setup");
+    assert!(carried, "NOT IN FORCE: when carrying it returned");
+    assert!(arrived, "HIDDEN: behind the junk");
+}
+
+/// A record of the CA that could not be written to the journal is written at a later round, so a restart finds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cas_record_is_journaled_again_when_that_failed() {
+    let dir = fresh("journal");
+    let certs = dir.join("tls");
+    let mut cfg = config(alloc_port(), &certs, vec![]);
+    cfg.persistence = Some(persisted(dir.join("data")));
+    let (_, a) = started(cfg).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let ledger = &a.task_ctx.identity_ledger;
+    let path = dir.join("again.journal");
+    // No journal takes it now.
+    drop(ledger.close_journal());
+    a.carry_ca_revocation(&by_ca(&certs, &node, &record_of(&certs, &node, &key(1), T, 2099), RevocationKind::Stolen, T)).unwrap();
+    ledger.open_journal(&path).unwrap();
+    let entries = || super::journal::read_journal(&path).map_or(0, |e| e.len());
+    super::ca_ended::republish(&a.task_ctx);
+    let written = within(10, || entries() == 1).await;
+    let settled = within(10, || ledger.ca_ended.all_on_disk_for_test()).await;
+    super::ca_ended::republish(&a.task_ctx);
+    a.shutdown().await;
+    let once = entries();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(written && settled, "LOST: at the next restart");
+    assert_eq!(once, 1, "and written once");
 }
 
 /// **The CA ends the key a node signs with now**, which the node itself cannot: carried in at another member, whose peers refuse

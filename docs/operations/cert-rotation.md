@@ -220,10 +220,24 @@ Members stop talking to a node as soon as its key has ended, so **the node may n
 logs refused connections. Carry the file to that node as well, if it is yours and still runs. It then logs that its key was revoked,
 and refuses to start with that key again.
 
-**What it does to revocations the stolen key signed.** Those it signed by the time you gave, for keys that were certified before
-that, still count: they were the node's own. All others stop counting, and a key they ended is good again. So a time that is too
-late can leave the thief's work standing, and here too an early time is the safer one. A time given later adds a second record; the
-earlier time holds.
+**What it does to revocations the stolen key signed.** They stand, whatever time you give. A thief can write any date into one, so
+the node's own cannot be told from the thief's, and a key that was once called stolen must not come back. It costs little: the stolen
+key can only have ended keys certified before it, which the node had replaced already. **A key you issue afterwards is out of its reach.** If the
+thief ended an older key that was still in use, issue a new one for it.
+
+There is one exception, for **a key dated ahead** by a clock that was wrong. If the time you give is before the date in its
+certificate, nothing it ended stands, so it cannot end the key in use when its date comes. For such a key give the present time or
+an earlier one. **Do it before that date comes.** After it the CA cannot tell that the key was dated ahead, and raises the time to its date:
+if the thief has ended the key in use by then, that stays ended, and you issue a new one.
+
+**What a wrong time costs here:**
+
+- **Too early:** the history the key signed counts for nothing in any case. The earlier the time, the more honest records will be
+  dropped once [cut-offs are applied to stored values](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet). A time
+  before the key was first certified is raised to that moment, and the command says so.
+- **Too late:** what the thief signed before it will then count as the node's own, and nothing can show it.
+
+In doubt give an early time. A time given later adds a second record; the earlier time holds.
 
 **With a successor CA.** `tls commit` copies the list, so the successor does not certify the key again. The file itself is signed by
 the old CA: carry it while the fleet still trusts that CA. Members that counted it keep it. A member that trusts the successor alone

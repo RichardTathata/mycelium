@@ -4,11 +4,12 @@
 //! trusts signed counts. It is remembered for good, with the identity journal under `[persistence]`, and stays counted when
 //! that CA is trusted no longer.
 //!
-//! **What it does to the ended key's own revocations.** A thief who holds a later key would otherwise end the live one with it.
-//! So a revocation signed by a key the CA ended counts only if it says it was made by the cut-off, and the key it ends was
-//! certified before that ([`Ends::upholds`]). The thief can write any stamp, but cannot make the CA have certified the live key
-//! before the theft. What the honest node ended with that key before the cut-off stays ended. Every reader decides this from the
-//! records alone, so the order they arrive in does not matter.
+//! **What it does to the ended key's own revocations.** What a key ended stays ended when the CA ends that key, whatever stamp the
+//! records bear: a stamp is what the thief writes, so an honest record cannot be told from a thief's by it. There is one
+//! exception. A key first certified **after** the cut-off was never honestly in use, and nothing it ended stands
+//! ([`Ends::upholds`]): that is a key dated ahead by a clock that was wrong, which would otherwise end the live one on its date.
+//! A key ends only keys certified before it, so a live key issued since is out of the thief's reach either way. Every reader
+//! decides this from the certificates alone, so the order the records arrive in does not matter.
 //!
 //! **Hiding.** Anybody can put a tombstone over a record. Each member that counted it writes it back at its next periodic
 //! check, where it is missing, and the store's copy is only for members that do not know it yet.
@@ -20,20 +21,61 @@ use crate::node_id::NodeId;
 use mycelium_core::removal::{KeyEnd, RevocationKind};
 use mycelium_core::tls::ca_revocation::{SignedCaRevocation, CA_REVOCATION_PREFIX};
 use mycelium_core::tls::{sha256, NodeTls};
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-/// Records checked for the first time in one pass over a node; the others wait for the next.
+/// Signatures checked in one pass over a node. When more wait, another pass follows at once (`IdentityLedger::more`).
 const FRESH_PER_PASS: usize = 64;
-/// Records remembered as checked. Emptied when full.
-const JUDGED_MAX: usize = 4_096;
+
+/// A record this node has counted, and whether the journal holds it.
+#[derive(Clone)]
+struct Held {
+    record: SignedCaRevocation,
+    durable: Arc<AtomicBool>,
+}
 
 /// The CA's revocations this node has counted, by node, each once.
 #[derive(Default)]
 pub(crate) struct CaEnded {
-    by_node: papaya::HashMap<NodeId, Vec<SignedCaRevocation>>,
-    /// Records of the store that no CA here signed, by the hash of path and bytes, and the roots generation that said so.
-    refused: papaya::HashMap<[u8; 32], u64>,
+    by_node: papaya::HashMap<NodeId, Vec<Held>>,
+    /// The store's records that no CA here signed.
+    refused: Judged<()>,
+}
+
+/// What this node found when it checked a node's records, by the hash of path and bytes. **It covers exactly the records the last
+/// pass saw**, so it is as large as what the store holds, and no pile of junk pushes out what is known of the rest.
+pub(crate) struct Judged<T>(papaya::HashMap<NodeId, Arc<HashMap<[u8; 32], Verdict<T>>>>);
+
+impl<T> Default for Judged<T> {
+    fn default() -> Self {
+        Self(papaya::HashMap::default())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Verdict<T> {
+    /// The roots generation it was reached under.
+    pub(crate) generation: u64,
+    /// When to look again, ms: for a certificate dated ahead of the clock. `u64::MAX` for never.
+    pub(crate) again_ms: u64,
+    pub(crate) said: T,
+}
+
+impl<T> Verdict<T> {
+    pub(crate) fn holds(&self, generation: u64, now_ms: u64) -> bool {
+        self.generation == generation && now_ms < self.again_ms
+    }
+}
+
+impl<T> Judged<T> {
+    pub(crate) fn of(&self, node: &NodeId) -> Arc<HashMap<[u8; 32], Verdict<T>>> {
+        self.0.pin().get(node).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn keep(&self, node: &NodeId, seen: HashMap<[u8; 32], Verdict<T>>) {
+        if seen.is_empty() { self.0.pin().remove(node); } else { self.0.pin().insert(node.clone(), Arc::new(seen)); }
+    }
 }
 
 /// One node's keys the CA ended, and since when.
@@ -45,17 +87,17 @@ impl Ends {
         &self.0
     }
 
-    /// Whether a revocation that `revoker` signed and stamped `stamp` stands: `false` when the CA ended `revoker` and the
-    /// record is, or must be, from after that. `revoked_first_ms`: when the CA first certified the key it ends.
-    pub(crate) fn upholds(&self, revoker: &[u8; 32], stamp: u64, revoked_first_ms: u64) -> bool {
-        self.0.get(revoker).is_none_or(|end| stamp <= end.cut_off && mycelium_core::hlc::pack(revoked_first_ms, 0) <= stamp)
+    /// Whether what `revoker` ended stands, though the CA may have ended `revoker` since. `revoker_first_ms`: when the CA first
+    /// certified it. The keys it ended were certified before that, so by the cut-off as well.
+    pub(crate) fn upholds(&self, revoker: &[u8; 32], revoker_first_ms: u64) -> bool {
+        self.0.get(revoker).is_none_or(|end| mycelium_core::hlc::pack(revoker_first_ms, 0) <= end.cut_off)
     }
 }
 
 impl CaEnded {
     pub(crate) fn of(&self, node: &NodeId) -> Ends {
         let mut out: HashMap<[u8; 32], KeyEnd> = HashMap::new();
-        for r in self.by_node.pin().get(node).into_iter().flatten() {
+        for r in self.by_node.pin().get(node).into_iter().flatten().map(|h| &h.record) {
             out.entry(r.revocation.revoked_key).and_modify(|e| *e = e.and(r.end())).or_insert(r.end());
         }
         Ends(out)
@@ -63,66 +105,83 @@ impl CaEnded {
 
     /// Those records, in one order everywhere.
     pub(crate) fn records(&self, node: &NodeId) -> Vec<SignedCaRevocation> {
-        let mut all = self.by_node.pin().get(node).cloned().unwrap_or_default();
+        let mut all: Vec<_> = self.by_node.pin().get(node).into_iter().flatten().map(|h| h.record.clone()).collect();
         all.sort_by_cached_key(SignedCaRevocation::path);
         all
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_for_test(&self, text: &str) {
+        self.add(&SignedCaRevocation::from_pem(text).unwrap(), true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn all_on_disk_for_test(&self) -> bool {
+        self.by_node.pin().values().flatten().all(|h| h.durable.load(Ordering::Acquire))
     }
 
     pub(crate) fn nodes(&self) -> Vec<NodeId> {
         self.by_node.pin().keys().cloned().collect()
     }
 
-    /// Count `r`; whether it is new here. Its signature has been checked, now or before it was journaled.
-    pub(crate) fn add(&self, r: &SignedCaRevocation) -> bool {
-        let mut new = false;
+    /// Count `r`, whose signature has been checked, now or before it was journaled. When it is new here, the mark that says
+    /// whether the journal holds it (`durable`).
+    pub(crate) fn add(&self, r: &SignedCaRevocation, durable: bool) -> Option<Arc<AtomicBool>> {
+        let new = Held { record: r.clone(), durable: Arc::new(AtomicBool::new(durable)) };
+        let mut added = false;
         self.by_node.pin().compute(r.revocation.node_id.clone(), |held| {
             let held = held.map(|(_, v)| v.as_slice()).unwrap_or_default();
-            new = !held.contains(r);
-            if new { papaya::Operation::Insert([held, std::slice::from_ref(r)].concat()) } else { papaya::Operation::Abort(()) }
+            added = !held.iter().any(|h| h.record == *r);
+            if added { papaya::Operation::Insert([held, std::slice::from_ref(&new)].concat()) } else { papaya::Operation::Abort(()) }
         });
-        new
+        added.then_some(new.durable)
     }
 }
 
-/// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys.
+/// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys. A value that is no
+/// such record, or lies at another path than its own, costs a parse and no signature.
 pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Ends {
     let ledger = &ctx.identity_ledger;
-    let (held, mut fresh) = (&ledger.ca_ended, 0usize);
-    let known = held.records(node);
+    let (held, generation, now) = (&ledger.ca_ended, tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms());
+    let counted: HashSet<String> = held.records(node).iter().map(SignedCaRevocation::path).collect();
+    let (before, mut seen, mut fresh, mut waiting) = (held.refused.of(node), HashMap::new(), 0usize, 0u64);
     for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CA_REVOCATION_PREFIX}{node}/")) {
-        if known.iter().any(|r| r.path() == *path) {
+        if counted.contains(&*path) {
             continue;
         }
         let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
-        if held.refused.pin().get(&digest) == Some(&tls.roots_generation()) {
-            continue;
-        }
-        fresh += 1;
-        if fresh > FRESH_PER_PASS {
-            ledger.over_cap.fetch_add(1, Ordering::Relaxed);
+        if let Some(known) = before.get(&digest).filter(|v| v.holds(generation, now)) {
+            seen.insert(digest, *known);
             continue;
         }
         let read = SignedCaRevocation::decode(&bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == *path);
-        let (generation, signed) = read.as_ref().map_or((tls.roots_generation(), false), |r| tls.verify_ca_revocation(r));
+        let (at, signed) = match &read {
+            Some(_) if fresh == FRESH_PER_PASS => {
+                waiting += 1;
+                continue;
+            }
+            Some(r) => {
+                fresh += 1;
+                tls.verify_ca_revocation(r)
+            }
+            None => (generation, false),
+        };
         match read.filter(|_| signed) {
             Some(r) => count(ctx, tls, &r),
-            None => {
-                let refused = held.refused.pin();
-                if refused.len() >= JUDGED_MAX {
-                    refused.clear();
-                }
-                refused.insert(digest, generation);
-            }
+            None => drop(seen.insert(digest, Verdict { generation: at, again_ms: u64::MAX, said: () })),
         }
+    }
+    held.refused.keep(node, seen);
+    if waiting > 0 {
+        ledger.over_cap.fetch_add(waiting, Ordering::Relaxed);
+        ledger.more.notify_one();
     }
     held.of(node)
 }
 
 fn count(ctx: &TaskCtx, tls: &NodeTls, signed: &SignedCaRevocation) {
-    if !ctx.identity_ledger.ca_ended.add(signed) {
-        return;
-    }
-    ctx.identity_ledger.journal_ca_record(signed.encode());
+    let Some(durable) = ctx.identity_ledger.ca_ended.add(signed, false) else { return };
+    ctx.identity_ledger.journal_ca_record(signed.encode(), durable);
     let r = &signed.revocation;
     let (node, key, since_ms) = (&r.node_id, hex32(&r.revoked_key), mycelium_core::hlc::physical_ms(r.cut_off));
     if *node == ctx.node_id && r.revoked_key == tls.verifying_key_bytes() {
@@ -135,12 +194,15 @@ fn count(ctx: &TaskCtx, tls: &NodeTls, signed: &SignedCaRevocation) {
 }
 
 /// Write back each counted record the store does not hold; how many. Run at the periodic check: the first member there writes
-/// it, and the others then find it.
+/// it, and the others then find it. And try the journal again for one it has not taken.
 pub(crate) fn republish(ctx: &TaskCtx) -> usize {
     let held = &ctx.identity_ledger.ca_ended;
     let mut n = 0;
     for r in held.nodes().iter().flat_map(|node| held.records(node)) {
         n += usize::from(write(ctx, &r));
+    }
+    for h in held.by_node.pin().values().flatten().filter(|h| !h.durable.load(Ordering::Acquire)) {
+        ctx.identity_ledger.journal_ca_record(h.record.encode(), Arc::clone(&h.durable));
     }
     if n > 0 {
         tracing::warn!(records = n, "wrote back revocations by the fleet's CA that were missing from the store");
@@ -168,6 +230,8 @@ pub(crate) fn carry(ctx: &TaskCtx, text: &str) -> Result<SignedCaRevocation, Gos
         return Err(err("no CA that this node trusts signed it: it is another fleet's, or was changed".into()));
     }
     write(ctx, &r);
+    // Counted here, and not when a fold comes to it: it has just been checked, and others may lie before it in the store.
+    count(ctx, tls, &r);
     super::revocation::refresh_through(ctx);
     Ok(r)
 }

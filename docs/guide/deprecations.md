@@ -12755,6 +12755,12 @@ every node holds it twice for each key of each node
 **What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader compares a record's date with it:
 [what-is-proven.md](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet).
 
+**A retired key can still sign two standing records**, a member's removal and a capability policy, where an authority or a policy names a
+**member** as its signer. They are read under the keys the member has now and those it retired, or a rotation would take back every one it had
+signed. So whoever holds a copy of a key that was only replaced can remove a member, and a removal cannot be undone. Call the
+key stolen if a copy may exist: it then signs neither. An authority with a key of its own, outside the member keys, is not affected
+([what-is-proven.md](../operations/what-is-proven.md#a-retired-key-signs-no-new-standing-record)).
+
 **Who is affected.** Whoever rotates or revokes a node's key, in code or over HTTP.
 
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for the route, which refuses by name, and **no** for what ends with a

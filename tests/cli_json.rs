@@ -975,10 +975,15 @@ mod identity {
         let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(no_time.status.code() == Some(2) && err(&no_time).contains("neither has a default") && err(&no_time).contains("too late"), "{}", err(&no_time));
         let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
-        let (said, carried) = (json(&said), json(&carried));
+        // The key was made a moment ago, so the time given is raised to that, and the command says so.
+        assert!(err(&said).contains("cannot have been stolen or replaced before"), "{}", err(&said));
+        let (said, mut carried) = (json(&said), json(&carried));
+        assert_eq!(carried["revocation"]["cut_off_ms"], said["cut_off_ms"]);
+        assert_eq!(carried["revocation"]["cut_off"].as_u64().map(|c| c >> 16), said["cut_off_ms"].as_u64());
         let half = said["revoked_key"].as_str().unwrap().to_string();
         assert_eq!(before["revocations"], serde_json::json!([]), "NOT CARRIED: and already in force");
         assert_eq!(after["revocations"][0], carried["revocation"], "the list has what was carried");
+        carried["revocation"]["cut_off"] = Value::String("the same, as a stamp".into());
         let vars: Vars<'_> = &[("OUT", &file), ("KEY", &half)];
         assert_golden("tls-revoke.json", &said, vars);
         assert_golden("identity-carry.json", &carried, vars);

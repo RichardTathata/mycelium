@@ -1935,7 +1935,12 @@ impl GossipAgent {
         let ctx         = Arc::clone(&self.task_ctx);
         self.spawn_task(async move {
             let mut shutdown_rx = shutdown_rx;
+            // A pile of records is checked a slice at a time, and the other tasks get their turn between.
+            let mut more = false;
             loop {
+                if std::mem::take(&mut more) {
+                    tokio::task::yield_now().await;
+                }
                 tokio::select! { biased;
                     _ = shutdown_rx.wait_for(|v| *v) => break,
                     res = rx.changed() => { if res.is_err() { break; } }
@@ -1948,6 +1953,11 @@ impl GossipAgent {
                     res = ca_rx.changed() => {
                         if res.is_err() { break; }
                         super::revocation::refresh(&ctx);
+                        continue;
+                    }
+                    _ = ctx.identity_ledger.more.notified() => {
+                        super::revocation::refresh(&ctx);
+                        more = true;
                         continue;
                     }
                     res = client_rx.changed() => {

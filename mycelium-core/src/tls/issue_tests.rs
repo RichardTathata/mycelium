@@ -252,6 +252,11 @@ fn a_key_the_ca_revokes_is_certified_no_more_and_holds_nothing_up() {
     let issued = issue("b").expect("HELD UP: by a key the CA revoked");
     let first = NodeRecord::parse(&node_record::from_pem(&issued).unwrap()).unwrap().first_issued_ms;
     assert!(first <= wall_now_ms() + 1, "DATED AHEAD: after a revoked key's date");
+    // Before the key was made it cannot have been stolen; but a key dated ahead keeps the time it was given.
+    assert_eq!(by[0].end().stolen, Some(crate::hlc::pack(now - DAY, 0)));
+    let raised = revoke(&ca, &id(), RevokedKey::Certificate(&issued), Stolen, now - DAY, None).unwrap();
+    assert_eq!(raised.end().stolen, Some(crate::hlc::pack(first, 0)), "NOT RAISED: a time before the key was first certified");
+    assert_eq!(list().last().unwrap().revoked.as_ref().unwrap().cut_off_ms, first, "and the list says it");
     // A node that signs for itself with that key beside the CA, and beside its successor.
     commit_successor(&ca, &next).unwrap();
     for ca in [&ca, &next] {
