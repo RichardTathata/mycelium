@@ -1736,12 +1736,34 @@ pub(crate) fn verifying_public_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<sig
     verifying_keys_for(ctx, node).iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
 }
 
-/// Is `carried` a signature of `node`'s over `payload` as a record of `domain`, in this node's fleet, under a key that counts
-/// for `node` now ([`verifying_public_keys_for`])?
+/// The keys this node itself has retired, each with the last moment (ms) it signed for this node. **What a node wrote stays its own
+/// over a rotation**: with these it reads its own windows, checkpoints, grants, uses and releases back, each only if made by
+/// then. For its own records alone: whoever kept a copy of a retired key can sign with it, so nobody else takes one, and a key this
+/// node called stolen is not among them.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str) -> bool {
-    let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
-    sig::verify(domain, tls.fleet(), &verifying_public_keys_for(ctx, node), payload, &carried).is_ok()
+pub(crate) fn own_retired_keys(ctx: &TaskCtx) -> Vec<([u8; 32], u64)> {
+    let Some(standing) = ctx.key_standing.get(&ctx.node_id) else { return Vec::new() };
+    let own = standing.ended.iter().filter(|(key, _)| ctx.is_key_retired(&ctx.node_id, key));
+    own.map(|(key, end)| (*key, mycelium_core::hlc::physical_ms(end.cut_off))).collect()
+}
+
+/// Is `carried` a signature of `node`'s over `payload` as a record of `domain`, in this node's fleet, under a key that counts
+/// for `node` now ([`verifying_public_keys_for`]), or, for a record of this node's own, one it has since retired
+/// ([`own_retired_keys`])? `made_ms` is when the record says it was made.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn made_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &sig::Signature, made_ms: u64) -> bool {
+    let Some(tls) = ctx.tls.get() else { return false };
+    let mut keys = verifying_public_keys_for(ctx, node);
+    if node == &ctx.node_id {
+        keys.extend(own_retired_keys(ctx).iter().filter(|(_, until)| made_ms <= *until).filter_map(|(raw, _)| ctx.sig_keys.ed25519(raw)));
+    }
+    sig::verify(domain, tls.fleet(), &keys, payload, carried).is_ok()
+}
+
+/// [`made_by_node`], for a signature in the form a record carries it.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str, made_ms: u64) -> bool {
+    sig::Signature::from_base64(carried).is_ok_and(|carried| made_by_node(ctx, domain, node, payload, &carried, made_ms))
 }
 
 /// Verify the caller context carried by `req`, if any.

@@ -681,7 +681,7 @@ async fn a_checkpoint_at_a_calls_key_counts_only_as_its_gateways_for_its_call() 
     let ours = n.ctx().tls.get().unwrap().signing_key();
     let (peer, theirs) = ("node:127.0.0.1:7999", ed25519_dalek::SigningKey::from_bytes(&[81u8; 32]));
     let mut members = call_issuer::record_keys(n.ctx());
-    members.insert("127.0.0.1:7999".parse().unwrap(), crate::knowledge::issuer::MemberKeys { retained: vec![theirs.verifying_key().to_bytes()], ..Default::default() });
+    members.members.insert("127.0.0.1:7999".parse().unwrap(), crate::knowledge::issuer::MemberKeys { retained: vec![theirs.verifying_key().to_bytes()], ..Default::default() });
     let key = call_checkpoint_key(&n.gateway(), "c7");
     let counts = |bytes: Vec<u8>| call_issuer::verified_checkpoint(n.fleet(), &key, &bytes, &members).is_some();
     let found = [
@@ -694,6 +694,62 @@ async fn a_checkpoint_at_a_calls_key_counts_only_as_its_gateways_for_its_call() 
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
     assert_eq!((found, at_home), ([true, false, false], true), "its own; another call's; another gateway's; that one at its own key");
+}
+
+/// **What a gateway wrote stays its own over a rotation**, up to the moment its old key retired. A call minted before is cancelled
+/// after, also when the gateway has restarted since and holds the call no more; both of its records are collected, and a use
+/// it gave back reads given back, with nothing counted as forged. What is signed with the old key and dated after that moment
+/// is not this node's, and once the key is called stolen nothing under it is.
+///
+/// Seen failing first: the cancel was `UnknownTerm`, the collector counted the pair unverifiable and kept it, and the release
+/// read `release_forged`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_wrote_stays_its_own_over_a_rotation_and_not_over_a_theft() {
+    use super::grant_use::{own_record_at, UseKind, UseRecord};
+    let n = node(Opts { mint: true, tools: true, ..Opts::default() }).await;
+    let (ctx, me) = (n.ctx(), n.a.node_id().clone());
+    let old = ctx.tls.get().unwrap().signing_key();
+    let before = n.now();
+    let (_framed, cancelled) = n.framed(&me, "quick").await;
+    let (_framed, collected) = n.framed(&me, "quick").await;
+    let marker = "grant/aa/r1/used/gateway";
+    let release = UseRecord::signed(ctx, UseKind::Release, marker, "u1", before + 60_000).unwrap();
+    n.a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
+    let retired = || super::gateway_caller::own_retired_keys(ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
+    assert!(until(|| retired().is_some(), Duration::from_secs(20)).await, "the old key is retired");
+    let ended = retired().unwrap();
+
+    // The gateway holds neither call any more, as after a restart.
+    for term in [&cancelled, &collected] {
+        call_issuer::test_forget_issued(ctx, term);
+    }
+    let cancel = call_issuer::begin_revoke(ctx, &cancelled).map(|p| p.checkpoint.checkpoint.seq);
+    let own = |r: &UseRecord| own_record_at(ctx, marker, &r.to_bytes()).is_some();
+    let given_back = own(&release);
+    // The old key, used after it retired.
+    let late = |at_ms: u64| { let mut r = UseRecord::signed(ctx, UseKind::Release, marker, "u1", at_ms + 60_000).unwrap(); r.at_ms = at_ms; r.sign_with(&old, n.fleet()); r };
+    let edge = [own(&late(ended)), own(&late(ended + 1))];
+    let key = call_checkpoint_key(&n.gateway(), "c7");
+    let dated = |at_ms: u64| call_issuer::verified_checkpoint(n.fleet(), &key, &forged_checkpoint((&old, n.fleet()), &n.gateway(), "c7", 1, at_ms), &call_issuer::record_keys(ctx)).is_some();
+    let window_key = call_window_key(&n.gateway(), "c7");
+    let window = |ends: u64| call_issuer::verified_window(ctx, &window_key, &window_record(&old, n.fleet(), &n.gateway(), "c7", ends)).is_some();
+    let cap = GRANT_TTL_CAP_SECS * 1_000;
+    let edges = [[dated(ended), dated(ended + 1)], [window(ended + cap), window(ended + cap + 1)]];
+    let unverifiable = ctx.call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
+    let swept = call_issuer::collect(ctx, n.now() + 2 * cap + 2 * SKEW_MS + ctx.config.max_drain_secs * 1_000).await.call_records;
+    let unverifiable = ctx.call_issuer.call_records_unverifiable.load(Ordering::Relaxed) - unverifiable;
+
+    // The same key, called stolen.
+    let (a, stolen) = (Arc::clone(&n.a), old.verifying_key().to_bytes());
+    tokio::task::spawn_blocking(move || a.revoke_identity_key(stolen, before)).await.unwrap().expect("called stolen");
+    let after_theft = [own(&release), dated(ended), window(ended)];
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!(cancel, Ok(2), "a call minted before the rotation is cancelled after it");
+    assert!(given_back, "a release made before the rotation is this door's own");
+    assert_eq!((edge, edges), ([true, false], [[true, false]; 2]), "a release, a checkpoint and a window: at the moment the key retired, and after it");
+    assert_eq!((swept, unverifiable), (4, 0), "both pairs are collected as this gateway's own");
+    assert_eq!(after_theft, [false; 3], "nothing under a stolen key");
 }
 
 /// **The owner-signed rule over the two records PR 2 writes** (hot invariant; the plan's H1). Each is written as
@@ -1140,7 +1196,7 @@ async fn a_genuine_grant_another_member_issued_is_not_collected_here() {
     super::state_machine::write_owned_kv(g.ctx(), &format!("{base}/issued"), serde_json::to_vec(&grant).unwrap());
     super::state_machine::write_owned_kv(g.ctx(), &format!("{base}/checkpoint"), cp);
     let members = call_issuer::record_keys(g.ctx());
-    assert!(members.get(p.a.node_id()).is_some_and(|k| k.retained.contains(&theirs.verifying_key().to_bytes())), "g verifies p's signature");
+    assert!(members.members.get(p.a.node_id()).is_some_and(|k| k.retained.contains(&theirs.verifying_key().to_bytes())), "g verifies p's signature");
     assert_eq!(call_issuer::collect(g.ctx(), u64::MAX / 2).await.grant_records, 0, "p's grant is p's to collect");
     assert!(g.kv(&format!("{base}/issued")).is_some() && g.kv(&format!("{base}/checkpoint")).is_some());
     g.a.shutdown().await;

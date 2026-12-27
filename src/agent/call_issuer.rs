@@ -141,27 +141,51 @@ pub(crate) fn call_key_names(key: &str) -> Option<(String, String)> {
     gateway.starts_with("node:").then(|| (gateway, term.to_string()))
 }
 
-/// The member keys a record is verified against: this node's view of every member's keys, and its own current key
-/// for itself — so a build without `compliance`, whose view is empty, still reads back what it wrote.
-pub(crate) fn record_keys(ctx: &TaskCtx) -> std::collections::HashMap<NodeId, MemberKeys> {
-    let mut members = super::gateway_member_keys(ctx);
-    if let Some(tls) = ctx.tls.get() {
-        let own = members.entry(ctx.node_id.clone()).or_default();
-        let key = tls.verifying_key_bytes();
-        if !own.retained.contains(&key) {
-            own.retained.push(key);
-        }
-    }
-    members
+/// The keys the records under `call/` and `grant/` are read back with: this node's view of every member's, and for its own what
+/// [`own_retired_keys`](super::gateway_caller::own_retired_keys) says.
+pub(crate) struct RecordKeys {
+    pub(crate) members: std::collections::HashMap<NodeId, MemberKeys>,
+    me: NodeId,
+    retired: std::collections::HashMap<[u8; 32], u64>,
 }
 
-/// Did a **member's** current key make it? The authority of these records is a node, never a configured issuer.
-fn by_a_member(a: Authenticity) -> bool {
-    matches!(a, Authenticity::Current { path: IssuerPath::Member(_), .. })
+impl MemberKeySource for RecordKeys {
+    fn member_keys(&self, node: &NodeId) -> MemberKeys {
+        self.members.member_keys(node)
+    }
+}
+
+impl RecordKeys {
+    /// Did a **member's** key make it, one that counts for a record made at `made_ms`? The authority of these records is a node,
+    /// never a configured issuer.
+    fn by_a_member(&self, a: Authenticity, made_ms: u64) -> bool {
+        match a {
+            Authenticity::Current { path: IssuerPath::Member(node), key } => node != self.me || self.retired.get(&key).is_none_or(|until| made_ms <= *until),
+            _ => false,
+        }
+    }
+}
+
+/// [`RecordKeys`] as they are now. This node's own current key is among them also in a build without `compliance`, whose view of
+/// the members is empty, so it still reads back what it wrote.
+pub(crate) fn record_keys(ctx: &TaskCtx) -> RecordKeys {
+    let mut members = super::gateway_member_keys(ctx);
+    let retired: std::collections::HashMap<_, _> = super::gateway_caller::own_retired_keys(ctx).into_iter().collect();
+    if let Some(tls) = ctx.tls.get() {
+        let own = members.entry(ctx.node_id.clone()).or_default();
+        for key in retired.keys().copied().chain([tls.verifying_key_bytes()]) {
+            if !own.retained.contains(&key) {
+                own.retained.push(key);
+            }
+        }
+        own.revoked.retain(|k| !retired.contains_key(k));
+    }
+    RecordKeys { members, me: ctx.node_id.clone(), retired }
 }
 
 /// **A `window` record, verified at read**: its body's `gateway` and `term` are the key's and it is signed, in this fleet, by
-/// a node key of that gateway. `None` for anything else — absent.
+/// a node key of that gateway. `None` for anything else — absent. It says when it ends, not when it was made: no window is longer
+/// than [`GRANT_TTL_CAP_SECS`], so that is the earliest it can be of.
 pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<CallWindow> {
     let (gateway, term) = call_key_names(key)?;
     let SignedCallWindow { window: w, sig } = serde_json::from_slice(bytes).ok()?;
@@ -169,19 +193,19 @@ pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<
         return None;
     }
     let node = gateway.strip_prefix("node:")?.parse().ok()?;
-    super::gateway_caller::signed_by_node(ctx, &sig::domain::CALL_WINDOW, &node, &window_payload(&w), &sig).then_some(w)
+    super::gateway_caller::signed_by_node(ctx, &sig::domain::CALL_WINDOW, &node, &window_payload(&w), &sig, w.valid_until_ms.saturating_sub(GRANT_TTL_CAP_SECS * 1_000)).then_some(w)
 }
 
 /// **A `checkpoint` record, verified at read**: its authority and scope are the key's and it is signed by that
 /// gateway's node key. `None` for anything else.
-pub(crate) fn verified_checkpoint(fleet: sig::FleetId, key: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<RevocationCheckpoint> {
+pub(crate) fn verified_checkpoint(fleet: sig::FleetId, key: &str, bytes: &[u8], members: &RecordKeys) -> Option<RevocationCheckpoint> {
     let (gateway, term) = call_key_names(key)?;
     let signed: SignedRevocationCheckpoint = serde_json::from_slice(bytes).ok()?;
     let c = &signed.checkpoint;
     if c.authority.as_str() != gateway || c.scope != format!("{CALL_SCOPE_PREFIX}{term}") {
         return None;
     }
-    let verified = by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()));
+    let verified = members.by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()), c.issued_at_ms);
     verified.then_some(signed.checkpoint)
 }
 
@@ -734,16 +758,16 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
 }
 
 /// A grant's checkpoint at `{base}/checkpoint`, signed by this node (`me`) for the grant's scope.
-fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &impl MemberKeySource) -> bool {
+fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &RecordKeys) -> bool {
     let Some(request) = base.rsplit('/').next() else { return false };
     let Ok(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(bytes) else { return false };
     let c = &signed.checkpoint;
-    c.authority.as_str() == me && c.scope == format!("grant:{request}") && by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()))
+    c.authority.as_str() == me && c.scope == format!("grant:{request}") && members.by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()), c.issued_at_ms)
 }
 
 /// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
 /// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
+fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &RecordKeys) -> Option<(String, (u64, u64))> {
     let g: SignedMandateGrant = serde_json::from_slice(bytes).ok()?;
     let m = &g.mandate;
     let (segment, request) = base.strip_prefix("grant/")?.split_once('/')?;
@@ -751,7 +775,7 @@ fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl 
         return None;
     }
     let issuer = m.established_by.as_str();
-    (issuer.starts_with("node:") && by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new())))
+    (issuer.starts_with("node:") && members.by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new()), g.mandate.valid_from_ms))
         .then(|| (issuer.to_string(), (m.valid_from_ms, m.valid_until_ms)))
 }
 

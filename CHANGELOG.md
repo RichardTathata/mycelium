@@ -164,6 +164,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **What a node wrote stays its own after it replaces its key**: its call windows, checkpoints, issued grants and use records still count for the
+  node itself, up to the moment the old key retired. A call minted before is cancelled after, the collector takes its old records, and
+  a grant given back is not read as forged. A key called stolen does not count, also not for revoking a grant it signed.
 - **Breaking: a grant and a revocation checkpoint are signed for one fleet** (`deprecations.md` §280), in the signing envelope, as
   `mandate/grant` and `mandate/checkpoint`: one of another fleet counts for nothing, also under the same authority's key. An
   authority signs with the fleet's id (`SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`), and a verifier takes its

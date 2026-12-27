@@ -144,7 +144,7 @@ impl UseRecord {
     }
 
     /// Does this record name the grant and the door `marker_key` names, under a signature by a key this node trusts
-    /// for the node the body names? A node with no identity trusts no signature and signs none: there, its **own**
+    /// for the node the body names (this node's own retired keys included, for its own)? A node with no identity trusts no signature and signs none: there, its **own**
     /// unsigned record passes, and nothing else does.
     fn verifies_at(&self, ctx: &TaskCtx, marker_key: &str) -> bool {
         if split_marker_key(marker_key) != Some((self.grant.as_str(), self.door.as_str())) {
@@ -154,7 +154,7 @@ impl UseRecord {
         if ctx.tls.get().is_none() {
             return node == ctx.node_id && self.sig.is_none();
         }
-        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried))
+        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried, self.at_ms))
     }
 }
 

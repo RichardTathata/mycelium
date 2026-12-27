@@ -440,7 +440,7 @@ fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
         c.checkpoint.authority.as_str() == this_node
             && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
-            && ctx.tls.get().is_some_and(|tls| sig::verify(&sig::domain::MANDATE_CHECKPOINT, tls.fleet(), &own_keys(ctx, tls), &c.checkpoint.canonical_bytes(), &c.signature).is_ok())
+            && gateway_caller::made_by_node(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.checkpoint.canonical_bytes(), &c.signature, c.checkpoint.issued_at_ms)
     });
     if verified.is_none() {
         ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1414,9 +1414,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     let Some(tls) = ctx.tls.get() else {
         return Err(GrantRefusal::authority(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint", super::action_evaluator::Verdict::Indeterminate));
     };
-    // Any key this node has held counts, not only the current one: a grant issued before a `rotate_identity` is still
-    // this node's to revoke (#743's review, round 2). Bytes no key of this node signed are refused.
-    if sig::verify(&sig::domain::MANDATE_GRANT, tls.fleet(), &own_keys(ctx, tls), &grant.mandate.canonical_bytes(), &grant.signature).is_err() {
+    // A key this node has retired counts, for a grant made before that: a grant issued before a `rotate_identity` is still
+    // this node's to revoke (#743's review, round 2). One it called stolen does not. Bytes no key of this node signed are refused.
+    if !gateway_caller::made_by_node(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &grant.mandate.canonical_bytes(), &grant.signature, grant.mandate.valid_from_ms) {
         return Err(unreadable(format!("{key}/issued is not signed, for this fleet, by any key of this node's identity")));
     }
     if grant.mandate.holder.as_str() != holder_principal {
@@ -1531,25 +1531,6 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
         }
     }
-}
-
-/// Every key this node's identity has held — the current one, those its identity record carries (`peer_keys` for
-/// itself, the rotation history) and its certificate-anchored ones: the set `gateway_member_keys` holds for this node,
-/// read without the `compliance` feature that builds the rest of that map.
-fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<sig::PublicKey> {
-    let mut keys = vec![tls.verifying_key_bytes()];
-    let mut add = |k: &[u8; 32]| {
-        if !keys.contains(k) {
-            keys.push(*k);
-        }
-    };
-    if let Some(held) = ctx.peer_keys.pin().get(&ctx.node_id) {
-        held.iter().for_each(&mut add);
-    }
-    if let Some(standing) = ctx.key_standing.get(&ctx.node_id) {
-        standing.anchored.iter().flatten().for_each(&mut add);
-    }
-    keys.iter().filter_map(|raw| ctx.sig_keys.ed25519(raw)).collect()
 }
 
 /// This node's identity key did not sign: its cryptographic backend failed.
