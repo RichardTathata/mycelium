@@ -1738,7 +1738,7 @@ pub(crate) fn verifying_public_keys_for(ctx: &TaskCtx, node: &NodeId) -> Vec<sig
 
 /// Is `carried` a signature of `node`'s over `payload` as a record of `domain`, in this node's fleet, under a key that counts
 /// for `node` now ([`verifying_public_keys_for`])?
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn signed_by_node(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, node: &NodeId, payload: &[u8], carried: &str) -> bool {
     let (Some(tls), Ok(carried)) = (ctx.tls.get(), sig::Signature::from_base64(carried)) else { return false };
     sig::verify(domain, tls.fleet(), &verifying_public_keys_for(ctx, node), payload, &carried).is_ok()
