@@ -12566,7 +12566,10 @@ ticks. While a peer is down, a request, a reply or an anti-entropy frame for it 
 one dial was made per `reconnect_backoff_secs`. The warning for a failed dial comes once in ten seconds for each peer, with
 the number of frames dropped since the last. While a peer's process is gone (its port refuses, or it closed the
 connection) a frame for it no longer floods but waits for this node's next dial, until the peer would have been declared dead, so
-`individual_flood_fallbacks` rises less when a node restarts. Every health tick pulls state from at least one member.
+`individual_flood_fallbacks` rises less when a node restarts. **A peer that turns away this node alone** — it refuses its dials, or
+closes its connections, as one at `max_connections` or `max_connections_per_source` does — is taken for gone too: this node's
+calls to it, which went by relay in 2.x, fail for up to about 30 s before they do (39 of 99 answered, against 99 of 100), and the time
+can start again when the writer is replaced (#1198). Under TLS it is one dial, two to three seconds. Every health tick pulls state from at least one member.
 
 **A peer that closes each connection soon after it accepts it**, or restarts again within `reconnect_backoff_secs` of its
 last restart, is redialled at once the first time and after about a second from then on.

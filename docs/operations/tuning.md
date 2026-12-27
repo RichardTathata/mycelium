@@ -520,16 +520,24 @@ WARN Individual-scoped frame's direct route is in its reconnect backoff; floodin
 
 The pair is already pinned or peered, so pinning again changes nothing. Ask why this node cannot reach the peer
 directly. The peer may be down: a dead pinned peer costs a bounded flood per frame until the pin is dropped
-(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this node
-(`max_connections`, `max_connections_per_source`, a certificate refusal on its side). Or the path may be
+(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this node with a
+reason, a certificate refusal on its side, or be at `max_connections` or `max_connections_per_source`, which floods only after
+the wait below. Or the path may be
 asymmetric: relays reach the peer and this node does not. Such a frame also makes the writer redial, at gaps that grow to
 about a second, and the counter stops when a dial succeeds. When a relay took the frame, the writer is given a `Ping` to
 redial for rather than the frame (`left_to_relays` in `individual_frames_dropped`). The `Ping` is counted in `dropped_frames`
 and `peer_drop_counts` while the dials fail, so for a pinned peer those counts overstate loss.
 
-A peer whose port *refuses* the dial is not flooded to at first: nobody listens there, so the frame waits for this node's
-next dial, and is counted `dial_failed` if that is refused too. Once the peer would have been declared dead (29 s at the
-defaults, 50 s without SWIM) and is still a member, its frames flood as above.
+A peer whose port *refuses* the dial, or that *closes* each connection, is not flooded to at first: that is what a process
+that has gone looks like, so the frame waits for this node's next dial, and is counted `dial_failed` or `fate_unknown` if that
+fails too. Once the peer would have been declared dead (29 s at the
+defaults, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
+`max_connections_per_source` closes this node's connections, and this node's calls to it fail for that long** ([what is
+proven](what-is-proven.md#requests-and-replies-reach-a-restarted-peer)); the time
+can start again when the writer is replaced. Under TLS it is one dial, two to three seconds. Raise the cap on that peer.
+
+Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
+waits there can run that long after its caller gave up.
 
 A node with **no forwarding targets at all** (early startup, or one whose only route is a pin) counts every
 Individual frame too. If the target is pinned and its writer is backing off, the frame is handed to that writer

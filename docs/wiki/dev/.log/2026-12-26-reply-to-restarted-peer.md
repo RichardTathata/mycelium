@@ -42,6 +42,11 @@ Traps met on the way:
   drop counters in the test's message, and then the error itself, named the cause; the first guess was wrong.
 - A refused dial emptied the queue, and with it a call made while the dial was under way, to a node that listened by then: 1
   of 12 loaded runs. It now costs only what waited when it began.
+- Under TLS a stopping node cuts a handshake off, and every writer met so took it for alive: 5 and 8 of 64 first calls and
+  writes lost or late. The first cut now says gone, a second running says alive.
+- A pull on every tick can make a test vacuous that proves a push by its speed at a one-second tick
+  (`a_new_record_is_passed_on_ahead_of_the_writes_behind_it`): the node it watches ticks once a minute now. After changing what a
+  tick does, plant the faults such tests are for.
 - A test that counts log lines through a thread's subscriber is flaky in a parallel run: `tracing` caches each call site's
   interest for the process. Test what decides to log.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.

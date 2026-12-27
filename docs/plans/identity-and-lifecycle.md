@@ -3734,7 +3734,8 @@ Items found while building a row that the row does not own. Each names its home,
     default settings: a call was lost for 1.8 to 7.8 s after a restart, and is now answered at once (twenty restarts each
     side). The first call to and from the restarted node is answered in fleets of two, three, four and six, with the others
     still holding connections to its old process or all backing off (`the_first_call_after_a_restart_is_answered_at_every_fleet_size`,
-    `…_when_every_writer_backs_off`). A frame already written is never sent again
+    `…_when_every_writer_backs_off`), and so under TLS, with its first signed write and across a rotation it missed
+    (`src/restarted_tls_tests.rs`). A frame already written is never sent again
     (`a_request_the_old_process_ran_is_not_sent_to_the_new_one`), and one the relays have
     been given is not queued for the peer as well (`a_request_a_relay_delivered_is_not_run_again_when_the_road_heals`,
     `no_request_runs_in_two_processes_of_a_node_that_keeps_restarting`). #834's stopgap is reverted,
@@ -3742,8 +3743,10 @@ Items found while building a row that the row does not own. Each names its home,
     debug builds). **Not covered:** a frame written before the peer's close arrives, and one written to a host that lost
     power, which closes nothing: the caller times out, and neither frame is counted, since a node cannot tell what its peer
     read. The first call to a peer whose *host* was away, when every node's dials timed out: each leaves the frame to the
-    others (`left_to_relays`) until one connects. And a peer whose port refuses only this node: its calls wait for this node's
-    own dial until the peer would have been declared dead (29 s at the defaults), then go by relay. **In a fleet larger than the forwarding set** (eight at that size; #1194): a call to a peer in no
+    others (`left_to_relays`) until one connects. And a peer that turns away only this node (#1198): one whose port refuses it,
+    or that closes its connections, as at `max_connections` or `max_connections_per_source`. This node's calls to it, which went by
+    relay in 2.x, fail for up to about 30 s before they do; the time can start again when the writer is replaced. Under TLS it is
+    one dial. **In a fleet larger than the forwarding set** (eight at that size; #1194): a call to a peer in no
     node's set, a newcomer above all, floods to nodes that cannot hand it over, and ends uncounted. With one relay and
     providers joining one by one, 30 of 60 first calls were lost, all from the eighth provider on (2026-12-26). The evidence, with its bounds:
     [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).

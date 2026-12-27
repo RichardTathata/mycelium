@@ -688,12 +688,13 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
-  - *The process was gone* — its port refused, or it closed the connection: the frame goes to the writer alone, as while it
+  - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off
+    (a node that is stopping does that once; one that does it twice running is at its connection cap, alive): the frame goes to the writer alone, as while it
     is dialling, and waits for the next dial. No relay reaches a process that is not there. After a restart every node's
     writer is in this state, and flooding left the frame by each to the others: in fleets of four and six the first call to a
     restarted peer was lost 12 times of 12. Flooding *and* keeping a copy is worse: the copy waits out the gap and meets the
     next process after a relay has served the last (17 930 of 49 382 requests ran twice under a node that kept restarting).
-  - *It may be alive* — the dial timed out, the handshake was refused, a write stalled: the frame floods, since relays may
+  - *It may be alive* — the dial timed out, the handshake was refused with a reason or cut off again, a write stalled: the frame floods, since relays may
     reach it, and the writer gets a `Ping` to redial for (counted `left_to_relays`), or the frame when no relay took it.
   - A peer passes for gone as long as the configuration may take to declare it dead (`WriterTiming::gone_at_most`, from
     `declared_dead_within`): one that is down is removed by then, writer and all, and one that is still a member refuses only

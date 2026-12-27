@@ -308,8 +308,8 @@ fn gap_after(refused: bool, backoff: Duration, next: &mut Duration) -> Duration 
 pub struct PeerLink {
     /// Signalled once by [`retire_peer_writer`]: write what is queued, then stop.
     retired: tokio::sync::Notify,
-    /// Whether the peer's process was gone when this writer last tried it: its port refused the dial, or it closed the
-    /// connection — for `WriterTiming::gone_at_most` at a stretch. It
+    /// Whether the peer's process was gone when this writer last tried it: its port refused the dial, it closed the
+    /// connection, or it cut one handshake off — for `WriterTiming::gone_at_most` at a stretch. It
     /// says something only while the writer backs off: every failure sets it before `backing_off`, and a connection leaves
     /// it. Cleared there, a frame routed between the two stores met a writer backing off from a peer that is not gone.
     gone:    AtomicBool,
@@ -321,7 +321,7 @@ pub struct PeerLink {
 impl PeerLink {
     /// Whether the peer's process was gone when this writer last tried it. No relay reaches a process that is not there, so
     /// a frame for it goes to this writer alone and waits for its next dial: one copy, which one process can run. After a
-    /// dial that timed out, a refused handshake or a stalled write, the peer may be alive and reached by others.
+    /// dial that timed out, a handshake refused with a reason or cut off twice running, or a stalled write, the peer may be alive and reached by others.
     pub fn found_gone(&self) -> bool {
         self.gone.load(Ordering::Acquire)
     }
@@ -356,6 +356,12 @@ fn declared_dead_within(cfg: &crate::config::GossipConfig) -> Duration {
 fn answered_by_no_process(e: std::io::ErrorKind) -> bool {
     use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
     matches!(e, ConnectionRefused | ConnectionReset | ConnectionAborted)
+}
+
+/// Whether a TLS handshake that failed so was cut off, not refused with a reason: a node that is stopping closes what it
+/// accepted a moment ago. So does one at its connection cap.
+fn cut_off(e: std::io::ErrorKind) -> bool {
+    e == std::io::ErrorKind::UnexpectedEof || e == std::io::ErrorKind::BrokenPipe || answered_by_no_process(e)
 }
 
 /// The least a connection lasts that was made to a process, not merely accepted and closed.
@@ -545,6 +551,9 @@ pub async fn run_peer_writer(
     let mut dial_report = DialReport::default();
     // Since when the peer has been gone without a connection that lasted, and whether it still passes for gone.
     let mut gone_since: Option<u64> = None;
+    // Whether the last dial was cut off in its handshake. A node that is stopping does that once, and then its port refuses;
+    // one that does it again is alive and turns this node away, and relays may reach it.
+    let mut cut_before = false;
     let still_gone = |since: &mut Option<u64>| {
         let now = crate::sim_seam::mono_now_ns();
         crate::sim_seam::mono_since(*since.get_or_insert(now)) < timing.gone_at_most
@@ -834,8 +843,9 @@ pub async fn run_peer_writer(
             // Whether the TCP connect succeeded before the attempt failed: a lane refused in its handshake (a
             // per-source cap's accept-and-close) backs off long; a lane whose peer is down does not (F3).
             let tcp_up = std::sync::atomic::AtomicBool::new(false);
-            // Whether nothing listened on the peer's port.
+            // Whether the peer's process was gone: nothing listened on its port, or it cut the handshake off for the first time.
             let nobody = std::sync::atomic::AtomicBool::new(false);
+            let cut = std::sync::atomic::AtomicBool::new(false);
             let queued_at_dial = rx.len();
             let attempt = async {
                 // `test-support` as for the map (see `TEST_CONNECT_PAUSE_MS`): inert unless a test fills it.
@@ -897,7 +907,11 @@ pub async fn run_peer_writer(
                     let _ = SockRef::from(&s).set_tcp_keepalive(&ka);
                 }
                 // Optional TLS upgrade before buffering.
-                tls_connect(s, &peer, &tls).await.map_err(|e| format!("TLS handshake to {peer} failed: {e}"))
+                tls_connect(s, &peer, &tls).await.map_err(|e| {
+                    cut.store(cut_off(e.kind()), std::sync::atomic::Ordering::Relaxed);
+                    nobody.store(cut_off(e.kind()) && !cut_before, std::sync::atomic::Ordering::Relaxed);
+                    format!("TLS handshake to {peer} failed: {e}")
+                })
             };
             // `None`: shutdown or eviction interrupted the connect, with the frame in hand never sent (row 7).
             let outcome = tokio::select! { biased;
@@ -906,6 +920,7 @@ pub async fn run_peer_writer(
                 r = ttime::timeout(timing.connect, attempt) => Some(r),
             };
             let Some(outcome) = outcome else { break Stop::never_left(held, &data) };
+            cut_before = cut.load(Ordering::Relaxed);
             match outcome {
                 Ok(Ok(gs)) => {
                     // Identity-auth Phase 1b: harvest the peer's CA-validated Ed25519 key
@@ -3041,6 +3056,37 @@ mod tests {
         use std::io::ErrorKind as K;
         for k in [K::ConnectionRefused, K::ConnectionReset, K::ConnectionAborted] { assert!(answered_by_no_process(k), "{k:?}"); }
         for k in [K::TimedOut, K::HostUnreachable, K::NetworkUnreachable, K::AddrNotAvailable, K::PermissionDenied] { assert!(!answered_by_no_process(k), "{k:?}"); }
+    }
+
+    /// **A connection that lasted ends the time a peer has been gone.** The peer refuses until it no longer passes for gone; it
+    /// comes back, a connection to it lasts, and it goes again: it is found gone anew, or the restart after a long outage would
+    /// lose its first call.
+    #[tokio::test]
+    async fn a_connection_that_lasted_starts_the_time_a_peer_is_gone_over() {
+        let (l, peer) = listening().await;
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        let (_b, mut t) = counted(Duration::ZERO);
+        t.gone_at_most = Duration::from_secs(1);
+        let w = writer(&peer, Duration::from_secs(600), &t);
+        let link = Arc::clone(&w.writers.pin().get(&peer).unwrap().link);
+        let backing_off = || w.writers.pin().get(&peer).is_some_and(|e| e.backing_off.load(Ordering::SeqCst));
+        let send = || { if w.unsent.get() == 0 { let _ = w.tx.try_send_counted("t", individual_signal(1)); } };
+        reaches("the peer is found gone", || { send(); backing_off() && link.found_gone() }).await;
+        reaches("and stops passing for it", || { send(); backing_off() && !link.found_gone() }).await;
+        let l = listen_again(addr);
+        send();
+        let (s, _) = within("the peer is back", l.accept()).await.unwrap();
+        reaches("the connection is up", || { send(); !backing_off() }).await;
+        let up = crate::sim_seam::mono_now_ns();
+        reaches("and lasts", || crate::sim_seam::mono_since(up) > LIVED).await;
+        drop(l);
+        drop(s);
+        let_the_close_arrive();
+        send();
+        reaches("the next dial is refused", || { send(); backing_off() }).await;
+        assert!(link.found_gone(), "STALE: the time of the last outage was counted on");
+        let _ = w.sd.send(true);
     }
 
     /// **A peer passes for gone until it would have been declared dead**, by the configuration it runs under. Shorter, and the

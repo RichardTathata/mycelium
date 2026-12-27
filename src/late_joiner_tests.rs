@@ -34,7 +34,7 @@ async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
 }
 
 /// A node that names every other of `ports` as a bootstrap peer, as the suite's do.
-async fn node(ports: &[u16], i: usize, tune: fn(&mut GossipConfig)) -> Arc<GossipAgent> {
+async fn node(ports: &[u16], i: usize, tune: impl Fn(&mut GossipConfig)) -> Arc<GossipAgent> {
     let mut cfg = GossipConfig::default();
     tune(&mut cfg);
     cfg.bind_port = ports[i];
@@ -46,7 +46,7 @@ async fn node(ports: &[u16], i: usize, tune: fn(&mut GossipConfig)) -> Arc<Gossi
 
 /// A fleet of `n`; its last node restarts empty `rounds` times. How long each restart took to hold a key written at every
 /// other node while it was down, in ms; `None` past `within`.
-async fn restarts(n: usize, rounds: usize, tune: fn(&mut GossipConfig), within: Duration) -> Vec<Option<u128>> {
+pub(crate) async fn restarts(n: usize, rounds: usize, tune: impl Fn(&mut GossipConfig) + Copy, within: Duration) -> Vec<Option<u128>> {
     let ports: Vec<u16> = (0..n).map(|_| alloc_port()).collect();
     let mut rest = Vec::new();
     for i in 0..n - 1 { rest.push(node(&ports, i, tune).await); }
@@ -73,7 +73,7 @@ async fn restarts(n: usize, rounds: usize, tune: fn(&mut GossipConfig), within: 
 }
 
 /// A tick a second and a periodic pull a minute apart, so which of the two brought the state cannot be mistaken.
-fn window_of_a_minute(c: &mut GossipConfig) {
+pub(crate) fn window_of_a_minute(c: &mut GossipConfig) {
     suite(c);
     c.health_check_interval_secs = 1;
     c.peer_eviction_intervals = 60;

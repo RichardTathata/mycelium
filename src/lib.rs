@@ -937,6 +937,9 @@ mod restarted_peer_tests;
 #[cfg(test)]
 mod late_joiner_tests;
 
+#[cfg(all(test, feature = "tls"))]
+mod restarted_tls_tests;
+
 #[cfg(test)]
 mod swim_oracle_tests;
 

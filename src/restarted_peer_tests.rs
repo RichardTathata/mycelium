@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 const ECHO: &str = "restart.echo";
 
-fn id(port: u16) -> NodeId {
+pub(crate) fn id(port: u16) -> NodeId {
     NodeId::new("127.0.0.1", port).unwrap()
 }
 
 /// Wait for a condition, bounded.
-async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+pub(crate) async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + within;
     while !f() {
         if tokio::time::Instant::now() >= deadline {
@@ -29,7 +29,7 @@ async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
 }
 
 /// A started node on `port`, default settings but for `tune`.
-async fn node(port: u16, boot: &[NodeId], tune: impl Fn(&mut GossipConfig)) -> Arc<GossipAgent> {
+pub(crate) async fn node(port: u16, boot: &[NodeId], tune: impl Fn(&mut GossipConfig)) -> Arc<GossipAgent> {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.bootstrap_peers = boot.to_vec();
@@ -40,7 +40,7 @@ async fn node(port: u16, boot: &[NodeId], tune: impl Fn(&mut GossipConfig)) -> A
 }
 
 /// `on` answers [`ECHO`] with the request's payload, counting each request its handler saw.
-fn serve(on: &Arc<GossipAgent>, served: &Arc<AtomicUsize>) {
+pub(crate) fn serve(on: &Arc<GossipAgent>, served: &Arc<AtomicUsize>) {
     let mut rx = on.service().rpc_rx(ECHO);
     let (on, served) = (Arc::clone(on), Arc::clone(served));
     tokio::spawn(async move {
@@ -51,11 +51,11 @@ fn serve(on: &Arc<GossipAgent>, served: &Arc<AtomicUsize>) {
     });
 }
 
-async fn call(from: &GossipAgent, to: &NodeId, within: Duration) -> bool {
+pub(crate) async fn call(from: &GossipAgent, to: &NodeId, within: Duration) -> bool {
     from.service().rpc_call(to.clone(), ECHO, Bytes::from_static(b"x"), within).await.is_ok()
 }
 
-fn connected(from: &GossipAgent, to: &NodeId) -> bool {
+pub(crate) fn connected(from: &GossipAgent, to: &NodeId) -> bool {
     from.connected_peers().contains(to)
 }
 
@@ -80,10 +80,10 @@ async fn linked(tune: impl Fn(&mut GossipConfig) + Copy) -> (Arc<GossipAgent>, A
 
 /// The fleet sizes the tests of a restart run at. With four nodes or more a caller has two relays, each with another to pass
 /// a frame on to, so a rule that leaves the frame to "the others" can leave it to nobody (#1187's review, N1).
-const SIZES: [usize; 4] = [2, 3, 4, 6];
+pub(crate) const SIZES: [usize; 4] = [2, 3, 4, 6];
 
 /// A fleet of `n` that all name each other, every node's writer to the last one connected.
-async fn fleet(n: usize, tune: impl Fn(&mut GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>) {
+pub(crate) async fn fleet(n: usize, tune: impl Fn(&mut GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>) {
     let ports: Vec<u16> = (0..n).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
     for i in 0..n { nodes.push(node(ports[i], &others(&ports, i), tune).await); }
@@ -97,12 +97,12 @@ async fn fleet(n: usize, tune: impl Fn(&mut GossipConfig) + Copy) -> (Vec<Arc<Go
     (nodes, ports)
 }
 
-fn others(ports: &[u16], i: usize) -> Vec<NodeId> {
+pub(crate) fn others(ports: &[u16], i: usize) -> Vec<NodeId> {
     ports.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| id(*p)).collect()
 }
 
 /// The `Individual` frames `a` has dropped, by door.
-fn doors(a: &GossipAgent) -> Vec<(&'static str, u64)> {
+pub(crate) fn doors(a: &GossipAgent) -> Vec<(&'static str, u64)> {
     let d = &a.task_ctx.transport_bounds.individual_drops;
     mycelium_core::bounds::IndividualDoor::ALL.iter().map(|x| (x.name(), d.at(*x))).filter(|(_, n)| *n > 0).collect()
 }
