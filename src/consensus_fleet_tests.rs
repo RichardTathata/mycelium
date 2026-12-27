@@ -155,7 +155,7 @@ async fn a_kept_key_follows_what_is_trusted_now() {
     for (step, anchored, revoked, counts) in steps {
         let set = |seeds: &[u8]| seeds.iter().map(|s| raw(*s)).collect::<std::collections::HashSet<_>>();
         ctx.key_standing.set(&voter, mycelium_core::removal::NodeStanding {
-            anchored: Some(set(anchored)), revoked: set(revoked), counted: Default::default(),
+            anchored: Some(set(anchored)), ended: revoked.iter().map(|s| (raw(*s), mycelium_core::removal::KeyEnd::stolen(1))).collect(),
         });
         for again in 0..2 {
             let taken = [(1, &first), (2, &second)].into_iter().filter(|(_, v)| engine.decode_verify_uncounted(v).is_some());

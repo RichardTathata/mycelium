@@ -1,13 +1,13 @@
-//! Example 06 — **zero-disruption identity rotation** (WS5 + retained-key verification).
+//! Example 06 — **an identity rotation, and the end of the old key**.
 //!
-//! A depot rotates its Ed25519 identity mid-operation (routine hygiene). Its peers keep verifying
-//! everything it signed — **including AgentFacts fields signed by the now-retired key** — across the
-//! rotation, with no dropout. This is the runnable form of the retained-key-set fix: the
-//! certificate records of both keys stay, and every verify path tries every key they name.
+//! A depot replaces its identity key while it works (routine hygiene). It stays connected, and its peer takes the new
+//! key by its certificate. The old key is **retired** in the same step: from then on nothing signed with it counts as the
+//! depot's, so a copy of it that somebody kept is worth nothing. What the depot said about itself under the old key has to be
+//! said again under the new one, which a depot that publishes its facts regularly does anyway.
 //!
-//!   • `depot-a` — publishes a CRDT AgentFacts field (`status`), then rotates its identity.
-//!   • `depot-b` — a peer; reads + verifies A's field before the rotation, after the rotation (the
-//!                 *old-key-signed* field still verifies), and a fresh field A signs with the new key.
+//!   • `depot-a` — publishes a CRDT AgentFacts field (`status`), rotates its identity, and publishes again.
+//!   • `depot-b` — a peer; verifies A's field before the rotation, sees the old key retired and the field under it no
+//!                 longer count, and verifies the field A signs with the new key.
 //!
 //! Run:  cargo run -p mycelium-coop-examples --bin rotation
 
@@ -68,25 +68,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(seen_before, "depot-b verifies A's field before the rotation");
     println!("[phase 1] depot-b verified A's 'status' field (signed by A's original key) ✓");
 
-    // ── Phase 2 — A rotates its identity (a second certificate record; both keys stay) ────
+    // ── Phase 2 — A rotates its identity, which retires the old key ────
     println!("[phase 2] depot-a rotating its Ed25519 identity …");
     let new_key = depot_a.agent.rotate_identity(Duration::from_millis(500)).await?;
     assert_ne!(new_key, old_key, "rotation produced a fresh key");
 
-    // depot-b learns the new key by its certificate record, and keeps the old one.
-    let learned_rotation = wait_until(20, || {
-        let trusted = depot_b.agent.trusted_identity_keys(&depot_a.node_id());
-        trusted.contains(&new_key) && trusted.contains(&old_key)
-    }).await;
-    assert!(learned_rotation, "depot-b trusts A's new key beside the old one");
+    // depot-b learns the new key by its certificate record, and the end of the old one by the record A signs with the new.
+    let learned_rotation = wait_until(20, || depot_b.agent.trusted_identity_keys(&depot_a.node_id()) == [new_key]).await;
+    assert!(learned_rotation, "depot-b trusts A's new key, and the old one no longer");
 
-    // The field signed BEFORE the rotation (by the now-retired key) must still verify — the
-    // retained-key-set posture. Without it, this field would silently vanish from B's view.
-    let still_verifies = wait_until(20, || {
-        read_verified_fields(&depot_b.agent, &a_id, 120_000).get("status") == Some(&json!("accepting-donations"))
-    }).await;
-    assert!(still_verifies, "the pre-rotation field still verifies via A's retained key set");
-    println!("[phase 2] depot-b STILL verifies the old-key-signed field after the rotation ✓ (retained-key set)");
+    // The field A signed with the old key counts no more: whoever kept a copy of that key could sign one like it.
+    assert!(!read_verified_fields(&depot_b.agent, &a_id, 120_000).contains_key("status"), "a field under the retired key is not A's");
+    println!("[phase 2] depot-b trusts the new key alone; the field under the old one no longer counts ✓");
 
     // ── Phase 3 — A signs a fresh field with the NEW key; B verifies that too ───
     assert!(try_publish_field(&depot_a.agent, "status", json!("draining-for-handover")).is_ok(),
@@ -97,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(seen_new, "depot-b verifies A's new-key-signed update");
     println!("[phase 3] depot-b verified A's fresh field signed by the NEW key ✓");
 
-    println!("\nAll assertions passed — identity rotated live; peer verifies across the rotation, no disruption.");
+    println!("\nAll assertions passed — identity rotated live, the old key retired, and the peer verifies what the new one signs.");
 
     depot_b.shutdown().await;
     depot_a.shutdown().await;

@@ -70,18 +70,37 @@ does not depend on membership).
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
-  the writer is connected or still dialling (a first contact does not flood). Once a dial or write has failed and the
-  writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; a pin
-  is handed its copy too, so its writer redials. A pin is still a route when this node has no forwarding targets at all.
-  Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
-  backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
-  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
-  queue behind it.
+  the writer is connected or still dialling (a first contact does not flood), and also when its last try found the peer's
+  process gone: its port refused or reset the dial, it closed the connection, or it cut one TLS handshake off. When the last dial ended any other way — it timed out, or the
+  handshake was refused or cut off a second time running, as by a peer at its connection cap — the peer may be alive and reached by others, so the frame floods to every forwarding target and
+  `individual_flood_fallbacks` counts it; the peer's writer is given a `Ping` to redial for, or the frame itself when no relay
+  took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);
+  one that is still a member after that refuses only this node, and its frames flood too. **So a peer that turns away this
+  node alone** — its port refuses, or it closes each connection, as one at `max_connections` or `max_connections_per_source`
+  does — **costs this node's calls to it that time before they go by relay** (#1198), and the time starts again when the
+  writer is replaced. Under TLS a peer at its cap cuts the handshake off, and passes for gone for one dial only, two
+  to three seconds; one that refuses the port, or closes after the handshake as it refuses this node's certificate, for the whole time.
+  A call made just after a handshake was cut off by a node that was stopping waits for the next dial, two to three seconds. A pin is still a route when
+  this node has no forwarding targets at all. A
+  backing-off writer does not close on idle, so sparse traffic keeps redialling. A dial that is refused loses the
+  frames that waited when it began; one that times out or is refused in the handshake loses every frame taken while it dialled
+  (up to `handshake_timeout_ms` of them); each is counted; a failed write loses its batch.
+- **A frame to a peer that restarted goes to its new process.** A node watches each connection it writes on, sees the peer
+  close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
+  anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
+  gaps that grow to about a second. A write waits the backoff out and is repaired by anti-entropy. Nothing already written
+  is sent again, because the old process may have acted on it; nor is a frame this node only relays carried over the restart.
+- **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
+  one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
+  caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
+- **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
+  by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
+  known here, and is not among them.
 - **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
   a node's consensus listener opens a route to a proposer whose `Group`
   proposal of a verified electorate it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
   frame to a peer that is only routed goes to that peer's writer alone only while the writer is connected; dialling or
-  backing off, it floods (counted in `electorate_route_floods` too) and the writer is handed its copy, as a pin's is.
+  backing off, it floods (counted in `electorate_route_floods` too) and the writer is made to redial, as a pin's is.
   Forwarding targets and pins keep §226's rule. A
   route is not a forwarding target: it carries only frames addressed to its peer, so relays never fan out to it, and
   forwarding stays unconditional. With `group_aware_forwarding` off routes carry nothing.
