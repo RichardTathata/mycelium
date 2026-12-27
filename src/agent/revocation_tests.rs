@@ -731,16 +731,16 @@ async fn junk_holds_up_no_carried_record_and_hides_none() {
 
 /// **Where more records wait than one fold checks, the next fold follows by itself**, and not at the next change or the next round: a
 /// pile is written in one go, the genuine record somewhere in it, and nothing after. A pile of the node's own revocations and one of
-/// the CA's, each by itself, since either would carry the other along.
+/// the CA's, each at a node of its own, since what is left of one would carry the other along.
 ///
 /// Seen failing first: the genuine record waited for a fold that nothing asked for.
 #[tokio::test]
 async fn the_records_that_wait_are_checked_without_another_event() {
     let dir = fresh("slices");
-    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
     let mut found = Vec::new();
     for by_the_ca in [false, true] {
-        let node: NodeId = if by_the_ca { "127.0.0.1:9100" } else { "127.0.0.1:9101" }.parse().unwrap();
+        let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
         let old = record_of(&dir, &node, &key(1), T, 2099);
         let mut pile = Vec::new();
         if by_the_ca {
@@ -766,9 +766,22 @@ async fn the_records_that_wait_are_checked_without_another_event() {
         for (path, value) in pile {
             let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into());
         }
-        found.push((by_the_ca, within(40, || end_of(&a, &node, &key(1)).is_some()).await));
+        let ledger = &a.task_ctx.identity_ledger;
+        let known = || if by_the_ca { ledger.ca_ended.refused.of(&node).len() } else { ledger.judged_records.of(&node).len() };
+        // The genuine one may be among the first: that the whole pile is through shows that none waits.
+        let through = within(20, || known() >= 600 && end_of(&a, &node, &key(1)).is_some()).await;
+        found.push((by_the_ca, through, known() >= 600));
+        a.shutdown().await;
     }
-    // Junk for a node that is none, and then a delete marker over each piece.
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [(false, true, true), (true, true, true)], "WAITS: for an event that does not come (the CA's, found, all checked)");
+}
+
+/// **What is known of records is forgotten with them**: junk for a node that is none, and then a delete marker over each piece.
+#[tokio::test]
+async fn what_is_known_of_nobodys_records_is_forgotten() {
+    let dir = fresh("forgotten");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
     let ledger = &a.task_ctx.identity_ledger;
     let memory = || (ledger.judged_records.nodes_for_test(), ledger.ca_ended.refused.nodes_for_test());
     let nobody = ["127.0.0.1:9777"].map(|n| [format!("{REVOCATION_PREFIX}{n}/aa/bb/stolen"), format!("{}{n}/aa/bb", crate::CA_REVOCATION_PREFIX)]).concat();
@@ -787,7 +800,6 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(remembered, (1, 1), "setup: what was checked is remembered for the node");
     assert_eq!(forgotten, (0, 0), "KEPT: what is known of records of a node nothing names any more");
-    assert_eq!(found, [(false, true), (true, true)], "WAITS: for an event that does not come (the CA's, found)");
 }
 
 /// **A steady flood of junk keeps the node busy half the time at most, and hides nothing.** Two hundred records a second that parse
