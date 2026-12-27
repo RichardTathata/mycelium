@@ -506,10 +506,14 @@ fn stamp_alive(ctx: &CoreCtx, origin: u64) {
     }
 }
 
+/// How long a connection asked to make room is read on.
+const LEAVES_WITHIN: Duration = Duration::from_secs(1);
+
 pub async fn handle_connection(
     socket: GossipStream,
     peer_addr: SocketAddr,
     ctx: ConnContext,
+    place: crate::bounds::InboundLinkGuard,
 ) -> Result<(), GossipError> {
 
     let ConnContext {
@@ -595,6 +599,9 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
+    // Set once this node asked the connection to leave (`InboundLinks`): when it stops reading, whatever the peer does.
+    // When it asked, by the monotonic clock.
+    let mut leaves_at: Option<u64> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
     // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
     let mut greeted = false;
@@ -611,15 +618,16 @@ pub async fn handle_connection(
             recv_buf = BytesMut::with_capacity(2_048);
         }
         let silence_bound = if spoke { idle_bound } else { Some(first_frame_bound) };
+        if leaves_at.is_some_and(|asked| crate::sim_seam::mono_since(asked) >= LEAVES_WITHIN) { break; }
         // Two waits per frame (row B; #602's review, finding 1). First the frame's **first byte**,
         // under the silence bound — `handshake_timeout_ms` for a connection's first frame,
         // `inbound_idle_timeout_secs` after it. `fill_buf` consumes nothing, and `biased` keeps this
         // off the hot path: a frame already buffered never arms a timer. Then the rest of the frame
         // under the progress bound only, so a large frame on a slow link is read however long it
         // takes as a whole, while a stall mid-frame is closed and counted apart from silence.
-        let arrived = tokio::select! { biased;
+        let arrived: Option<bool> = tokio::select! { biased;
             r = async { socket.fill_buf().await.map(|b| !b.is_empty()) } => match r {
-                Ok(true)  => true,
+                Ok(true)  => Some(true),
                 Ok(false) => break, // closed between frames
                 Err(e) if matches!(e.kind(),
                     std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
@@ -627,6 +635,11 @@ pub async fn handle_connection(
                 Err(e) => { warn!("Read error from {}: {}", peer_addr, e); break; }
             },
             _ = shutdown_rx.wait_for(|v| *v) => break,
+            _ = place.link.leave.notified(), if leaves_at.is_none() => None,
+            _ = async {
+                let left = LEAVES_WITHIN.saturating_sub(crate::sim_seam::mono_since(leaves_at.expect("guarded")));
+                crate::sim_seam::sleep_ms("connection/leaves", left.as_millis() as u64 + 1).await
+            }, if leaves_at.is_some() => break,
             _ = async {
                 match silence_bound {
                     // A real-socket deadline: outside the replay kernel's coverage, like the
@@ -634,7 +647,17 @@ pub async fn handle_connection(
                     Some(d) => tokio::time::sleep(d).await,
                     None    => std::future::pending().await,
                 }
-            } => false,
+            } => Some(false),
+        };
+        // Asked to make room: this side stops sending, which the peer's writer sees as a close, and reads on until the peer
+        // closes too. What the peer had written by then is served, and what it had not goes on its next connection.
+        let Some(arrived) = arrived else {
+            leaves_at = Some(crate::sim_seam::mono_now_ns());
+            tokio::select! { biased;
+                _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()) => {}
+                _ = crate::sim_seam::sleep_ms("connection/leaves", LEAVES_WITHIN.as_millis() as u64) => {}
+            }
+            continue;
         };
         if !arrived {
             task_ctx.transport_bounds.count_inbound_timeout();
@@ -691,6 +714,7 @@ pub async fn handle_connection(
         }
 
         spoke = true;
+        place.link.note(crate::framing::carried(&recv_buf, &node_id_str));
 
         // Inbound rate limiting: drop frames from a flooding peer. The effective limit is the
         // tightest of the global per-peer limit (`max_inbound_frames_per_sec`, M9-hot) and the M7

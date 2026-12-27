@@ -67,6 +67,8 @@ pub struct TransportBounds {
     /// claimed for a sender the connection handler has already found in `peers`, and is removed when
     /// the reply's last frame is gone.
     replying_to: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The inbound connections open now, and the calls' connections closed to make room for a member's.
+    pub inbound_links: Arc<InboundLinks>,
     /// Inbound connections refused because their source address was at `max_connections_per_source`
     /// (the final review of #602, item 8). See `SystemStats::inbound_per_source_refused`.
     pub per_source_refused: AtomicU64,
@@ -459,6 +461,89 @@ impl Drop for SourceGuard {
     }
 }
 
+/// One inbound connection, as far as making room goes ([`InboundLinks`]).
+#[derive(Debug, Default)]
+pub struct InboundLink {
+    /// 0: nothing yet. 1: requests and replies for this node only. 2: something a member sends.
+    class:     std::sync::atomic::AtomicU8,
+    /// When its last frame came, in monotonic nanoseconds.
+    last:      AtomicU64,
+    leaving:   std::sync::atomic::AtomicBool,
+    pub(crate) leave: tokio::sync::Notify,
+}
+
+impl InboundLink {
+    /// A frame arrived that says `c` of the connection.
+    pub(crate) fn note(&self, c: crate::framing::Carried) {
+        let class = match c {
+            crate::framing::Carried::Nothing => 0,
+            crate::framing::Carried::Call => 1,
+            crate::framing::Carried::Mesh => 2,
+        };
+        if self.class.load(Ordering::Relaxed) < class { self.class.store(class, Ordering::Relaxed); }
+        self.last.store(crate::sim_seam::mono_now_ns(), Ordering::Relaxed);
+    }
+}
+
+/// The inbound connections open now, and which of them can make room for another.
+///
+/// `max_connections` is one pool. A node that many others call would fill it with their connections, and refuse the members
+/// it gossips with. So when the last eighth of the pool is taken, the connection that has been idle longest **among those
+/// that carried nothing but calls to this node** is asked to leave. One that has carried nothing yet may be a member just
+/// joining, and stays. A member whose first frame happens to be a call can be chosen, once: it dials again.
+#[derive(Debug, Default)]
+pub struct InboundLinks {
+    open: papaya::HashMap<u64, Arc<InboundLink>>,
+    next: AtomicU64,
+    /// See `SystemStats::inbound_call_links_closed`.
+    pub asked_to_leave: AtomicU64,
+}
+
+/// How many slots of `max` are kept for members: an eighth, one at least.
+pub fn slots_kept_free(max: usize) -> usize {
+    (max / 8).max(1)
+}
+
+impl InboundLinks {
+    /// A connection was accepted. The guard takes it out again.
+    pub fn opened(self: &Arc<Self>) -> InboundLinkGuard {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let link = Arc::new(InboundLink::default());
+        self.open.pin().insert(id, Arc::clone(&link));
+        InboundLinkGuard { link, id, of: Arc::clone(self) }
+    }
+
+    /// `free` slots of `max` are left: ask one connection to leave if that is too few, those already leaving counted in.
+    pub fn make_room(&self, free: usize, max: usize) {
+        let map = self.open.pin();
+        let leaving = map.values().filter(|l| l.leaving.load(Ordering::Relaxed)).count();
+        if free + leaving >= slots_kept_free(max) { return; }
+        let idlest = map.values()
+            .filter(|l| l.class.load(Ordering::Relaxed) == 1 && !l.leaving.load(Ordering::Relaxed))
+            .min_by_key(|l| l.last.load(Ordering::Relaxed));
+        if let Some(l) = idlest && !l.leaving.swap(true, Ordering::AcqRel) {
+            self.asked_to_leave.fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "metrics")]
+            metrics::counter!("gossip_inbound_call_links_closed_total").increment(1);
+            l.leave.notify_one();
+        }
+    }
+}
+
+/// Holds an inbound connection's place in [`InboundLinks`].
+#[derive(Debug)]
+pub struct InboundLinkGuard {
+    pub(crate) link: Arc<InboundLink>,
+    id: u64,
+    of: Arc<InboundLinks>,
+}
+
+impl Drop for InboundLinkGuard {
+    fn drop(&mut self) {
+        self.of.open.pin().remove(&self.id);
+    }
+}
+
 impl TransportBounds {
     /// Admits one more inbound connection from `ip` under an opt-in per-source cap (`0` = off), and
     /// returns the guard that gives the slot back. `None` = the source is at its cap (#602's round 4).
@@ -708,6 +793,45 @@ impl AsRef<[u8]> for SlotFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **An eighth of the slots is kept free, one at least**, and those already leaving count as free.
+    #[test]
+    fn a_caller_is_asked_to_leave_when_the_last_eighth_is_taken() {
+        use crate::framing::Carried;
+        assert_eq!([1, 4, 7, 8, 16, 1024].map(slots_kept_free), [1, 1, 1, 1, 2, 128]);
+        for max in [1usize, 4, 1024] {
+            let links = Arc::new(InboundLinks::default());
+            let mut held = Vec::new();
+            for n in 0..max {
+                let g = links.opened();
+                g.link.note(Carried::Call);
+                held.push(g);
+                links.make_room(max - n - 1, max);
+            }
+            let asked = held.iter().filter(|g| g.link.leaving.load(Ordering::Relaxed)).count();
+            assert_eq!(asked, slots_kept_free(max), "{max} slots");
+            assert_eq!(links.asked_to_leave.load(Ordering::Relaxed), asked as u64);
+            drop(held);
+            assert_eq!(links.open.pin().len(), 0);
+        }
+    }
+
+    /// **A member's connection is never asked**, nor one that has carried nothing.
+    #[test]
+    fn a_connection_that_carried_a_members_frame_or_nothing_is_not_asked() {
+        use crate::framing::Carried;
+        let links = Arc::new(InboundLinks::default());
+        let (none, record, member, after) = (links.opened(), links.opened(), links.opened(), links.opened());
+        record.link.note(Carried::Nothing);
+        member.link.note(Carried::Mesh);
+        member.link.note(Carried::Call);
+        after.link.note(Carried::Call);
+        after.link.note(Carried::Mesh);
+        links.make_room(0, 4);
+        for (what, g) in [("nothing", &none), ("a record", &record), ("a member's, then a call", &member), ("a call, then a member's", &after)] {
+            assert!(!g.link.leaving.load(Ordering::Relaxed), "{what}");
+        }
+    }
 
     fn id(p: u16) -> NodeId { NodeId::new("127.0.0.1", p).unwrap() }
 

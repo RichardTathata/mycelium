@@ -584,11 +584,12 @@ pub async fn run_peer_writer(
     let mut conn: Option<Conn> = None;
     let mut connected_at: u64 = 0;
     // Whether a connection that ended after `lived` counts as a failed connect: the second in a row that lasted less
-    // than the backoff. The first is most often a peer that restarted soon after it connected, and is redialled at once;
+    // than `LIVED`. One that lasted longer was made to a process that served it: a peer that restarted, or one that closed a
+    // caller's connection to make room (`InboundLinks`), and is redialled at once. The first is redialled at once too;
     // a peer that accepts and closes every time is dialled at the backoff's gaps.
     let mut quick_closes = 0u32;
     let mut closes_quickly = |lived: Duration| {
-        quick_closes = if lived < backoff { quick_closes.saturating_add(1) } else { 0 };
+        quick_closes = if lived < LIVED { quick_closes.saturating_add(1) } else { 0 };
         quick_closes > 1
     };
     // Identity-and-lifecycle I2 (#796's review, must-address 6): the roots generation the session's handshake was judged

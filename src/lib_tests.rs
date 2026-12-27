@@ -441,6 +441,7 @@ fn spawn_handler_on(
         socket,
         "127.0.0.1:0".parse().unwrap(),
         ctx,
+        Arc::new(mycelium_core::bounds::InboundLinks::default()).opened(),
     ));
     (shutdown_tx, handle)
 }
@@ -6100,7 +6101,7 @@ async fn test_subscribe_notified_via_gossip() {
             peer_list_tx: tokio::sync::watch::channel(std::sync::Arc::from(Vec::<NodeId>::new())).0,
         };
         use crate::connection::handle_connection;
-        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx));
+        tokio::spawn(handle_connection(crate::stream::GossipStream::Plain(reader), "127.0.0.1:0".parse().unwrap(), ctx, Arc::new(mycelium_core::bounds::InboundLinks::default()).opened()));
     }
 
     send_wire(&mut writer, &WireMessage::Data(data_update("gossip_key", b"gossip_val", 42, false))).await;

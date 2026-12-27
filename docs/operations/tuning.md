@@ -538,6 +538,11 @@ can start again when the writer is replaced. Under TLS a peer at its cap cuts th
 seconds; one that refuses the port, or closes after the handshake because it refuses this node's certificate, costs the whole
 time there too. Raise the cap on that peer, or mend the certificate.
 
+**A node that many others call** holds one inbound connection for each caller. When the last eighth of its `max_connections` is
+taken, it closes the one idle longest among those that carried nothing but calls to it, so its members keep their place. The
+caller loses nothing: what it had written is served, and its next call dials again. `inbound_call_links_closed` counts them; a
+steady rise says to raise `max_connections`.
+
 Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
 waits there can run that long after its caller gave up.
 

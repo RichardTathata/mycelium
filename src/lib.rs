@@ -957,6 +957,9 @@ mod late_joiner_tests;
 mod restarted_tls_tests;
 
 #[cfg(test)]
+mod inbound_room_tests;
+
+#[cfg(test)]
 mod swim_oracle_tests;
 
 /// #917: a seed every node bootstraps to keeps an inbound path after the SWIM de-pin.

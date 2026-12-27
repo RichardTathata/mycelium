@@ -686,6 +686,13 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And a member the
   shuffle draws and picks again keeps its link: with every member already a target, each tick closed a healthy connection
   and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
+- **A node keeps an eighth of `max_connections` for its members** (`InboundLinks`, `mycelium-core/src/bounds.rs`). An inbound
+  connection is classed by what it has carried (`framing::carried`): nothing, calls to this node only, or a member's frames.
+  When the last eighth is taken the idlest of the second class is asked to leave: this side shuts its sending half and reads on
+  for a second at most, so a call under way is served; the caller's writer sees a close and dials again. The certificate
+  record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
+  member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
+  twice in a backoff's time would take a node that is there for gone.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

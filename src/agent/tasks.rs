@@ -149,10 +149,15 @@ pub(super) async fn run_listener_task(mut listener: TcpListener, lctx: ListenerC
                         };
                         match Arc::clone(&conn_sem).try_acquire_owned() {
                             Ok(permit) => {
-                                conn_set.spawn(serve_inbound(permit, source, socket, peer_addr, conn.clone(), tls.clone()));
+                                let links = &conn.task_ctx.transport_bounds.inbound_links;
+                                let place = links.opened();
+                                conn_set.spawn(serve_inbound((permit, source, place), socket, peer_addr, conn.clone(), tls.clone()));
+                                links.make_room(conn_sem.available_permits(), max_conn);
                             }
                             Err(_) => {
                                 drop(source);
+                                // Too late for this one; its next dial finds a slot if a caller's could be freed.
+                                conn.task_ctx.transport_bounds.inbound_links.make_room(0, max_conn);
                                 warn!("Connection limit ({}) reached, dropping {}", max_conn, peer_addr);
                             }
                         }
@@ -1801,8 +1806,7 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
 /// its source's place): bounds the TLS handshake (row B), then runs the read loop. Both are released
 /// when this returns.
 async fn serve_inbound(
-    permit: tokio::sync::OwnedSemaphorePermit,
-    source: mycelium_core::bounds::SourceGuard,
+    (permit, source, place): (tokio::sync::OwnedSemaphorePermit, mycelium_core::bounds::SourceGuard, mycelium_core::bounds::InboundLinkGuard),
     socket: tokio::net::TcpStream,
     peer_addr: SocketAddr,
     ctx: ConnContext,
@@ -1823,7 +1827,7 @@ async fn serve_inbound(
             return;
         }
     };
-    if let Err(e) = handle_connection(gs, peer_addr, ctx).await {
+    if let Err(e) = handle_connection(gs, peer_addr, ctx, place).await {
         warn!("Connection error from {}: {}", peer_addr, e);
     }
 }

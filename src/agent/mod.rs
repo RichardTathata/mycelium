@@ -957,6 +957,11 @@ pub struct SystemStats {
     /// `max_connections_per_source` (opt-in; always 0 when it is 0). Keys exact IPs.
     pub inbound_per_source_refused: u64,
 
+    /// Cumulative inbound connections this node closed to make room: `max_connections` was nearly used up, and they had
+    /// carried nothing but calls to this node. Their callers dial again at the next call. A steady rise says that more
+    /// nodes call this one than it has slots for: raise `max_connections`.
+    pub inbound_call_links_closed: u64,
+
 
     /// Cumulative outbound writer connections failed because the peer accepted no byte for
     /// `peer_write_stall_timeout_ms` (#602's re-review). Queued frames to that peer were dropped

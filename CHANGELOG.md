@@ -230,6 +230,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A node that many others call no longer loses its members to their connections** (#1194). `max_connections` was one pool: with
+  every slot held, a member could not connect, nor its writes arrive. When the last eighth is taken, the idlest connection that
+  carried nothing but calls is closed without losing one. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
+  §285).
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
