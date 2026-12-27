@@ -1425,6 +1425,12 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
             eprintln!("{}: {e}. The revocation is on the CA's issue list, and is in force nowhere: run the command again", out.display());
             return 2;
         }
+        // A time before the key was made is raised to that ([`mycelium::revoke_node_key`]).
+        let (given_ms, since_ms) = (since_ms, mycelium_core::hlc::physical_ms(signed.revocation.cut_off));
+        if since_ms > given_ms {
+            eprintln!("the CA first certified this key {}, so it cannot have been stolen or replaced before: that is the time in the record, not {}",
+                mycelium_core::tls::utc(since_ms), mycelium_core::tls::utc(given_ms));
+        }
         let revoked: String = signed.revocation.revoked_key.iter().map(|b| format!("{b:02x}")).collect();
         if json {
             print_json(&tls_doc(serde_json::json!({

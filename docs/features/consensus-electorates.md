@@ -146,6 +146,11 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   plain group's vote goes at the proposal's scope, so every member admits it. A voter sends one vote, bound to its
   value's digest, so a vote that reaches another proposer is never counted for a different value
   (`src/consensus_votes_to_proposer_tests.rs`; [design note](../design/consensus-votes-individual.md)).
+- **With `[tls]`, a message counts in its own fleet only.** Each is signed in the
+  [signing envelope](../reference/signatures.md) as `consensus/message`, and a vote or a proposal by the node it names. A vote
+  made in another fleet is refused, even by a node with the same key and address, and counted in
+  `consensus_messages_refused` (`unverified`). **A replay within the fleet is not stopped:** the signed bytes hold no scope
+  and no time ([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)).
 - **Not built:** leadership is not an exclusive grant that stays true — exclusivity is enforced at the resource, by
   refusing a stale fencing token; single-decree safety is not a proof of the whole protocol; an electorate's
   members cannot change except by migration, and a group that lost its majority stays stopped.

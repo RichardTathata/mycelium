@@ -207,6 +207,9 @@ pub struct CoreCtx {
     /// node's key reads it through [`CoreCtx::trusted_keys`]; written by the root crate's fold. Empty
     /// until a certificate record or a revocation is judged.
     pub key_standing: Arc<crate::removal::KeyStanding>,
+    /// The trusted keys already read for the signing envelope ([`trusted_public_keys`](Self::trusted_public_keys)).
+    #[cfg(feature = "tls")]
+    pub sig_keys: crate::sig::KeyCache,
 
     // ── Networking ───────────────────────────────────────────────────────────────
     /// Live peer table shared with the HTTP gateway for peer-count-based quorum sizing. The value
@@ -311,6 +314,12 @@ impl CoreCtx {
         };
         self.retain_trusted(node, &mut keys);
         keys
+    }
+
+    /// [`trusted_keys`](Self::trusted_keys) as the signing envelope's verifier takes them, each read once and kept.
+    #[cfg(feature = "tls")]
+    pub fn trusted_public_keys(&self, node: &NodeId) -> Vec<crate::sig::PublicKey> {
+        self.trusted_keys(node).iter().filter_map(|raw| self.sig_keys.ed25519(raw)).collect()
     }
 
     /// The keys this node accepts as **having signed history** for `node` (post-360 plan row Q, the

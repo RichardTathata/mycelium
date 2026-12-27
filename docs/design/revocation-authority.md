@@ -123,11 +123,15 @@ the ranks. Its word on a key therefore needs none:
 - **What the CA signs**, with its key pair (`ca/key-revocation`): the node, P, the kind, the cut-off, a stamp and a reason. No
   certificate goes with it. A reader checks it against the CA keys it already trusts, so a newcomer can too.
 - **It counts at once**, whatever the certificates' dates, and for a key no reader has seen yet.
-- **The ended key's own revocations** count only when stamped by the cut-off, for a key first certified by that stamp. The thief can
-  write any stamp, but the live key was certified after the theft, and that date is the CA's. What the honest node ended before the
-  theft stays ended; without that, ending one stolen key would bring back an earlier one.
-- **Decided from the records alone**, so the order of arrival does not matter. A key that a thief ended before the CA spoke is good
-  again.
+- **The ended key's own revocations stand**, whatever stamp they bear. A stamp is what the thief writes, so honest ones cannot be
+  told from the thief's, and letting them fall would bring back a key that was once called stolen. What it costs is bounded: S ends only
+  keys certified before S, and a key issued since the theft is not one.
+- **Except where S was first certified after the cut-off.** Then nothing S ended stands. That is a key dated ahead, which would end the
+  live key on its date, though certified before that key was issued. `tls revoke` raises a time before S was made to that moment, unless S is
+  dated ahead of the CA host's clock, so the exception is never met by an early guess.
+- **Decided from the certificates and the cut-off alone**, so the order of arrival does not matter. A reader keeps the records of up
+  to four signers for one ended key: a thief's record with an earlier cut-off does not replace an honest one, which would be missed when the
+  thief's falls.
 - **Who makes it:** the operator, offline (`mycelium tls revoke`). **Who carries it:** any member. Every member that counted it keeps
   it, with the identity journal under `[persistence]`, and writes it back at its periodic check when it is missing.
 - **What it trusts:** the CA, which could already certify any key for any node. It promises only about keys it certified itself.
@@ -189,8 +193,8 @@ A node that cannot find the old certificate cannot write the record. The old key
 - So a revocation hidden while the node was down still counts after its restart. The records carry their
   certificates, so the anchors come back with them.
 - **It is bounded by bytes:** 256 MiB of revocations and 256 MiB of kept certificates, counted at each record's greatest length. For a
-  key at most two records are kept: the one with the earliest cut-off, and the one with the earliest that calls it stolen. A
-  superseded one leaves the file when it is rewritten, and not before its successor is on disk.
+  key at most two records are kept of each key that ended it, and of four such keys: the one with the earliest cut-off, and the one with
+  the earliest that calls it stolen. A superseded one leaves the file when it is rewritten, and not before its successor is on disk.
 - **Per node, 64 ended keys.** Past that the oldest *retired* one is forgotten: 64 newer keys keep it out of the 16 this node trusts.
   **A stolen key is never forgotten:** a node with 64 of them is saturated and fails closed, trusting only S*. The saturation is
   journaled and counted (`revocation_journal_refused`).

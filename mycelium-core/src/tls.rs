@@ -3212,6 +3212,10 @@ mod imp {
     /// is on disk before this returns. The key is named by `key`, its id or its Ed25519 half as the list has them, or by its
     /// certificate file's text, for a key the list lacks. Refused: a cut-off to come, and a key this CA never certified for
     /// `node_id`. The caller hands the record to a member; until one has it, nothing has changed in the fleet.
+    ///
+    /// **A cut-off before the key was first certified is raised to that moment**, which the record then says: the key cannot have
+    /// been stolen before it was made, and a cut-off before it would void what the node ended with it. Not where that moment is
+    /// ahead of this host's clock: nobody used that key honestly, and all it ended is to fall.
     pub fn revoke_node_key(
         ca_dir: &Path, node_id: &NodeId, key: super::RevokedKey<'_>, kind: crate::removal::RevocationKind, cut_off_ms: u64, reason: Option<String>,
     ) -> Result<super::ca_revocation::SignedCaRevocation, GossipError> {
@@ -3247,9 +3251,11 @@ mod imp {
                 (issued, r.identity.key)
             }
         };
+        let made = issued.first_issued_ms;
+        let cut_off_ms = if made <= now.saturating_add(ISSUE_CLOCK_SLACK_MS) { cut_off_ms.max(made) } else { cut_off_ms };
         let signed = super::ca_revocation::SignedCaRevocation::sign(ca_key.pair.secret(), profile.fleet, super::ca_revocation::CaRevocation {
             node_id: node_id.clone(), revoked_key: ed25519, kind, cut_off: crate::hlc::pack(cut_off_ms, 0),
-            stamp: crate::hlc::pack(now, 0), reason: reason.clone(),
+            stamp: crate::hlc::pack(now.max(cut_off_ms), 0), reason: reason.clone(),
         }).map_err(|why| err(format!("TLS: sign the revocation: {why}")))?;
         issued.revoked = Some(issue_list::Revoked::new(now, kind.as_str(), cut_off_ms, reason));
         held.append(issued).map_err(|e| err(format!("TLS: write the CA's issue list {:?}: {e}", held.path())))?;
