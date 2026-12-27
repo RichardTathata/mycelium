@@ -17,6 +17,7 @@
 use super::revocation::hex32;
 use super::TaskCtx;
 use crate::error::GossipError;
+use super::record_memory::{Pass, RecordMemory};
 use crate::node_id::NodeId;
 use mycelium_core::removal::{KeyEnd, RevocationKind};
 use mycelium_core::tls::ca_revocation::{SignedCaRevocation, CA_REVOCATION_PREFIX};
@@ -36,6 +37,9 @@ pub(crate) fn slice(known: usize) -> usize {
     if known / 4 > FRESH_PER_PASS { known / 4 } else { 0 }
 }
 
+/// Records found not to be the CA's, by the hash of path and bytes, with the CA keys they were tried against.
+pub(crate) type Refused = HashMap<[u8; 32], [u8; 32]>;
+
 /// A record this node has counted, and whether the journal holds it.
 #[derive(Clone)]
 struct Held {
@@ -47,59 +51,9 @@ struct Held {
 #[derive(Default)]
 pub(crate) struct CaEnded {
     by_node: papaya::HashMap<NodeId, Vec<Held>>,
-    /// The store's records that no CA here signed.
-    pub(super) refused: Judged<()>,
-}
-
-/// What this node found when it checked a node's records, by the hash of path and bytes. **It covers exactly the records the last
-/// pass saw**, so it is as large as what the store holds, and no pile of junk pushes out what is known of the rest.
-pub(crate) struct Judged<T>(papaya::HashMap<NodeId, Arc<Verdicts<T>>>);
-
-/// One node's, by the hash of path and bytes.
-pub(crate) type Verdicts<T> = HashMap<[u8; 32], Verdict<T>>;
-
-impl<T> Default for Judged<T> {
-    fn default() -> Self {
-        Self(papaya::HashMap::default())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Verdict<T> {
-    /// The roots generation it was reached under.
-    pub(crate) generation: u64,
-    /// When to look again, ms: for a certificate dated ahead of the clock. `u64::MAX` for never.
-    pub(crate) again_ms: u64,
-    pub(crate) said: T,
-}
-
-impl<T> Verdict<T> {
-    pub(crate) fn holds(&self, generation: u64, now_ms: u64) -> bool {
-        self.generation == generation && now_ms < self.again_ms
-    }
-}
-
-impl<T> Judged<T> {
-    pub(crate) fn of(&self, node: &NodeId) -> Arc<Verdicts<T>> {
-        self.0.pin().get(node).cloned().unwrap_or_default()
-    }
-
-    /// Forget the nodes that are not among `visited`: a fold comes to them no more, since nothing in the store or the memory names them.
-    pub(crate) fn only(&self, visited: &HashSet<&NodeId>) {
-        let maps = self.0.pin();
-        for node in maps.keys().filter(|node| !visited.contains(node)).cloned().collect::<Vec<_>>() {
-            maps.remove(&node);
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn nodes_for_test(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn keep(&self, node: &NodeId, seen: Verdicts<T>) {
-        if seen.is_empty() { self.0.pin().remove(node); } else { self.0.pin().insert(node.clone(), Arc::new(seen)); }
-    }
+    /// The store's records that no CA here signed, and the CA keys each was tried against (`NodeTls::ca_keys`): it is tried again
+    /// when those change, and not at every change of roots.
+    pub(super) refused: RecordMemory<[u8; 32]>,
 }
 
 /// One node's keys the CA ended, and since when.
@@ -164,10 +118,12 @@ impl CaEnded {
 
 /// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys. `ahead`: what
 /// [`check_ahead`] found.
-pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Verdicts<()>) -> Ends {
+pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Refused) -> Ends {
     let ledger = &ctx.identity_ledger;
-    let (seen, waiting) = look(ctx, tls, node, ahead, FRESH_PER_PASS);
-    ledger.ca_ended.refused.keep(node, seen);
+    let pass = ledger.ca_ended.refused.pass(node);
+    let (learnt, waiting) = look(ctx, tls, node, &pass, ahead, FRESH_PER_PASS);
+    learnt.into_iter().for_each(|(digest, under)| pass.learn(digest, under));
+    pass.finish();
     if waiting > 0 {
         ledger.over_cap.fetch_add(waiting, Ordering::Relaxed);
         ledger.more.notify_one();
@@ -175,47 +131,54 @@ pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Verdi
     ledger.ca_ended.of(node)
 }
 
-/// Where a large pile is known for `node`, check the next [`slice`] of it, holding no lock.
-pub(crate) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Verdicts<()> {
-    match slice(ctx.identity_ledger.ca_ended.refused.of(node).len()) {
-        0 => HashMap::new(),
-        most => look(ctx, tls, node, &HashMap::new(), most).0,
+/// Where a large pile is known for `node`, check the next [`slice`] of it, holding no lock. The fold under the lock keeps what it
+/// says: kept here, a connection's fold that ends meanwhile would write over it.
+pub(crate) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Refused {
+    let refused = &ctx.identity_ledger.ca_ended.refused;
+    match slice(refused.held(node)) {
+        0 => Refused::new(),
+        most => look(ctx, tls, node, &refused.pass(node), &Refused::new(), most).0,
     }
 }
 
-/// Count the genuine records in the store and say which are not, with at most `most` signatures; and how many are left. A value that
-/// is no such record, or lies at another path than its own, costs a parse and no signature.
-fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Verdicts<()>, most: usize) -> (Verdicts<()>, u64) {
-    let (held, generation, now) = (&ctx.identity_ledger.ca_ended, tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms());
+/// Count the genuine records in the store and say which of the others `pass` does not know, with at most `most` signatures; and how
+/// many are left. A value that is no such record, or lies at another path than its own, costs a parse and no signature.
+fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, pass: &Pass<'_, [u8; 32]>, ahead: &Refused, most: usize) -> (Refused, u64) {
+    let (held, under) = (&ctx.identity_ledger.ca_ended, tls.ca_keys());
     let counted: HashSet<String> = held.records(node).iter().map(SignedCaRevocation::path).collect();
-    let (before, mut seen, mut fresh, mut waiting) = (held.refused.of(node), HashMap::new(), 0usize, 0u64);
+    let (mut learnt, mut fresh, mut waiting) = (Refused::new(), 0usize, 0u64);
     for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CA_REVOCATION_PREFIX}{node}/")) {
         if counted.contains(&*path) {
             continue;
         }
         let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
-        if let Some(known) = [&*before, ahead].iter().filter_map(|m| m.get(&digest)).find(|v| v.holds(generation, now)) {
-            seen.insert(digest, *known);
+        if pass.look(&digest) == Some(under) {
+            continue;
+        }
+        if ahead.get(&digest) == Some(&under) {
+            learnt.insert(digest, under);
             continue;
         }
         let read = SignedCaRevocation::decode(&bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == *path);
-        let (at, signed) = match &read {
+        let (tried, signed) = match &read {
             Some(_) if fresh == most => {
                 waiting += 1;
                 continue;
             }
             Some(r) => {
                 fresh += 1;
+                #[cfg(test)]
+                ctx.identity_ledger.revocations_checked.fetch_add(1, Ordering::Relaxed);
                 tls.verify_ca_revocation(r)
             }
-            None => (generation, false),
+            None => (under, false),
         };
         match read.filter(|_| signed) {
             Some(r) => count(ctx, tls, &r),
-            None => drop(seen.insert(digest, Verdict { generation: at, again_ms: u64::MAX, said: () })),
+            None => drop(learnt.insert(digest, tried)),
         }
     }
-    (seen, waiting)
+    (learnt, waiting)
 }
 
 fn count(ctx: &TaskCtx, tls: &NodeTls, signed: &SignedCaRevocation) {

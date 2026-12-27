@@ -391,12 +391,13 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, bytes: &[u8]) -> 
         return false;
     }
     let digest = crate::tls::sha256(bytes);
-    if ctx.key_standing.is_proven(&digest, tls.roots_generation(), crate::sim_seam::wall_now_ms()) {
+    let now = crate::sim_seam::wall_now_ms();
+    if ctx.key_standing.is_proven(&digest, tls.roots_generation(), now) {
         return true;
     }
-    let (generation, verdict) = tls.verify_node_record(&record);
+    let (generation, verdict, _) = tls.verify_node_record_knowing(&record, None, now);
     if verdict.is_ok() {
-        ctx.key_standing.proven(digest, generation, crate::tls::cert_not_after_ms(record.cert).unwrap_or(0));
+        ctx.key_standing.proven(digest, generation, crate::tls::CertSpan::of(record.cert, now));
     }
     verdict.is_ok()
 }

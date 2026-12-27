@@ -767,7 +767,7 @@ async fn the_records_that_wait_are_checked_without_another_event() {
             let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into());
         }
         let ledger = &a.task_ctx.identity_ledger;
-        let known = || if by_the_ca { ledger.ca_ended.refused.of(&node).len() } else { ledger.judged_records.of(&node).len() };
+        let known = || if by_the_ca { ledger.ca_ended.refused.held(&node) } else { ledger.judged_records.held(&node) };
         // The genuine one may be among the first: that the whole pile is through shows that none waits.
         let through = within(20, || known() >= 600 && end_of(&a, &node, &key(1)).is_some()).await;
         found.push((by_the_ca, through, known() >= 600));
@@ -783,7 +783,8 @@ async fn what_is_known_of_nobodys_records_is_forgotten() {
     let dir = fresh("forgotten");
     let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
     let ledger = &a.task_ctx.identity_ledger;
-    let memory = || (ledger.judged_records.nodes_for_test(), ledger.ca_ended.refused.nodes_for_test());
+    let ghost: NodeId = "127.0.0.1:9777".parse().unwrap();
+    let memory = || (ledger.judged_records.held(&ghost), ledger.ca_ended.refused.held(&ghost));
     let nobody = ["127.0.0.1:9777"].map(|n| [format!("{REVOCATION_PREFIX}{n}/aa/bb/stolen"), format!("{}{n}/aa/bb", crate::CA_REVOCATION_PREFIX)]).concat();
     let base = memory();
     for path in &nobody {
@@ -865,7 +866,7 @@ async fn a_pass_checks_more_the_larger_the_pile() {
     let mut found = Vec::new();
     for by_the_ca in [false, true] {
         let ledger = &a.task_ctx.identity_ledger;
-        let known = || if by_the_ca { ledger.ca_ended.refused.of(&node).len() } else { ledger.judged_records.of(&node).len() };
+        let known = || if by_the_ca { ledger.ca_ended.refused.held(&node) } else { ledger.judged_records.held(&node) };
         let set = |path: String, value: Vec<u8>| { let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into()); };
         let prefix = if by_the_ca { mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX } else { REVOCATION_PREFIX };
         for i in 0..3_000 {
