@@ -6,6 +6,12 @@
   read back and be gone after a power loss. `Journal::open_anew` writes a fresh file with what its consumer knows (here the last
   acknowledged entry) and never reads the old one. A restart still repairs by scanning, which does not have this protection.
 - **Why it is safe:** the drain is the writer's only sender, the queue is in order, and the refusal is the writer's last word on all
-  that was sent before. The journal's lock keeps a second writer out while a hung reopen still holds a thread.
+  that was sent before.
+- **After review.** (1) It made missing directories: with the volume unmounted a second journal began in the empty mount point, and the
+  first, back again and older, let a seq be signed twice. It starts anew only over a journal that is there. (2) A lock does not
+  bound what can hang before it: the lock file's own open can. One try at a time, its handle kept, and one that wakes after its
+  owner has gone asks before it renames. (3) A wait on this host's disk does not belong in a recording: inside a `select!` the
+  recorded sleep takes a place in the trace even when it did not run out. (4) Two seals can reach the drain swapped, so a range is a
+  lowest and a highest, not a first and a last.
 - With no new audit record nothing is retried.
 - Pages: `docs/operations/audit.md`, `docs/features/audit-trail.md`, `docs/guide/deprecations.md` §245, `docs/operations/what-is-proven.md`.

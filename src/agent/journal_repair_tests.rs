@@ -204,7 +204,7 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     fault.store(true, std::sync::atomic::Ordering::SeqCst);
     old.append(b"three".to_vec()).await.unwrap_err();
     let before = std::fs::read(&path).unwrap();
-    let anew = |records: &[&[u8]], hooks| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), hooks);
+    let anew = |records: &[&[u8]], hooks| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), hooks, &true.into());
 
     let owned = anew(&[b"one"], Hooks::default()).err().expect("the old handle owns it");
     assert_eq!((owned.kind(), std::fs::read(&path).unwrap()), (std::io::ErrorKind::WouldBlock, before.clone()));

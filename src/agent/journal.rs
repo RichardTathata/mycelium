@@ -157,7 +157,7 @@ struct DiskTime {
 /// Nanoseconds since the first reading, at least 1. Not a recorded clock, as the journal's disk is not a recorded effect: a
 /// trace holds what was handed over, and how long this host's disk took is not a choice of the run
 /// (`tests/replay-corpus/` was recorded without it).
-fn clock_ns() -> u64 {
+pub(crate) fn clock_ns() -> u64 {
     static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(mycelium_core::sim_seam::mono_instant);
     mycelium_core::sim_seam::mono_instant().saturating_duration_since(*STARTED).as_nanos() as u64 + 1
 }
@@ -308,9 +308,18 @@ impl Journal {
     /// it could not write and call them clean: a frame that still reads back can be gone after a power loss, and an
     /// acknowledged one behind it with it. The records are written beside it, synced, renamed over it, and the directory is
     /// synced, all under the journal's lock. A failure before the rename leaves the old file as it was.
+    ///
+    /// **Only over a journal that is there.** It creates no directory, and refuses where the old file is missing: a volume that
+    /// was unmounted leaves an empty mount point, and a journal begun there is another one, which the old one outlives.
+    ///
+    /// **Blocking, and it can hang before it has the lock.** `wanted` is asked under the lock, just before the rename: a call that
+    /// wakes when nobody waits for it any more must not put its records over what a later owner has written.
     #[cfg(feature = "compliance")]
-    pub(crate) fn open_anew(path: &Path, stream: &'static str, records: &[Vec<u8>], hooks: Hooks) -> std::io::Result<Arc<Self>> {
-        Self::open_with(path, stream, hooks, Some(records))
+    pub(crate) fn open_anew(
+        path: &Path, stream: &'static str, records: &[Vec<u8>], hooks: Hooks, wanted: &std::sync::atomic::AtomicBool,
+    ) -> std::io::Result<Arc<Self>> {
+        there(path)?;
+        Self::open_with(path, stream, hooks, Some((records, wanted)))
     }
 
     fn open_inner(
@@ -321,7 +330,7 @@ impl Journal {
         Self::open_with(path, stream, hooks, None)
     }
 
-    fn open_with(path: &Path, stream: &'static str, hooks: Hooks, anew: Option<&[Vec<u8>]>) -> std::io::Result<Arc<Self>> {
+    fn open_with(path: &Path, stream: &'static str, hooks: Hooks, anew: Option<(&[Vec<u8>], &std::sync::atomic::AtomicBool)>) -> std::io::Result<Arc<Self>> {
         let Hooks { fault, stall, trace, crash, hold } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
@@ -329,7 +338,7 @@ impl Journal {
         // the first record acknowledged `OnDisk` has a name that survives a power loss as its bytes
         // do (the review's F7, plan row R6). Reopening syncs again: cheap, and it covers a file an
         // earlier version created without the sync on a machine that has not lost power since.
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty() && anew.is_none()) {
             mycelium_core::persistence::create_dir_all_synced_observed(parent, &mut |d| {
                 note(trace.as_ref(), "dir.sync", d)
             })?;
@@ -338,8 +347,10 @@ impl Journal {
         // A compaction that crashed before its rename left its temporary beside a journal it never touched: the journal
         // stands as it was, and the temporary — possibly half written — is removed, under the lock, before anything else.
         remove_stale_compaction(&path, trace.as_ref())?;
-        if let Some(records) = anew {
+        if let Some((records, wanted)) = anew {
             let tmp = write_beside(&path, records, trace.as_ref())?;
+            let go = if wanted.load(std::sync::atomic::Ordering::SeqCst) { there(&path) } else { Err(std::io::Error::other("nobody waits for this start any more")) };
+            go.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
             std::fs::rename(&tmp, &path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))?;
             note(trace.as_ref(), "anew.rename", &path);
         }
@@ -463,6 +474,13 @@ impl Journal {
     pub(crate) fn ack_timeout(&self) -> std::time::Duration {
         let bound = std::time::Duration::from_millis(self.ack_timeout_ms.load(std::sync::atomic::Ordering::Relaxed));
         if bound == ACK_TIMEOUT { mycelium_core::local_wait::bound_outside_one_thread_tests(bound) } else { bound }
+    }
+
+    /// Wait for `call`, at most `bound`; `None` when it ran out. Outside the recorder, as [`clock_ns`] is and for its reason: what a
+    /// journal waits for here is this host's disk.
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn within<T>(bound: std::time::Duration, call: impl std::future::Future<Output = T>) -> Option<T> {
+        tokio::time::timeout(bound, call).await.ok()
     }
 
     /// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives within
@@ -641,6 +659,15 @@ struct RewriteError {
 /// Where a test stops a rewrite, as a crash would: `1` after the temporary is written and synced, before the rename;
 /// `2` after the rename, before the directory sync and the reopen. Production passes none.
 type CrashAt = std::sync::atomic::AtomicU8;
+
+/// That the journal at `path` is there to be replaced.
+fn there(path: &Path) -> std::io::Result<()> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let what = if path.parent().is_some_and(Path::is_dir) { "the journal is" } else { "the journal's directory is" };
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{what} not there ({}): is its volume mounted?", path.display())))
+}
 
 /// Write `records` as a journal beside the one at `path`, synced, for a rename over it; the file's name. Nothing is left
 /// where it fails.
@@ -887,12 +914,12 @@ impl Hooks {
 
 /// A disk that takes a frame and does not answer its sync until told to: `HELD` when set, `REACHED` once a sync waits at
 /// it, `0` to let it go. The wait blocks its thread, as the system call would, for at most ten seconds.
-type HeldSync = std::sync::atomic::AtomicU8;
+pub(crate) type HeldSync = std::sync::atomic::AtomicU8;
 #[cfg(test)]
 pub(crate) const HELD: u8 = 1;
-const REACHED: u8 = 2;
+pub(crate) const REACHED: u8 = 2;
 
-fn wait_at(hold: &HeldSync) {
+pub(crate) fn wait_at(hold: &HeldSync) {
     use std::sync::atomic::Ordering::SeqCst;
     if hold.load(SeqCst) == 0 {
         return;
