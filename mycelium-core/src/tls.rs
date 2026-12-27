@@ -357,11 +357,32 @@ impl NodeTls {
         (generation, verdict)
     }
 
-    /// Whether a CA this node trusts signed `r`, with the roots generation it was judged under.
-    pub fn verify_ca_revocation(&self, r: &ca_revocation::SignedCaRevocation) -> (u64, bool) {
-        let (generation, member) = self.member_check();
+    /// Whether a CA this node trusts signed `r`, with [`ca_keys`](NodeTls::ca_keys) as they were then: a function of the record's
+    /// bytes and of those, so it holds across a change of roots that leaves them.
+    pub fn verify_ca_revocation(&self, r: &ca_revocation::SignedCaRevocation) -> ([u8; 32], bool) {
+        let member = self.cert_verifier.load();
         let cas: Vec<_> = member.cas.iter().map(|(_, key)| key.clone()).collect();
-        (generation, r.verify(self.fleet, &cas))
+        (tried(self.fleet, &cas), r.verify(self.fleet, &cas))
+    }
+
+    /// The hash of the fleet's id and the ids of the CA keys this node trusts now.
+    pub fn ca_keys(&self) -> [u8; 32] {
+        let member = self.cert_verifier.load();
+        let cas: Vec<_> = member.cas.iter().map(|(_, key)| key.clone()).collect();
+        tried(self.fleet, &cas)
+    }
+
+    /// [`verify_node_record`](NodeTls::verify_node_record) for a caller that keeps what was found of **this same record's**
+    /// endorsement: `known` is used in place of the signature check where it was reached with the CA keys that may endorse the
+    /// record now, and ignored otherwise. The chain and the dates are judged every time, as of `at_ms`, which the endorsement does
+    /// not depend on. Also what is now known, to keep; `None` where the endorsement was not reached.
+    #[doc(hidden)]
+    pub fn verify_node_record_knowing(
+        &self, record: &NodeRecord<'_>, known: Option<EndorsementVerdict>, at_ms: u64,
+    ) -> (u64, Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
+        let (generation, member) = self.member_check();
+        let (verdict, known) = member.record_knowing(record, self.fleet, known, at_ms);
+        (generation, verdict, known)
     }
 
     /// What judges a member's certificate, and the roots generation, loaded **before** it.
@@ -390,8 +411,15 @@ impl NodeTls {
     /// `activate` would not do: a judgment running across `activate` would insert its old-roots verdict
     /// after the clear.
     pub fn verify_member_cert_tagged(&self, der: &[u8]) -> (u64, bool) {
+        self.verify_member_cert_at(der, crate::sim_seam::wall_now_ms())
+    }
+
+    /// [`verify_member_cert_tagged`](NodeTls::verify_member_cert_tagged) as of `at_ms`, for a caller that keeps the verdict
+    /// with a [`CertSpan`] of the same moment.
+    #[doc(hidden)]
+    pub fn verify_member_cert_at(&self, der: &[u8], at_ms: u64) -> (u64, bool) {
         let (generation, member) = self.member_check();
-        (generation, member.chains(der, crate::sim_seam::wall_now_ms()))
+        (generation, member.chains(der, at_ms))
     }
 
     /// **Rotation material for a change of roots** (identity-and-lifecycle I2's reload path): this
@@ -457,6 +485,25 @@ pub fn record_ends_ms(record: &[u8]) -> Option<u64> {
     NodeRecord::parse(record).ok().and_then(|r| cert_not_after_ms(r.cert))
 }
 
+/// Whether one record's endorsement is genuine, and under which keys that was found: a function of the record's bytes, the
+/// fleet and those keys, so it holds across a change of roots that leaves them, for a refusal as for an acceptance.
+#[cfg(feature = "tls")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndorsementVerdict {
+    /// The hash of the fleet's id and the ids of the CA keys tried, in their order.
+    under: [u8; 32],
+    genuine: bool,
+}
+
+/// The hash of the fleet's id and the ids of `cas`, in their order: what a verdict under those keys is kept with.
+#[cfg(feature = "tls")]
+fn tried(fleet: crate::sig::FleetId, cas: &[crate::sig::PublicKey]) -> [u8; 32] {
+    let mut named = fleet.as_bytes().to_vec();
+    cas.iter().for_each(|ca| named.extend_from_slice(ca.id().as_bytes()));
+    sha256(&named)
+}
+
 /// What judges a member's certificate, built from one set of roots: the chain, and the keys that endorse.
 #[cfg(feature = "tls")]
 #[derive(Clone)]
@@ -481,12 +528,21 @@ impl MemberCheck {
     }
 
     fn record(&self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, at_ms: u64) -> Result<(), NodeRecordError> {
+        self.record_knowing(record, fleet, None, at_ms).0
+    }
+
+    /// `known`: what was found of this record's endorsement before. See [`NodeTls::verify_node_record_knowing`].
+    fn record_knowing(
+        &self, record: &NodeRecord<'_>, fleet: crate::sig::FleetId, known: Option<EndorsementVerdict>, at_ms: u64,
+    ) -> (Result<(), NodeRecordError>, Option<EndorsementVerdict>) {
         if !self.chains(record.cert, at_ms) {
-            return Err(NodeRecordError::Chain);
+            return (Err(NodeRecordError::Chain), None);
         }
         let issuer = tbs_name(record.cert, TbsName::Issuer);
         let cas: Vec<_> = self.cas.iter().filter(|(subject, _)| Some(subject.as_slice()) == issuer).map(|(_, key)| key.clone()).collect();
-        if record.endorsed_by(fleet, &cas) { Ok(()) } else { Err(NodeRecordError::Endorsement) }
+        let under = tried(fleet, &cas);
+        let found = known.filter(|k| k.under == under).unwrap_or_else(|| EndorsementVerdict { under, genuine: record.endorsed_by(fleet, &cas) });
+        (if found.genuine { Ok(()) } else { Err(NodeRecordError::Endorsement) }, Some(found))
     }
 }
 
@@ -1580,6 +1636,47 @@ pub fn cert_not_after_ms(der: &[u8]) -> Option<u64> {
 #[cfg(feature = "tls")]
 pub fn cert_validity_ms(der: &[u8]) -> Option<(Option<u64>, Option<u64>)> {
     cert_validity_times(der)
+}
+
+/// **For how long a verdict on a certificate's dates holds**: while the clock is on the same side of both, before the first,
+/// between them or past the second, as when it was reached. So a clock that was wrong for a moment leaves no verdict behind it,
+/// an acceptance or a refusal, and one that is right never asks for the same judgment twice.
+#[cfg(feature = "tls")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CertSpan {
+    /// `(notBefore, notAfter)`, whole seconds, as the chain check compares them.
+    dates: (u64, u64),
+    side: std::cmp::Ordering,
+}
+
+#[cfg(feature = "tls")]
+impl CertSpan {
+    /// Of the certificate `der`, judged as of `at_ms`. A date this walk cannot read is no date: the check refuses such a
+    /// certificate at any time.
+    pub fn of(der: &[u8], at_ms: u64) -> Self {
+        let (from, to) = cert_validity_times(der).unwrap_or_default();
+        let dates = (from.unwrap_or(0) / 1_000, to.unwrap_or(u64::MAX) / 1_000);
+        Self { dates, side: Self::side(dates, at_ms) }
+    }
+
+    /// Of dates given in ms, for a test with no certificate.
+    #[cfg(test)]
+    pub(crate) fn between(from_ms: u64, to_ms: u64, at_ms: u64) -> Self {
+        let dates = (from_ms / 1_000, to_ms / 1_000);
+        Self { dates, side: Self::side(dates, at_ms) }
+    }
+
+    /// Whether the verdict still holds at `now_ms`.
+    pub fn holds(&self, now_ms: u64) -> bool {
+        Self::side(self.dates, now_ms) == self.side
+    }
+
+    fn side((from, to): (u64, u64), at_ms: u64) -> std::cmp::Ordering {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let at = at_ms / 1_000;
+        if at < from { Less } else if at > to { Greater } else { Equal }
+    }
 }
 
 #[cfg(feature = "tls")]

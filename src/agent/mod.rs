@@ -219,6 +219,9 @@ pub(crate) mod signed_stamps;
 mod revocation_tests;
 #[cfg(all(test, feature = "tls", not(feature = "sim")))]
 mod renewal_tests;
+/// What this node found in the records it has checked, kept for as long as it holds them.
+#[cfg(feature = "tls")]
+pub(crate) mod record_memory;
 /// One run at a time, with tickets: the identity and client-certificate folds' discipline (#822).
 #[cfg(feature = "tls")]
 pub(crate) mod single_flight;

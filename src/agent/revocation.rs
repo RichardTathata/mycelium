@@ -68,10 +68,10 @@ use std::sync::Arc;
 use crate::node_id::NodeId;
 use mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX;
 use mycelium_core::removal::{KeyEnd, NodeStanding};
-use mycelium_core::tls::{sha256, NodeRecord};
+use mycelium_core::tls::{sha256, CertSpan, EndorsementVerdict, NodeRecord};
 use mycelium_core::CoreCtx;
+use super::record_memory::{Pass, RecordMemory};
 use super::revocation_record::{Ending, RevocationKind, SignedRevocation, MAX_REVOCATION};
-use super::ca_ended::{Judged, Verdicts, Verdict};
 use super::TaskCtx;
 
 /// KV namespace owned by the revocation log: `sys/revocation/{node}/{revoked-key-hex}[/{revoker-hex}]`.
@@ -89,7 +89,7 @@ const JOURNAL_BYTES: usize = 256 << 20;
 /// Counted revocations journaled in all: as many as fit [`JOURNAL_BYTES`] at their longest.
 pub(crate) const JOURNAL_TOTAL: usize = JOURNAL_BYTES / MAX_REVOCATION;
 /// Revocation records of one node whose signatures and certificates one fold checks for the first time. One already checked
-/// costs a hash for as long as it is in the store ([`Judged`]), and where more wait another fold follows by
+/// costs a hash for as long as it is in the store ([`RecordMemory`]), and where more wait another fold follows by
 /// itself (`IdentityLedger::more`): junk delays a genuine record that arrives by twice the time its checking takes, since the
 /// watcher rests as long as it works. What this node writes or is given to carry does not wait for a fold.
 pub(crate) const FRESH_PER_FOLD: usize = 64;
@@ -538,7 +538,7 @@ pub(crate) struct IdentityLedger {
     /// reaching `apply_and_notify` and row 7's leaf); never held across an `.await` (lock-order table).
     own_lock: std::sync::Mutex<()>,
     /// What the checks of each node's revocation records said: `None` for one its pair did not sign.
-    pub(super) judged_records: Judged<Option<Checked>>,
+    pub(super) judged_records: RecordMemory<Verdict>,
     /// Records wait to be checked: the identity watcher folds again as soon as it has rested.
     pub(crate) more: tokio::sync::Notify,
     /// What was last said about this node's own certificate ([`super::renewal`]).
@@ -556,9 +556,13 @@ pub(crate) struct IdentityLedger {
     /// The CA check and parse per distinct certificate (by SHA-256), bounded by [`CERT_CACHE_MAX`],
     /// each verdict tagged with the roots generation it was judged under (identity-and-lifecycle I2,
     /// R4): a verdict of an older generation is a miss.
-    /// Each verdict also carries the certificate's `notAfter` (ms): a verdict is a miss once the wall clock reaches
-    /// it, so a certificate's expiry is judged in-process as a restart judges it (I2, #805's review F3).
-    cert_cache: papaya::HashMap<[u8; 32], (u64, u64, Option<CertFacts>)>,
+    /// Each verdict also stands only while the clock is on the same side of the certificate's dates ([`CertSpan`]): an expiry is
+    /// judged in-process as a restart judges it (I2, #805's review F3), and a clock that was wrong leaves no refusal behind.
+    /// And what was found of its endorsement, for a pass that meets it here first ([`IdentityLedger::endorsed`]).
+    cert_cache: papaya::HashMap<[u8; 32], CachedCert>,
+    /// Whether each record's endorsement is genuine, and under which CA keys. `cert_cache` answers under one roots
+    /// generation; this holds across them, so a change of roots costs the chains and no signature of a CA's.
+    pub(crate) endorsed: RecordMemory<EndorsementVerdict>,
     /// The fold runs one at a time, and answers tickets ([`fold_ticket`], [`refresh_answers`]).
     fold: super::single_flight::SingleFlight,
     /// Held while one node's records are judged and its standing published ([`judge_under`]).
@@ -581,6 +585,12 @@ pub(crate) struct IdentityLedger {
     /// Test only: how many certificates a fold asked about, cached or not: what a record that carries many costs.
     #[cfg(test)]
     pub(crate) certs_asked: AtomicU64,
+    /// Test only: how many endorsements were checked, each a verification of a CA's signature.
+    #[cfg(test)]
+    pub(crate) endorsements_checked: AtomicU64,
+    /// Test only: how many revocations' signatures were checked, the nodes' own and the CA's.
+    #[cfg(test)]
+    pub(crate) revocations_checked: AtomicU64,
     /// Records skipped because a per-node or per-key cap was full.
     pub(crate) over_cap: AtomicU64,
     /// Counted revocations the journal could not take (full, or a failed append).
@@ -1125,6 +1135,9 @@ struct CertFacts {
     first: u64,
 }
 
+/// The roots generation, how long the certificate's dates let it stand, the verdict, and what was found of the endorsement where the check reached it.
+type CachedCert = (u64, CertSpan, Option<CertFacts>, Option<EndorsementVerdict>);
+
 /// The CA check and the parse of `der`, once per distinct certificate (the final review's finding
 /// 3: a record can carry the same certificate thousands of times). The cache is bounded: past
 /// [`CERT_CACHE_MAX`] entries it is cleared, never grown.
@@ -1134,8 +1147,10 @@ struct CertFacts {
 /// read before it loaded the chain check, and a verdict whose generation is not the node's current one is
 /// a miss. Clearing the cache when the roots change would not do: a fold judging across `activate` would
 /// insert its old-roots verdict after the clear.
-fn cert_facts(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8]) -> (u64, Option<CertFacts>) {
-    cert_facts_with(ledger, tls, der, || {})
+///
+/// `pass`: the pass over the node's records this is part of. What it knows of the endorsement is not checked again.
+fn cert_facts(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], pass: Option<&Pass<'_, EndorsementVerdict>>) -> (u64, Option<CertFacts>) {
+    cert_facts_with(ledger, tls, der, pass, || {})
 }
 
 /// [`cert_facts`], running `between` after the judgment and before its verdict is cached — the plant
@@ -1168,31 +1183,47 @@ pub(super) fn fold_node_for_test(ctx: &TaskCtx, node: &NodeId) -> bool {
 /// Whether [`cert_facts_with`] gives `der` facts (I2's roots-generation tests).
 #[cfg(test)]
 pub(super) fn cert_verdict_for_test(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], between: impl FnOnce()) -> bool {
-    cert_facts_with(ledger, tls, der, between).1.is_some()
+    cert_facts_with(ledger, tls, der, None, between).1.is_some()
 }
 
 /// The verdict and the roots generation it was reached under (the cached one's tag on a hit).
-fn cert_facts_with(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], between: impl FnOnce()) -> (u64, Option<CertFacts>) {
+fn cert_facts_with(
+    ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], pass: Option<&Pass<'_, EndorsementVerdict>>, between: impl FnOnce(),
+) -> (u64, Option<CertFacts>) {
     #[cfg(test)]
     ledger.certs_asked.fetch_add(1, Ordering::Relaxed);
     let digest: [u8; 32] = sha256(der);
-    if let Some((generation, expires, hit)) = ledger.cert_cache.pin().get(&digest)
+    // Asked before the cache is, so that the pass has looked at every record it meets.
+    let known = pass.and_then(|p| p.look(&digest));
+    let learn = |found: Option<EndorsementVerdict>| {
+        if let (Some(pass), Some(found)) = (pass, found.filter(|f| known != Some(*f))) {
+            pass.learn(digest, found);
+        }
+    };
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    if let Some((generation, span, hit, found)) = ledger.cert_cache.pin().get(&digest)
         && *generation == tls.roots_generation()
-        && mycelium_core::sim_seam::wall_now_ms() < *expires
+        && span.holds(now)
     {
+        learn(*found);
         return (*generation, hit.clone());
     }
-    let (generation, facts) = match NodeRecord::parse(der) {
+    let (generation, facts, found) = match NodeRecord::parse(der) {
         Ok(record) => {
-            let (generation, verdict) = tls.verify_node_record(&record);
+            let (generation, verdict, found) = tls.verify_node_record_knowing(&record, known, now);
+            #[cfg(test)]
+            if found.is_some() && found != known {
+                ledger.endorsements_checked.fetch_add(1, Ordering::Relaxed);
+            }
+            learn(found);
             if let Err(why) = verdict {
                 ledger.refuse_record(&digest, why);
             }
-            (generation, verdict.is_ok().then_some(CertFacts { key: record.identity.key, first: record.first_issued_ms }))
+            (generation, verdict.is_ok().then_some(CertFacts { key: record.identity.key, first: record.first_issued_ms }), found)
         }
         Err(why) => {
             ledger.refuse_record(&digest, why);
-            (tls.roots_generation(), None)
+            (tls.roots_generation(), None, None)
         }
     };
     between();
@@ -1200,8 +1231,8 @@ fn cert_facts_with(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, d
     if cache.len() >= CERT_CACHE_MAX {
         cache.clear();
     }
-    let expires = NodeRecord::parse(der).ok().and_then(|r| mycelium_core::tls::cert_not_after_ms(r.cert)).unwrap_or(u64::MAX);
-    cache.insert(digest, (generation, expires, facts.clone()));
+    // A record's certificate comes first in it, and the walk reads no further.
+    cache.insert(digest, (generation, CertSpan::of(der, now), facts.clone(), found));
     (generation, facts)
 }
 
@@ -1209,12 +1240,15 @@ fn cert_facts_with(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, d
 /// for `expect` when a path names the key, issued no later than the wall clock plus the skew bound.
 /// `Some((key, first_issued_ms))` for a record that anchors.
 fn judge_cert(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &IdentityLedger, node: &NodeId, der: &[u8], expect: Option<[u8; 32]>) -> Option<([u8; 32], u64)> {
-    judge_cert_tagged(ctx, tls, ledger, node, der, expect).1
+    judge_cert_tagged(ctx, tls, ledger, node, der, expect, None).1
 }
 
 /// [`judge_cert`], with the roots generation the chain verdict was reached under (identity-and-lifecycle I2, R4): a
 /// fold merges a verdict into the kept anchors only when it was reached under the generation the fold started at.
-fn judge_cert_tagged(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &IdentityLedger, node: &NodeId, der: &[u8], expect: Option<[u8; 32]>) -> (u64, Option<([u8; 32], u64)>) {
+fn judge_cert_tagged(
+    ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &IdentityLedger, node: &NodeId, der: &[u8], expect: Option<[u8; 32]>,
+    pass: Option<&Pass<'_, EndorsementVerdict>>,
+) -> (u64, Option<([u8; 32], u64)>) {
     // The parse is free; refuse on it before the CA check.
     let id = match NodeRecord::parse(der) {
         Ok(record) => record.identity,
@@ -1232,7 +1266,7 @@ fn judge_cert_tagged(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &
         tracing::warn!(%node, issued_ms = issued, "certificate record issued in the future beyond the skew bound: ignored (identity_cert_future)");
         return (tls.roots_generation(), None);
     }
-    let (generation, facts) = cert_facts(ledger, tls, der);
+    let (generation, facts) = cert_facts(ledger, tls, der, pass);
     (generation, facts.map(|f| (f.key, f.first)))
 }
 
@@ -1286,12 +1320,40 @@ pub(super) struct Checked {
     revoked_first: Option<u64>,
 }
 
-/// Check the signature and both certificates of `c`: `None` when it is not signed by the pair it names. **Each certificate is
-/// judged as of its own issue**, so a revocation counts for as long as anybody could use the key it ends, and not only until
+/// What is known of a revocation, by the hash of its path and bytes.
+#[derive(Clone, Copy)]
+pub(super) struct Verdict {
+    /// The roots generation its certificates were judged under.
+    generation: u64,
+    /// When to look again, ms: for a certificate dated ahead of the clock. `u64::MAX` for never.
+    again_ms: u64,
+    /// `None` for one that is no record or that the pair it names did not sign, which rests on its bytes alone.
+    said: Option<Checked>,
+}
+
+impl Verdict {
+    const NOT_SIGNED: Self = Self { generation: 0, again_ms: u64::MAX, said: None };
+
+    fn holds(&self, generation: u64, now_ms: u64) -> bool {
+        self.said.is_none() || self.generation == generation && now_ms < self.again_ms
+    }
+}
+
+type Verdicts = HashMap<[u8; 32], Verdict>;
+
+/// Check the signature of `c`, unless it is `known_signed`, and both certificates, whose endorsements `endorsed` remembers. **Each
+/// certificate is judged as of its own issue**, so a revocation counts for as long as anybody could use the key it ends, and not only until
 /// the certificate of the key that signed it ends.
 ///
 /// A certificate dated ahead of this node's clock is not judged yet: the verdict says when to look again.
-fn check_record(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate) -> Verdict<Option<Checked>> {
+fn check_record(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate, known_signed: bool, endorsed: &Pass<'_, EndorsementVerdict>) -> Verdict {
+    if !known_signed {
+        #[cfg(test)]
+        ctx.identity_ledger.revocations_checked.fetch_add(1, Ordering::Relaxed);
+        if !c.signed.verify_signature(tls.fleet()) {
+            return Verdict::NOT_SIGNED;
+        }
+    }
     let latest = mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx));
     let (mut generation, mut again_ms) = (tls.roots_generation(), u64::MAX);
     let mut first = |record: &[u8]| -> Option<u64> {
@@ -1302,13 +1364,19 @@ fn check_record(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate)
             again_ms = again_ms.min(issued.saturating_sub(skew_ms(ctx)));
             return None;
         }
-        let (judged, verdict) = tls.verify_node_record_as_issued(&read);
+        let digest = sha256(record);
+        let known = endorsed.look(&digest);
+        let (judged, verdict, found) = tls.verify_node_record_knowing(&read, known, issued);
+        if let Some(found) = found.filter(|f| known != Some(*f)) {
+            #[cfg(test)]
+            ctx.identity_ledger.endorsements_checked.fetch_add(1, Ordering::Relaxed);
+            endorsed.learn(digest, found);
+        }
         generation = generation.min(judged);
         verdict.is_ok().then_some(read.first_issued_ms)
     };
     let (revoker_first, revoked_first) = (first(&c.signed.revoker_record), first(&c.signed.revoked_record));
-    let signed = c.signed.verify_signature(tls.fleet());
-    Verdict { generation, again_ms, said: signed.then_some(Checked { revoker_first, revoked_first }) }
+    Verdict { generation, again_ms, said: Some(Checked { revoker_first, revoked_first }) }
 }
 
 /// One node's fold: its anchored keys (with first issuance) and the revocations that count.
@@ -1511,14 +1579,16 @@ impl EndedKeys {
 /// Re-judge, under the roots generation `g0`, every certificate `node`'s anchors keep that was judged under another
 /// (identity-and-lifecycle I2, R4): `digest → verdict`, only for verdicts reached under `g0` itself — one reached under
 /// a later generation is left out, and the next fold judges it.
-fn rejudge_kept(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &IdentityLedger, node: &NodeId, g0: u64) -> HashMap<[u8; 32], bool> {
+fn rejudge_kept(
+    ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &IdentityLedger, node: &NodeId, g0: u64, pass: &Pass<'_, EndorsementVerdict>,
+) -> HashMap<[u8; 32], bool> {
     let now = mycelium_core::sim_seam::wall_now_ms();
     let stale: Vec<([u8; 32], Arc<[u8]>)> = ledger.anchors_seen.pin().get(node).map(|m| {
         m.iter().flat_map(|(k, a)| a.certs.iter().filter(|c| c.judged != g0 || now >= c.expires).map(move |c| (*k, Arc::clone(&c.der)))).collect()
     }).unwrap_or_default();
     let mut out = HashMap::new();
     for (key, der) in stale {
-        let (tag, verdict) = judge_cert_tagged(ctx, tls, ledger, node, &der, Some(key));
+        let (tag, verdict) = judge_cert_tagged(ctx, tls, ledger, node, &der, Some(key), Some(pass));
         if tag == g0 {
             out.insert(sha256(&der), verdict.is_some());
         }
@@ -1633,12 +1703,13 @@ thread_local! {
 fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0: u64, ahead: &Ahead) -> Option<Folded> {
     let ledger = &ctx.identity_ledger;
     // Stratum 0 (I2, R4) — the certificates the anchors keep, re-judged when the roots changed since they were judged.
-    let rejudged = rejudge_kept(ctx, tls, ledger, node, g0);
+    let pass = ledger.endorsed.pass(node);
+    let rejudged = rejudge_kept(ctx, tls, ledger, node, g0, &pass);
     // Stratum 1a — the store's certificate records: parse first, CA-check what survives.
     let mut offers: Vec<Offered> = Vec::new();
     for (path, der) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{node}/")) {
         let Some(expect) = path.rsplit('/').next().and_then(parse_hex32) else { continue };
-        if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, &der, Some(expect))
+        if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, &der, Some(expect), Some(&pass))
             && let Some(o) = offered(&der, tag)
         {
             offers.push(o);
@@ -1647,18 +1718,19 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
     let known_anchors = merge_anchors_seen(ledger, tls, node, &offers, &rejudged, g0)?;
     // The CA's word comes first: it decides which of the node's own revocations stand.
     let ca = super::ca_ended::take_up(ctx, tls, node, &ahead.by_ca);
-    let known: Vec<(Candidate, Checked)> = checked_records(ctx, tls, node, &known_anchors, &ahead.own);
+    let known: Vec<(Candidate, Checked)> = checked_records(ctx, tls, node, &known_anchors, &ahead.own, &pass);
     // The certificates they carry stand for their keys as the store's records do: hiding a node's certificate records does not
     // hide the key that signed.
     let mut carried: Vec<Offered> = Vec::new();
     for der in known.iter().flat_map(|(c, _)| [&c.signed.revoker_record, &c.signed.revoked_record]) {
-        if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, der, None)
+        if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, der, None, Some(&pass))
             && let Some(o) = offered(der, tag)
         {
             carried.push(o);
         }
     }
     let mut anchors = merge_anchors_seen(ledger, tls, node, &carried, &HashMap::new(), g0)?;
+    pass.finish();
     if anchors.len() > MAX_CERTS_PER_NODE {
         let mut v: Vec<([u8; 32], u64)> = anchors.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1688,30 +1760,34 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
 /// What a pass checked of one node's records before it took the judging lock.
 #[derive(Default)]
 struct Ahead {
-    own: Verdicts<Option<Checked>>,
-    by_ca: Verdicts<()>,
+    own: Verdicts,
+    by_ca: super::ca_ended::Refused,
 }
 
 /// Where a large pile is known for `node`, check the next part of it ([`super::ca_ended::slice`]) while nobody waits: the fold under
 /// the lock then finds the answers.
 fn check_ahead(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId) -> Ahead {
     let ledger = &ctx.identity_ledger;
-    let own = match super::ca_ended::slice(ledger.judged_records.of(node).len()) {
+    let own = match super::ca_ended::slice(ledger.judged_records.held(node)) {
         0 => HashMap::new(),
         most => {
             let anchors = ledger.anchors_seen.pin().get(node).map(|m| m.keys().map(|k| (*k, 0)).collect()).unwrap_or_default();
-            look(ctx, tls, node, &anchors, &HashMap::new(), most).1
+            look(ctx, tls, node, &anchors, (&ledger.judged_records.pass(node), &ledger.endorsed.pass(node)), &HashMap::new(), most).1
         }
     };
     Ahead { own, by_ca: super::ca_ended::check_ahead(ctx, tls, node) }
 }
 
 /// The revocations of `node` that read and that the pair they name signed, with what their certificates show. `ahead`: what
-/// [`check_ahead`] found.
-fn checked_records(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors: &HashMap<[u8; 32], u64>, ahead: &Verdicts<Option<Checked>>) -> Vec<(Candidate, Checked)> {
+/// [`check_ahead`] found. `endorsed`: the pass over the node's certificates this is part of.
+fn checked_records(
+    ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors: &HashMap<[u8; 32], u64>, ahead: &Verdicts, endorsed: &Pass<'_, EndorsementVerdict>,
+) -> Vec<(Candidate, Checked)> {
     let ledger = &ctx.identity_ledger;
-    let (out, seen, waiting) = look(ctx, tls, node, anchors, ahead, FRESH_PER_FOLD);
-    ledger.judged_records.keep(node, seen);
+    let pass = ledger.judged_records.pass(node);
+    let (out, learnt, waiting) = look(ctx, tls, node, anchors, (&pass, endorsed), ahead, FRESH_PER_FOLD);
+    learnt.into_iter().for_each(|(digest, v)| pass.learn(digest, v));
+    pass.finish();
     if waiting > 0 {
         ledger.over_cap.fetch_add(waiting as u64, Ordering::Relaxed);
         ledger.more.notify_one();
@@ -1719,13 +1795,16 @@ fn checked_records(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &Node
     out
 }
 
-/// What [`look`] found: the genuine records, every verdict, and how many are left.
-type Looked = (Vec<(Candidate, Checked)>, Verdicts<Option<Checked>>, usize);
+/// What [`look`] found: the genuine records, what is new to the memory, and how many are left.
+type Looked = (Vec<(Candidate, Checked)>, Verdicts, usize);
 
 /// Read the store's revocations of `node` and then the ones this node remembers and the store no longer holds. At most `most` are
 /// checked for the first time, those signed by a key among `anchors` before the others. One that is no record of this node, or lies at
 /// another path than its own, is passed over and takes the place of none.
-fn look(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors: &HashMap<[u8; 32], u64>, ahead: &Verdicts<Option<Checked>>, most: usize) -> Looked {
+fn look(
+    ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors: &HashMap<[u8; 32], u64>,
+    (pass, endorsed): (&Pass<'_, Verdict>, &Pass<'_, EndorsementVerdict>), ahead: &Verdicts, most: usize,
+) -> Looked {
     let ledger = &ctx.identity_ledger;
     let mut found: Vec<(String, Vec<u8>)> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{REVOCATION_PREFIX}{node}/"))
         .into_iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
@@ -1735,31 +1814,34 @@ fn look(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors
         }
     }
     let (generation, now) = (tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms());
-    let (before, mut seen, mut out, mut fresh) = (ledger.judged_records.of(node), HashMap::new(), Vec::new(), Vec::new());
+    let (mut learnt, mut out, mut fresh) = (Verdicts::new(), Vec::new(), Vec::new());
     for (path, bytes) in found {
         let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
-        let known = [&*before, ahead].iter().filter_map(|m| m.get(&digest)).find(|v| v.holds(generation, now)).copied();
+        let before = pass.look(&digest);
+        let mut known = before.filter(|v| v.holds(generation, now));
+        if let (None, Some(v)) = (known, ahead.get(&digest).filter(|v| v.holds(generation, now))) {
+            learnt.insert(digest, *v);
+            known = Some(*v);
+        }
         // One that is no record is read once, too: its verdict is there to be found.
         let c = if known.is_some_and(|v| v.said.is_none()) { None } else { candidate(node, &path, &bytes) };
         match (known, c) {
-            (Some(v), c) => {
-                seen.insert(digest, v);
-                out.extend(c.zip(v.said));
-            }
-            (None, None) => drop(seen.insert(digest, Verdict { generation, again_ms: u64::MAX, said: None })),
-            (None, Some(c)) => fresh.push((digest, c)),
+            (Some(v), c) => out.extend(c.zip(v.said)),
+            (None, None) => drop(learnt.insert(digest, Verdict::NOT_SIGNED)),
+            // Its verdict no longer holds: the certificates are judged again, and what it signed is known.
+            (None, Some(c)) => fresh.push((digest, c, before.is_some())),
         }
     }
-    fresh.sort_by_key(|(_, c)| !anchors.contains_key(&c.signed.revoker()));
+    fresh.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
     let waiting = fresh.len().saturating_sub(most);
-    for (digest, c) in fresh.into_iter().take(most) {
+    for (digest, c, known_signed) in fresh.into_iter().take(most) {
         #[cfg(test)]
         ledger.certs_asked.fetch_add(2, Ordering::Relaxed);
-        let v = check_record(ctx, tls, &c);
-        seen.insert(digest, v);
+        let v = check_record(ctx, tls, &c, known_signed, endorsed);
+        learnt.insert(digest, v);
         out.extend(v.said.map(|checked| (c, checked)));
     }
-    (out, seen, waiting)
+    (out, learnt, waiting)
 }
 
 /// Every node with a certificate record, a revocation, or a revocation this node remembers.
@@ -1936,15 +2018,15 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     // node being folded merges nothing, no standing judged under the old roots is published, and the fold runs again.
     let g0 = tls.roots_generation();
     let nodes = nodes_with_records(ctx);
+    ledger.endorsed.only(&nodes);
+    ledger.judged_records.only(&nodes);
+    ledger.ca_ended.refused.only(&nodes);
     for node in &nodes {
         if !judge_under(ctx, tls, node, g0, &check_ahead(ctx, tls, node)) {
             ledger.fold.ask_again();
             return false;
         }
     }
-    let visited: HashSet<&NodeId> = nodes.iter().collect();
-    ledger.judged_records.only(&visited);
-    ledger.ca_ended.refused.only(&visited);
     // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket. It asks
     // for another pass itself, as the two returns above do (SF-F1 review): before, it relied on the change of roots
     // asking, and a waiter whose ask was taken by this pass waited for the next trigger.
