@@ -233,6 +233,7 @@ the notice.
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 296 | Rust code that matches `ClientError` or builds `ClientError::Egress` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the two variants only |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7632,6 +7633,8 @@ refused as used although nothing had run (pre-existing; §178 listed the LLM doo
   principal, a plaintext endpoint under pins, a link not ready, an export not in a fresh catalogue, a full pool; and an
   egress refusal or a pin mismatch **only for an at-most-once call** — a repeatable call meets them after failing over
   from a gateway that went silent and may have run it (`refused_before_any_send`).
+  *Since 3.0.0 what counts is whether a gateway was tried before, not how the call was declared
+  ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)).*
 - **The raw doors** (a registered door kind's decision, `door::decide_raw`): `/gateway/rpc/call` and
   `/gateway/overlay/emit_reliable` release it on the gateway's own refusal before sending — the reliable emit too when
   it answers `not_sent` as `{"ack": "timeout"}` (unacknowledged, as before), since nothing was handed on; `/gateway/scatter` only when
@@ -13430,3 +13433,38 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 296. A partner's answer that does not know is unknown, not a refusal (3.0.0)
+
+A partner answers a federated call that did not complete with an HTTP status or a JSON-RPC error. All of them were
+`ClientError::Refused`, recorded `failed`, and answered `delivery: "refused"`: nothing ran. Some say something else. At
+`/a2a`, a provider that did not answer in time is `-32603`, and a call its provider stopped while it ran is `-32003` with the
+reason `cancelled`.
+
+| The partner's answer | Before | Now |
+|---|---|---|
+| a code its door gives before it dispatches; HTTP 400, 401, 403, 404, 405, 413, 429 | `Refused` | the same |
+| `-32603`, `-32000`, `-32002`; the reason `cancelled`, `replayed` or `replay_undecidable` | `Refused` | `OutcomeUnknown` |
+| any other code or status, a proxy's 502 for one | `Refused` | `OutcomeUnknown` |
+| a refusal by a second gateway, after the first went silent (`repeatable` calls) | `Refused` | `OutcomeUnknown` |
+
+`OutcomeUnknown` is recorded `unknown`, and `POST /gateway/federation/call` answers it HTTP 502, as before, with
+`error: "outcome-unknown"`, `sent: true` and `delivery: "unknown"`, beside `partner_status`, `partner_code` and
+`attempted_via`. Python raises `DeliveryUnknown`, TypeScript `DeliveryUnknownError`. An answer to a catalogue request is not
+affected: no call was sent.
+
+**An egress refusal and a pin mismatch carry `attempted_via`** (#880). With one gateway tried they answer `sent: false`,
+`delivery: "none"`, are recorded `none` and give a grant's use back, for a `repeatable` call too; that one was answered `unknown`
+since 2.41.0. After a failover they are `unknown`, as before.
+
+**What you do.**
+
+- A `match` on `ClientError` that takes its last arm for *it did not run*: give `OutcomeUnknown` an arm of its own.
+- A client without an SDK: do not send a call again that is answered `delivery: "unknown"`, unless it may run twice.
+- An alert on `failed` for federated calls: count `unknown` beside it.
+
+**Will the compiler tell me?** For a literal or a full pattern of `Egress` or `PinMismatch`, yes. For `OutcomeUnknown`, no:
+`ClientError` is `#[non_exhaustive]`.
+
+- ***Check:*** `cargo test --lib --features tls,a2a,compliance -- federation_call_tests federation::answer`.
+- **Code:** `src/federation/answer.rs`, `src/federation/client.rs` (`not_a_result`, `Slot`), `src/agent/federation_http.rs`.

@@ -1,11 +1,12 @@
-//! A federated call over two real gateways.
+//! A federated call over two real gateways: its slot, and what the partner's answer says about whether the call ran.
 
+use crate::agent::evidence_journal::{read_evidence_journal, EvidenceJournal, EvidenceProfile};
 use crate::federation::client::{ClientError, FederationClient, GatewayEndpoint};
 use crate::federation::edge::FederationEdge;
 use crate::federation::gateway::Repeatability;
 use crate::federation::{call::CallPolicy, DomainId, DomainPolicy, PartnerTrust, TrustBundle};
 use crate::test_util::alloc_port;
-use crate::{GossipAgent, GossipConfig, NodeId};
+use crate::{AeEvidence, Execution, GossipAgent, GossipConfig, NodeId, RecordKind, ReferenceEvaluator, Rule};
 use ed25519_dalek::SigningKey;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -83,6 +84,84 @@ async fn a_call_gives_its_slot_back_however_it_ends() {
     assert!(left.is_err(), "the caller stopped waiting: {left:?}");
     assert_eq!(after.as_deref(), Ok("done"), "the call after it finds a slot");
     for r in refused {
-        assert!(matches!(&r, Err(ClientError::Egress { .. })), "{r:?}");
+        assert!(matches!(&r, Err(ClientError::Egress { attempted_via, .. }) if attempted_via == &["gw"]), "{r:?}");
     }
+}
+
+/// **Two real gateways: what the partner does not know reaches the caller as unknown**, in the answer and in the evidence.
+/// The partner's provider does not answer in time, or stops a call that was already running; a refusal is still one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partners_unknown_outcome_arrives_as_unknown() {
+    let (partner_http, http) = (alloc_port(), alloc_port());
+    let reached = Arc::new(AtomicUsize::new(0));
+    let (alpha, _ad) = partner(partner_http, Arc::clone(&reached)).await;
+    crate::agent::a2a::TEST_SEND_TIMEOUT_MS.pin().insert(alpha.node_id().to_string(), 400);
+
+    let client = Arc::new(caller(&[("gw", partner_http)]));
+    client.connect().await.expect("the catalogue");
+    let dir = std::env::temp_dir().join(format!("federation-unknown-{http}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = alloc_port();
+    cfg.http_port = Some(http);
+    cfg.tls = Some({
+        let mut tls = crate::TlsConfig::default();
+        tls.auto_cert_dir = dir.join("certs");
+        tls
+    });
+    let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+    let beta = GossipAgent::new(id, cfg).with_federation_clients([client]);
+    let journal = dir.join("evidence.log");
+    beta.with_evidence_journal(EvidenceJournal::open(&journal, EvidenceProfile::Strict).unwrap());
+    let resource = "export:demo/work@alpha.example";
+    beta.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-1").with_catalogue("cat", "1").map_action("federation.call", resource)
+            .allow(Rule::new("*", "federation.call", resource)),
+    ));
+    beta.start().await.unwrap();
+
+    let mut answered = Vec::new();
+    for text in ["work", "never answer", "stop it", "refuse"] {
+        let r = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{http}/gateway/federation/call"))
+            .timeout(Duration::from_secs(20))
+            .json(&serde_json::json!({ "domain": "alpha.example", "export": "demo/work", "text": text }))
+            .send().await.unwrap();
+        let body: serde_json::Value = r.json().await.unwrap();
+        answered.push((text, body["delivery"].as_str().unwrap_or("?").to_string(), body));
+    }
+    let recorded: Vec<Execution> = read_evidence_journal(&journal).unwrap().iter()
+        .map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
+        .filter(|e| e.kind == RecordKind::Execution).map(|e| e.execution).collect();
+    beta.shutdown().await;
+    alpha.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(reached.load(Ordering::SeqCst), 4, "every call reached the partner's provider: {answered:?}");
+    let got: Vec<(&str, &str, Execution)> = answered.iter().zip(&recorded).map(|((t, d, _), e)| (*t, d.as_str(), *e)).collect();
+    assert_eq!(got, [
+        ("work", "completed", Execution::Completed),
+        ("never answer", "unknown", Execution::Unknown),
+        ("stop it", "unknown", Execution::Unknown),
+        ("refuse", "refused", Execution::Failed),
+    ], "{answered:#?}");
+}
+
+/// **A refusal says nothing about the gateway before it.** A repeatable call that failed over from a silent gateway is unknown,
+/// whatever the second one answers; a first gateway's refusal is one.
+#[tokio::test]
+async fn a_refusal_after_a_silent_gateway_is_unknown() {
+    let port = alloc_port();
+    let (alpha, _ad) = partner(port, Arc::default()).await;
+    let one = caller(&[("gw", port)]);
+    let two = caller(&[("silent", alloc_port()), ("gw", port)]);
+    one.connect().await.unwrap();
+    two.connect().await.unwrap();
+    let first = one.call("demo/work", "refuse", Repeatability::Repeatable).await;
+    let second = two.call("demo/work", "refuse", Repeatability::Repeatable).await;
+    let answered = two.call("demo/work", "work", Repeatability::Repeatable).await;
+    alpha.shutdown().await;
+    assert!(matches!(&first, Err(ClientError::Refused { code: Some(-32003), .. })), "{first:?}");
+    assert!(matches!(&second, Err(ClientError::OutcomeUnknown { code: Some(-32003), attempted_via, .. }) if attempted_via == &["silent", "gw"]), "{second:?}");
+    assert_eq!(answered.as_deref(), Ok("done"));
 }

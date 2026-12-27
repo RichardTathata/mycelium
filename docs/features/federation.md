@@ -89,6 +89,12 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   they expire, so a replayed credential is refused under any profile — per gateway, and forgotten at a restart. A door
   built on `FederationEdge::authorize` alone is replay-blind: use `authorize_and_claim`
   ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
+- **What the partner does not know is not a refusal.** An answer reads as `Refused` only if this release knows that it is
+  given before anything runs. A provider that did not answer in time, a call stopped while it ran, a code or an HTTP status
+  not known here: each is `OutcomeUnknown`, recorded `unknown` and answered `delivery: "unknown"`, which both SDKs raise as
+  their own type (`a_partners_unknown_outcome_arrives_as_unknown`, two gateways, in
+  [`src/federation_call_tests.rs`](../../src/federation_call_tests.rs)). A refusal is believed: a partner that ran a
+  call and says it refused it is not found out here.
 - **Key exchange:** the edge's pinned client offers `X25519MLKEM768` first, on the mesh's provider, so a partner gateway
   of this release negotiates it (`the_pinned_client_negotiates_the_hybrid_group`, in
   [`src/federation/pinning.rs`](../../src/federation/pinning.rs); [post-quantum plan PQ1](../plans/post-quantum.md#pq1)).

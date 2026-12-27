@@ -301,6 +301,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
+  §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
+  stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
+  `ClientError::OutcomeUnknown` now, recorded `unknown` and answered `delivery: "unknown"`; so is a code or an HTTP status
+  this release does not know, and a refusal after an earlier gateway went silent. **Source breaks:** `ClientError::Egress`
+  and `TlsRefusal::PinMismatch` carry `attempted_via`.
+- **An egress refusal or a pin mismatch at the first gateway tried says that nothing was sent**, for a repeatable call too
+  (#880), and the answer names the gateways tried. Both SDKs read only a plain `false` as *nothing was sent*, and a
+  `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed

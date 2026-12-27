@@ -203,42 +203,34 @@ pub(crate) fn partners_json(ctx: &TaskCtx) -> Response {
 /// **Did this gateway refuse a federated call before any request could reach the partner?** The reason, when it did —
 /// the answer that gives back a grant's use the door claimed (deprecations §181). `call_as` refuses a bad principal,
 /// a plaintext endpoint under pins, a link that is not ready, an export not in a fresh catalogue and a full pool
-/// before it sends anything. An egress refusal and a pin mismatch end the call before *that* gateway is sent to, but
-/// a repeatable call reaches them after failing over from a gateway that went silent — and may have run the call — so
-/// they count only for an at-most-once call, which never fails over. Everything else, `None`: the partner answered,
-/// or nobody can say.
-pub(crate) fn refused_before_any_send(
-    e: &crate::federation::client::ClientError,
-    repeatability: crate::federation::gateway::Repeatability,
-) -> Option<&'static str> {
+/// before it sends anything. An egress refusal and a pin mismatch end the call before *that* gateway is sent to, so they
+/// count only at the first gateway tried: before a later one, another went silent and may have run the call. Everything
+/// else, `None`: the partner answered, or nobody can say.
+pub(crate) fn refused_before_any_send(e: &crate::federation::client::ClientError) -> Option<&'static str> {
     use crate::federation::client::{ClientError, TlsRefusal};
-    use crate::federation::gateway::{CallOutcome, Repeatability};
-    let first_attempt_only = repeatability == Repeatability::AtMostOnce;
+    use crate::federation::gateway::CallOutcome;
     match e {
         ClientError::Principal(_) => Some("principal"),
         ClientError::Link(_) => Some("link"),
         ClientError::Resolve(_) => Some("resolve"),
         ClientError::Outcome(CallOutcome::NoCapacity { .. }) => Some("capacity"),
         ClientError::Tls(TlsRefusal::PlaintextEndpoint { .. }) => Some("tls"),
-        ClientError::Tls(TlsRefusal::PinMismatch { .. }) if first_attempt_only => Some("tls"),
-        ClientError::Egress { .. } if first_attempt_only => Some("egress"),
+        ClientError::Tls(TlsRefusal::PinMismatch { attempted_via, .. }) if attempted_via.len() <= 1 => Some("tls"),
+        ClientError::Egress { attempted_via, .. } if attempted_via.len() <= 1 => Some("egress"),
         _ => None,
     }
 }
 
 /// What a federated call did, in the evidence vocabulary — the refusal vocabulary's `delivery` once more: a reply is
 /// `Completed`, the partner's refusal `Failed`, `None` exactly where nothing can have crossed
-/// ([`refused_before_any_send`]), and everything else `Unknown`, never a negative this gateway did not establish. A
-/// repeatable call's egress refusal or pin mismatch may follow a failover from a silent gateway, so it is `Unknown`
-/// (deprecations §181).
+/// ([`refused_before_any_send`]), and everything else `Unknown`, never a negative this gateway did not establish.
 pub(crate) fn federated_execution(
     outcome: &Result<String, ClientError>,
-    repeatability: crate::federation::gateway::Repeatability,
 ) -> super::action_evaluator::Execution {
     use super::action_evaluator::Execution;
     match outcome {
         Ok(_) => Execution::Completed,
-        Err(e) if refused_before_any_send(e, repeatability).is_some() => Execution::None,
+        Err(e) if refused_before_any_send(e).is_some() => Execution::None,
         Err(ClientError::Refused { .. }) => Execution::Failed,
         Err(_) => Execution::Unknown,
     }
@@ -254,14 +246,10 @@ pub(crate) fn federated_execution(
 /// thing worse than a caller that cannot retry is a caller that retries an effect which already
 /// happened.
 ///
-/// `after_call`: the call's repeatability when this refusal ends a **call** (`None` for a connect). An egress refusal or
-/// a pin mismatch is `sent: false` / `none` only when nothing can have crossed — a connect, or an at-most-once call,
-/// which never fails over; a repeatable call can meet either after failing over from a gateway that went silent and
-/// may have run it, so it is `sent: true` / `unknown` there, never a negative (deprecations §181).
-pub(crate) fn call_refusal(e: &ClientError, after_call: Option<crate::federation::gateway::Repeatability>) -> Response {
-    let after_failover = after_call.is_some_and(|r| {
-        matches!(e, ClientError::Tls(_) | ClientError::Egress { .. }) && refused_before_any_send(e, r).is_none()
-    });
+/// An egress refusal or a pin mismatch is `sent: false` / `none` only at the first gateway tried
+/// ([`refused_before_any_send`]): after a failover it is `sent: true` / `unknown`.
+pub(crate) fn call_refusal(e: &ClientError) -> Response {
+    let after_failover = matches!(e, ClientError::Tls(_) | ClientError::Egress { .. }) && refused_before_any_send(e).is_none();
     let (status, kind, sent, delivery) = match e {
         ClientError::Tls(_) if after_failover => (StatusCode::BAD_GATEWAY, "tls", true, "unknown"),
         ClientError::Egress { .. } if after_failover => (StatusCode::FORBIDDEN, "egress", true, "unknown"),
@@ -273,6 +261,8 @@ pub(crate) fn call_refusal(e: &ClientError, after_call: Option<crate::federation
         ClientError::Tls(_) => (StatusCode::BAD_GATEWAY, "tls", false, "none"),
         // The node's own outbound allow-list refused the endpoint: nothing was dialled.
         ClientError::Egress { .. } => (StatusCode::FORBIDDEN, "egress", false, "none"),
+        // The partner answered, and does not know, or said nothing this version knows to be a refusal.
+        ClientError::OutcomeUnknown { .. } => (StatusCode::BAD_GATEWAY, "outcome-unknown", true, "unknown"),
         // The partner answered.
         ClientError::Refused { .. } => (StatusCode::BAD_GATEWAY, "refused", true, "refused"),
         ClientError::Catalogue(_) => (StatusCode::BAD_GATEWAY, "catalogue", true, "refused"),
@@ -284,10 +274,16 @@ pub(crate) fn call_refusal(e: &ClientError, after_call: Option<crate::federation
         ClientError::Outcome(_) => (StatusCode::BAD_GATEWAY, "outcome", true, "unknown"),
     };
     let mut body = json!({ "error": kind, "detail": e.to_string(), "sent": sent, "delivery": delivery });
-    if let ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. }) = e {
+    if let ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. })
+    | ClientError::OutcomeUnknown { attempted_via, .. }
+    | ClientError::Egress { attempted_via, .. }
+    | ClientError::Tls(crate::federation::client::TlsRefusal::PinMismatch { attempted_via, .. }) = e
+    {
         body["attempted_via"] = json!(attempted_via);
     }
-    if let ClientError::Refused { status: partner_status, code, .. } = e {
+    if let ClientError::Refused { status: partner_status, code, .. }
+    | ClientError::OutcomeUnknown { status: partner_status, code, .. } = e
+    {
         body["partner_status"] = json!(partner_status);
         body["partner_code"] = json!(code);
     }

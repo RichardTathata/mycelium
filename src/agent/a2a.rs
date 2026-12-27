@@ -993,6 +993,23 @@ async fn agent_card_handler(State(state): State<A2aState>) -> impl IntoResponse 
     Json(card)
 }
 
+/// How long a send waits for its provider.
+const SEND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// **Test-only:** a node's own [`SEND_TIMEOUT`], in milliseconds, keyed by its id.
+#[cfg(test)]
+pub(crate) static TEST_SEND_TIMEOUT_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// The send's timeout at this node.
+fn send_timeout(_ctx: &TaskCtx) -> Duration {
+    #[cfg(test)]
+    if let Some(ms) = TEST_SEND_TIMEOUT_MS.pin().get(&_ctx.node_id.to_string()) {
+        return Duration::from_millis(*ms);
+    }
+    SEND_TIMEOUT
+}
+
 /// **The one send** (plan row N): `tasks/send`, `message/send` and `SendMessage` each parse their
 /// request into a [`SendRequest`] and come here, so every generation runs the same doors in the same
 /// order — the federation edge, the task reservation, skill resolution, the action evaluator, the
@@ -1045,7 +1062,15 @@ async fn dispatch_send(
             }
             Err(refusal) => {
                 let code = if matches!(refusal, crate::federation::call::CallRefusal::ReplayUndecidable { .. }) { -32004 } else { -32003 };
-                return Err(jsonrpc_error(id, code, &format!("federated call refused: {refusal}")));
+                let message = format!("federated call refused: {refusal}");
+                // Named, since these speak of an earlier copy of the call, which may have run.
+                let reason = match refusal {
+                    crate::federation::call::CallRefusal::Replayed { .. } => "replayed",
+                    crate::federation::call::CallRefusal::ReplayUndecidable { .. } => "replay_undecidable",
+                    crate::federation::call::CallRefusal::AlreadyAnswered { .. } => "already_answered",
+                    _ => return Err(jsonrpc_error(id, code, &message)),
+                };
+                return Err(jsonrpc_error_with_data(id, code, &message, json!({ "reason": reason })));
             }
         };
         // Capacity is asked **after** authority, so a partner we would refuse on authority cannot
@@ -1091,7 +1116,7 @@ async fn dispatch_send(
         // (orchestrator → researcher → writer takes ~90 s on local Ollama);
         // a 30 s cap made every such composition fail with -32603 while the
         // pipeline was still working. Clients enforce their own HTTP timeouts.
-        let timeout = Duration::from_secs(120);
+        let timeout = send_timeout(&state.task_ctx);
         // Identity-and-lifecycle I1: the client's own signature, carried to the provider, which checks it.
         let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.map(|c| c.principal()), params, "skill.invoke") {
             super::client_sig::AtDoor::Proceed(signed) => signed,

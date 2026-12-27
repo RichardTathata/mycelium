@@ -126,6 +126,20 @@ def test_a_partner_refusal_is_not_delivery_unknown(port):
     assert e.value.body["partner_status"] == 403
 
 
+@pytest.mark.parametrize("reply", [
+    {"error": "outcome-unknown", "sent": None, "delivery": "unknown"},
+    {"error": "outcome-unknown", "delivery": "unknown"},
+    {"error": "outcome-unknown", "sent": 0, "delivery": "unknown"},
+    {"error": "outcome-unknown", "sent": True, "delivery": None},
+    {"error": "outcome-unknown", "sent": True, "delivery": "a rung of a later release"},
+])
+def test_only_a_plain_false_says_that_nothing_was_sent(port, reply):
+    _Stub.status, _Stub.reply = 502, reply
+    with pytest.raises(DeliveryUnknown) as e:
+        fed(port).call("b.example", "invoice.status")
+    assert (e.value.sent, e.value.nothing_was_sent, e.value.delivery) == (True, False, "unknown")
+
+
 def test_a_body_that_is_not_json_still_raises_a_typed_error(port):
     """A proxy in the path can answer HTML. The SDK must not turn that into a success, and
     must not crash while reporting it."""

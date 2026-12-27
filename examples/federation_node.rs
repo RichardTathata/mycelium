@@ -516,6 +516,7 @@ fn client_error(e: &ClientError) -> Value {
         ClientError::Resolve(_) => "resolve",
         ClientError::Outcome(_) => "outcome",
         ClientError::Refused { .. } => "refused",
+        ClientError::OutcomeUnknown { .. } => "outcome-unknown",
         ClientError::Transport(_) => "transport",
         ClientError::Catalogue(_) => "catalogue",
         ClientError::Tls(_) => "tls",
