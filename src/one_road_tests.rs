@@ -94,9 +94,21 @@ async fn known_to_each_other(n: usize) -> (Vec<Arc<GossipAgent>>, Vec<u16>) {
     (nodes, ports)
 }
 
-/// A fleet of three that a fourth node joins, whose address nothing answers for the first node, or which refuses it; relays reach it.
-/// It is in the first node's forwarding set or not (`inside`). Returns the calls lost of `n`, one each 100 ms, the longest and how many ran twice.
-async fn only_relays_reach(refused: bool, inside: bool, n: usize) -> (Vec<usize>, Duration, usize) {
+/// How the fourth node of [`only_relays_reach`] is out of the first one's reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Away {
+    /// Its port refuses the first node's dials.
+    Refuses,
+    /// Nothing answers them.
+    Silent,
+    /// Its connections are all taken: it accepts and closes.
+    Full,
+}
+
+/// A fleet of three that a fourth node joins, which is `away` from the first node only: relays reach it. It is in the first node's
+/// forwarding set or not (`inside`), and the first node had a connection to it before (`met`) or not. Returns the calls lost of
+/// `n`, one each 100 ms, the longest and how many ran twice.
+async fn only_relays_reach(away: Away, inside: bool, met: bool, n: usize) -> (Vec<usize>, Duration, usize) {
     let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
     for i in 0..3 {
@@ -105,11 +117,15 @@ async fn only_relays_reach(refused: bool, inside: bool, n: usize) -> (Vec<usize>
     assert!(until(Duration::from_secs(30), || nodes.iter().all(|a| a.peers().len() == 2)).await, "the fleet never formed");
     let (a, last) = (Arc::clone(&nodes[0]), id(ports[3]));
     let key = test_dial_key(&a.task_ctx.kv_state.dropped_frames, &last.to_string());
-    if refused {
-        TEST_DIAL_TO.pin().insert(key.clone(), id(crate::test_util::refusing_port()).to_socket_addr());
-    } else {
-        TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 3_600_000);
-    }
+    let full = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = full.local_addr().unwrap();
+    let full = tokio::spawn(async move { while let Ok((s, _)) = full.accept().await { drop(s); } });
+    let leave = || match away {
+        Away::Refuses => { TEST_DIAL_TO.pin().insert(key.clone(), id(crate::test_util::refusing_port()).to_socket_addr()); }
+        Away::Silent => { TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 3_600_000); }
+        Away::Full => { TEST_DIAL_TO.pin().insert(key.clone(), at); }
+    };
+    if !met { leave(); }
     let ran = Ran::default();
     nodes.push(node(ports[3], &[id(ports[1])], |_| {}).await);
     run_calls(&nodes[3], &ran, 0);
@@ -117,18 +133,26 @@ async fn only_relays_reach(refused: bool, inside: bool, n: usize) -> (Vec<usize>
     // The set is this test's: a health tick, one a minute, may put any member in it.
     let of: Arc<[NodeId]> = ports[1..if inside { 4 } else { 3 }].iter().map(|p| id(*p)).collect();
     let keep = || a.peer_list_tx.send_if_modified(|l| l.contains(&last) != inside && { *l = Arc::clone(&of); true });
+    if met {
+        keep();
+        assert!(a.service().rpc_call(last.clone(), CALL, Bytes::from_static(b"first"), Duration::from_secs(10)).await.is_ok(), "precondition: it is reached");
+        assert!(connected(&a, &last), "precondition: by a connection of its own");
+        leave();
+        mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last);
+    }
     let (mut lost, mut slowest) = (Vec::new(), Duration::ZERO);
     for c in 0..n {
         keep();
         let t = Instant::now();
-        let ok = a.service().rpc_call(last.clone(), CALL, Bytes::from(format!("{refused}/{c}")), Duration::from_secs(4)).await.is_ok();
+        let ok = a.service().rpc_call(last.clone(), CALL, Bytes::from(format!("{away:?}/{c}")), Duration::from_secs(4)).await.is_ok();
         if ok { slowest = slowest.max(t.elapsed()); } else { lost.push(c); }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    println!("MEASURED relays only (refused {refused}, in the set {inside}): lost {lost:?} of {n}, the slowest answer {slowest:?}, {:?}", doors(&a));
+    println!("MEASURED relays only ({away:?}, in the set {inside}, met {met}): lost {lost:?} of {n}, the slowest answer {slowest:?}, {:?}", doors(&a));
     let more = twice(&ran);
     TEST_DIAL_TO.pin().remove(&key);
     TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&key);
+    full.abort();
     for x in &nodes { x.shutdown().await; }
     (lost, slowest, more)
 }
@@ -137,10 +161,24 @@ async fn only_relays_reach(refused: bool, inside: bool, n: usize) -> (Vec<usize>
 /// the forwarding set when its dial is refused or nothing answers it, in the set when nothing answers it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_call_to_a_peer_only_relays_reach_is_answered() {
-    for (refused, inside) in [(true, false), (false, false), (false, true)] {
-        let (lost, slowest, more) = only_relays_reach(refused, inside, 60).await;
-        assert_eq!((lost, more), (vec![], 0), "(LOST, run twice), refused {refused}, in the set {inside}");
-        assert!(slowest < Duration::from_secs(2), "LATE: {slowest:?}, refused {refused}, in the set {inside}");
+    for (away, inside) in [(Away::Refuses, false), (Away::Silent, false), (Away::Silent, true)] {
+        let (lost, slowest, more) = only_relays_reach(away, inside, false, 60).await;
+        assert_eq!((lost, more), (vec![], 0), "(LOST, run twice), {away:?}, in the set {inside}");
+        assert!(slowest < Duration::from_secs(2), "LATE: {slowest:?}, {away:?}, in the set {inside}");
+    }
+}
+
+/// **A peer outside the forwarding set that this node reached before is no exception**: when it turns this node alone away its calls
+/// go by relay, all of them if it refuses or is silent. One whose connections are all taken accepts first, so what is written
+/// into the first of them is lost with it: two calls at most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_outside_the_set_that_turns_this_node_away_is_called_by_relay() {
+    let runs = [Away::Refuses, Away::Silent, Away::Full].map(|away| tokio::spawn(async move { (away, only_relays_reach(away, false, true, 60).await) }));
+    for r in runs {
+        let (away, (lost, slowest, more)) = r.await.unwrap();
+        assert!(lost.len() <= if away == Away::Full { 2 } else { 0 }, "LOST: {} of 60, {away:?}: {lost:?}", lost.len());
+        assert_eq!(more, 0, "TWICE, {away:?}");
+        assert!(slowest < Duration::from_secs(2), "LATE: {slowest:?}, {away:?}");
     }
 }
 

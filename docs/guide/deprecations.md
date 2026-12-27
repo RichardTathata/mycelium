@@ -13005,18 +13005,22 @@ in a fleet of seventeen, and so was the reply to one that called first. For such
 address of its choosing.
 
 When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
-nothing but calls to it, so that its members can always connect. The caller loses no call and dials again at its next one.
+nothing but calls to it, and a caller that gets one of those slots is served and leaves after its first call. That makes room for a
+member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses no call and dials again at its next one.
 `SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
 
 `shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an
 application that started its node again met its own port in use. A node that is stopping answers no probe.
 
 **A peer that only relays reach** (behind address translation, or a firewall) is called through them, as before. This node tries the
-straight road first: when nothing has answered its dial for 500 ms, the calls that wait go to the relays, and later ones go there at
-once while it dials on. So the first call takes up to 500 ms longer, and again after a while without calls. A dial that is refused
-gives them its calls too, but only for a member outside the forwarding set: one in the set, or a configured one that nobody has heard from, may not have
-started yet, and its calls wait for the next dial. This holds for a peer this process has never had a connection to; for one it has,
-[§271](#271-a-writer-notices-that-its-peer-has-gone-300) says when a call waits and when it floods.
+straight road first. For a member outside the forwarding set, what it cannot send goes to the relays: at once when the dial is
+refused, after 500 ms when nothing answers, and from then on at once while it dials on. So a call takes up to 500 ms longer, once and
+again after a while without calls. A member that accepts and closes, as one at `max_connections` does, loses the call that was written into the
+connection; the next ones go by relay.
+
+A peer **in** the set may have gone, and its next process be on its way, so its calls wait for the next dial
+([§271](#271-a-writer-notices-that-its-peer-has-gone-300)). One that this process has never had a connection to and that answers no
+dial for 500 ms is called by relay too. Calls to a configured node that nobody has heard from wait, in the set and out of it.
 
 **Who is affected.** Rust code that builds a `SystemStats` literal (one new field), calls
 `mycelium_core::connection::handle_connection` (one new argument, a guard from `InboundLinks::opened`), or matches `ForwardHint`

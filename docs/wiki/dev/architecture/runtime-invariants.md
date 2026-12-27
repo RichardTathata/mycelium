@@ -688,7 +688,8 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
 - **A node keeps an eighth of `max_connections` for its members** (`InboundLinks`, `mycelium-core/src/bounds.rs`). An inbound
   connection is classed by what it has carried (`framing::carried`): nothing, calls to this node only, or a member's frames.
-  When the last eighth is taken the idlest of the second class is asked to leave: this side shuts its sending half and reads on
+  When the last eighth is taken the idlest of the second class is asked to leave, and a caller accepted into it leaves after its first
+  call: this side shuts its sending half and reads on
   for a second at most, so a call under way is served; the caller's writer sees a close and dials again. The certificate
   record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
   member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
@@ -700,12 +701,15 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
     request's `sender` is unauthenticated. Every call passes it, whichever route brought the target.
   - **Three doors send replies and must all say so** (`ops::emit_reply`): `rpc::respond`, `bulk_serve`, the gateway's `rpc/respond`.
     Sent as any signal, a reply to a newcomer is lost.
-  - **The writer gives a call back at a first contact only** (`Calls::first_contact`): this process has never had a connection to
-    the peer, another member may reach it, and either no TCP answer came for 500 ms or it refused and is a member outside the set.
-    A refusal is also what a fleet's start looks like, in the set and, once a health tick has taken a configured node nobody
-    has heard from out of it, outside (the first call after its start was lost in 13 runs of 13); a slow TLS handshake is a peer that is there. What is given up was never
-    written, and one task does both, so the call has one road. Tried and rejected for a peer once connected: under four
-    test processes at once 16 of 242 requests ran twice, since a flood is several copies and can meet two processes.
+  - **For a member outside the set, what the writer has not written goes to the relays** (`Calls::is_outside`), whether this process
+    reached it before or not: a call that finds no link floods, so nothing is concluded from a dial that fails, and `found_gone`
+    is never set. Having met it is no reason to wait: one ping-back at the join is a meeting, and then a peer that refused this node
+    alone lost it every call for half a minute and more. What is given up was never written, and one task does both.
+  - **In the set the call waits**, as #746 has it: under four test processes at once a rule that gave such calls to relays ran 16 of 242
+    requests twice, since the peer restarts there and a flood is several copies. Except to a host that answers no dial and that
+    this process has never reached (`Calls::is_silent_stranger`); a slow TLS handshake is a peer that is there.
+  - **A refusal is also what a fleet's start looks like**: a configured node nobody has heard from is out of the set after a health
+    tick, and no relay reaches it. Its calls wait (the first call after its start was lost in 13 runs of 13).
   - Test a join at twelve nodes and more: below nine every node is in every set.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**

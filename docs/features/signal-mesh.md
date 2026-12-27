@@ -70,9 +70,10 @@ does not depend on membership).
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
 - **A call goes straight to its target, in the forwarding set or not.** For a request or a reply of its own to a node outside the
   set, a node opens a link, which closes after 2 s without a frame ([`connect_peer`](../operations/tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)
-  keeps one open); 64 at most, the one idle longest making room and one used within the last second never. When no link may be
-  opened, or its writer is backing off from a peer that may be alive, the call goes by relay (`left_to_relays`). So does a call to a
-  peer this process has never connected to, once its dial has had no answer for 500 ms: relays may be the only road.
+  keeps one open); 64 at most, beside those that are closing, the one idle longest making room and one used within the last second never. When no link may be
+  opened, or the peer turns this node's dial away, the call goes by relay (`left_to_relays`); so it does when the dial has had no answer
+  for 500 ms, while the dial goes on. For a peer in the set the call waits for the next dial (below),
+  unless this process has never connected to it and nothing answers the dial.
 - **A link is opened only to a node this one has reason to know**: a member; one that was a member in this process and was not
   removed; and one that is configured (`bootstrap_peers`) or pinned. The target of a call can be named by a client of the gateway, and a
   link to any address would tell the client what listens where this node can reach. A reply also goes straight to whoever has just

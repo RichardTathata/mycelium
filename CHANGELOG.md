@@ -232,12 +232,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size** (#1194). Past about nine nodes
   a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
-  node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most, and only to a node it has
+  node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has
   reason to know: a client of the gateway cannot make it dial an address of its choosing.
 - **`shutdown()` returns with the SWIM port free**, which a probe under way held for 275 ms longer; a stopping node answers no probe.
-- **A node that many others call no longer loses its members to their connections** (#1194). `max_connections` was one pool: with
+- **A node that many others call makes room for its members** (#1194). `max_connections` was one pool: with
   every slot held, a member could not connect, nor its writes arrive. When the last eighth is taken, the idlest connection that
-  carried nothing but calls is closed without losing one. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
+  carried nothing but calls is closed without losing one, and a caller in one of those slots leaves after its first call. `SystemStats::inbound_call_links_closed` counts them (`deprecations.md`
   §285).
 - **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its

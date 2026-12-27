@@ -644,7 +644,8 @@ pub async fn handle_connection(
             _ = place.link.leave.notified(), if leaves_at.is_none() => None,
             _ = async {
                 let left = LEAVES_WITHIN.saturating_sub(crate::sim_seam::mono_since(leaves_at.expect("guarded")));
-                crate::sim_seam::sleep_ms("connection/leaves", left.as_millis() as u64 + 1).await
+                // As the silence bound below: a real socket's deadline, outside the replay kernel's coverage.
+                tokio::time::sleep(left + Duration::from_millis(1)).await
             }, if leaves_at.is_some() => break,
             _ = async {
                 match silence_bound {
@@ -661,7 +662,7 @@ pub async fn handle_connection(
             leaves_at = Some(crate::sim_seam::mono_now_ns());
             tokio::select! { biased;
                 _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()) => {}
-                _ = crate::sim_seam::sleep_ms("connection/leaves", LEAVES_WITHIN.as_millis() as u64) => {}
+                _ = tokio::time::sleep(LEAVES_WITHIN) => {}
             }
             continue;
         };
@@ -720,7 +721,7 @@ pub async fn handle_connection(
         }
 
         spoke = true;
-        place.link.note(crate::framing::carried(&recv_buf, &node_id_str));
+        place.link.note(crate::framing::carried(&recv_buf, &node_id_str), &task_ctx.transport_bounds.inbound_links);
 
         // Inbound rate limiting: drop frames from a flooding peer. The effective limit is the
         // tightest of the global per-peer limit (`max_inbound_frames_per_sec`, M9-hot) and the M7

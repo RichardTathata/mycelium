@@ -471,19 +471,24 @@ pub struct InboundLink {
     /// When its last frame came, in monotonic nanoseconds.
     last:      AtomicU64,
     leaving:   std::sync::atomic::AtomicBool,
+    /// It was accepted into the slots kept for members.
+    in_the_last: bool,
     pub(crate) leave: tokio::sync::Notify,
 }
 
 impl InboundLink {
     /// A frame arrived that says `c` of the connection.
-    pub(crate) fn note(&self, c: crate::framing::Carried) {
+    pub(crate) fn note(&self, c: crate::framing::Carried, of: &InboundLinks) {
         let class = match c {
             crate::framing::Carried::Nothing => 0,
             crate::framing::Carried::Call => 1,
             crate::framing::Carried::Mesh => 2,
         };
-        if self.class.load(Ordering::Relaxed) < class { self.class.store(class, Ordering::Relaxed); }
+        let before = self.class.load(Ordering::Relaxed);
+        if before < class { self.class.store(class, Ordering::Relaxed); }
         self.last.store(crate::sim_seam::mono_now_ns(), Ordering::Relaxed);
+        // A caller that has one of the slots kept for members is served, and gives it back at once.
+        if self.in_the_last && before == 0 && class == 1 { of.ask_to_leave(self); }
     }
 }
 
@@ -507,10 +512,10 @@ pub fn slots_kept_free(max: usize) -> usize {
 }
 
 impl InboundLinks {
-    /// A connection was accepted. The guard takes it out again.
-    pub fn opened(self: &Arc<Self>) -> InboundLinkGuard {
+    /// A connection was accepted, and leaves `free` slots of `max`. The guard takes it out again.
+    pub fn opened(self: &Arc<Self>, free: usize, max: usize) -> InboundLinkGuard {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let link = Arc::new(InboundLink::default());
+        let link = Arc::new(InboundLink { in_the_last: free < slots_kept_free(max), ..InboundLink::default() });
         self.open.pin().insert(id, Arc::clone(&link));
         InboundLinkGuard { link, id, of: Arc::clone(self) }
     }
@@ -523,7 +528,11 @@ impl InboundLinks {
         let idlest = map.values()
             .filter(|l| l.class.load(Ordering::Relaxed) == 1 && !l.leaving.load(Ordering::Relaxed))
             .min_by_key(|l| l.last.load(Ordering::Relaxed));
-        if let Some(l) = idlest && !l.leaving.swap(true, Ordering::AcqRel) {
+        if let Some(l) = idlest { self.ask_to_leave(l); }
+    }
+
+    fn ask_to_leave(&self, l: &InboundLink) {
+        if !l.leaving.swap(true, Ordering::AcqRel) {
             self.asked_to_leave.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "metrics")]
             metrics::counter!("gossip_inbound_call_links_closed_total").increment(1);
@@ -805,8 +814,8 @@ mod tests {
             let links = Arc::new(InboundLinks::default());
             let mut held = Vec::new();
             for n in 0..max {
-                let g = links.opened();
-                g.link.note(Carried::Call);
+                let g = links.opened(max - n - 1, max);
+                g.link.note(Carried::Call, &links);
                 held.push(g);
                 links.make_room(max - n - 1, max);
             }
@@ -823,16 +832,32 @@ mod tests {
     fn a_connection_that_carried_a_members_frame_or_nothing_is_not_asked() {
         use crate::framing::Carried;
         let links = Arc::new(InboundLinks::default());
-        let (none, record, member, after) = (links.opened(), links.opened(), links.opened(), links.opened());
-        record.link.note(Carried::Nothing);
-        member.link.note(Carried::Mesh);
-        member.link.note(Carried::Call);
-        after.link.note(Carried::Call);
-        after.link.note(Carried::Mesh);
+        let (none, record, member, after) = (links.opened(8, 8), links.opened(8, 8), links.opened(8, 8), links.opened(8, 8));
+        record.link.note(Carried::Nothing, &links);
+        member.link.note(Carried::Mesh, &links);
+        member.link.note(Carried::Call, &links);
+        after.link.note(Carried::Call, &links);
+        after.link.note(Carried::Mesh, &links);
         links.make_room(0, 4);
         for (what, g) in [("nothing", &none), ("a record", &record), ("a member's, then a call", &member), ("a call, then a member's", &after)] {
             assert!(!g.link.leaving.load(Ordering::Relaxed), "{what}");
         }
+    }
+
+    /// **A caller that gets one of the slots kept for members gives it back after its first call**; a member that gets one keeps it.
+    #[test]
+    fn a_caller_in_a_slot_kept_for_members_leaves_at_its_first_call() {
+        use crate::framing::Carried;
+        let links = Arc::new(InboundLinks::default());
+        let (early, late, member) = (links.opened(1, 8), links.opened(0, 8), links.opened(0, 8));
+        early.link.note(Carried::Call, &links);
+        late.link.note(Carried::Nothing, &links);
+        assert!(!late.link.leaving.load(Ordering::Relaxed), "it has not shown what it is");
+        late.link.note(Carried::Call, &links);
+        member.link.note(Carried::Mesh, &links);
+        member.link.note(Carried::Call, &links);
+        assert_eq!([&early, &late, &member].map(|g| g.link.leaving.load(Ordering::Relaxed)), [false, true, false]);
+        assert_eq!(links.asked_to_leave.load(Ordering::Relaxed), 1);
     }
 
     fn id(p: u16) -> NodeId { NodeId::new("127.0.0.1", p).unwrap() }

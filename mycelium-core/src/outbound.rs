@@ -293,14 +293,21 @@ impl Calls {
         Self { known, callers: Arc::default(), links: Arc::default(), met: Arc::default(), shards, me }
     }
 
-    /// Whether relays may be the only road to `peer`, so that its calls go to them when a dial fails: this process has never had a
-    /// connection to it, another member may reach it, and its host `is_silent`, or refuses though `peer` is a member called from
-    /// outside the forwarding set. A refusal is also what a node that has not started yet answers with: one in the set, as in a
-    /// small fleet, and one that is configured and that nobody has heard from, so no relay has either. Their calls wait for the next dial.
-    pub fn first_contact(&self, peer: &crate::node_id::NodeId, is_silent: bool) -> bool {
-        let (met, members) = (self.met.pin(), self.known.members.pin());
-        (is_silent || self.links.pin().contains_key(peer) && members.contains_key(peer))
-            && met.len() < MET_MAX && !met.contains_key(peer) && members.keys().any(|m| m != peer)
+    /// Whether `peer` is a member that is called from outside the forwarding set, and another member may reach it. **What this node
+    /// cannot send it goes by relay, always**: a call to such a peer that finds no link floods, so relays are as good a road as
+    /// this node's own, and nothing about the peer is concluded from a dial that fails. A peer that no member has told of may
+    /// not have started yet; its calls wait for the next dial.
+    pub fn is_outside(&self, peer: &crate::node_id::NodeId) -> bool {
+        let members = self.known.members.pin();
+        self.links.pin().contains_key(peer) && members.contains_key(peer) && members.keys().any(|m| m != peer)
+    }
+
+    /// Whether relays may be the only road to `peer`, whose host answers no dial at all, so that its calls go to them: this process
+    /// has never had a connection to it, and another member may reach it. For a peer in the set, too; one that refuses may only
+    /// not have started yet, as every node of a small fleet at its start.
+    pub fn is_silent_stranger(&self, peer: &crate::node_id::NodeId) -> bool {
+        let met = self.met.pin();
+        met.len() < MET_MAX && !met.contains_key(peer) && self.known.members.pin().keys().any(|m| m != peer)
     }
 
     /// A connection to `peer` was made.

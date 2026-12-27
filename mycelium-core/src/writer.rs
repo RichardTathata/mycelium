@@ -642,9 +642,11 @@ pub async fn run_peer_writer(
     // caller's connection to make room (`InboundLinks`), and is redialled at once. The first is redialled at once too;
     // a peer that accepts and closes every time is dialled at the backoff's gaps.
     let mut quick_closes = 0u32;
+    let is_outside = || lane.is_none() && timing.calls.as_ref().is_some_and(|c| c.is_outside(&peer));
+    // A peer called from outside the forwarding set is backed off from at the first: relays have its calls meanwhile.
     let mut closes_quickly = |lived: Duration| {
         quick_closes = if lived < LIVED { quick_closes.saturating_add(1) } else { 0 };
-        quick_closes > 1
+        quick_closes > u32::from(!is_outside())
     };
     // Identity-and-lifecycle I2 (#796's review, must-address 6): the roots generation the session's handshake was judged
     // under, and the peer's certificate. When the node's roots change, the session is re-judged before its next write,
@@ -758,7 +760,7 @@ pub async fn run_peer_writer(
                 if lived >= LIVED { gone_since = None; }
                 if closes_quickly(lived) {
                     last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), jittered(REDIAL_GAP_MOST)));
-                    link.gone.store(still_gone(&mut gone_since), Ordering::Release);
+                    link.gone.store(!is_outside() && still_gone(&mut gone_since), Ordering::Release);
                     // Set before `connected` is cleared, as at a failed write (R2-M2).
                     backing_off.store(true, Ordering::Release);
                 }
@@ -857,6 +859,8 @@ pub async fn run_peer_writer(
                         note_individual(crate::bounds::IndividualDoor::RelayLate, 1);
                         continue;
                     }
+                    // Nor does this node's own for a peer outside the forwarding set: it goes by relay.
+                    if !gap.is_zero() && is_outside() && to_relays!(data, held) { continue; }
                     if !gap.is_zero() {
                         let ms = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX).saturating_add(1);
                         tokio::select! { biased;
@@ -908,7 +912,7 @@ pub async fn run_peer_writer(
             let queued_at_dial = rx.len();
             let was_cut = cut_before;
             // Asked when the dial has failed or been slow, not as it begins: the peer may have entered the forwarding set since, or left.
-            let first_contact = |silent: bool| lane.is_none() && timing.calls.as_ref().is_some_and(|c| c.first_contact(&peer, silent));
+            let first_contact = |silent: bool| is_outside() || silent && lane.is_none() && timing.calls.as_ref().is_some_and(|c| c.is_silent_stranger(&peer));
             // Frames taken from the queue at a slow first contact that are no calls: they go before what is queued then. In `held`.
             let mut carry = std::collections::VecDeque::<Bytes>::new();
             let attempt = async {
@@ -990,7 +994,8 @@ pub async fn run_peer_writer(
                     _ = shutdown_rx.wait_for(|v| *v) => break None,
                     _ = peer_shutdown_rx.wait_for(|v| *v) => break None,
                     r = &mut attempt => break Some(r),
-                    _ = crate::sim_seam::sleep_ms("writer/first-contact", FIRST_CONTACT.as_millis() as u64), if waits => {
+                    // Not through the clock seam: a wait that a `select!` drops leaves nothing in a recording (inventory §2.4).
+                    _ = ttime::sleep(FIRST_CONTACT), if waits => {
                         // Asked again after as long: the peer may leave the forwarding set while the dial goes on.
                         waits = !first_contact(!tcp_up.load(Ordering::Relaxed));
                         if waits { continue; }
@@ -1222,7 +1227,7 @@ pub async fn run_peer_writer(
             let backs_off = closes_quickly(lived) || stalled;
             if lane.is_none() && backs_off {
                 if stalled || lived >= LIVED { gone_since = None; }
-                link.gone.store(!stalled && still_gone(&mut gone_since), Ordering::Release);
+                link.gone.store(!stalled && !is_outside() && still_gone(&mut gone_since), Ordering::Release);
                 backing_off.store(true, Ordering::Release);
             }
             conn = None;
@@ -3015,6 +3020,46 @@ mod tests {
         }
     }
 
+    /// One frame through a data writer's first dial, on this thread and under `kernel`: a peer called from outside the forwarding set
+    /// that listens. Returns the trace, and whether the peer got the frame.
+    #[cfg(feature = "sim")]
+    async fn first_dial_under(kernel: mycelium_sim::Kernel, paused: bool) -> (mycelium_sim::Trace, bool) {
+        crate::sim_seam::install(crate::sim_seam::SimContext {
+            kernel, sources: mycelium_sim::Sources::seeded(1, 1_789_000_000_000), node: "n1".into(), offsets: Default::default(),
+        });
+        if paused { crate::sim_seam::pause_clock_for_replay(); }
+        let (l, peer) = listening().await;
+        let (_, calls, _shard) = calling(&peer);
+        calls.used(&peer);
+        let (_b, mut t) = counted(Duration::ZERO);
+        t.calls = Some(calls);
+        let w = writer(&peer, Duration::from_secs(1), &t);
+        let _ = w.tx.try_send_counted("t", individual_signal(1));
+        let peer_gets = async { let (mut s, _) = l.accept().await.unwrap(); next_frame(&mut s).await };
+        // Bounded in the machine's time: a writer that diverged has gone, and the paused clock would end any other wait at once.
+        let (tx, mut gave_up) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(5)); let _ = tx.send(()); });
+        let got = tokio::select! { f = peer_gets => f == Some(individual_signal(1)), _ = &mut gave_up => false };
+        let _ = w.sd.send(true);
+        if paused { crate::sim_seam::resume_clock_after_replay(); }
+        (crate::sim_seam::take().expect("kernel installed").kernel.trace().clone(), got)
+    }
+
+    /// **A first dial that was recorded replays, on a running clock and on a paused one.** Its limit is dropped when the dial
+    /// answers, and a wait that was dropped is in no recording: taken through the clock seam, a replay asked the trace for it and diverged.
+    #[cfg(feature = "sim")]
+    #[tokio::test]
+    async fn a_recorded_first_dial_replays_on_both_clocks() {
+        use mycelium_sim::Kernel;
+        let (recorded, got) = first_dial_under(Kernel::recording(), false).await;
+        assert!(got, "precondition: the recording's dial is answered");
+        for paused in [false, true] {
+            let (replayed, got) = first_dial_under(Kernel::replaying(recorded.clone()), paused).await;
+            assert!(got, "DIVERGED: the frame did not come, on a paused clock {paused}");
+            assert_eq!(replayed.to_text(), recorded.to_text(), "paused {paused}");
+        }
+    }
+
     /// A data writer's timing, the calls of a node that knows `peer` and one other member, and the shard they go back to.
     fn calling(peer: &NodeId) -> (WriterTiming, crate::outbound::Calls, tokio::sync::mpsc::Receiver<crate::outbound::GossipItem>) {
         let members = Arc::new(papaya::HashMap::new());
@@ -3024,11 +3069,11 @@ mod tests {
         (counted(Duration::ZERO).1, calls, shard)
     }
 
-    /// **At a first contact that is refused or slow, this node's own calls go to the relays, once**: what the writer gives up it
-    /// does not write as well, and the writes queued with them stay, in order. A peer it has connected to is another matter: a
-    /// refused call for that one stays here, since its process may have gone and the next one is on its way.
+    /// **For a peer outside the forwarding set, this node's own calls go to the relays when a dial is refused or slow, once**: what the
+    /// writer gives up it does not write as well, and the writes queued with them stay, in order. For a peer in the set they do not: it
+    /// may have gone, and its next process be on its way.
     #[tokio::test]
-    async fn a_first_contact_that_fails_gives_its_calls_to_the_relays_and_a_later_dial_does_not() {
+    async fn a_dial_that_fails_gives_its_calls_to_the_relays_for_a_peer_outside_the_set() {
         use crate::framing::ForwardHint;
         let write = Bytes::from_static(b"\0\0\0\0a write");
         for slow in [false, true] {
@@ -3038,7 +3083,7 @@ mod tests {
             let (_, calls, mut shard) = calling(&peer);
             calls.used(&peer);
             let (b, mut t) = counted(Duration::ZERO);
-            t.calls = Some(calls);
+            t.calls = Some(calls.clone());
             let w = writer(&peer, Duration::from_secs(600), &t);
             for f in [individual_signal(1), write.clone(), individual_signal(2), relayed_signal(9)] { let _ = w.tx.try_send_counted("t", f); }
             for n in [1, 2] {
@@ -3057,13 +3102,18 @@ mod tests {
                 drop(l);
                 drop(s);
                 let_the_close_arrive();
+                // Refused by a peer it had a connection to: outside the set all the same.
                 let _ = w.tx.try_send_counted("t", individual_signal(4));
+                assert_eq!(within("LOST: a call for a peer reached before", shard.recv()).await.unwrap().0, individual_signal(4));
+                // In the set it waits for the next dial, and is lost with it.
+                calls.in_the_set(&peer);
+                let _ = w.tx.try_send_counted("t", individual_signal(5));
                 reaches("the refused call is dropped", || b.individual_drops.at(crate::bounds::IndividualDoor::DialFailed) == 1).await;
             } else {
                 reaches("the queue is empty", || w.unsent.get() == 0).await;
                 assert_eq!(w.dropped.load(Ordering::SeqCst), 2, "the write and the other node's frame, not the calls");
             }
-            assert!(shard.try_recv().is_err(), "TWICE: a call for a peer once connected went to the relays");
+            assert!(shard.try_recv().is_err(), "TWICE: a call for a peer in the set went to the relays");
             let _ = w.sd.send(true);
         }
     }

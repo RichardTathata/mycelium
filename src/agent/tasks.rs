@@ -150,7 +150,7 @@ pub(super) async fn run_listener_task(mut listener: TcpListener, lctx: ListenerC
                         match Arc::clone(&conn_sem).try_acquire_owned() {
                             Ok(permit) => {
                                 let links = &conn.task_ctx.transport_bounds.inbound_links;
-                                let place = links.opened();
+                                let place = links.opened(conn_sem.available_permits(), max_conn);
                                 conn_set.spawn(serve_inbound((permit, source, place), socket, peer_addr, conn.clone(), tls.clone()));
                                 links.make_room(conn_sem.available_permits(), max_conn);
                             }
