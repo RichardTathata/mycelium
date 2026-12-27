@@ -249,9 +249,75 @@ pub(crate) struct Signers {
     /// The keys of certificates that name the node and that no CA this node trusts made: they say of a record only that it cannot be
     /// checked here.
     unchecked: Vec<PublicKey>,
+    /// What the last look found of the stream.
+    known: Option<Arc<Checked>>,
 }
 
+/// Who signed a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Who {
+    /// The key at this place among the signers.
+    Key(usize),
+    /// A key whose certificate this node cannot check.
+    Unknown,
+    Nobody,
+}
+
+/// **Who signed each record of a stream, as it was found once.** A signature takes some 70 µs to check, and a node looks at every stream it holds
+/// every ten minutes. An entry is of the record and its signature together, so what is changed in either is checked again; and one that says
+/// *nobody* or *unknown* holds only for the same set of keys, since the next certificate may be the missing one. 32 bytes a record.
+#[derive(Default)]
+pub(crate) struct Checked {
+    /// The set of keys it was judged under.
+    under: [u8; 32],
+    keys: Vec<[u8; 32]>,
+    /// In order of seq.
+    at: Vec<(u64, [u8; 16], u16)>,
+}
+
+const NOBODY: u16 = u16::MAX;
+const UNKNOWN: u16 = u16::MAX - 1;
+
 impl Signers {
+    /// Who signed each of `records`, by `known` where it has the answer, and the same for next time.
+    fn who_signed(&self, node: &NodeId, records: &[SignedAuditRecord], hashes: &[[u8; 32]]) -> (Vec<Who>, Checked) {
+        let mut set: Vec<&[u8]> = self.keys.iter().map(|k| &k.key[..]).chain(self.unchecked.iter().map(|k| k.as_bytes())).collect();
+        set.sort_unstable();
+        let under = mycelium_core::tls::sha256(&set.concat());
+        let known = self.known.as_deref();
+        let mut next = Checked { under, keys: self.keys.iter().map(|k| k.key).collect(), at: Vec::with_capacity(records.len()) };
+        let who = records.iter().zip(hashes).map(|(r, hash)| {
+            if &r.record.node_id != node {
+                return Who::Nobody;
+            }
+            let digest: [u8; 16] = mycelium_core::tls::sha256(&[&hash[..], &r.sig].concat())[..16].try_into().expect("16 of 32");
+            let had = known.and_then(|k| k.at.binary_search_by_key(&r.record.seq, |e| e.0).ok().map(|i| (k, k.at[i]))).filter(|(_, e)| e.1 == digest);
+            let answered = had.and_then(|(k, (_, _, was))| match was {
+                NOBODY | UNKNOWN if k.under != under => None,
+                NOBODY => Some(Who::Nobody),
+                UNKNOWN => Some(Who::Unknown),
+                // The key may have gone from the set since, or stand at another place in it.
+                i => k.keys.get(i as usize).and_then(|key| self.keys.iter().position(|s| s.key == *key)).map(Who::Key),
+            });
+            let who = answered.unwrap_or_else(|| {
+                #[cfg(test)]
+                CHECKED.set(CHECKED.get() + 1);
+                match self.of_record(r) {
+                    Some(s) => self.keys.iter().position(|k| k.key == s.key).map_or(Who::Nobody, Who::Key),
+                    None if self.unknown(r) => Who::Unknown,
+                    None => Who::Nobody,
+                }
+            });
+            next.at.push((r.record.seq, digest, match who {
+                Who::Key(i) => u16::try_from(i).unwrap_or(NOBODY),
+                Who::Unknown => UNKNOWN,
+                Who::Nobody => NOBODY,
+            }));
+            who
+        }).collect();
+        (who, next)
+    }
+
     /// The keys in these certificate records, which the caller has judged genuine and the node's, with what `ended` says of each: for a
     /// reader with no node. **The newest that has not ended is current**: it is all such a reader can know.
     pub(crate) fn from_records<'a>(
@@ -265,7 +331,7 @@ impl Signers {
             let ends_ms = mycelium_core::tls::cert_not_after_ms(r.cert).unwrap_or(0);
             Signer::merge(&mut found, Signer::new(key, ed25519, pair, record.into(), r.first_issued_ms, ends_ms, ended(&key)));
         }
-        Self { fleet, keys: newest_first(found, |_| true), unchecked }
+        Self { fleet, keys: newest_first(found, |_| true), unchecked, known: None }
     }
 
     pub(crate) fn certificates(&self) -> impl Iterator<Item = &[u8]> {
@@ -305,7 +371,7 @@ impl Signers {
 
 /// The keys of `node`, from every certificate of it this node has, each judged as of its own issue.
 pub(crate) fn signers(ctx: &TaskCtx, node: &NodeId) -> Signers {
-    let Some(tls) = ctx.tls.get() else { return Signers { fleet: no_fleet(), keys: Vec::new(), unchecked: Vec::new() } };
+    let Some(tls) = ctx.tls.get() else { return Signers { fleet: no_fleet(), keys: Vec::new(), unchecked: Vec::new(), known: None } };
     let history = &ctx.audit_history;
     let (uri, now) = (mycelium_core::tls::node_uri(node), mycelium_core::sim_seam::wall_now_ms());
     let kept: Vec<Arc<[u8]>> = history.lock().certificates.get(node).into_iter().flatten().map(|(_, r)| Arc::clone(r)).collect();
@@ -334,7 +400,8 @@ pub(crate) fn signers(ctx: &TaskCtx, node: &NodeId) -> Signers {
         Signer::merge(&mut found, Signer::new(key, ed25519, pair, Arc::clone(record), r.first_issued_ms, ends_ms, end));
     }
     let keys = newest_first(found, |key| live.contains(key));
-    Signers { fleet: tls.fleet(), keys, unchecked }
+    let known = history.checked.pin().get(node).cloned();
+    Signers { fleet: tls.fleet(), keys, unchecked, known }
 }
 
 /// Newest first. Only the newest may be current, and only while it has not ended and `live` says so: one that was replaced anchors nothing, though
@@ -359,6 +426,8 @@ fn no_fleet() -> mycelium_core::sig::FleetId {
 
 /// A stream as this node judges it.
 pub(crate) struct Judged {
+    /// Who signed each record: what the next look need not check again.
+    checked: Checked,
     pub(crate) records: Vec<JudgedRecord>,
     /// What witnesses say of another record at the seq of one that stands. A note alone makes no conflict: one member could make every stream
     /// one.
@@ -405,11 +474,8 @@ pub(crate) fn judge_with(
 ) -> Judged {
     let mut used = HashSet::new();
     let hashes: Vec<[u8; 32]> = records.iter().map(|r| r.record.content_hash()).collect();
-    let by: Vec<Option<&Signer>> = records
-        .iter()
-        .map(|r| if &r.record.node_id == node { signers.of_record(r) } else { None })
-        .inspect(|s| used.extend(s.map(|s| s.key)))
-        .collect();
+    let (who, checked) = signers.who_signed(node, &records, &hashes);
+    let by: Vec<Option<&Signer>> = who.iter().map(|w| if let Who::Key(i) = w { signers.keys.get(*i) } else { None }).inspect(|s| used.extend(s.map(|s| s.key))).collect();
     // What the node's current key says the chain was: the hash of the record below each checkpoint.
     let mut vouched: HashMap<[u8; 32], [u8; 32]> = HashMap::new();
     for c in checkpoints.iter().filter(|c| &c.checkpoint.node_id == node) {
@@ -452,7 +518,7 @@ pub(crate) fn judge_with(
     for i in (0..records.len()).rev() {
         let r = &records[i].record;
         let Some(signer) = by[i] else {
-            if &r.node_id == node && signers.unknown(&records[i]) {
+            if who[i] == Who::Unknown {
                 standing[i] = AuditStanding::Unattested(AuditDoubt::SignerUnknown);
             }
             continue;
@@ -501,7 +567,7 @@ pub(crate) fn judge_with(
         records.binary_search_by_key(&n.seq, |r| r.record.seq).is_ok_and(|i| standing[i].is_attested() && hashes[i] != n.content_hash)
     }).cloned().collect();
     disagreeing.sort_by_key(|n| (n.seq, n.at_ms));
-    Judged { disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), conflict, tips, used }
+    Judged { checked, disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), conflict, tips, used }
 }
 
 /// Whether what was seen at `at_ms` was there before a theft at `since` (HLC), with room for clocks that differ.
@@ -620,6 +686,8 @@ pub(crate) struct AuditHistory {
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,
     pub(crate) wake: tokio::sync::Notify,
+    /// Who signed the records of each stream, as the last look found it.
+    checked: papaya::HashMap<NodeId, Arc<Checked>>,
     /// What witnesses said of every stream, as the last look found it. `None` before the first.
     notes: arc_swap::ArcSwapOption<Notes>,
 }
@@ -881,6 +949,7 @@ pub(crate) fn look(ctx: &TaskCtx) {
             owed.extend(super::audit_witness::owed(ctx, &node, &judged, &ctx.audit_history.notes_on(ctx, &node), now));
         }
     }
+    ctx.audit_history.checked.pin().retain(|node, _| lowest.contains_key(node));
     let wrote = super::audit_witness::round(ctx, owed, before.as_deref().unwrap_or(&Notes::new()), &mut notes, &lowest, now);
     ctx.audit_history.notes.store(Some(Arc::new(notes)));
     if wrote {
@@ -908,7 +977,8 @@ pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) -> (Judged, Vec<(NodeId, Wit
     let held: HashSet<[u8; 32]> = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
     let signers = signers(ctx, node);
     let chains = ctx.audit_history.lock().chains.get(node).cloned().unwrap_or_default();
-    let judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains, &[]);
+    let mut judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains, &[]);
+    ctx.audit_history.checked.pin().insert(node.clone(), Arc::new(std::mem::take(&mut judged.checked)));
     ctx.audit_history.remember(node, &judged, &signers, &held, mycelium_core::sim_seam::wall_now_ms());
     let said = judged
         .records
@@ -954,6 +1024,12 @@ pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receive
             return;
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many records this thread has checked the signature of, in a judgment.
+    pub(crate) static CHECKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

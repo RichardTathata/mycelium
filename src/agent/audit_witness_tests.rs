@@ -37,7 +37,8 @@ fn a_stolen_keys_record_stands_on_what_others_saw_before_the_theft() {
     // The edge, and a note on the new key's record that links them.
     for (ms, basis) in [(T - THEFT_MARGIN_MS, "witnessed"), (T - THEFT_MARGIN_MS + 1, "own_word"), (T, "own_word"), (T + 9, "own_word")] {
         assert_eq!(names(&judged(&[says(1, &r[2], ms)]))[2], basis, "{} ms from the theft", ms as i64 - T as i64);
-        assert_eq!(names(&judged(&[says(1, &r[3], ms)]))[2], basis);
+        // On the record that links it, written after the theft: nobody saw that one before, whatever a note says.
+        assert_eq!(names(&judged(&[says(1, &r[3], ms)]))[2], "own_word");
     }
 }
 

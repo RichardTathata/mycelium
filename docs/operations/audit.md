@@ -140,7 +140,7 @@ a screen: `own_word` is not `seen_here`.
 three things: a few points of each chain, with the time it saw them; the certificate of each key that signed a record it holds; and the
 checkpoints it made itself. With `[persistence]` they are in `{base_path}/{node}/audit/history.journal`; without it they end with the
 process, and a node that comes back judges by the current keys alone. A point seen less than five minutes before a stated theft does not
-count, since clocks differ. So a node knows the streams it holds up to ten minutes back. What another reader can be shown is less: the [notes](#notes-by-other-nodes).
+count, since clocks differ. A look checks the signature of each record once, and again only where the record, its signature or the node's keys changed; it keeps 32 bytes in memory for each record. So a node knows the streams it holds up to ten minutes back. What another reader can be shown is less: the [notes](#notes-by-other-nodes).
 
 ### Notes by other nodes
 

@@ -48,7 +48,7 @@ impl Key {
 }
 
 pub(crate) fn signers(keys: Vec<Signer>) -> Signers {
-    Signers { fleet: fleet(), keys, unchecked: Vec::new() }
+    Signers { fleet: fleet(), keys, unchecked: Vec::new(), known: None }
 }
 
 /// Records on top of `(seq, hash)`: each by its key, at its time.
@@ -546,6 +546,39 @@ async fn an_export_carries_the_certificates_that_check_it() {
     }
 }
 
+/// A look checks what is new, or was changed, and no more: a record's own bytes, or its signature alone. What nobody signed is remembered too, until a
+/// certificate comes that may explain it.
+#[test]
+fn a_record_is_checked_once_until_it_or_the_keys_change() {
+    let (k, stranger, later) = (key(1), key(3), key(4));
+    let mut r = chain(None, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
+    let junk = chain(end(&r), &[(&stranger, T + 3)]);
+    r.extend(junk);
+    let mut known: Option<Arc<Checked>> = None;
+    let mut look = |r: &[SignedAuditRecord], keys: Vec<Signer>| {
+        CHECKED.set(0);
+        let s = Signers { known: known.take(), ..signers(keys) };
+        let mut j = judge_with(&node(), r.to_vec(), &[], &s, &[], &[]);
+        known = Some(Arc::new(std::mem::take(&mut j.checked)));
+        (CHECKED.get(), names(&j))
+    };
+    let one = || vec![k.signer(1, AuditKeyState::Current, None)];
+    let good = vec!["current_key", "current_key", "current_key", "not_signed"];
+    assert_eq!(look(&r, one()), (4, good.clone()));
+    assert_eq!(look(&r, one()), (0, good.clone()));
+    // A signature that was put in the place of the right one, and a record changed: each is seen, and the others are not checked again.
+    let mut touched = r.clone();
+    touched[0].sig = r[1].sig.clone();
+    assert_eq!(look(&touched, one()), (1, vec!["not_signed", "current_key", "current_key", "not_signed"]));
+    let mut touched = r.clone();
+    touched[2].record.target = "other".into();
+    assert_eq!(look(&touched, one()).1[2], "not_signed");
+    assert_eq!(look(&r, one()), (1, good));
+    // A key more: only what nobody had signed is asked about again. The first key is no longer at the place it had.
+    let two = vec![later.signer(9, AuditKeyState::Current, None), stranger.signer(3, AuditKeyState::Past, None), k.signer(1, AuditKeyState::Past, None)];
+    assert_eq!(look(&r, two), (1, vec!["not_linked"; 4]));
+}
+
 /// What a look costs, by how many records are held: `cargo test --release --lib --features compliance,a2a -- --ignored --nocapture what_a_look_costs`.
 #[tokio::test]
 #[ignore = "a measurement, not a check"]
@@ -559,7 +592,11 @@ async fn what_a_look_costs() {
         while seq < upto {
             let r = AuditRecord { node_id: id.clone(), seq, hlc: at(T + seq), principal: "10.0.0.3:8080".into(), action: AuditAction::Invoke, target: "orders/place".into(), outcome: AuditOutcome::Success, detail: Some("{\"duration_ms\":12}".into()), prev_hash: prev };
             (prev, seq) = (r.content_hash(), seq + 1);
-            assert!(a.kv().set(crate::audit_key(&id, seq - 1), SignedAuditRecord::sign(r, fleet, &k).unwrap().encode()));
+            let bytes = SignedAuditRecord::sign(r, fleet, &k).unwrap().encode();
+            // The store pushes back on a writer that does not pause.
+            while !a.kv().set(crate::audit_key(&id, seq - 1), bytes.clone()) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
         }
         let time = |what: &str, f: &dyn Fn()| {
             let from = std::time::Instant::now();
