@@ -50,7 +50,7 @@ fn enrolled(a: &GossipAgent, dir: &Path, name: &str) -> (dc::Store, dc::Enrolmen
     let store = dc::Store::at(dir.join("home").join("consent"), ISSUER, name).expect("outside a worktree");
     let key = store.create_key(false).expect("dev creates the key");
     let cert = crate::issue_consent_cert(&dir.join("tls"), ISSUER, name, &key.spki_pem(), ConsentGrade::Tty, &dir.join("consent-out")).expect("the CA certifies the public half");
-    let enrolment = store.enrol(&std::fs::read_to_string(&cert).unwrap()).expect("dev enrols under it");
+    let enrolment = store.enrol(&std::fs::read_to_string(&cert).unwrap(), a.fleet_id().unwrap()).expect("dev enrols under it");
     a.publish_client_cert(rustls::pki_types::CertificateDer::from_pem_file(&cert).unwrap().as_ref()).expect("published");
     (store, enrolment)
 }
@@ -126,7 +126,7 @@ async fn a_decision_typed_at_devs_prompt_is_signed_by_its_software_key_and_recor
     assert_eq!((w["key"].as_str(), w["grade"].as_str(), w["grade_source"].as_str()), (Some("p256"), Some("tty"), Some("operator")), "SIGNED_WITH: {kept}");
     let body: crate::SignedDecision = serde_json::from_value(kept["signed"].clone()).expect("the signed body is kept");
     assert_eq!((body.decider.as_str(), body.grade.as_deref(), body.request.as_str()), (ALEX, Some("tty"), requests[0].as_str()));
-    assert!(body.verify_signature("issue", Some(600), None), "RE-VERIFY: dev's signature, from the record alone: {kept}");
+    assert!(body.verify_signature(a.fleet_id().unwrap(), "issue", Some(600), None), "RE-VERIFY: dev's signature, from the record alone: {kept}");
     // Dismissed.
     assert_eq!(answers[1], dc::Answer::Dismissed, "DISMISSED: nothing signed");
     assert_eq!(still_open, [requests[1].clone()], "DISMISSED: the request is still open, and the other two are answered");
@@ -280,7 +280,7 @@ async fn dev_publishes_its_certificate_through_the_door_and_signed_is_not_admitt
     let store = dc::Store::at(dir.join("home").join("consent"), ISSUER, "alex").expect("outside a worktree");
     let key = store.create_key(false).expect("dev creates the key");
     let cert = crate::issue_consent_cert(&dir.join("tls"), ISSUER, "alex", &key.spki_pem(), ConsentGrade::Tty, &dir.join("consent-out")).expect("certified");
-    let enrolment = store.enrol(&std::fs::read_to_string(&cert).unwrap()).expect("enrolled, not published");
+    let enrolment = store.enrol(&std::fs::read_to_string(&cert).unwrap(), a.fleet_id().unwrap()).expect("enrolled, not published");
     let requests = ask(http_port, 2).await;
     let gw = gateway(http_port);
     let mut approver = Scripted::answering([Approval::Approve, Approval::Approve]);

@@ -398,7 +398,7 @@ pub(crate) const IDENTITY_PROOF_DOMAIN: &[u8] = b"mycelium.identity/proof/1";
 /// a_signed_consensus_answer_is_not_an_identity_proof`). Under this tag no other signing path
 /// produces a proof: consensus signs in the envelope (`sig::domain::CONSENSUS_MESSAGE`), and
 /// [`GossipAgent::sign_with_identity`](crate::GossipAgent::sign_with_identity) tells its callers
-/// to tag theirs. Same shape as `mandate::grant::possession_message`.
+/// to tag theirs. Same shape as `mandate::grant::possession_payload`.
 #[cfg(feature = "tls")]
 pub(crate) fn identity_proof_message(history: &[u8]) -> Vec<u8> {
     let mut out = IDENTITY_PROOF_DOMAIN.to_vec();

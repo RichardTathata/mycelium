@@ -150,7 +150,7 @@ def mandate_request_bytes(operation: str, resource: str, digest: bytes) -> bytes
     """The exact request bytes a presented mandate's possession proof binds to.
 
     ``resource`` may include the resolved provider (``skill:ns/name@node``); only the part before
-    ``@`` is bound. The holder signs ``possession_message(grant, these bytes)`` with its own key and
+    ``@`` is bound. The holder signs ``possession_payload(grant, these bytes)`` with its own key and
     passes the grant and base64 signature as ``mandate=`` — :meth:`~mycelium.ClientSigner.prove_possession`
     does both. The format is pinned by golden vectors shared with the gateway and the TypeScript SDK.
     """

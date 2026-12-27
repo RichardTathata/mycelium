@@ -48,7 +48,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -124,7 +123,7 @@ impl Entry {
 
     /// The answer, waiting up to `within_ms`; `None` past it, or at once if the lead was abandoned.
     async fn wait(&self, within_ms: u64) -> Option<Bytes> {
-        let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
+        let mut deadline = mycelium_core::sim_seam::deadline_ms("authority/exact-repeat-joined", within_ms);
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
@@ -135,14 +134,7 @@ impl Entry {
             if self.abandoned.load(Ordering::SeqCst) {
                 return None;
             }
-            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                return None;
-            }
-            tokio::select! {
-                _ = noted => {}
-                _ = mycelium_core::sim_seam::sleep_ms("authority/exact-repeat-joined", left.as_millis() as u64) => {}
-            }
+            deadline.unless(noted).await?;
         }
     }
 }

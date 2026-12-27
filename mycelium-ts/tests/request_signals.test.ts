@@ -208,7 +208,7 @@ test("a reset connection with no abort still throws (a pin)", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(c) { c.enqueue(new TextEncoder().encode("data: 1\n\n")); setTimeout(() => c.error(new TypeError("terminated")), 10); },
     });
-    return new Response(body, { status: 200 });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
   }) as typeof fetch;
   const got: unknown[] = [];
   await expect((async () => { for await (const e of sseStream("http://x/y", JSON.parse, { signal: abort.signal })) got.push(e); })()).rejects.toThrow("terminated");

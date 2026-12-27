@@ -530,6 +530,17 @@ impl KeyId {
         KeyId(id)
     }
 
+    /// The id a configuration names: these 32 bytes as they are.
+    pub const fn from_bytes(id: [u8; 32]) -> KeyId {
+        KeyId(id)
+    }
+
+    /// The id of the key these bytes would be in `suite`, without reading them as one. For choosing the key to read: a
+    /// record carries its signer's key, and the reader first asks whether it is one it trusts.
+    pub fn of_bytes(suite: Suite, key: &[u8]) -> KeyId {
+        KeyId::of(suite, key)
+    }
+
     /// The id's bytes.
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -634,26 +645,38 @@ fn check_ed25519_key(bytes: &[u8]) -> Result<(), KeyRefused> {
     Ok(())
 }
 
-/// The Ed25519 keys a reader has read, kept: reading one costs about as much as verifying with it. For keys that come from
-/// a trusted set, which is small; past [`KeyCache::MAX`] it starts again.
+/// The keys a reader has read, kept: reading one costs about as much as verifying with it. For keys that come from
+/// a trusted set, which is small; past [`KeyCache::MAX`] of a kind it starts again.
 #[derive(Default)]
-pub struct KeyCache(papaya::HashMap<[u8; ED25519_KEY], Option<PublicKey>>);
+pub struct KeyCache {
+    ed25519: papaya::HashMap<[u8; ED25519_KEY], Option<PublicKey>>,
+    pairs: papaya::HashMap<KeyId, Option<PublicKey>>,
+}
 
 impl KeyCache {
-    /// How many keys it keeps.
+    /// How many keys of each kind it keeps.
     pub const MAX: usize = 4096;
 
-    /// `raw` as a key, or `None` when it is not one ([`PublicKey::from_bytes`]).
+    /// `raw` as an Ed25519 key, or `None` when it is not one ([`PublicKey::from_bytes`]).
     pub fn ed25519(&self, raw: &[u8; ED25519_KEY]) -> Option<PublicKey> {
-        let kept = self.0.pin();
-        if let Some(key) = kept.get(raw) {
+        Self::kept(&self.ed25519, *raw, Suite::Ed25519, raw)
+    }
+
+    /// `raw` as a pair, or `None` when it is not one. `id` is its id ([`KeyId::of_bytes`]), which a caller has at hand.
+    pub fn pair(&self, id: KeyId, raw: &[u8]) -> Option<PublicKey> {
+        Self::kept(&self.pairs, id, Suite::Pair, raw).filter(|k| k.as_bytes() == raw)
+    }
+
+    fn kept<K: std::hash::Hash + Eq>(map: &papaya::HashMap<K, Option<PublicKey>>, at: K, suite: Suite, raw: &[u8]) -> Option<PublicKey> {
+        let kept = map.pin();
+        if let Some(key) = kept.get(&at) {
             return key.clone();
         }
-        let key = PublicKey::from_bytes(Suite::Ed25519, raw).ok();
+        let key = PublicKey::from_bytes(suite, raw).ok();
         if kept.len() >= Self::MAX {
             kept.clear();
         }
-        kept.insert(*raw, key.clone());
+        kept.insert(at, key.clone());
         key
     }
 }

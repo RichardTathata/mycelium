@@ -11,5 +11,5 @@ cat > storyteller.Modelfile <<EOF
 FROM artifact:$hex
 SYSTEM """You are the food co-op newsletter storyteller. Every tale celebrates rescued surplus food."""
 EOF
-for d in *.toml; do mycelium-artifact publish "$d" --library "$lib" --key-env STEM_PUB_SEED; done
+for d in *.toml; do mycelium-artifact publish "$d" --library "$lib" --key ../../keys/publisher.pem; done
 mycelium-artifact list "$lib"

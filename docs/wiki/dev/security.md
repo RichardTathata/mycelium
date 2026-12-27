@@ -138,9 +138,9 @@ federation's three records** (credential, catalogue, descriptor; `src/federation
 messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
 own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
 `gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
-revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
-member view or its configured external issuers (`knowledge::issuer::verify_record_by`); AgentFacts' two (document, field;
-`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only) and the contract net's six (announcement, offer,
+revocation checkpoint and a proof of possession (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
+member view or its configured external issuers (`knowledge::issuer::verify_record_by`); and AgentFacts' two (document, field;
+`mycelium-agentfacts`, through `GossipAgent::sign_origin`, which signs in the two *origin* domains only), and the contract net's six (announcement, offer,
 close, award, report, assessment; `mycelium-commitment` → `sign_as`, `holds`); the knowledge layer's records, heads and cohorts and the rights
 ledger's head (`knowledge::issuer::Issued` picks a record's domain by its issuer; `src/control/ledger.rs`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
@@ -168,8 +168,7 @@ sections of this page describe signatures a later change converts. The rules a c
 - **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
   id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
-- **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
-  `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
+- **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity`. Add the test to any new function that
   signs bytes it is handed. **The one exception is `tls::sign_bytes`**, which most records signed today go through: its
   callers build the message and hold the key. The signature-sites check lists each of its callers.
 - **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
@@ -366,6 +365,13 @@ nobody has met. Audit verification still reads the history set.
   `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
   stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
   back from a peer.
+- **Which of a key's certificates stands is one rule** (`tls::stands_over`, `KeptCert::stands`): the earliest first issue, then the latest
+  end. The owner publishes by it and a peer keeps by it; if the two differed, a peer could drop the certificate the owner stopped
+  publishing. The first issue comes first, so that a key certified as new by a CA that lost its list gains no rank.
+- **A renewed certificate is taken live, a new key at a start** (`src/agent/renewal.rs`): the same key and the same roots, so only what the
+  node presents changes (`NodeTls::renewal_material`). It holds `identity_owner`, as a rotation does.
+- **What a node presents and what it publishes can differ**, where it lost its files and the store has a certificate that ranks higher.
+  So the published one gives way when it nears its end (`publish_before_the_published_ends`): peers read the store, and not the handshake.
 - **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`). What the ended key
   itself ended stands, unless that key was certified after the cut-off (`Ends::upholds`). Never decide it by a record's stamp: the thief
   writes it. `EndedKeys` keeps the records of up to four signers for one key, since dropping an honest one that a thief's outbids would
@@ -376,6 +382,8 @@ nobody has met. Audit verification still reads the history set.
   Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
   directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
   answer never does, since it folds on its own thread.
+- **A scan for one node's records walks all of `sys/`** (`scan_kv_prefix` has an index by the first path segment only). In a loop over
+  nodes it costs the square, and names are free to invent: read once and group (`rows_by_node`, `all_counted_revocations`).
 - **A task that serves several channels in a fixed order starves the later ones** when a pass outlasts the pause between two changes: take
   every channel that has something in each pass (`start_identity_watcher`).
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
@@ -785,7 +793,7 @@ under `32473.2.1` reads `CaGenerationError::Retired`, never generation 0 — nev
 permanent once a certificate carries it. **The release rule (2026-12-04, narrowing decision (e), kept after the
 registration):** a provisional OID constant would be a warning at a release, not a blocker; what blocks is a release
 build, or a published crate's default, that enables `provisional-consent-grade` or `provisional-ca-generation` (now
-test switches only: a gate closed on one thread, and the consent test signer) (`scripts/check-release-blockers.sh`
+test switches only: a gate closed on one thread) (`scripts/check-release-blockers.sh`
 follows each release build through the workspace's feature graph), and mycelium-core refuses to compile either feature
 without `--cfg mycelium_unstable_provisional_oids` (a `compile_error!`; `scripts/check-provisional-oid-cfg.sh`), so a
 downstream crate cannot turn one on by accident. The same check refuses a release build or published default that
@@ -794,11 +802,11 @@ or `sim`, and any published crate's feature that reaches one (a dev-dependency m
 `RELEASING.md` § 2). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) would block a
 release by itself while `true`; it is `false` since I7-S's second PR, so `--release` over the tree reports no blocker. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
 **A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, 2.41.0; in every build from 2.42.0).
-`grant_decision::verify` (`src/agent/grant_decision.rs`) decodes a decision's key by its kind — 32 bytes Ed25519 for a
-`token:` decider, a 65-byte P-256 point for a `consent:` one, the kind bound to the principal — and checks a consent
-signature with the one P-256 verifier, `verify_consent_p256` (`mycelium-core/src/tls.rs`), which returns `false` in
-every build where the provisional gate is closed. The grade is inside the signed message (appended after the clock,
-only when named, so a pre-I7 message is unchanged) and must equal the grade of **the certificate at the principal's
+`grant_decision::verify` (`src/agent/grant_decision.rs`) lets **the decider's principal pick the domain** (`domain_of`), and with it the
+key's kind: a P-256 point and `grant/decision-consent` for a `consent:` decider, an Ed25519 key and `grant/decision-service` for any
+other. The public `SignedDecision::verify_signature` goes by the same; while it took the key's length for the kind, it held a consent
+decision under a service's key. A consent signature is checked with the one P-256 verifier, `sig::verify` (`mycelium-core/src/sig.rs`), and `SignedDecision::verify_signature` returns `false` in
+every build where the provisional gate is closed. The grade is inside the signed payload and must equal the grade of **the certificate at the principal's
 mark** (`client_cert::consent_key_grade`): one key can hold two certificates with different grades at one path, so a
 certificate whose judged issuance is not the mark's gives no grade and the decision is refused and counted
 (`grade_unread`) — the owner-signed rule's "absence fails closed", and the reason the grade is not read from whatever
@@ -869,7 +877,8 @@ clear such a cache at a change of roots instead**: a judgment running across `ac
 the clear. **Keep apart what depends on the roots and what does not:** the chain and the dates are judged under each generation,
 while an endorsement's verdict is a function of the record, the fleet and the CA keys tried, so it is kept with those named
 (`EndorsementVerdict`), a refusal like an acceptance. It lives in a `RecordMemory` (`src/agent/record_memory.rs`), whose entries go
-with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. **It is no
+with their records: no cap and no clearing, so junk pushes no endorsement out. A fold cut short keeps what it checked. A clock that is behind makes it forget the records dated ahead of that clock, which are
+refused before it is asked: one more check of each once the clock is right. **It is no
 defence against junk:** any member can write certificate records, and the cache of whole verdicts in front of it is emptied at
 4,096, so past that every pass judges the chain of each junk record again, holding the lock that orders one node's judging.
 10,000 of them cost 21.6 s a pass in a debug build. **A kept verdict on dates stands on its side of them** (`CertSpan`): kept
@@ -882,7 +891,10 @@ certificate's own subject as the issuer name: webpki finds the issuer **by name*
 `CN=Mycelium fleet <first 16 hex of the fleet id> CA generation <n>`. Not yet: `anchors_seen` and the client marks are not re-judged, and
 nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-lifecycle.md` §8).
 **A client's own signature** (I1, D1′): a call through `/mcp` or `/a2a` may carry `params._meta.cs`/`cn`, signed by the
-principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it
+principal's client key, as `call/client` for one fleet, over the principal, operation, resource, arguments' digest and `cn`. **The
+fleet's id comes from the issuer, never from the gateway** (`client-{issuer}-{name}.json`; `ClientSigner` takes it as an argument and
+has no default): a client that asked the gateway would sign for the fleet the gateway names. `cs.f` repeats the id unsigned, for a
+refusal by name and nothing else. The gateway carries it
 beside its own statement, whose signature covers a digest of it, and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
 standing (current, by the client-cert fold), freshness — and admits each `cn` once per principal → key → instance
 (`client_sig.rs`). A relay that strips `cs` is refused `bad_signature`; a gateway that leaves it out makes the call unsigned, which for a principal with a certificate on
@@ -1259,6 +1271,13 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   (`NodeCapabilityConfig::validate`) unless `accept_unsigned = true` says otherwise on purpose — the 2.18.1
   rule: a setting a node cannot be seen to mean is refused, not run silently. The provisioner's own
   predicate (`provenance_ok`) still reads an empty list as *admit all*; the refusal lives at the unit file.
+- **A catalogue line is a pair-signed record with an expiry, and an acceptance names its fleets (2026-12-27).** A key is named by its
+  id (`pair:<hex>`, `sig::KeyId`) and the line carries the key, so a reader hashes the key, asks whether the id is trusted, and only
+  then reads it (`sig::KeyCache::pair`). ML-DSA signing is randomised, so **a signature's bytes identify nothing**: an acceptance is
+  over the line's content, a republish compares content (`same_content`), and nothing compares two encodings to learn whether they
+  are one line. A round reads each line several times, so verified signatures are remembered by the digest of everything they were
+  checked over (`catalog::verified`), successes only. Expiry is read after provenance, once a round (`now_ms`), by both passes and by
+  the contest: an expired line of the first publisher must not hold a name. It stops new installs only (D9).
 - **What an install decides, and what it does not (SR4's audit, 2026-12-19).** Integrity and authenticity are
   decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
   (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
@@ -1284,7 +1303,7 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
   an availability gap while it re-installs, or on restart), which re-decides; a hand-wired install chose before it
-  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` keeps only
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers, fleet)` keeps only
   lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
   cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
   and the coop demos choose through it, the unchecked host method went at 3.0.0, and `resolve_best` is

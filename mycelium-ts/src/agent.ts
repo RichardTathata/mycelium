@@ -11,6 +11,7 @@ import {
   CapabilityHandle,
   UnitHandle,
   DemandStatus,
+  Leadership,
   LockGuard,
   LogEntry,
   MailboxEvent,
@@ -408,7 +409,7 @@ export interface GrantAnswer {
 const DEFAULT_TIMEOUT_MS = 30_000;
 /**
  * The timeout of a call that waits on consensus, when the caller sets none, in ms. The gateway answers within 36 s with the
- * node's defaults, and an election within 37: three ballots of two 5 s phases, and what it waits for other proposers.
+ * node's defaults, and an election within 38: three ballots of two 5 s phases, and what it waits for other proposers.
  */
 const CONSENSUS_TIMEOUT_MS = 45_000;
 
@@ -696,7 +697,7 @@ export class MyceliumAgent {
    *   another decision on the request is being answered at that node — retry, and it answers `already_answered` once
    *   that one is written;
    * - a signed decision: 400 `decision_signature_malformed`; 403 `not_the_decider` (another key, a superseded one,
-   *   or terms the signature does not cover); 403 `decision_retargeted`; 409 `not_addressed_here`; 403 `stale`; 403
+   *   or terms the signature does not cover); 403 `decision_wrong_fleet`; 403 `decision_retargeted`; 409 `not_addressed_here`; 403 `stale`; 403
    *   `decider_lacks_scope`; 403 `decision_unverifiable` (the node has no identity); 409
    *   `gateway_identity_issuer_unset`; 403 `decision_grade_mismatch` (a body naming a grade other than the one
    *   recorded for its key — a service's is `service`; identity-and-lifecycle I7);
@@ -1529,6 +1530,30 @@ export class MyceliumAgent {
   }
 
   /**
+   * Elects a leader for `group`, as {@link electLeader}, and says **until when**: a {@link Leadership}. `ttlSecs` is the
+   * lease asked for (30 when omitted; 1–3600), and calling again renews it. The lease that was decided can have begun with
+   * an earlier call, so act as the leader until `deadline`, and not for `ttlSecs`.
+   * Rejects when the gateway does not say when the lease ends (older than 3.0.0). The election was held all the same, and the
+   * gateway's node may lead until its lease ends.
+   */
+  async electLeaderReceipt(group: string, options: { ttlSecs?: number } = {}): Promise<Leadership> {
+    const sent = performance.now();
+    const data = await this._post("/gateway/overlay/elect", {
+      group,
+      ...(options.ttlSecs === undefined ? {} : { ttl_secs: wholeSeconds(options.ttlSecs, 1, "ttlSecs") }),
+    }, {}, this.consensusTimeout) as {
+      leader: string; epoch: string; basis: "decided" | "observed"; expires_at_ms: number | null; lease_ends_in_ms?: number | null;
+    };
+    const ends = data.lease_ends_in_ms;
+    // Absent is not permanent: a gateway that does not say is not read as "for ever".
+    if (ends === undefined) {
+      throw new Error("the gateway did not say when the leadership ends (older than 3.0.0); its node may have become the leader "
+        + "all the same, for 30 s or the ttlSecs asked for: use electLeader");
+    }
+    return new Leadership(data.leader, toBigInt(data.epoch), data.basis, data.expires_at_ms, ends === null ? null : sent + ends);
+  }
+
+  /**
    * Proposes `value` for `slot` requiring independent quorum from each group.
    *
    * Commits only when **all** specified groups individually reach their
@@ -1636,6 +1661,36 @@ export class MyceliumAgent {
   /**
    * Consumer-group subscription: at most one consumer per group processes an
    * entry at a time. The offset is persisted in the gossip KV.
+   *
+   * **The generator ends, without an error, when the consumer's lease does**: a renewal that did not come through in time, a
+   * lost claim, a node that shuts down. A worker that is to go on subscribes again:
+   *
+   * ```ts
+   * for (;;) {
+   *   const entries = agent.subscribeLogGroup("events", "workers");
+   *   try {
+   *     for (;;) {
+   *       let next;
+   *       try {
+   *         next = await entries.next();
+   *       } catch (e) {
+   *         if ((e as Error).name === "TypeError") break; // fetch's, for a connection that failed; a refusal goes out
+   *         throw e;
+   *       }
+   *       if (next.done) break;
+   *       await handle(next.value); // outside the try: its errors go out
+   *     }
+   *   } finally {
+   *     await entries.return(undefined);
+   *   }
+   *   await new Promise((r) => setTimeout(r, 1000));
+   * }
+   * ```
+   *
+   * For up to 30 s after a renewal was cut off, nobody may hold the claim, and no entry is delivered. The position moves when
+   * the gateway hands an entry to the connection: one lost on the way here is not sent again, and neither is the one in hand when
+   * the handler throws. A client that vanishes without closing its connection holds the claim until the gateway's system gives the
+   * connection up, on Linux about 15 minutes by default.
    * Throws `ProtectedStreamError` for a stream under `cn/`, `wiki/` or `reason/`, before the claim is contended for.
    */
   async *subscribeLogGroup(stream: string, group: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {

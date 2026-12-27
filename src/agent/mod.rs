@@ -215,9 +215,13 @@ pub(crate) mod revocation_record;
 #[cfg(feature = "tls")]
 pub(crate) mod ca_ended;
 #[cfg(feature = "tls")]
+pub(crate) mod renewal;
+#[cfg(feature = "tls")]
 pub(crate) mod signed_stamps;
 #[cfg(all(test, feature = "tls"))]
 mod revocation_tests;
+#[cfg(all(test, feature = "tls", not(feature = "sim")))]
+mod renewal_tests;
 /// What this node found in the records it has checked, kept for as long as it holds them.
 #[cfg(feature = "tls")]
 pub(crate) mod record_memory;
@@ -1429,10 +1433,6 @@ pub(crate) struct TaskCtx {
     /// [`HistoryScope::FleetTally`] rule, stopped at shutdown.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) ae_tally_heartbeat: std::sync::atomic::AtomicBool,
-    /// The heartbeat's stop (#913): shutdown records its ask as the stop point; the heartbeat takes no wait after the
-    /// ask, and says when it has decided.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) ae_tally_heartbeat_stop: fleet_history::HeartbeatStop,
     /// Orders this node's tally writes (row K2, #642's review N7): a permit's read-modify-write and an aged entry's
     /// read-then-delete. A leaf: nothing is taken under it but the KV store's own apply (lock-order row 67).
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2237,8 +2237,6 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            ae_tally_heartbeat_stop: fleet_history::HeartbeatStop::default(),
-            #[cfg(all(feature = "gateway", feature = "tls"))]
             ae_tally_lock: std::sync::Mutex::new(()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             execution_authority: std::sync::OnceLock::new(),
@@ -2652,6 +2650,7 @@ impl GossipAgent {
                 loop {
                     let interval = sweeper.sweep_interval_ms();
                     tokio::select! {
+                        biased;
                         _ = capability_ops::await_shutdown(&mut shutdown) => break,
                         _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
                     }
@@ -3146,11 +3145,10 @@ impl GossipAgent {
     ///
     /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
     /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`),
-    /// the consensus payload (`mycelium.consensus/msg/1 ‖ …`) and a mandate possession
-    /// (`mycelium.mandate/possession/1 ‖ …`) are verified over tagged messages, so a signature made
-    /// here cannot be mistaken for one of those unless `msg` begins with that exact tag, which no
-    /// caller should produce. KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
+    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
+    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
+    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
+    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
     /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
     /// parse as one of those is the caller's to avoid.
@@ -3188,6 +3186,16 @@ impl GossipAgent {
     pub fn sign_origin(&self, domain: &crate::sig::Domain<crate::sig::Origin>, payload: &[u8]) -> Option<crate::sig::Signature> {
         let tls = self.task_ctx.tls.get()?;
         crate::sig::sign(domain, crate::sig::OriginFleet(tls.fleet()), &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).ok()
+    }
+
+    /// Prove that this node holds `grant`, for one request: what it presents beside a grant made to it
+    /// ([`PresentedMandate`](crate::PresentedMandate)), signed `mandate/possession` with its identity key for its own fleet.
+    /// `request` is [`possession_request`](crate::possession_request)`(operation, resource, arguments_digest)`. `None`
+    /// without a `tls` identity.
+    #[cfg(feature = "tls")]
+    pub fn prove_possession(&self, grant: &crate::mandate::Mandate, request: &[u8]) -> Option<crate::sig::Signature> {
+        let tls = self.task_ctx.tls.get()?;
+        crate::mandate::grant::prove_possession(grant, request, &crate::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
     }
 
     /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and

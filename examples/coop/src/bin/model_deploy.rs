@@ -61,7 +61,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coop::common::{alloc_ports, announce_loads, spawn_depot, DepotOpts, Loads};
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::{CapFilter, CapValue, Capability, LlmBackend, OpenAiBackend};
 use mycelium_wasm_host::{
     spawn_librarian, ArtifactKind, BlobRuntime, FsLibrarySource, InstallableCatalog,
@@ -169,8 +169,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile_id = library.store(profile_text.as_bytes())?;
     let profile_hex = profile_id.to_hex();
 
-    let publisher_key = SigningKey::from_bytes(&[44u8; 32]);
-    let publisher_pub = publisher_key.verifying_key().to_bytes();
+    let publisher_key = PairKey::for_demo(44);
+    let publisher_pub = publisher_key.id();
     let manifest_path = lib_dir.join(MANIFEST_FILE);
     Manifest::append_entry(
         &manifest_path,
@@ -178,7 +178,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_kind(ArtifactKind::Blob)
             .with_cost(model_size, 30)
             .with_requirements(/* disk */ model_size, /* mem */ model_size.saturating_mul(4))
-            .signed_by(&publisher_key),
+            .valid_for_days(365).signed_by(&publisher_key).unwrap(),
     )?;
     Manifest::append_entry(
         &manifest_path,
@@ -186,7 +186,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_kind(ArtifactKind::Blob)
             .with_cost(profile_text.len() as u64, 5)
             .with_requirements(profile_text.len() as u64, 0)
-            .signed_by(&publisher_key),
+            .valid_for_days(365).signed_by(&publisher_key).unwrap(),
     )?;
     println!(
         "[ci] published weights ({:.1} MB, artifact {}) + profile ({} B, artifact {}) — the profile \

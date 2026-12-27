@@ -46,11 +46,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, Donation, DepotOpts, Loads};
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::capability::NamespacePattern;
 use mycelium::{CapFilter, Capability, NodeId};
 use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
-use mycelium_wasm_host::{
+use mycelium_wasm_host::{Audience, 
     cap_invoke_kind, publish_installable, shadow_name, InMemorySource, InstallableCatalog, InstallableEntry,
     Provisioner, PublisherBindings, WasmHost,
 };
@@ -63,12 +63,12 @@ const OPTIMIZER_V2_WASM: &[u8] =
     include_bytes!("../../../../mycelium-wasm-host/tests/fixtures/unit_convert_component.wasm");
 
 /// The operator's publishing key, the agent's key (the v2 author), the reviewer, and a stranger.
-fn keys() -> (SigningKey, SigningKey, SigningKey, SigningKey) {
+fn keys() -> (PairKey, PairKey, PairKey, PairKey) {
     (
-        SigningKey::from_bytes(&[41u8; 32]),
-        SigningKey::from_bytes(&[42u8; 32]),
-        SigningKey::from_bytes(&[43u8; 32]),
-        SigningKey::from_bytes(&[44u8; 32]),
+        PairKey::for_demo(41),
+        PairKey::for_demo(42),
+        PairKey::for_demo(43),
+        PairKey::for_demo(44),
     )
 }
 
@@ -101,15 +101,15 @@ fn spawn_provisioner(agent: Arc<mycelium::GossipAgent>) -> tokio::task::JoinHand
     let catalog = InstallableCatalog::from_kv(&agent.kv());
     let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
     // Both lists are set before the first round: after it they are fixed, and a change is a new Provisioner (SR7).
-    prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()])
+    prov.require_provenance(vec![operator.id(), author.id()])
         .expect("the trust list, set before the first round");
-    prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("the reviewer list, set before the first round");
+    prov.require_reviewers(vec![reviewer.id()]).expect("the reviewer list, set before the first round");
     // SR5: each trusted key bound to the one name it provides here — the operator's v1 and the agent's proposed v2 are
     // both `route/optimize`. Two bound keys for one name contest a *new* install (the operator's, first in the list,
     // wins while its v1 is in the catalogue); the operator retires v1 after the reviewer accepts v2, so the late
     // provider then installs the agent's line. An unbound trusted key is refused from the release after 2.44.0 (#1060).
     let mut bindings = PublisherBindings::new();
-    for key in [operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()] {
+    for key in [operator.id(), author.id()] {
         bindings.bind(key, vec![NamespacePattern::parse("route/optimize").expect("a pattern")]).expect("bound once");
     }
     prov.bind_publishers(bindings).expect("the bindings, set before the first round");
@@ -127,7 +127,7 @@ fn v1_entry() -> InstallableEntry {
     let (operator, ..) = keys();
     InstallableEntry::new(Capability::new("route", "optimize"), mycelium_wasm_host::ArtifactId::of(OPTIMIZER_WASM))
         .with_cost(OPTIMIZER_WASM.len() as u64, 1)
-        .signed_by(&operator)
+        .valid_for_days(365).signed_by(&operator).unwrap()
 }
 
 /// The proposed v2 optimizer's catalogue line, signed by the agent that authored it (D20).
@@ -136,7 +136,7 @@ fn v2_proposed() -> InstallableEntry {
     InstallableEntry::new(Capability::new("route", "optimize"), mycelium_wasm_host::ArtifactId::of(OPTIMIZER_V2_WASM))
         .with_cost(OPTIMIZER_V2_WASM.len() as u64, 1)
         .as_proposed()
-        .signed_by(&author)
+        .valid_for_days(365).signed_by(&author).unwrap()
 }
 
 /// Drain one donation from the lane: take → invoke the live optimizer (RPC → WASM) → complete.
@@ -347,7 +347,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(settled, "exactly one live optimizer before wave 3: {:?}", live_optimizers());
     println!("[phase 4] incumbent optimizer: {}; provider-c comes online; an agent publishes a PROPOSED v2 under its own key …", name_of(&incumbent));
     provs[2] = Some(spawn_provisioner(Arc::clone(&provider_c.agent)));
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed()));
+    let proposed = v2_proposed();
+    assert!(publish_installable(&buffer.agent.kv(), &proposed));
     let shadow = CapFilter::new("route", shadow_name("optimize"));
     let shadowed = wait_until(40, || !worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(shadowed, "the proposal must load into the shadow lane (route/optimize.shadow)");
@@ -379,14 +380,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // A forged acceptance — a stranger's key — changes nothing.
     let (_, _, reviewer, stranger) = keys();
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed().accepted_by(&stranger).expect("a signed proposal")));
+    // An acceptance names the fleet it is for: this one.
+    let fleet = buffer.agent.fleet_id().ok_or("a depot has a [tls] identity")?;
+    let this_fleet = || Audience::fleets([fleet]).expect("one fleet");
+    assert!(publish_installable(&buffer.agent.kv(), &proposed.clone().accepted_by(&stranger, this_fleet()).expect("a signed proposal")));
     tokio::time::sleep(Duration::from_millis(1200)).await; // three provisioner ticks
     assert_eq!(live_optimizers(), vec![incumbent.clone()], "a forged acceptance does not promote the proposal");
     assert!(!worker.agent.capabilities().resolve(&shadow).is_empty(), "still a shadow under a forged acceptance");
     println!("[phase 4] a stranger's acceptance was published: the provisioners were not fooled — still a shadow, incumbent unchanged");
 
     // The reviewer accepts (the same catalogue line, co-signed); the operator retires v1.
-    assert!(publish_installable(&buffer.agent.kv(), &v2_proposed().accepted_by(&reviewer).expect("a signed proposal")));
+    assert!(publish_installable(&buffer.agent.kv(), &proposed.clone().accepted_by(&reviewer, this_fleet()).expect("a signed proposal")));
     assert!(buffer.agent.kv().delete(v1_entry().kv_key()));
     let withdrawn = wait_until(20, || worker.agent.capabilities().resolve(&shadow).is_empty()).await;
     assert!(withdrawn, "accepted: the shadow is withdrawn");

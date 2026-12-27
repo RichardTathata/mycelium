@@ -83,7 +83,8 @@ holds with data. Then:
 `consensus/decided/{slot}` stays as a refusal floor for acceptors and a draw floor for proposers. It is **never**
 read to decide liveness.
 
-**Fallback (Q3).** A node falls back to the legacy reading (`committed` + an 8-byte `lease` measured from the
+**Fallback (Q3).** *Removed in 3.0, which reads no 2.x data: a slot with no record here is not live, whatever its legacy keys say
+([deprecations §286](../guide/deprecations.md#286-a-leadership-says-when-its-lease-ends-300)).* A node fell back to the legacy reading (`committed` + an 8-byte `lease` measured from the
 committed entry) **only when the slot has no decision record and no sentinel**. Every writer of a decision record
 also writes the slot's **sentinel** `consensus/life/{esc}/s` (the same two bytes, never collected), so a slot that
 has ever had a record never falls back, even after its lower records are tombstoned and swept. A slot with the
@@ -208,7 +209,9 @@ re-writes its record, and its marker still ends it.
 ## 7. The mixed fleet (2.31.0 and older)
 
 *History: 3.0 has no older peer. The messages this section says an older proposer sends or reads, `Prepare`, `PrepareAck`,
-`Propose`, `Promise` and `Commit`, are removed ([deprecations §276](../guide/deprecations.md)). The legacy keys are still written.*
+`Propose`, `Promise` and `Commit`, are removed ([deprecations §276](../guide/deprecations.md)). The legacy keys are still written, and one
+reader needs them: electorates read a genesis, a retirement, a completion and a drop from `consensus/committed/electorate/…`, each with its
+certificate. Nothing else decides by them: the legacy reading, the legacy release and the `decided` filter below are gone too.*
 
 | Older node as… | What happens |
 |---|---|

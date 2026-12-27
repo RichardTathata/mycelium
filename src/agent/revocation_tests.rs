@@ -452,7 +452,7 @@ async fn a_theft_needs_its_time_and_the_list_proves_itself() {
         let bytes = base64::engine::general_purpose::STANDARD.decode(r["record"].as_str().unwrap()).unwrap();
         assert!(SignedRevocation::decode(&bytes).unwrap().verify_signature(fleet), "a listed record does not prove itself");
     }
-    assert_eq!((elsewhere, forbidden, bad), (json!({ "revocations": [] }), 403, 400));
+    assert_eq!((elsewhere["revocations"].clone(), forbidden, bad), (json!([]), 403, 400));
 }
 
 /// **A retired key signs nothing that takes effect now, and still vouches for what stands.** The keys a node checks a mandate, a
@@ -775,6 +775,74 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found, [(false, true, true), (true, true, true)], "WAITS: for an event that does not come (the CA's, found, all checked)");
+}
+
+/// **A judging walks over the store as often for a hundred names as for one**: each kind of record is read once and shared out by
+/// node. One tiny record under each made-up name was enough to make it slow, since every name cost walks of its own. The same holds
+/// for the list of the keys ended.
+///
+/// Seen failing first: three walks and three more for each name.
+#[tokio::test]
+async fn the_number_of_names_does_not_multiply_the_walks_over_the_store() {
+    let dir = fresh("names");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let ctx = &a.task_ctx;
+    let walks = || ctx.identity_ledger.store_walks.load(std::sync::atomic::Ordering::Relaxed);
+    let mut found = Vec::new();
+    for names in [1, 100] {
+        for i in 0..names {
+            for prefix in [revocation::CERT_PREFIX, REVOCATION_PREFIX, crate::CA_REVOCATION_PREFIX] {
+                let _ = mycelium_core::ops::kv_set(ctx, format!("{prefix}10.0.0.{i}:7000/x").into(), vec![1u8; 8].into());
+            }
+        }
+        let before = walks();
+        revocation::refresh_through_for_test(ctx);
+        let folded = walks();
+        assert!(all_counted(ctx).is_empty());
+        found.push((folded - before, walks() - folded));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [(3, 3), (3, 3)], "SQUARE: (walks of a judging, of the list), for 1 name and for 100");
+}
+
+/// **A fold publishes nothing older than what a connection judged meanwhile.** The fleet-wide fold has read the store when a
+/// connection applies the record that ends a key and judges its node; the key stays ended when the fold comes to that node.
+#[tokio::test]
+async fn a_fold_does_not_write_over_what_a_connection_judged_since_it_read() {
+    let dir = fresh("since");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let ctx = Arc::clone(&a.task_ctx);
+    let node: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let (old, next) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099));
+    let written = [certificate(&node, &key(1), &old), certificate(&node, &key(2), &next), ended_by(&dir, &node, (&key(2), &next), &old, 1, 2)];
+    // Something that brings the fold to the node.
+    let _ = mycelium_core::ops::kv_set(&ctx, format!("{REVOCATION_PREFIX}{node}/x/x").into(), vec![1u8].into());
+    let stands = |ctx: &TaskCtx, n: &NodeId| (ctx.trusted_keys(n) == [public(&key(2))], ctx.key_standing.end_of(n, &public(&key(1))).is_some());
+    let judged = Arc::new(std::sync::Mutex::new(None));
+    let (plant, of, by_connection) = (Arc::downgrade(&ctx), node.clone(), Arc::clone(&judged));
+    ctx.identity_ledger.between_reads.store(Some(Arc::new(Box::new(move |n: &NodeId| {
+        let mut judged = by_connection.lock().unwrap();
+        if *n == of && judged.is_none() {
+            let ctx = plant.upgrade().unwrap();
+            for (path, bytes) in &written {
+                let _ = mycelium_core::ops::kv_set(&ctx, path.clone().into(), bytes.clone().into());
+            }
+            revocation::judge_node(&ctx, n);
+            *judged = Some(stands(&ctx, n));
+        }
+    }))));
+    revocation::refresh_through_for_test(&ctx);
+    let after = stands(&ctx, &node);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(*judged.lock().unwrap(), Some((true, true)), "the connection's own judging: the next key counts and the old one ended");
+    assert_eq!(after, (true, true), "OLDER: the fold published what it had read before");
+}
+
+/// Every key ended that counts at this node, as the routes list them.
+fn all_counted(ctx: &TaskCtx) -> Vec<SignedRevocation> {
+    revocation::all_counted_revocations(ctx).into_iter().flat_map(|(_, counted)| counted).collect()
 }
 
 /// **What is known of records is forgotten with them**: junk for a node that is none, and then a delete marker over each piece.

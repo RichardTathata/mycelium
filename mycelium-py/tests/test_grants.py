@@ -180,9 +180,9 @@ def test_a_signed_decision_and_revocation_carry_the_signers_signature_addressed_
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     from mycelium import ClientSigner
-    from mycelium.client_sig import grant_decision_message
+    from mycelium.client_sig import grant_decision_payload, signed_bytes
 
-    signer = ClientSigner(bytes([7] * 32), "token:fleet/treasurer")
+    signer = ClientSigner(bytes([7] * 32), "token:fleet/treasurer", "ab" * 32)
     agent = MyceliumAgent("127.0.0.1", stub, token="relay")
     agent.grant_decide(_row("r1", "token:fleet/forecaster"), "issue", ttl_secs=120, signer=signer)
     agent.grant_revoke("token:fleet/forecaster", "r1", reason="season over", signer=signer)
@@ -195,5 +195,7 @@ def test_a_signed_decision_and_revocation_carry_the_signers_signature_addressed_
     for body, decision, ttl, reason, grade, shown in [(posts[0], "issue", 120, None, "service", SHOWN), (posts[1], "revoke", None, "season over", None, None)]:
         s = body["signed"]
         assert (s["decider"], s["node"], s["agent"], s["request"]) == ("token:fleet/treasurer", "127.0.0.1:7946", "token:fleet/forecaster", "r1")
-        msg = grant_decision_message(s["decider"], s["node"], s["agent"], s["request"], decision, ttl, reason, s["t"], grade, shown)
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(s["k"])).verify(base64.b64decode(s["sig"]), msg)
+        msg = grant_decision_payload(s["decider"], s["node"], s["agent"], s["request"], decision, ttl, reason, s["t"], grade, shown)
+        key = base64.b64decode(s["k"])
+        assert s["f"] == "ab" * 32
+        Ed25519PublicKey.from_public_bytes(key).verify(base64.b64decode(s["sig"])[9:], signed_bytes("grant/decision-service", s["f"], key, msg))

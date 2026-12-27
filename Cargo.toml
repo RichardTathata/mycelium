@@ -72,11 +72,10 @@ test-frame-filter = ["mycelium-core/test-frame-filter"]
 # Identity-and-lifecycle I7 (#800's review, finding 2): a test build's switch (`mycelium-core/provisional-consent-grade`).
 # Since the registered IANA PEN 67762 every build issues and reads consent certificates (docs/reference/oid-arcs.md);
 # the feature now only exposes the test switch that closes the grade's gate on one thread
-# (`with_provisional_consent_grade_closed`) and the test signer (`sign_consent_p256_in_test_build`), and selects the tests
-# that use them. Only CI test lines enable it; no example, Docker image or shipped binary does. Both features below
+# (`with_provisional_consent_grade_closed`), and selects the tests that use it. Only CI test lines enable it; no example, Docker image or shipped binary does. Both features below
 # still need `--cfg mycelium_unstable_provisional_oids` in RUSTFLAGS and RUSTDOCFLAGS: each enables mycelium-core's
 # feature of the same name, whose `compile_error!` refuses the build without it (the maintainer's decision of
-# 2026-12-04, kept: a downstream crate must not reach the test signer by accident). The release workflow refuses a tag
+# 2026-12-04, kept: a downstream crate must not reach the switch by accident). The release workflow refuses a tag
 # whose builds, or a published crate's default, enable either (`scripts/check-release-blockers.sh`, RELEASING.md § 2).
 provisional-consent-grade = ["tls", "mycelium-core/provisional-consent-grade"]
 # Identity-and-lifecycle I2 (PR 2a): a test build's switch (`mycelium-core/provisional-ca-generation`). Since the

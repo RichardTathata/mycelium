@@ -68,7 +68,7 @@ asyncio.run(main())
 |-----------|---------|-------------|
 | `host` | `"127.0.0.1"` | Gateway host |
 | `port` | `7946` | HTTP port the Mycelium node listens on |
-| `timeout` | `30.0` | Default request timeout (seconds). Unless you set it, `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose` wait 45 s: the gateway answers them within 37 s with the node's defaults, and a client that gives up first does not learn who won |
+| `timeout` | `30.0` | Default request timeout (seconds). Unless you set it, `consistent_set`, `distributed_lock`, `elect_leader` and `cross_group_propose` wait 45 s: the gateway answers them within 38 s with the node's defaults, and a client that gives up first does not learn who won |
 | `token` | `None` | Gateway bearer; `MYCELIUM_GATEWAY_TOKEN` when unset ([below](#authentication-gateway-bearer)) |
 | `scheme` | `"http"` | `"https"` for a gateway serving TLS ([below](#reaching-a-gateway-over-tls)) |
 | `ca_file` | `None` | PEM bundle of a private fleet CA to trust; verification stays on |
@@ -216,28 +216,34 @@ A gateway with an execution authority establishes a mandate you present, so poli
 can be satisfied. You hold a grant signed by the appointing authority, and sign a possession proof with your
 own key over the exact request bytes. A `ClientSigner` holding your key does it
 (`prove_possession(grant, operation, resource, arguments)`); the bytes are `mandate_request_bytes` inside
-`possession_message`, pinned by `tests/fixtures/possession/vector.json`:
+`possession_payload`, signed for one fleet and pinned by `tests/fixtures/possession/vector.json`:
 
 ```python
 from mycelium import A2aClient, ClientSigner
 
-signer = ClientSigner(key_pem, "token:fleet/dispatcher")
+# client-fleet-dispatcher.json: whom the certificate names and the id of its fleet, written by `mycelium tls issue`
+signer = ClientSigner.from_client_file(key_pem, open("client-fleet-dispatcher.json").read())
 mandate = signer.prove_possession(grant, "skill.invoke", "skill:depot/dispatch", {"text": message})
 client.send("depot/dispatch", message, mandate=mandate)
 ```
 
-### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.15)
+### A service's own key: signed calls and its own grants
 
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
-(`pip install 'mycelium-py[sign]'`). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
+(`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
+`client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
+they are. Never ask a gateway for the id: it could name another fleet. Against
+a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
+([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
 grant is called under one the service holds:
 
 ```python
 from mycelium import ClientSigner, McpClient
 
-mcp = McpClient("https://gw:8300", token=token, signer=ClientSigner(key_pem, "token:fleet/forecaster"))
+signer = ClientSigner.from_client_file(key_pem, open("client-fleet-forecaster.json").read())
+mcp = McpClient("https://gw:8300", token=token, signer=signer)
 asked = mcp.request_grant("weather.forecast", {"city": "Lyon"})   # POST /gateway/grants/request (mcp:invoke)
 answer = mcp.wait_for_grant(asked["request"])                     # GET /gateway/grants/request/{request}
 mcp.call_tool("weather.forecast", {"city": "Lyon"}, grant=answer["grant"])   # possession proved for this call
@@ -254,7 +260,7 @@ answers `400 unsafe_integer`, and a call presenting a grant over it is refused a
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
 `McpError` otherwise, with the provider's reason in `.data["reason"]`: `client_key_unknown` (the gateway has not read
-the certificate yet — retry), `client_key_superseded`, `client_signature_invalid`, `client_signature_unsafe_integer`
+the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, raised as `httpx.HTTPStatusError` whose JSON body names `error`: `not_a_client_holder` (publish the
 certificate first), `too_many_pending` (retry after an answer or an expiry), `not_durable` (retry), `no_provider`.
@@ -274,10 +280,10 @@ signed decision naming the block, and **admits a bearer's `shown` while ignoring
 so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. A node's
 grant is presented by its holder, the agent's node; a client's own grant by the client (above). `grant_revoke(agent, request, reason=…)` revokes at the issuing
 node, and `grants_stream()` is the requests as they come (an async iterator of `grant_request` and `grant_answered`
-events). **Pass `signer=ClientSigner(key, principal)` to both verbs: the gateway refuses a decision without one**
+events). **Pass `signer=` (a `ClientSigner`) to both verbs: the gateway refuses a decision without one**
 (403 `decision_unsigned`, whichever scope the bearer holds). The decision is then signed: the node records the signer as its actor, so the client's own bearer needs only `grant:relay`; the addressed node
 is read from `GET /health` unless `node=` is given, and `agent` is the holder's principal as the pending list names it.
-A signed decision is refused 403 `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
+A signed decision is refused 403 `decision_wrong_fleet`, `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
 `not_addressed_here`. `A2aClient.get_task(id)` and `cancel(id)` are `tasks/get`
 and `tasks/cancel`: the task as the node holds it, readable and cancellable by the identity that created it; a
 cancel records the task `canceled`, which its send, its stream and `get_task` then read too, and stops the work only on a
@@ -613,13 +619,28 @@ One-shot election for `group`. Returns the elected node's `"ip:port"` string.
 All nodes calling concurrently converge on the same winner.
 Since substrate 2.32.0 the leadership is **leased** (30 s): the leader keeps it by calling again (every
 ~10 s); a leader that stops — or dies — is no longer reported once the lease lapses. The gateway route
-also takes `ttl_secs` or `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
+also takes `"permanent": true`, and `DELETE /gateway/overlay/elect/{group}` steps down;
 this SDK does not wrap either yet.
 
 ```python
 leader = agent.elect_leader("shard-0")
 if leader == agent.node_id:   # this node's id, read once from /health and cached
     start_serving()
+```
+
+#### `elect_leader_receipt(group, *, ttl_secs=None) → Leadership`
+
+The same election, and **until when** it holds. The lease that was decided can have begun with an earlier call, so a leader
+that counts from its own call can outlast it. `Leadership.deadline` is on `time.monotonic()` and not past the lease's end,
+unless the gateway node's clock was set back while it answered, or your machine slept since; `seconds_left` and `is_over` read it. `epoch` is the fencing token, `basis` is `"decided"` or `"observed"`. Needs a 3.0.0
+gateway. With an older one it raises `RuntimeError`, after the election: the gateway's node may have become the leader all the same.
+
+```python
+l = agent.elect_leader_receipt("shard-0", ttl_secs=30)
+while l.leader == agent.node_id and not l.is_over:
+    serve_one(fence=l.epoch)
+    if l.seconds_left < 20:
+        l = agent.elect_leader_receipt("shard-0", ttl_secs=30)   # renew
 ```
 
 #### `append(stream, value) → int`
@@ -672,9 +693,25 @@ async for entry in agent.subscribe_log("events"):
 Consumer-group subscription: at most one consumer per group processes an entry at a time.
 The offset is persisted in the gossip KV so any node can take over if the holder fails.
 
+**The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
+claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
+and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
+not sent again. An error of your
+handler, or a refusal such as a 401, leaves the loop below; the entry in hand is not sent again either.
+
+A client that vanishes without closing its connection holds the claim until the gateway's system gives the connection up, on Linux
+about 15 minutes by default, and the position moves past what is sent to it meanwhile.
+
 ```python
-async for entry in agent.subscribe_log_group("events", "workers"):
-    process(entry.value)
+while True:
+    async with contextlib.aclosing(agent.subscribe_log_group("events", "workers")) as entries:
+        while True:
+            try:
+                entry = await anext(entries)
+            except (StopAsyncIteration, httpx.TransportError):  # the end, or a connection that failed; a refusal goes out
+                break
+            process(entry)  # outside the try: its errors go out
+    await asyncio.sleep(1)
 ```
 
 #### `emit_reliable(target, kind, payload=b"", *, timeout_secs=5) → str`
@@ -892,7 +929,7 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `consistent_get` | `GET /gateway/overlay/consistent/get` | |
 | `distributed_lock` | `POST /gateway/overlay/lock/acquire` | |
 | *(lock release)* | `DELETE /gateway/overlay/lock/{id}` | |
-| `elect_leader` | `POST /gateway/overlay/elect` | |
+| `elect_leader`, `elect_leader_receipt` | `POST /gateway/overlay/elect` | |
 | `append` | `POST /gateway/overlay/log/append` | |
 | `scan_log` | `GET /gateway/overlay/log/scan` | |
 | `compact_log` | `POST /gateway/overlay/log/compact` | |

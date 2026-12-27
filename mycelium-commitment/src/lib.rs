@@ -1427,7 +1427,7 @@ impl ContractNet {
     /// is `AlreadyAwarded` **with the committed award** — the plan's *"a `group_propose` round where
     /// the award must be linearizable"*. A round with no commit before its deadline is
     /// [`CommitmentRefusal::AwardUnknown`]: the award may have committed elsewhere, and a retry
-    /// resolves it. The commit receipt says what the cluster agreed and, separately, whether this
+    /// resolves it. So is one that heard that the slot is decided, for a record that has not come within 1 s. The commit receipt says what the cluster agreed and, separately, whether this
     /// node has it on disk.
     ///
     /// **What "agreed" rests on.** Usually this node counted a quorum's votes. When another proposer carried this round
@@ -1495,11 +1495,11 @@ impl ContractNet {
                 Ok(AwardedLinearizable { award, commit })
             }
             Err(CommitError::Superseded { .. }) => {
-                let committed: Award = self
-                    .agent
-                    .consensus()
-                    .consensus_get(&slot)
-                    .and_then(|b| decode(&b))
+                // Another member's acceptor can say that the slot is decided before the record is here: waited for, up to
+                // 1 s, and unknown if it does not come (a retry reads it), which is not "no award".
+                let read = || self.agent.consensus().consensus_get(&slot);
+                let Some(record) = settled_record(read).await else { return Err(CommitmentRefusal::AwardUnknown { ballots_tried: 0 }) };
+                let committed: Award = decode(&record)
                     .ok_or_else(|| CommitmentRefusal::Encoding("superseded, and the committed record is not an award".into()))?;
                 if committed.requirement != award.requirement || committed.operation_id != slot {
                     return Err(CommitmentRefusal::SlotHoldsAnotherRecord {
@@ -1716,6 +1716,15 @@ fn decode<T: for<'de> Deserialize<'de>>(b: &[u8]) -> Option<T> {
     serde_json::from_slice(b).ok()
 }
 
+/// The slot's record, read until it is here, for up to 1 s: a proposal can hear that a slot is decided before the record comes.
+async fn settled_record(read: impl Fn() -> Option<Bytes>) -> Option<Bytes> {
+    for _ in 0..40 {
+        if let Some(record) = read() { return Some(record); }
+        mycelium::sim_seam::sleep_ms("cn/award-converge", 25).await;
+    }
+    read()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1850,6 +1859,16 @@ mod tests {
         }
         assert_eq!(hub_b.award_of("linear").unwrap().declarer, "hub-a", "and everyone reads the one award");
         agent.shutdown().await;
+    }
+
+    /// A slot heard decided before its record is here is waited for, and one that never comes is `None`, which the award
+    /// answers `AwardUnknown`. It was read once, and called "not an award".
+    #[tokio::test]
+    async fn a_decided_slots_record_is_waited_for() {
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let late = || (reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 5).then(|| Bytes::from_static(b"award"));
+        assert_eq!(settled_record(late).await.as_deref(), Some(b"award".as_slice()), "read before it had come");
+        assert_eq!(settled_record(|| None).await, None);
     }
 
     /// CN2's replay half, as far as it goes today — **a pin on a gap, not a claim**. A linearizable

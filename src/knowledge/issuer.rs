@@ -287,10 +287,11 @@ impl TrustedExternalIssuers {
         self.clients.get(issuer).map(|(_, k)| *k)
     }
 
-    /// Does `signature` over `bytes` verify under `holder`'s **current client key**? The one reader of client keys:
-    /// a grant holder's possession proof. A member-namespace holder never has one.
-    pub fn verify_client(&self, holder: &IssuerId, bytes: &[u8], signature: &[u8]) -> bool {
-        self.client_key(holder).is_some_and(|k| mycelium_core::tls::verify_bytes(&k, bytes, signature))
+    /// Is `proof` `holder`'s proof of possession for `fleet` (`mandate/possession` over `payload`), under its **current client
+    /// key**? The one reader of client keys. A member-namespace holder never has one.
+    pub fn verify_client(&self, holder: &IssuerId, fleet: sig::FleetId, payload: &[u8], proof: &sig::Signature) -> bool {
+        let Some(key) = self.client_key(holder).and_then(|k| KEYS_READ.ed25519(&k)) else { return false };
+        sig::verify(&sig::domain::MANDATE_POSSESSION, fleet, &[key], payload, proof).is_ok()
     }
 }
 

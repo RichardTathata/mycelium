@@ -255,15 +255,32 @@ async fn row08_a_release_ends_every_renewal_of_its_lineage() {
     a.shutdown().await;
 }
 
-/// Row 10 (R1-6): a decision without a record (an older proposer's) is released the legacy way.
+/// Row 10, turned round in 3.0: a committed key without a decision record is no decision, so it is neither read nor released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn row10_a_legacy_decision_is_released_the_legacy_way() {
+async fn row10_a_committed_key_without_its_record_is_no_leader() {
     let a = node(port(), &[]).await;
-    let me = Bytes::from(a.node_id().to_string().into_bytes());
-    let _ = a.kv().set("consensus/committed/leader/r10", me);
-    assert!(a.consensus().consensus_get("leader/r10").is_some(), "the legacy reading");
-    assert!(a.consensus().release_leadership("r10").await);
-    assert_eq!(a.consensus().consensus_get("leader/r10"), None);
+    let _ = a.kv().set("consensus/committed/leader/r10", Bytes::from(a.node_id().to_string().into_bytes()));
+    assert_eq!(a.consensus().consensus_get("leader/r10"), None, "read as a leader");
+    assert!(!a.consensus().release_leadership("r10").await, "and released");
+    a.shutdown().await;
+}
+
+/// **A watched slot is told of the decision's record, and of its release.** The committed key can come first and tells nothing yet:
+/// a receiver that followed it was woken for it, and not again for the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slots_watch_follows_its_record() {
+    let a = node(port(), &[]).await;
+    let mut rx = a.consensus().consensus_rx("app/w");
+    let _ = a.kv().set("consensus/committed/app/w", Bytes::from_static(b"v"));
+    assert!(tokio::time::timeout(Duration::from_millis(300), rx.changed()).await.is_err(), "woken with no record: {:?}", rx.borrow());
+    let env = Envelope::new("app/w", Bytes::from_static(b"v"), Term::Permanent, 1, a.node_id().clone(), 7);
+    let _ = a.kv().set(life::sentinel_key("app/w"), Bytes::from_static(&life::SENTINEL));
+    let _ = a.kv().set(life::record_key("app/w", 3), env.stored().0);
+    tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.expect("told of the record").unwrap();
+    assert_eq!((rx.borrow_and_update().clone(), a.consensus().consensus_get("app/w")), (Some(Bytes::from_static(b"v")), Some(Bytes::from_static(b"v"))));
+    crate::consensus::release_envelope_try(&a.task_ctx, "app/w", &env);
+    tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.expect("told of the release").unwrap();
+    assert_eq!(*rx.borrow(), None);
     a.shutdown().await;
 }
 
@@ -695,6 +712,64 @@ async fn an_election_waits_for_the_winners_record() {
         };
         let (said, ()) = tokio::join!(said, arrives);
         assert_eq!(said, Ok(b.node_id().to_string()), "{group}: told that another won, and not who");
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **What reaches a member before the winner's record is not taken for it** (#1201's review): the committed key alone, which was
+/// read as a permanent leadership; and an earlier leader's record whose lease still runs, which was returned as the winner. `b`
+/// is elected and `a` has heard of it from `b`'s acceptor; both come 200 ms before `b`'s record. By the library and by the gateway's route. Seen failing first, each.
+#[cfg(all(feature = "test-frame-filter", feature = "gateway"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_comes_before_the_winners_record_is_not_taken_for_it() {
+    let http = port();
+    let is_a = std::sync::atomic::AtomicBool::new(true);
+    let (a, b) = crate::test_util::linked_pair(|c| {
+        if is_a.swap(false, std::sync::atomic::Ordering::SeqCst) { c.http_port = Some(http); }
+    }).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let client = reqwest::Client::new();
+    for (first, by_route) in [("committed-key", false), ("earlier-leader", false), ("committed-key", true), ("earlier-leader", true)] {
+        let group = format!("{first}-{by_route}");
+        for n in [&a, &b] { n.mesh().join_group(group.as_str()); }
+        assert!(until(|| [&a, &b].iter().all(|n| n.mesh().group_members(&group).len() == 2), 10_000).await, "the roster");
+        let slot = format!("leader/{group}");
+        a.task_ctx.kv_state.frame_filter.pin().insert(5, Arc::new(|v: &crate::store::FrameView<'_>| match v {
+            crate::store::FrameView::Kv { key, .. } => key.starts_with("consensus/"),
+            crate::store::FrameView::Signal { kind, .. } => *kind == consensus_kind::COMMIT,
+        }));
+        let won = b.consensus().elect_leader_receipt(&group).await.expect("b is elected");
+        let gone = NodeId::new("127.0.0.1", 9).unwrap();
+        let term = Term::Lease { ms: 30_000, expires_at_ms: wall() + 20_000 };
+        let earlier = Envelope::new(&slot, Bytes::from(gone.to_string()), term, 0, gone, 5);
+        // Read before the plant, which gossips to `b` too and can be at the ballot `b` was decided at.
+        let (ballot, winners) = (decided(&b, &slot) + 6, top_env(&b, &slot).encode());
+        let arrives = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if first == "committed-key" {
+                let _ = a.kv().set(format!("consensus/committed/{slot}"), Bytes::from(b.node_id().to_string()));
+            } else {
+                let _ = a.kv().set(life::sentinel_key(&slot), Bytes::from_static(&life::SENTINEL));
+                let _ = a.kv().set(life::record_key(&slot, 1), earlier.stored().0);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            a.task_ctx.kv_state.frame_filter.pin().remove(&5);
+            deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from(slot.as_str()), ballot, envelope: winners }, &format!("probe/{group}")).await;
+        };
+        let said = async {
+            if !by_route {
+                let l = a.consensus().elect_leader_receipt(&group).await.map_err(|e| format!("{e:?}"))?;
+                return Ok((l.leader.to_string(), l.epoch.to_string(), l.expires_at_ms));
+            }
+            let said: serde_json::Value = client.post(format!("http://127.0.0.1:{http}/gateway/overlay/elect"))
+                .json(&serde_json::json!({"group": group})).send().await.unwrap().json().await.unwrap();
+            if said["ok"] != true { return Err(said.to_string()); }
+            Ok((said["leader"].as_str().unwrap().into(), said["epoch"].as_str().unwrap().into(), said["expires_at_ms"].as_u64()))
+        };
+        let (said, ()) = tokio::join!(said, arrives);
+        assert_eq!(said, Ok((won.leader.to_string(), won.epoch.to_string(), won.expires_at_ms)), "{group}: taken for the winner's record");
     }
     a.shutdown().await;
     b.shutdown().await;

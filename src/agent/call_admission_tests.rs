@@ -10,7 +10,7 @@ use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
 use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier};
+use crate::mandate::grant::{EntitlementTable, GrantVerifier};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -307,10 +307,10 @@ impl Node {
             valid_from_ms: self.now(),
             valid_until_ms: self.now() + LONG_WINDOW_MS,
         };
-        let proof = mycelium_core::tls::sign_bytes(&self.key(), &possession_message(&m, &possession_request(call.operation, &call.resource, &digest)));
+        let proof = crate::mandate::test_sign::possession(&self.key(), &m, &possession_request(call.operation, &call.resource, &digest), self.fleet());
         self.offer_grant_checkpoint(request, 1, &[]);
         let grant = crate::mandate::test_sign::grant(&self.key(), m, self.fleet());
-        serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
+        serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap()
     }
     fn offer_grant_checkpoint(&self, request: &str, seq: u64, revoked: &[&str]) {
         let cp = call_mint::checkpoint((&self.key(), self.fleet()), &self.gateway(), &format!("grant:{request}"), seq, self.now(), revoked);
