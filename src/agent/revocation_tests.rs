@@ -372,13 +372,13 @@ fn a_fifth_signer_pushes_out_no_record_that_must_stand() {
         let r = record_of(ca, &node, &key(by), first, 2099);
         SignedRevocation::decode(&revocation_by(&node, *fleet, (&secret_pair(&key(by)), &r), (public(&key(1)), &old), RevocationKind::Stolen, cut_off).1).unwrap()
     };
-    // Three older keys in a thief's hands, the honest one, and two dated ahead, whose word is the earliest and will fall.
+    // Three older keys in a thief's hands, the honest one, and four dated ahead, whose word is the earliest and will fall.
     let ahead = mycelium_core::sim_seam::wall_now_ms() + 86_400_000;
     let ahead_ca = fresh("ahead-ca");
     for f in ["ca-cert.pem", "ca-key.pem"] {
         std::fs::copy(ca.join(f), ahead_ca.join(f)).unwrap();
     }
-    let records = [signed(2, T + 1, 50), signed(3, T + 2, 50), signed(4, T + 3, 50), signed(5, T + 4, 40), signed(6, ahead, 2), signed(7, ahead + 1, 1)];
+    let records = [signed(2, T + 1, 50), signed(3, T + 2, 50), signed(4, T + 3, 50), signed(5, T + 4, 40), signed(6, ahead, 2), signed(7, ahead + 1, 1), signed(8, ahead + 2, 3), signed(9, ahead + 3, 4)];
     for turn in 0..records.len() {
         let ended = EndedKeys::default();
         for i in 0..records.len() {
@@ -386,7 +386,7 @@ fn a_fifth_signer_pushes_out_no_record_that_must_stand() {
         }
         assert_eq!(ended.signers_for_test(&node), 4);
         let ends = super::ca_ended::CaEnded::default();
-        for (key, first) in [(6, ahead), (7, ahead + 1)] {
+        for (key, first) in [(6, ahead), (7, ahead + 1), (8, ahead + 2), (9, ahead + 3)] {
             // Made while that date was to come, so its time is not raised.
             let word = by_ca(&ahead_ca, &node, &record_of(&ahead_ca, &node, &self::key(key), first, 2099), RevocationKind::Stolen, T);
             ends.add_for_test(&word);
@@ -725,6 +725,38 @@ async fn junk_holds_up_no_carried_record_and_hides_none() {
     assert!(known, "setup");
     assert!(carried, "NOT IN FORCE: when carrying it returned");
     assert!(arrived, "HIDDEN: behind the junk");
+}
+
+/// **Where more records wait than one fold checks, the next fold follows at once**, and not at the next change or the next round: all
+/// of them are written in one go here, the genuine ones somewhere among them, and nothing is written after.
+///
+/// Seen failing first: the genuine record waited for a fold that nothing asked for.
+#[tokio::test]
+async fn the_records_that_wait_are_checked_without_another_event() {
+    let dir = fresh("slices");
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    let (old, next, other) = (record_of(&dir, &node, &key(1), T, 2099), record_of(&dir, &node, &key(2), T + 1_000, 2099), record_of(&dir, &node, &key(3), T, 2099));
+    let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
+    let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &other, RevocationKind::Stolen, T)).unwrap();
+    let mut all = vec![own.clone(), (word.path(), word.encode())];
+    for i in 0..400u32 {
+        let mut forged = SignedRevocation::decode(&own.1).unwrap();
+        let by = record_of(&dir, &node, &SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[7; 28]].concat().try_into().unwrap()), T + 9_000, 2099);
+        (forged.revocation.revoker_certificate, forged.revoker_record) = (mycelium_core::tls::sha256(&by), by);
+        let mut r = word.clone();
+        r.revocation.reason = Some(format!("junk {i}"));
+        all.extend([(forged.path(), forged.encode().to_vec()), (r.path(), r.encode())]);
+    }
+    // One thread, and no pause between: the node sees them all at once.
+    for (path, value) in all {
+        let _ = mycelium_core::ops::kv_set(&a.task_ctx, path.into(), value.into());
+    }
+    let mut found = [(1, false), (3, false)];
+    let _ = within(30, || { for f in &mut found { f.1 = end_of(&a, &node, &key(f.0)).is_some(); } found.iter().all(|f| f.1) }).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(found, [(1, true), (3, true)], "WAITS: for an event that does not come (the node's own record, the CA's)");
 }
 
 /// A record of the CA that could not be written to the journal is written at a later round, so a restart finds it.
