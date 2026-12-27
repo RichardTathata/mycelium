@@ -90,8 +90,6 @@
 1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Signer::sign
 1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Verifier::verify
 1 mycelium-wiki/tests/git_store_authority.rs ed25519_dalek::Signer::sign
-2 src/agent/audit.rs mycelium_core::tls::sign_bytes
-2 src/agent/audit.rs mycelium_core::tls::verify_bytes
 1 src/agent/bulk.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/agent/bulk.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 2 src/agent/call_admission_tests.rs mycelium_core::tls::sign_bytes
