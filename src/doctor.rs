@@ -744,11 +744,7 @@ mod tests {
         let base = root.join("persist");
         let head = base.join(format!("127.0.0.1:{port}")).join("audit").join("head.journal");
         std::fs::create_dir_all(head.parent().unwrap()).unwrap();
-        let frame = |body: &[u8]| {
-            let mut f = (body.len() as u32).to_le_bytes().to_vec();
-            f.extend_from_slice(body);
-            f
-        };
+        let frame = |body: &[u8]| crate::agent::journal::frame(body).unwrap();
         let corrupt = frame(b"not a head entry");
         std::fs::write(&head, &corrupt).unwrap();
         let tls = format!("[tls]\nauto_cert_dir = \"{}\"\n", root.join("tls").display());

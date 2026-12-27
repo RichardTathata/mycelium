@@ -321,7 +321,7 @@ async fn what_was_seen_survives_a_restart() {
     assert_eq!((read, again.own_checkpoints(&k.raw())), (chains, vec![own]));
     assert_eq!(crate::agent::journal::read_journal(&path).unwrap().len(), 2, "one entry of points, the last, and the checkpoint");
     drop(again);
-    std::fs::write(&path, b"\x05\x00\x00\x00hello").unwrap();
+    std::fs::write(&path, crate::agent::journal::frame(b"hello").unwrap()).unwrap();
     assert!(AuditHistory::open(&path).err().is_some_and(|e| e.contains("history.journal")), "one that does not read refuses, by name");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
