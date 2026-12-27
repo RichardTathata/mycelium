@@ -73,11 +73,21 @@ gateway call. Reading one record back by its hash is
   counted (`/stats` `evidence_refusals_not_recorded`, by why; `mycelium_evidence_refusals_not_recorded_total{reason}`) and
   warned of once a minute. This holds at every door that records, a provider's included
   (`a_flood_of_refusals_leaves_room_for_a_permit`, `src/agent/http/ae_seam_tests.rs`).
-- **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. While the disk keeps up, every
-  decision an enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
-  the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the
-  evaluator ([grants](grants.md)) — each fsynced, and under `compliance` each chained by a gossiped reference. A record
-  names its subject, so a flood is attributable; it is not throttled (#1079).
+- **A presenter's refusals are recorded up to a budget**, 600 in a minute at a gateway, all its doors together
+  ([`evidence_refusals_per_minute`](../reference/configuration.md#evidence_refusals_per_minute); `0` for no bound). The presenter
+  is who sent the request: the caller, or the bearer that relayed a signed decision, never the decider it names. Callers without
+  an identity are one presenter. The first refusal past the budget is recorded with a line that says so; the others in
+  that minute are answered and counted by presenter, and the presenter's next record says how many were left out. So a caller
+  that floods its own refusals out of the record is named in it. A permit and an execution are always recorded.
+- **Who was left out:** `GossipAgent::evidence_refusals_not_recorded`, and `refusals_not_recorded` in `GET /gateway/audit` (scope
+  `audit:read`), name each presenter with its counts, by why, for a day after its last one. `/stats` has the totals and no names.
+- **The table is bounded:** 4,096 presenters have a budget of their own. Those past them share one, so a flood of new names can use it
+  up for other new names, never for a presenter that has a place already; a place is free again a minute after its last use, or
+  a day where refusals were left out.
+- **A provider's refusals are under no budget:** the caller's name comes there from the gateway that sent the call, and one gateway
+  could spend another's. The room kept for permits holds there too.
+- **Not bounded:** the size of the journal. Permits and executions are always recorded, a provider's refusals as fast as its disk
+  takes them, and the journal is never rewritten.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the journal on its own;
   its authority rows rest on it.
 

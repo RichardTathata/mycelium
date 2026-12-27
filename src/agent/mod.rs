@@ -115,6 +115,9 @@ pub mod door;
 pub(crate) mod journal;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod evidence_journal;
+/// How many refusals of one presenter are recorded, and who the others were of (#1079).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod refusal_rate;
 /// The by-hash index of decision records the gateway's record route reads (adopter-surface Y4).
 #[cfg(feature = "compliance")]
 pub(crate) mod record_index;
@@ -1523,6 +1526,9 @@ pub(crate) struct TaskCtx {
     /// Grant decisions refused on authority grounds before the evaluator ran, by code (#911): each also recorded.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_decision_refusals: grant_decision::DecisionRefusals,
+    /// How many refusals of each presenter are recorded, and the count of those left out (#1079).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) refusal_rate: refusal_rate::RefusalRate,
     /// The agent's grant requests refused before they were written, by code (#1089).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_request_refusals: state_machine::GrantRequestRefusals,
@@ -2275,6 +2281,8 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decision_refusals: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
+            refusal_rate: Default::default(),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_request_refusals: Default::default(),
             #[cfg(feature = "compliance")]
             oidc_verifier: std::sync::OnceLock::new(),
@@ -2520,6 +2528,14 @@ impl GossipAgent {
         if self.task_ctx.decision_trace_file.set(path.into()).is_err() {
             tracing::warn!("with_decision_trace_file: a trace file is already declared; ignoring");
         }
+    }
+
+    /// **Whose refusals this node answered and did not record**, and how many, since it started: the most first (#1079). The evidence
+    /// journal and the audit chain hold nothing of them but a line in the presenter's next record. Kept for a day after a
+    /// presenter's last one.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub fn evidence_refusals_not_recorded(&self) -> Vec<refusal_rate::RefusalsNotRecorded> {
+        self.task_ctx.refusal_rate.left_out()
     }
 
     /// Attach the node-local evidence journal decisions are recorded in (AE0 §5).

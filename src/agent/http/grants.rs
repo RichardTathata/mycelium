@@ -108,7 +108,7 @@ impl Relayed {
     /// What the preflight is handed: the signed decision for the evidence record, and which key signed with what
     /// grade for the envelope.
     fn verified(relayed: Option<&Relayed>) -> Option<VerifiedDecision> {
-        relayed.map(|r| VerifiedDecision { evidence: r.evidence(), signed_with: r.signed_with.clone() })
+        relayed.map(|r| VerifiedDecision { evidence: r.evidence(), signed_with: r.signed_with.clone(), relay: r.relay.clone() })
     }
 
     /// Mark an answer's record: the signed body, `signed_with` (I7) and the relay.
@@ -128,12 +128,18 @@ impl Relayed {
 pub(crate) struct VerifiedDecision {
     evidence: serde_json::Value,
     signed_with: crate::agent::grant_decision::SignedWith,
+    relay: String,
 }
 
 impl VerifiedDecision {
-    /// The evidence record's `signed_decision`, and the envelope's `signed_with`.
-    pub(super) fn into_parts(self) -> (serde_json::Value, crate::agent::grant_decision::SignedWith) {
-        (self.evidence, self.signed_with)
+    #[cfg(all(test, feature = "compliance"))]
+    pub(super) fn for_test(relay: &str) -> Self {
+        Self { evidence: json!({}), signed_with: serde_json::from_value(json!({ "key": "ed25519", "grade": "service", "grade_source": "certificate_scheme" })).unwrap(), relay: relay.into() }
+    }
+
+    /// The evidence record's `signed_decision`, the envelope's `signed_with`, and the bearer that presented it.
+    pub(super) fn into_parts(self) -> (serde_json::Value, crate::agent::grant_decision::SignedWith, String) {
+        (self.evidence, self.signed_with, self.relay)
     }
 }
 
@@ -317,7 +323,7 @@ pub(super) async fn record_refusal(
     let decided = ae::Decision::new(*verdict, detail, "").checking(checked);
     let mut evidence = ae::AeEvidence::for_decision(&envelope, &decided, ae::Execution::None, ENFORCEMENT_POINT_GRANT_ISSUE);
     evidence.signed_decision = signed_decision;
-    if let Err(e) = ae_record(ctx, &evidence, super::authz::Recording::OfRefusal).await {
+    if let Err(e) = ae_record(ctx, &evidence, super::authz::Recording::OfRefusal { presenter: subject }).await {
         // The refusal stands either way: nothing runs on it.
         tracing::warn!(code, subject, error = ?e, "a grant decision's refusal could not be recorded in the evidence journal; it is refused all the same");
     }

@@ -139,6 +139,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). While 128
   evidence records wait for the disk, a further refusal is answered and counted but not recorded; the other 896 places are
   for permits and execution records. New on `/stats`: `evidence_refusals_not_recorded`.
+- **A gateway records at most 600 refusals of one caller in a minute** (2026-12-27, #1079, §254;
+  `evidence_refusals_per_minute`, `0` for all). The rest are answered and counted by caller: `GET /gateway/audit` and the caller's next
+  record say how many were left out. Permits and executions are always recorded.
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing

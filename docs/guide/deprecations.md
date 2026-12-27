@@ -11548,7 +11548,10 @@ permit's did, so refusals could fill the queue, and with the `Strict` profile ev
 than 128 wait, which also bounds how long a permit's record waits behind them. A refusal without a place gets the answer it would have had, and is **not recorded**: there is no journal
 record, no reference in the audit chain, and no attempt in the actor's history. It is counted by why on `GET /stats`,
 `evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned of once a minute.
-Permits, execution records, and what a door on the shadow rung admits keep their places. This is so at every enforcement point that
+**A presenter's refusals are also under a budget**, 600 in a minute at a gateway (`evidence_refusals_per_minute`, new; `0` for none): the
+first one past it is recorded and says so, the others are counted by presenter, and the presenter's next record says how many. `GET
+/gateway/audit` names the presenters (`refusals_not_recorded`), as `GossipAgent::evidence_refusals_not_recorded` does. Permits, execution
+records, and what a door on the shadow rung admits keep their places. This is so at every enforcement point that
 records, a provider's included.
 
 **Why.** A refusal is complete once it is answered, and nothing waits for its record. A permit is not: the action waits until its
@@ -11556,9 +11559,10 @@ record is on disk.
 
 **Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: while the counter is 0 they are;
 above 0 refusals are missing, never permits. A policy whose rule counts refusals over a window counts too few while refusals are left
-out.
+out: keep its threshold below the budget.
 
-- ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit`; alert on
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit
+  a_presenters_flood_is_recorded_up_to_its_budget`; alert on
   `evidence_refusals_not_recorded` above 0.
 
 ## 256. A lock acquire whose own envelope a rival committed is granted, not reported failed (2.45.0, #1116)

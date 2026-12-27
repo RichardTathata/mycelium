@@ -426,11 +426,14 @@ Three things an operator has to get right:
 - **The profile decides what a recording failure does.** `Strict` refuses the dispatch when evidence
   cannot be recorded — enforcement and attribution stand or fall together. `Lenient` proceeds and the
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
-- **Refusals can be missing, and a counter says how many.** When refusals come faster than the disk takes them, those that come
-  while 128 records wait are answered and not recorded: the journal, its export and the chain hold
-  nothing of them, and no cursor or `seq` shows a gap. `/stats` `evidence_refusals_not_recorded` counts them by why, from the
-  node's start (`mycelium_evidence_refusals_not_recorded_total{reason}`), and a `warn` says so once a minute. Read an export
-  together with that counter: while it is 0 every refusal is in it. A permit or an execution is never left out in this way.
+- **Refusals can be missing, and counters say how many and whose.** Two things leave a refusal out: its presenter had more than
+  600 refused in that minute (`rate`), or 128 records already waited for the disk (`queue_room`). It is answered and not recorded:
+  the journal, its export and the chain hold nothing of it, and no cursor or `seq` shows a gap. `/stats`
+  `evidence_refusals_not_recorded` counts them by why from the node's start
+  (`mycelium_evidence_refusals_not_recorded_total{reason}`). **Whose they were** is in `GET /gateway/audit`, `refusals_not_recorded`:
+  the 64 presenters with the most, each with its counts; and in the journal, as a line in `checked` of the presenter's next record.
+  Read an export together with the counter: while it is 0 every refusal is in it. A permit or an execution is never left out in
+  this way.
 - **A gap is visible in the cursor, not inferred from silence.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical
   bodies, which is why each record carries its **own event time** rather than its read time. A

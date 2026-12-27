@@ -33,6 +33,7 @@ operator's working set.
 | `gossip_channel_capacity` | `1024` | `GOSSIP_GOSSIP_CHANNEL_CAPACITY` | frames |
 | `gossip_room_timeout_ms` | `2000` (an awaited write's wait for room in that queue) | `GOSSIP_GOSSIP_ROOM_TIMEOUT_MS` | ms |
 | `evidence_ack_timeout_ms` | `5000` (an action's wait for its evidence record; keep it under a gateway's 30 s dispatch, and callers above it) | `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS` | ms |
+| `evidence_refusals_per_minute` | `600` (refusals of one presenter a gateway records in a minute; `0`: all) | `GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE` | records |
 | `wal_ack_timeout_ms` | `5000` (a write's wait for its own log; [size it](#wal-ack-timeout-sizing) for the store; keep every client's timeout above the two together) | `GOSSIP_WAL_ACK_TIMEOUT_MS` | ms |
 | `max_seen_entries` | `100_000` | `GOSSIP_MAX_SEEN_ENTRIES` | nonces |
 | `max_inbound_frames_per_sec` | `0` (off) | `GOSSIP_MAX_INBOUND_FRAMES_PER_SEC` | fps |

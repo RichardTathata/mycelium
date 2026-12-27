@@ -91,7 +91,10 @@ pub(super) async fn gw_audit(
             "records":      shown,
         }));
     }
-    Json(json!({ "streams": streams })).into_response()
+    // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
+    let left_out = tc.refusal_rate.left_out();
+    let (presenters, shown) = (left_out.len(), left_out.into_iter().take(64).collect::<Vec<_>>());
+    Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log

@@ -1091,6 +1091,8 @@ pub(crate) struct Settling {
     /// Identity-and-lifecycle I3 (#754's review, finding 4): a signed grant decision as presented, for the record's
     /// `signed_decision`. Handed over by the grant decision routes in a typed argument, never read from `params`.
     signed_decision: Option<serde_json::Value>,
+    /// The bearer that presented a signed decision, whose refusals these are; `None` where the actor sent the request itself.
+    relay: Option<String>,
     /// The presented mandate's own window end, when one was assessed: a grant's use is kept at this door at least
     /// that long (identity-and-lifecycle I4's collector; #794's round-2 review, C2).
     mandate_until_ms: Option<u64>,
@@ -1210,7 +1212,10 @@ async fn ae_decide_verified(
     route: Option<&crate::agent::route_facts::RouteFacts>,
     verified: Option<super::grants::VerifiedDecision>,
 ) -> Decided {
-    let (verified_evidence, verified_signed_with) = verified.map(super::grants::VerifiedDecision::into_parts).unzip();
+    let (verified_evidence, verified_signed_with, relay) = match verified.map(super::grants::VerifiedDecision::into_parts) {
+        Some((evidence, signed_with, relay)) => (Some(evidence), Some(signed_with), Some(relay)),
+        None => (None, None, None),
+    };
     use super::action_evaluator as ae;
     // Adopter-surface X4: the request's causal fields, read from its own payload (`params._meta`, beside
     // `operation_id` and `mandate`) and nowhere else. Checked before the evaluator question so a malformed field is
@@ -1472,6 +1477,7 @@ async fn ae_decide_verified(
         },
         shadow_admit: false,
         signed_decision: verified_evidence,
+        relay,
         mandate_until_ms,
         held_claim: None,
     }))
@@ -1526,7 +1532,7 @@ impl Settling {
     /// Claim the permit's seats and record the decision: the rest of [`ae_preflight`].
     pub(crate) async fn finish(self) -> Preflight {
         use super::action_evaluator as ae;
-        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, mandate_until_ms, held_claim } = self;
+        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, relay, mandate_until_ms, held_claim } = self;
         let ctx = &ctx;
         let enforcement_point = enforcement_point.as_str();
         let (operation, resource) = (envelope.operation.clone(), envelope.resource.clone());
@@ -1730,7 +1736,7 @@ impl Settling {
         // rather than being taken back from under a record that exists. The retractions below are the only ones.
         provisional.armed = false;
         // A door on the shadow rung admits what was refused: the action waits for this record as for a permit's.
-        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal } else { Recording::Awaited };
+        let recording = if outcome.is_err() && !shadow_admit { Recording::OfRefusal { presenter: relay.as_deref().unwrap_or(&envelope.actor) } } else { Recording::Awaited };
         let recorded = ae_record(ctx, &evidence, recording).await;
         let journal_sha256 = match recorded {
             Ok(hash) => hash,
@@ -1853,11 +1859,11 @@ pub(crate) async fn ae_record_execution(
 /// What waits for a record ([`ae_record`]).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Recording {
+pub(super) enum Recording<'a> {
     /// An action: a permit's record, or an execution's.
     Awaited,
-    /// Nothing: a refusal's.
-    OfRefusal,
+    /// Nothing: a refusal's, of what `presenter` sent.
+    OfRefusal { presenter: &'a str },
 }
 
 /// Record one AE decision: **journal first, then a reference into the chain** (AE0 §5).
@@ -1880,18 +1886,49 @@ pub(super) enum Recording {
 pub(super) async fn ae_record(
     ctx: &Arc<TaskCtx>,
     evidence: &super::action_evaluator::AeEvidence,
-    recording: Recording,
+    recording: Recording<'_>,
 ) -> Result<Option<String>, String> {
     use super::action_evaluator::{AeReference, EvidenceState};
     use super::evidence_journal::{EvidenceProfile, JournalError};
+    use super::refusal_rate::Refused;
 
+    // A refusal is under its presenter's budget, but a provider's: a member gateway names the principal there, and could spend
+    // another's. What is left out is counted by presenter at either.
+    let mut with_lines = None;
+    let refused = match recording {
+        Recording::Awaited => None,
+        Recording::OfRefusal { presenter } => {
+            let point = super::evidence_journal::point_of(&evidence.enforcement_point);
+            let budget = Some(u64::from(ctx.config.evidence_refusals_per_minute)).filter(|b| *b > 0 && point == "gateway");
+            match ctx.refusal_rate.refused(&point, presenter, budget, ctx.hlc.decision_now_ms()) {
+                Refused::Count => {
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("mycelium_evidence_refusals_not_recorded_total", "reason" => "rate").increment(1);
+                    return Ok(None);
+                }
+                Refused::Record { lines, said } => {
+                    if !lines.is_empty() {
+                        warn!(presenter = ?presenter, ?lines, "AE: refusals are left out of the evidence journal");
+                        let mut told = evidence.clone();
+                        told.checked.extend(lines);
+                        with_lines = Some(told);
+                    }
+                    Some((point, presenter, said))
+                }
+            }
+        }
+    };
+    let evidence = with_lines.as_ref().unwrap_or(evidence);
     let bytes = serde_json::to_vec(evidence).map_err(|e| e.to_string())?;
 
     let appended = match ctx.evidence_journal.get() {
         None => None,
-        Some(journal) if recording == Recording::OfRefusal => match journal.append_refusal(bytes).await {
+        Some(journal) if let Some((point, presenter, said)) = refused => match journal.append_refusal(bytes).await {
             Some(appended) => Some((journal, appended)),
-            None => return Ok(None),
+            None => {
+                ctx.refusal_rate.no_room(&point, presenter, said, ctx.hlc.decision_now_ms());
+                return Ok(None);
+            }
         },
         Some(journal) => Some((journal, journal.append(bytes).await)),
     };
