@@ -433,14 +433,15 @@ impl Drop for DecisionClaim<'_> {
 /// (identity-and-lifecycle I7-S, PR 2; #819's review — before, `seq` was read unverified, so a member's forged
 /// sequence ≥ 2 blocked an issue as `already_revoked`). Anything else is absent, counted
 /// (`grant_decision_memory.checkpoints_unverified`): the owner-signed rule. A tombstone is absent and not counted; the
-/// answers this node gave are its spent-decision memory's, read before this.
+/// answers this node gave are its spent-decision memory's, read before this. One signed under a key this node has since replaced is
+/// absent too: whoever kept that key could otherwise date one back, and no grant would be issued here on that request.
 fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{key}/checkpoint"))?;
     let this_node = gateway_caller::node_principal(&ctx.node_id);
     let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
         c.checkpoint.authority.as_str() == this_node
             && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
-            && gateway_caller::made_by_node(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.checkpoint.canonical_bytes(), &c.signature, c.checkpoint.issued_at_ms)
+            && gateway_caller::signed_by_node(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.checkpoint.canonical_bytes(), &c.signature.to_base64())
     });
     if verified.is_none() {
         ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1416,7 +1417,7 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     };
     // A key this node has retired counts, for a grant made before that: a grant issued before a `rotate_identity` is still
     // this node's to revoke (#743's review, round 2). One it called stolen does not. Bytes no key of this node signed are refused.
-    if !gateway_caller::made_by_node(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &grant.mandate.canonical_bytes(), &grant.signature, grant.mandate.valid_from_ms) {
+    if !gateway_caller::signed_by_node_once(ctx, &sig::domain::MANDATE_GRANT, &ctx.node_id, &grant.mandate.canonical_bytes(), &grant.signature.to_base64(), grant.mandate.valid_from_ms) {
         return Err(unreadable(format!("{key}/issued is not signed, for this fleet, by any key of this node's identity")));
     }
     if grant.mandate.holder.as_str() != holder_principal {

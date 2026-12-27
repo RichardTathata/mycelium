@@ -141,51 +141,28 @@ pub(crate) fn call_key_names(key: &str) -> Option<(String, String)> {
     gateway.starts_with("node:").then(|| (gateway, term.to_string()))
 }
 
-/// The keys the records under `call/` and `grant/` are read back with: this node's view of every member's, and for its own what
-/// [`own_retired_keys`](super::gateway_caller::own_retired_keys) says.
-pub(crate) struct RecordKeys {
-    pub(crate) members: std::collections::HashMap<NodeId, MemberKeys>,
-    me: NodeId,
-    retired: std::collections::HashMap<[u8; 32], u64>,
-}
-
-impl MemberKeySource for RecordKeys {
-    fn member_keys(&self, node: &NodeId) -> MemberKeys {
-        self.members.member_keys(node)
-    }
-}
-
-impl RecordKeys {
-    /// Did a **member's** key make it, one that counts for a record made at `made_ms`? The authority of these records is a node,
-    /// never a configured issuer.
-    fn by_a_member(&self, a: Authenticity, made_ms: u64) -> bool {
-        match a {
-            Authenticity::Current { path: IssuerPath::Member(node), key } => node != self.me || self.retired.get(&key).is_none_or(|until| made_ms <= *until),
-            _ => false,
-        }
-    }
-}
-
-/// [`RecordKeys`] as they are now. This node's own current key is among them also in a build without `compliance`, whose view of
-/// the members is empty, so it still reads back what it wrote.
-pub(crate) fn record_keys(ctx: &TaskCtx) -> RecordKeys {
+/// The member keys a record is verified against: this node's view of every member's keys, and its own current key
+/// for itself — so a build without `compliance`, whose view is empty, still reads back what it wrote. **A key this node has replaced
+/// is not among them**, also for its own records: whoever kept a copy of it could date one back.
+pub(crate) fn record_keys(ctx: &TaskCtx) -> std::collections::HashMap<NodeId, MemberKeys> {
     let mut members = super::gateway_member_keys(ctx);
-    let retired: std::collections::HashMap<_, _> = super::gateway_caller::own_retired_keys(ctx).into_iter().collect();
     if let Some(tls) = ctx.tls.get() {
         let own = members.entry(ctx.node_id.clone()).or_default();
-        for key in retired.keys().copied().chain([tls.verifying_key_bytes()]) {
-            if !own.retained.contains(&key) {
-                own.retained.push(key);
-            }
+        let key = tls.verifying_key_bytes();
+        if !own.retained.contains(&key) {
+            own.retained.push(key);
         }
-        own.revoked.retain(|k| !retired.contains_key(k));
     }
-    RecordKeys { members, me: ctx.node_id.clone(), retired }
+    members
+}
+
+/// Did a **member's** current key make it? The authority of these records is a node, never a configured issuer.
+fn by_a_member(a: Authenticity) -> bool {
+    matches!(a, Authenticity::Current { path: IssuerPath::Member(_), .. })
 }
 
 /// **A `window` record, verified at read**: its body's `gateway` and `term` are the key's and it is signed, in this fleet, by
-/// a node key of that gateway. `None` for anything else — absent. It says when it ends, not when it was made: no window is longer
-/// than [`GRANT_TTL_CAP_SECS`], so that is the earliest it can be of.
+/// a node key of that gateway. `None` for anything else — absent.
 pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<CallWindow> {
     let (gateway, term) = call_key_names(key)?;
     let SignedCallWindow { window: w, sig } = serde_json::from_slice(bytes).ok()?;
@@ -193,19 +170,19 @@ pub(crate) fn verified_window(ctx: &TaskCtx, key: &str, bytes: &[u8]) -> Option<
         return None;
     }
     let node = gateway.strip_prefix("node:")?.parse().ok()?;
-    super::gateway_caller::signed_by_node(ctx, &sig::domain::CALL_WINDOW, &node, &window_payload(&w), &sig, w.valid_until_ms.saturating_sub(GRANT_TTL_CAP_SECS * 1_000)).then_some(w)
+    super::gateway_caller::signed_by_node(ctx, &sig::domain::CALL_WINDOW, &node, &window_payload(&w), &sig).then_some(w)
 }
 
 /// **A `checkpoint` record, verified at read**: its authority and scope are the key's and it is signed by that
 /// gateway's node key. `None` for anything else.
-pub(crate) fn verified_checkpoint(fleet: sig::FleetId, key: &str, bytes: &[u8], members: &RecordKeys) -> Option<RevocationCheckpoint> {
+pub(crate) fn verified_checkpoint(fleet: sig::FleetId, key: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<RevocationCheckpoint> {
     let (gateway, term) = call_key_names(key)?;
     let signed: SignedRevocationCheckpoint = serde_json::from_slice(bytes).ok()?;
     let c = &signed.checkpoint;
     if c.authority.as_str() != gateway || c.scope != format!("{CALL_SCOPE_PREFIX}{term}") {
         return None;
     }
-    let verified = members.by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()), c.issued_at_ms);
+    let verified = by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()));
     verified.then_some(signed.checkpoint)
 }
 
@@ -306,6 +283,12 @@ fn sign_checkpoint(ctx: &TaskCtx, term: &str, seq: u64, at_ms: u64, revoked: boo
     SignedRevocationCheckpoint::sign(c, &sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).ok()
 }
 
+/// `window` signed as its record.
+fn sign_window(ctx: &TaskCtx, window: CallWindow) -> Option<Vec<u8>> {
+    let sig = super::gateway_caller::sign_as(ctx, &sig::domain::CALL_WINDOW, &window_payload(&window))?;
+    serde_json::to_vec(&SignedCallWindow { sig, window }).ok()
+}
+
 /// Test hook: hold `term` as issued until `until_ms`, as a mint does, with no record written.
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) fn test_hold_issued(ctx: &TaskCtx, term: &str, until_ms: u64) {
@@ -361,11 +344,7 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
     let grant = SignedMandateGrant::sign(m, &key, tls.fleet()).ok()?;
     let checkpoint = serde_json::to_vec(&first).ok()?;
     let window = CallWindow { gateway: gateway.as_str().to_string(), term: term.clone(), valid_until_ms: until_ms };
-    let window = serde_json::to_vec(&SignedCallWindow {
-        sig: super::gateway_caller::sign_as(ctx, &sig::domain::CALL_WINDOW, &window_payload(&window))?,
-        window,
-    })
-    .ok()?;
+    let window = sign_window(ctx, window)?;
     let cm = serde_json::to_value(PresentedCallMandate::new(grant, &proof, first)).ok()?;
     Some(Minted { cm, term, target: target.clone(), checkpoint, window, at_ms: now_ms, until_ms })
 }
@@ -501,7 +480,9 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
         }
     };
     let now = ctx.hlc.decision_now_ms();
-    let next = Issued { seq: issued.seq + 1, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone() };
+    // Only a checkpoint signed under this node's present key can stand at the last number, and there is none after it.
+    let Some(seq) = issued.seq.checked_add(1) else { return Err(RevokeRefusal::NotDurable("the call's checkpoint has the last sequence number there is".into())) };
+    let next = Issued { seq, at_ms: now, revoked: true, until_ms: issued.until_ms, durable_seq: issued.durable_seq, target: issued.target.clone() };
     // Held as issued **before** the write: the re-assertion compares the KV with what it holds, so it must never
     // hold the first checkpoint while the revoking one is in the KV — it would write the first back over it.
     let won = !issued.revoked
@@ -570,7 +551,7 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     {
         return false;
     }
-    tracing::warn!(key = %key, "a call: checkpoint this gateway issued was written over by another value; re-asserting it");
+    tracing::warn!(key = %key, "the call: checkpoint in the KV is not the one this gateway signs now: written over, or signed before its key was replaced; writing it again");
     // Written at a stamp past the value it replaces, whatever clock wrote that one (within the HLC's drift bound):
     // last-writer-wins must keep the re-assertion, here and wherever it gossips.
     if let Some(stamp) = ctx.kv_state.store.pin().get(key.as_str()).map(|e| e.timestamp) {
@@ -585,6 +566,21 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_gateway_call_checkpoints_reasserted_total").increment(1);
     true
+}
+
+/// **Both records of a call this gateway holds, as it signs them now**: the checkpoint ([`reassert`]), and the window where the KV holds
+/// no window of this call under a key that counts today. After a rotation neither does.
+fn assert_again(ctx: &Arc<TaskCtx>, term: &str) {
+    reassert(ctx, term);
+    let Some(until_ms) = ctx.call_issuer.issued.pin().get(term).map(|i| i.until_ms) else { return };
+    let gateway = node_principal(&ctx.node_id);
+    let key = call_window_key(&gateway, term);
+    if mycelium_core::ops::kv_get(ctx, &key).and_then(|b| verified_window(ctx, &key, &b)).is_some() {
+        return;
+    }
+    if let Some(window) = sign_window(ctx, CallWindow { gateway, term: term.to_string(), valid_until_ms: until_ms }) {
+        let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(key), Bytes::from(window));
+    }
 }
 
 /// The skew D-5's floor counts twice: this node's execution authority's, else `[authority]`'s, else its default.
@@ -622,12 +618,17 @@ pub(crate) struct Collected {
 /// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
 ///
+/// **Nor is a grant's `issued` or `checkpoint` signed under a key this node has replaced since**: a record counts here under today's key,
+/// because whoever kept the old one could write an expired grant over a live one, and the genuine revocation beside it would be
+/// deleted. So what this node issued within `grant_retention_secs` before a rotation stays, one set for each rotation, for
+/// ever; only the store's cap (`max_store_entries`) bounds it. The same holds for the records of a call that no process holds any more.
+///
 /// **It yields to the runtime every [`COLLECT_PER_YIELD`] terms (and grants)**, so a pass over a minute's backlog does
 /// not hold its worker, and the tasks waiting on it — a cancel-forward among them — run while it goes on. It decides
 /// from the records as it read them when it began, and **each delete is held to the stamp it read**
 /// ([`kv_delete_held`](mycelium_core::ops::kv_delete_held)): a value written at the key since — another member's,
 /// while the pass yielded or on another worker — is newer, is left alone, and is not counted.
-pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
+pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
     let members = record_keys(ctx);
     // `None` on a node with no identity: nothing at these keys was signed by it.
     let fleet = super::fleet_of(ctx);
@@ -661,10 +662,17 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
             tokio::task::yield_now().await;
         }
+        // What this process holds says when the call ends, whatever a record says; and while it lasts, its records are kept as they
+        // should be.
+        let held = ctx.call_issuer.issued.pin().get(&term).map(|i| i.until_ms);
+        if held.is_some_and(|until_ms| now_ms <= until_ms.saturating_add(skew2)) {
+            assert_again(ctx, &term);
+            continue;
+        }
         let leaf = |name: &str| records.iter().find(|(k, _, _)| k.ends_with(&format!("/{name}")));
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
-        let floor = match leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)) {
-            Some(w) => Some(floor_of(w.valid_until_ms)),
+        let floor = match held.or_else(|| leaf("window").and_then(|(k, b, _)| verified_window(ctx, k, b)).map(|w| w.valid_until_ms)) {
+            Some(until_ms) => Some(floor_of(until_ms)),
             None => leaf("checkpoint")
                 .and_then(|(k, b, _)| verified_checkpoint(fleet?, k, b, &members))
                 .map(|c| floor_of(c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000))),
@@ -758,16 +766,16 @@ pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
 }
 
 /// A grant's checkpoint at `{base}/checkpoint`, signed by this node (`me`) for the grant's scope.
-fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &RecordKeys) -> bool {
+fn own_grant_checkpoint(fleet: sig::FleetId, base: &str, bytes: &[u8], me: &str, members: &impl MemberKeySource) -> bool {
     let Some(request) = base.rsplit('/').next() else { return false };
     let Ok(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(bytes) else { return false };
     let c = &signed.checkpoint;
-    c.authority.as_str() == me && c.scope == format!("grant:{request}") && members.by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()), c.issued_at_ms)
+    c.authority.as_str() == me && c.scope == format!("grant:{request}") && by_a_member(signed.authenticity(fleet, members, &TrustedExternalIssuers::new()))
 }
 
 /// A grant's `issued` record at `grant/{segment}/{request}/issued`, verified at read: a grant whose holder's segment
 /// and term are its key's, issued by a node, under that node's current key. `(issuer, (valid_from, valid_until))`.
-fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &RecordKeys) -> Option<(String, (u64, u64))> {
+fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &impl MemberKeySource) -> Option<(String, (u64, u64))> {
     let g: SignedMandateGrant = serde_json::from_slice(bytes).ok()?;
     let m = &g.mandate;
     let (segment, request) = base.strip_prefix("grant/")?.split_once('/')?;
@@ -775,7 +783,7 @@ fn verified_grant(fleet: sig::FleetId, base: &str, bytes: &[u8], members: &Recor
         return None;
     }
     let issuer = m.established_by.as_str();
-    (issuer.starts_with("node:") && members.by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new()), g.mandate.valid_from_ms))
+    (issuer.starts_with("node:") && by_a_member(g.authenticity(fleet, members, &TrustedExternalIssuers::new())))
         .then(|| (issuer.to_string(), (m.valid_from_ms, m.valid_until_ms)))
 }
 

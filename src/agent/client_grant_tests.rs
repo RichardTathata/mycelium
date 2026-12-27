@@ -499,6 +499,73 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
+/// **Which grants an issuer that replaced its key still revokes**: one made up to the moment the old key retired, and no later one under it;
+/// and none once that key is called stolen, on either route: the issue route takes no checkpoint under it as its own, or under a
+/// replaced one, so neither blocks an issue. Seen failing first: a checkpoint of sequence 9 under the replaced key made
+/// the issue `already_revoked`.
+#[tokio::test]
+async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_for_nothing() {
+    let dir = scratch("replaced");
+    let http_port = alloc_port();
+    let (a, _ran) = started(&dir, http_port).await;
+    let _key = forecaster_key(&a, &dir);
+    let old = (*a.task_ctx.tls.get().unwrap().signing_key()).clone();
+    let before = a.task_ctx.hlc.decision_now_ms();
+    let mut asked = Vec::new();
+    for city in ["Brest", "Vannes", "Lorient"] {
+        asked.push(ask_and_issue(http_port, &serde_json::json!({"city": city})).await);
+    }
+    let mut open = Vec::new();
+    for city in ["Nantes", "Rennes"] {
+        let (_, r) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": city}}))).await;
+        open.push(r);
+    }
+    a.rotate_identity(Duration::from_millis(50)).await.expect("rotated");
+    let retired = || crate::agent::gateway_caller::own_retired_keys(&a.task_ctx).into_iter().find(|(k, _)| k == old.verifying_key().as_bytes()).map(|(_, until)| until);
+    assert!(until(|| retired().is_some(), Duration::from_secs(20)).await);
+    let ended = retired().unwrap();
+    // A grant's record under the old key, made at `at`.
+    let date = |(asked, grant): &(serde_json::Value, crate::mandate::grant::SignedMandateGrant), at: u64| {
+        let mut m = grant.mandate.clone();
+        m.valid_from_ms = at;
+        let g = crate::mandate::test_sign::grant(&old, m, a.fleet_id().unwrap());
+        assert!(a.kv().set(format!("{}/issued", asked["key"].as_str().unwrap()), bytes::Bytes::from(serde_json::to_vec(&g).unwrap())));
+    };
+    // A later checkpoint than an issue writes, under the old key and of a time when it counted.
+    let block = |asked: &serde_json::Value| {
+        let request = asked["request"].as_str().unwrap();
+        let cp = crate::mandate::authority::RevocationCheckpoint {
+            authority: crate::mandate::PrincipalId::new(crate::agent::gateway_caller::node_principal(a.node_id())).unwrap(),
+            scope: format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX),
+            seq: 9,
+            issued_at_ms: ended,
+            revoked: Default::default(),
+        };
+        let cp = crate::mandate::test_sign::checkpoint(&old, cp, a.fleet_id().unwrap());
+        assert!(a.kv().set(format!("{}/checkpoint", asked["key"].as_str().unwrap()), bytes::Bytes::from(serde_json::to_vec(&cp).unwrap())));
+    };
+    let issue = |asked: serde_json::Value| async move {
+        http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(asked["request"].as_str().unwrap())), Some(serde_json::json!({"decision": "issue"}))).await
+    };
+    let request = |n: usize| asked[n].0["request"].as_str().unwrap().to_string();
+    date(&asked[0], ended);
+    date(&asked[1], ended + 1);
+    let revoked = [revoke(http_port, &request(0)).await, revoke(http_port, &request(1)).await];
+    block(&open[0]);
+    let issued = issue(open[0].clone()).await;
+    let (b, stolen) = (Arc::clone(&a), old.verifying_key().to_bytes());
+    tokio::task::spawn_blocking(move || b.revoke_identity_key(stolen, before)).await.unwrap().expect("called stolen");
+    let revoked_after = revoke(http_port, &request(2)).await;
+    block(&open[1]);
+    let issued_after = issue(open[1].clone()).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(revoked[0].0, 200, "made at the moment the key retired: {}", revoked[0].1);
+    assert_eq!((revoked[1].0, revoked[1].1["error"].as_str()), (409, Some("unreadable_grant")), "made after it: {}", revoked[1].1);
+    assert_eq!((revoked_after.0, revoked_after.1["error"].as_str()), (409, Some("unreadable_grant")), "under a stolen key: {}", revoked_after.1);
+    assert_eq!((issued.0, issued_after.0), (200, 200), "no checkpoint under either blocks an issue: {} {}", issued.1, issued_after.1);
+}
+
 /// **The status route hands a client only a grant that answers its request** (the owner-signed rule's (b) at
 /// `GET /gateway/grants/request/{request}`). The forecaster's first request is issued; its second is left unanswered,
 /// and the first grant — genuine, the forecaster's own — is copied under the second request's `…/issued`, as any

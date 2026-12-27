@@ -164,9 +164,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
-- **What a node wrote stays its own after it replaces its key**: its call windows, checkpoints, issued grants and use records still count for the
-  node itself, up to the moment the old key retired. A call minted before is cancelled after, the collector takes its old records, and
-  a grant given back is not read as forged. A key called stolen does not count, also not for revoking a grant it signed.
+- **What a door wrote of a grant's use stays its own after its node replaces its key**: a use it gave back before is not read as forged, and
+  the node still revokes a grant it issued, both up to the moment the old key retired. A key called stolen does not count, also not
+  for revoking a grant it signed. A call's window and checkpoint count under the present key alone: the gateway signs both again for each call it
+  holds, within a minute.
 - **Breaking: a client's call, a proof of possession and a decision on a grant are signed for one fleet** (`deprecations.md` §281), in the
   signing envelope, as `call/client`, `mandate/possession`, `grant/decision-service` and `grant/decision-consent`. One made for
   another fleet that holds a certificate for the same key is refused by name (`client_signature_wrong_fleet`,

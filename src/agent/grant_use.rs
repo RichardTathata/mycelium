@@ -154,7 +154,7 @@ impl UseRecord {
         if ctx.tls.get().is_none() {
             return node == ctx.node_id && self.sig.is_none();
         }
-        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried, self.at_ms))
+        self.sig.as_deref().is_some_and(|carried| super::gateway_caller::signed_by_node_once(ctx, &sig::domain::GRANT_USE, &node, &self.payload(), carried, self.at_ms))
     }
 }
 
