@@ -1345,7 +1345,7 @@ mod pair_line_tests {
         let ahead = u64::MAX / 2;
         let e = l.manifest().entries()[0].clone();
         let expires = e.expires_at_ms;
-        l.write(&Manifest::from_entries(vec![e.with_validity(ahead, expires).signed_by(&key).unwrap()]));
+        l.write(&Manifest::from_entries(vec![e.with_validity(ahead, 1, expires).signed_by(&key).unwrap()]));
         std::fs::write(l.0.join("b.bin"), b"another build").unwrap();
         publish(&d, &l.library(), &key, None).unwrap();
         assert_eq!(l.manifest().entries()[1].sequence, ahead + 1);
@@ -1357,7 +1357,7 @@ mod pair_line_tests {
         let (d, key) = (l.describe("llm", "w", true), PairKey::for_demo(7));
         publish(&d, &l.library(), &key, None).unwrap();
         let now = mycelium::sim_seam::wall_now_ms();
-        l.write(&Manifest::from_entries(vec![l.manifest().entries()[0].clone().with_validity(1, now - DAY_MS).signed_by(&key).unwrap()]));
+        l.write(&Manifest::from_entries(vec![l.manifest().entries()[0].clone().with_validity(1, 1, now - DAY_MS).signed_by(&key).unwrap()]));
         let r = verify(&l.library(), &[key.id()], &[], None, None).unwrap();
         assert!(r.problems.len() == 1 && r.problems[0].contains("line_expired"), "{r:?}");
         assert!(list(&l.library()).unwrap().contains("EXPIRED"));

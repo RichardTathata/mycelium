@@ -247,6 +247,9 @@ pub struct InstallableEntry {
     /// When the line stops being good, in Unix milliseconds. Signed. From then on no node installs from it; what it installed
     /// stays. 0 = none, which only an unsigned line can have.
     pub expires_at_ms:     u64,
+    /// When the publisher signed the line, by its own clock, in Unix milliseconds. Signed. With the expiry it says how long the
+    /// line was made for; nothing is refused by it. 0 = not said.
+    pub issued_at_ms:      u64,
     /// **Provenance**: the publisher's public key and its signature over the *entry* (domain `catalogue/entry`): what it
     /// provides, its kind, content address, size, requirements, sequence and expiry. Both empty = unsigned. The content hash
     /// gives *integrity* (the bytes are what the catalogue named); this gives *provenance* (a trusted publisher vouched for
@@ -282,6 +285,7 @@ impl InstallableEntry {
             requires: ResourceRequirements::default(),
             sequence: 0,
             expires_at_ms: 0,
+            issued_at_ms: 0,
             signer: Vec::new(),
             signature: Vec::new(),
             proposed: false,
@@ -318,10 +322,11 @@ impl InstallableEntry {
         self
     }
 
-    /// Number the line and say when it stops being good. Call **before** [`signed_by`](Self::signed_by), which refuses a line
+    /// Number the line, and say when it was issued and when it stops being good. Call **before** [`signed_by`](Self::signed_by), which refuses a line
     /// with no expiry.
-    pub fn with_validity(mut self, sequence: u64, expires_at_ms: u64) -> Self {
+    pub fn with_validity(mut self, sequence: u64, issued_at_ms: u64, expires_at_ms: u64) -> Self {
         self.sequence = sequence;
+        self.issued_at_ms = issued_at_ms;
         self.expires_at_ms = expires_at_ms;
         self
     }
@@ -330,18 +335,18 @@ impl InstallableEntry {
     /// line made later has a higher number.
     pub fn valid_for_days(self, days: u32) -> Self {
         let now = mycelium::sim_seam::wall_now_ms();
-        self.with_validity(now, now.saturating_add(u64::from(days) * 24 * 60 * 60 * 1000))
+        self.with_validity(now, now, now.saturating_add(u64::from(days) * 24 * 60 * 60 * 1000))
     }
 
-    /// What a publisher signs: `[1B proposed][1B kind][32B artifact][8B size][8B disk][8B mem][8B sequence][8B expiry]`, the
+    /// What a publisher signs: `[1B proposed][1B kind][32B artifact][8B size][8B disk][8B mem][8B sequence][8B issued][8B expiry]`, the
     /// integers little-endian, then the encoded capability to the end. The envelope adds the domain and the key.
     fn signed_payload(&self) -> Vec<u8> {
         let cap = self.provides.encode();
-        let mut m = Vec::with_capacity(74 + cap.len());
+        let mut m = Vec::with_capacity(82 + cap.len());
         m.push(self.proposed as u8);
         m.push(self.kind.as_u8());
         m.extend_from_slice(self.artifact.as_bytes());
-        for n in [self.size_bytes, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.expires_at_ms] {
+        for n in [self.size_bytes, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.issued_at_ms, self.expires_at_ms] {
             m.extend_from_slice(&n.to_le_bytes());
         }
         m.extend_from_slice(&cap);
@@ -384,11 +389,11 @@ impl InstallableEntry {
         (self.is_signed() || self.expires_at_ms != 0) && now_ms >= self.expires_at_ms
     }
 
-    /// How long the line was made for: from its sequence, which is the time it was published, to its expiry. A year where the two do not
-    /// say, as in a line numbered by hand or past one that a clock running ahead had numbered.
+    /// How long the line was made for: from its issue to its expiry, whatever the clock that wrote both. A year where the line does not
+    /// say, or says less than half a day or more than ten years.
     pub fn span_ms(&self) -> u64 {
         const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-        let span = self.expires_at_ms.saturating_sub(self.sequence);
+        let span = if self.issued_at_ms == 0 { 0 } else { self.expires_at_ms.saturating_sub(self.issued_at_ms) };
         if (DAY_MS / 2..=3_650 * DAY_MS).contains(&span) { span } else { u64::from(DEFAULT_LINE_DAYS) * DAY_MS }
     }
 
@@ -401,7 +406,7 @@ impl InstallableEntry {
 
     /// Whether `other` is this publisher's line for the same content: everything signed but the sequence and the expiry.
     fn same_content(&self, other: &Self) -> bool {
-        let undated = |e: &Self| Self { sequence: 0, expires_at_ms: 0, ..e.clone() }.signed_payload();
+        let undated = |e: &Self| Self { sequence: 0, issued_at_ms: 0, expires_at_ms: 0, ..e.clone() }.signed_payload();
         self.signer == other.signer && undated(self) == undated(other)
     }
 
@@ -470,17 +475,17 @@ impl InstallableEntry {
         Ok(())
     }
 
-    /// Serialize for gossip: `[1B version][1B kind][32B artifact][8B size][8B est][8B disk][8B mem][8B sequence][8B expiry]
+    /// Serialize for gossip: `[1B version][1B kind][32B artifact][8B size][8B est][8B disk][8B mem][8B sequence][8B issued][8B expiry]
     /// [1B proposed][1B signed]`, the signer's key and signature if signed, `[1B accepted]`, the audience, the reviewer's key
     /// and signature if accepted, then the capability to the end. Built on the public `Capability::encode`.
     pub fn encode(&self) -> Vec<u8> {
         let cap = self.provides.encode();
         let signed = self.is_signed();
-        let mut out = Vec::with_capacity(85 + cap.len() + if signed { SIGNER_BYTES + SIGNATURE_BYTES } else { 0 });
+        let mut out = Vec::with_capacity(93 + cap.len() + if signed { SIGNER_BYTES + SIGNATURE_BYTES } else { 0 });
         out.push(ENTRY_FORMAT_VERSION);
         out.push(self.kind.as_u8());
         out.extend_from_slice(self.artifact.as_bytes());
-        for n in [self.size_bytes, self.est_install_secs, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.expires_at_ms] {
+        for n in [self.size_bytes, self.est_install_secs, self.requires.disk_bytes, self.requires.mem_bytes, self.sequence, self.issued_at_ms, self.expires_at_ms] {
             out.extend_from_slice(&n.to_le_bytes());
         }
         out.push(self.proposed as u8);
@@ -513,7 +518,7 @@ impl InstallableEntry {
         let artifact = ArtifactId::from_bytes(r.array()?);
         let (size_bytes, est_install_secs) = (r.u64()?, r.u64()?);
         let requires = ResourceRequirements { disk_bytes: r.u64()?, mem_bytes: r.u64()? };
-        let (sequence, expires_at_ms) = (r.u64()?, r.u64()?);
+        let (sequence, issued_at_ms, expires_at_ms) = (r.u64()?, r.u64()?, r.u64()?);
         let proposed = r.flag()?;
         let (signer, signature) =
             if r.flag()? { (r.take(SIGNER_BYTES)?.to_vec(), r.take(SIGNATURE_BYTES)?.to_vec()) } else { (Vec::new(), Vec::new()) };
@@ -528,7 +533,7 @@ impl InstallableEntry {
         };
         let provides = Capability::decode(r.0)?;
         let line = Self {
-            provides, kind, artifact, size_bytes, est_install_secs, requires, sequence, expires_at_ms, signer, signature, proposed,
+            provides, kind, artifact, size_bytes, est_install_secs, requires, sequence, issued_at_ms, expires_at_ms, signer, signature, proposed,
             acceptance,
         };
         // One spelling: nothing after the capability, and nothing the capability's own reader passes over.
@@ -730,7 +735,7 @@ impl Manifest {
                     .max();
                 // By the clock, so a library started again goes on counting; past the last one, so a slow clock does too.
                 let sequence = last.map_or(now_ms, |last| now_ms.max(last.saturating_add(1)));
-                (line.with_validity(sequence, now_ms.saturating_add(span)).signed_by(publisher)?, false)
+                (line.with_validity(sequence, now_ms, now_ms.saturating_add(span)).signed_by(publisher)?, false)
             }
         };
         let out = Republished { entry: entry.clone(), unchanged, acceptance_dropped: had_acceptance && !unchanged };
@@ -1700,7 +1705,7 @@ mod pinned_line {
             .with_kind(ArtifactKind::Blob)
             .with_cost(0x0102, 9)
             .with_requirements(0x0304, 0x0506)
-            .with_validity(7, 0x7fff_ffff_ffff)
+            .with_validity(7, 0x0708, 0x7fff_ffff_ffff)
             .as_proposed()
     }
 
@@ -1715,7 +1720,7 @@ mod pinned_line {
     #[test]
     fn the_signed_bytes_are_laid_out_as_documented() {
         let cap = hex(&Capability::new("llm", "summarize").encode());
-        let entry = format!("0101{}{}{}{}{}{}{cap}", "aa".repeat(32), "0201000000000000", "0403000000000000", "0605000000000000", "0700000000000000", "ffffffffff7f0000");
+        let entry = format!("0101{}{}{}{}{}{}{}{cap}", "aa".repeat(32), "0201000000000000", "0403000000000000", "0605000000000000", "0700000000000000", "0807000000000000", "ffffffffff7f0000");
         assert_eq!(hex(&line().signed_payload()), entry);
         let publisher = PairKey::for_demo(7).id();
         assert_eq!(hex(&line().accepted_payload(&publisher, &audience())), format!("{publisher}0102{}{}{entry}", "01".repeat(32), "02".repeat(32)));
@@ -1785,8 +1790,9 @@ mod signed_line_tests {
         let key = PairKey::for_demo(7);
         let good = entry().signed_for_test(&key);
         type Change = fn(&mut InstallableEntry);
-        let changes: [(&str, Change); 9] = [
+        let changes: [(&str, Change); 10] = [
             ("size", |e| e.size_bytes += 1),
+            ("issue", |e| e.issued_at_ms += 1),
             ("sequence", |e| e.sequence += 1),
             ("expiry", |e| e.expires_at_ms += 1),
             ("disk", |e| e.requires.disk_bytes += 1),
@@ -1808,7 +1814,7 @@ mod signed_line_tests {
     fn a_signed_line_has_an_expiry_and_stops_being_good_at_it() {
         let key = PairKey::for_demo(7);
         assert!(entry().signed_by(&key).unwrap_err().contains("when it stops being good"));
-        let e = entry().with_validity(1, 1_000).signed_by(&key).unwrap();
+        let e = entry().with_validity(1, 1, 1_000).signed_by(&key).unwrap();
         assert!(!e.is_expired(999) && e.is_expired(1_000) && e.is_expired(u64::MAX));
         assert!(e.is_due_for_renewal(999) && !e.is_due_for_renewal(1_000), "due, then gone");
         assert!(!entry().is_expired(u64::MAX), "an unsigned line with none never expires");
@@ -1843,7 +1849,7 @@ mod signed_line_tests {
         assert!(any.is_loadable(&reviewers, None) && any.is_loadable(&reviewers, Some(&fleet(2))));
         // An acceptance is of one line: not of the same content signed anew with another expiry, nor of another publisher's.
         for other in [
-            InstallableEntry { sequence: 0, expires_at_ms: 0, ..proposal.clone() }.with_validity(2, u64::MAX).signed_by(&key).unwrap(),
+            InstallableEntry { sequence: 0, expires_at_ms: 0, ..proposal.clone() }.with_validity(2, 1, u64::MAX).signed_by(&key).unwrap(),
             proposal.clone().signed_by(&PairKey::for_demo(9)).unwrap(),
         ] {
             let moved = InstallableEntry { acceptance: any.acceptance.clone(), ..other };
@@ -1917,6 +1923,16 @@ mod signed_line_tests {
         assert_eq!(m.publish_line(entry(), &key, now + 8 * DAY, Some(90)).unwrap().entry.span_ms(), 90 * DAY);
         let other = InstallableEntry::new(Capability::new("route", "other"), ArtifactId::of(b"other"));
         assert_eq!(m.publish_line(other, &key, now, None).unwrap().entry.expires_at_ms, now + 365 * DAY);
+
+        // A clock that ran thirteen days ahead and was put right: the next renewal is for the fourteen days again.
+        let mut m = Manifest::new();
+        m.publish_line(entry(), &key, now + 13 * DAY, Some(14)).unwrap();
+        let again = m.publish_line(entry(), &key, now, Some(14)).unwrap().entry;
+        assert!(again.sequence > now + 13 * DAY && again.span_ms() == 14 * DAY, "numbered after the last, and fourteen days");
+        for day in (2..60).step_by(2) {
+            let r = m.publish_line(entry(), &key, now + day * DAY, None).unwrap();
+            assert!(r.unchanged || r.entry.expires_at_ms == now + (day + 14) * DAY, "day {day}: {:?}", r.entry.span_ms() / DAY);
+        }
     }
 
     #[test]
@@ -1947,7 +1963,7 @@ mod signed_line_tests {
         let line = |seed: &[u8], size| InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1);
         let good = line(b"good", 100).signed_for_test(&key);
         let mut cat = InstallableCatalog::new();
-        cat.add(line(b"expired", 1).with_validity(1, 1).signed_by(&key).unwrap());
+        cat.add(line(b"expired", 1).with_validity(1, 1, 1).signed_by(&key).unwrap());
         cat.add(line(b"elsewhere", 2).as_proposed().signed_for_test(&key).accepted_by(&reviewer, Audience::fleets([fleet(1)]).unwrap()).unwrap());
         cat.add(good.clone());
         let choose = |f: Option<&FleetId>| cat.resolve_bound(&CapFilter::new("route", "optimize"), &[key.id()], &bindings, &[reviewer.id()], f).map(|e| e.size_bytes);

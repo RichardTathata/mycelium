@@ -110,7 +110,7 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     // #1128: a name or a namespace of the shadow lane's; and a line past its expiry. A node installs none of them.
     let mut namespace = entry("optimize");
     namespace.provides.namespace = Arc::from("route.shadow");
-    let expired = entry("late").with_validity(1, 1);
+    let expired = entry("late").with_validity(1, 1, 1);
     for (e, reason) in [(entry("optimize.shadow").valid_for_days(365), "shadow_name"), (namespace.valid_for_days(365), "shadow_namespace"), (expired, "line_expired")] {
         let (status, body) = post("artpub", line(&e.signed_by(&trusted_key).unwrap())).await;
         assert_eq!((status, body["error"].as_str()), (403, Some(reason)), "{body}");

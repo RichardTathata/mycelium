@@ -157,7 +157,7 @@ withdrawal. Then it does not come back, so renew lines in time:
 | 30 days before, or halfway through a line made for less than 60 | each host that trusts the line warns once, naming it; `mycelium_artifact_lines_expiring` is above 0; `mycelium-artifact list` and `verify` say *publish it again* |
 | from the expiry on | a warning that nothing installs from it; `mycelium_artifact_lines_expired`; the trace says `line_expired`; `verify` exits 1; the publish route answers 403 |
 
-To renew, run the same `publish` again. Before the time in the table it changes nothing (*unchanged*), and a reviewer's
+To renew, run the same `publish` again. The line says when it was issued, so a renewal knows how long it was for. Before the time in the table it changes nothing (*unchanged*), and a reviewer's
 acceptance stands. From then on it signs the line anew, and a proposal has to be accepted again, since the reviewer accepted the
 old date. So a publish job that runs every week renews by itself; one that runs
 monthly can miss the thirty days, and a line made for two weeks or less needs a job every day or two. A 14-day line stays a 14-day line;
@@ -173,7 +173,7 @@ as it is behind. One whose clock is ahead refuses a good line early, by that muc
 days. Neither stops anything that runs. A host with no clock at start (1970) takes every line, expired ones too, until its time
 is set, so set the time first. A publisher whose clock is wrong writes a wrong date: `publish` prints the date it signed. After one signed
 with a clock far ahead, a plain `publish` finds a line good for years and changes nothing. Put the clock right and publish once with
-`--expires-in-days`.
+`--expires-in-days`; renewals are then for that long again.
 
 ### Publishing through a gateway (A3)
 
@@ -429,8 +429,16 @@ blob past the frame cap in `artifact.fetch_range` pieces of 4 MiB (`MeshRangedFe
 
 **What a stem stages.** Only what it could install: a line a trusted publisher signed, of a kind it declares, inside its publisher's
 binding and not expired. Staging runs beside the provisioning rounds, four artifacts at a time, the ones never tried first, so a
-holder that does not answer holds up no install. Until its bytes are here a line is passed over (`not_staged`). The stage has a limit in
-all, 256 GiB unless `--stage-limit-gib` says otherwise. When an artifact would not fit, files that no such line names are removed; if it
+holder that does not answer holds up no install. Until its bytes are here a line is passed over (`not_staged`).
+
+Anybody in the fleet can say that they hold an artifact. A holder that answers with fewer bytes than were asked for, or with wrong ones, is not asked
+for that artifact again for five minutes, and is asked last for any other (`mycelium_artifact_holder_wrong_bytes_total`, and a warning that names it).
+One that does not answer is asked last. A pull that takes longer than 30 seconds, and a second more for each 256 KiB, is given up and tried again: over a
+line slower than about 2 Mbit/s a large artifact does not arrive, so put a library near such a host.
+
+The stage has a limit in all, 256 GiB unless `--stage-limit-gib` says otherwise. When an artifact would not fit, the stem removes files from the stage, one
+at a time, until it does. It removes only files it fetched itself (`.staged` lists them) and that no line it could install has named for five minutes, and none if that would not
+be enough. A `--stage-dir` that holds a `manifest` is a library, and the stem does not start with it. If the artifact
 still does not fit, it is refused (`mycelium_artifact_stage_refused_total{reason="stage_full"}`) and asked for again later.
 
 **What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest

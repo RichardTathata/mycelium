@@ -12849,7 +12849,8 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
   section's number. The line carries the key.
 - **The size is signed, and held to:** bytes of another size do not install.
 - **A line expires**, a year after it was published unless `--expires-in-days` says otherwise. An expired line installs nowhere
-  (`line_expired`). What it installed stays. It carries a sequence number too, which nothing compares yet.
+  (`line_expired`). What it installed stays. It says when it was issued, from which a renewal
+  takes how long it is for, and carries a sequence number, which nothing compares yet.
 - **An acceptance names the fleets it is for.** Elsewhere the proposal stays in the shadow lane, `acceptance_not_for_this_fleet`.
 - **`publish` refuses a name every node refuses** (#1128), with the reasons a node gives: `shadow_name`, `shadow_namespace`,
   `reserved_namespace`. The gateway's publish route refuses the first two as well, and `line_expired`, with 403.

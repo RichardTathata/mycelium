@@ -15,7 +15,7 @@
 //!
 //! [`ArtifactSource`]: crate::ArtifactSource
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -149,35 +149,79 @@ pub struct MeshRangedFetcher {
     providers:       Vec<NodeId>,
     provider_filter: Option<CapFilter>,
     timeout:         Duration,
-    holders:         Mutex<HashMap<ArtifactId, NodeId>>,
+    holders:         Mutex<Holders>,
+}
+
+/// How long a holder that failed is passed over for that artifact, and asked last for any other.
+const PASSED_OVER_NS: u64 = 5 * 60 * 1_000_000_000;
+
+/// What is known of the peers that say they hold artifacts.
+#[derive(Default)]
+struct Holders {
+    /// The pull of an artifact: who answers for it, and what they said.
+    pulls: HashMap<ArtifactId, Pull>,
+    /// Asked last until then: it gave wrong bytes, or did not answer.
+    last: HashMap<NodeId, u64>,
+    /// Not asked for this artifact until then: its bytes for it were wrong.
+    wrong: HashMap<(NodeId, ArtifactId), u64>,
+    /// Pulled from one holder alone, so that wrong bytes say whose they are: the last pull had several, and came out wrong.
+    alone: HashSet<ArtifactId>,
+}
+
+struct Pull {
+    holder: NodeId,
+    size: Option<u64>,
+    /// Who gave bytes of it.
+    gave: Vec<NodeId>,
+}
+
+impl Holders {
+    fn ask_last(&mut self, node: &NodeId, now: u64) {
+        self.last.retain(|_, until| *until > now);
+        self.last.insert(node.clone(), now.saturating_add(PASSED_OVER_NS));
+    }
+
+    fn wrong_bytes(&mut self, node: &NodeId, id: &ArtifactId, now: u64) {
+        self.wrong.retain(|_, until| *until > now);
+        self.wrong.insert((node.clone(), *id), now.saturating_add(PASSED_OVER_NS));
+        self.ask_last(node, now);
+        metrics::counter!("mycelium_artifact_holder_wrong_bytes_total").increment(1);
+        tracing::warn!(holder = %node, artifact = %id, "a holder answered with bytes that are not the artifact's: it is not asked for it for five minutes, and last for others");
+    }
 }
 
 impl MeshRangedFetcher {
     /// Pull from a fixed provider list.
     pub fn new(agent: Arc<GossipAgent>, providers: Vec<NodeId>, timeout: Duration) -> Self {
-        Self { agent, providers, provider_filter: None, timeout, holders: Mutex::new(HashMap::new()) }
+        Self { agent, providers, provider_filter: None, timeout, holders: Mutex::new(Holders::default()) }
     }
 
     /// Discover holders through the capability ring (e.g. `librarian_filter()`).
     pub fn resolving(agent: Arc<GossipAgent>, filter: CapFilter, timeout: Duration) -> Self {
-        Self { agent, providers: Vec::new(), provider_filter: Some(filter), timeout, holders: Mutex::new(HashMap::new()) }
+        Self { agent, providers: Vec::new(), provider_filter: Some(filter), timeout, holders: Mutex::new(Holders::default()) }
     }
 
+    /// The peers to ask for `id`, in order: the one that answers for it, then the others; those that failed lately last, and not at all
+    /// one whose bytes for it were wrong.
     fn candidates(&self, id: &ArtifactId) -> Vec<NodeId> {
-        let mut c: Vec<NodeId> = self.holders.lock().unwrap().get(id).cloned().into_iter().collect();
-        for p in &self.providers {
-            if !c.contains(p) { c.push(p.clone()); }
+        let resolved = self.provider_filter.as_ref().map(|f| self.agent.capabilities().resolve(f)).unwrap_or_default();
+        let now = mycelium::sim_seam::mono_now_ns();
+        let known = self.holders.lock().unwrap();
+        let mut c: Vec<NodeId> = known.pulls.get(id).map(|p| p.holder.clone()).into_iter().collect();
+        for p in self.providers.iter().cloned().chain(resolved.into_iter().map(|(node, _)| node)) {
+            if !c.contains(&p) { c.push(p); }
         }
-        if let Some(filter) = &self.provider_filter {
-            for (node, _cap) in self.agent.capabilities().resolve(filter) {
-                if !c.contains(&node) { c.push(node); }
-            }
-        }
+        c.retain(|n| known.wrong.get(&(n.clone(), *id)).is_none_or(|until| *until <= now));
+        c.sort_by_key(|n| known.last.get(n).is_some_and(|until| *until > now));
         c
     }
 
     async fn ask(&self, provider: &NodeId, kind: &str, payload: Vec<u8>) -> Option<Bytes> {
-        self.agent.service().rpc_call(provider.clone(), kind, payload, self.timeout).await.ok().filter(|b| !b.is_empty())
+        let Ok(reply) = self.agent.service().rpc_call(provider.clone(), kind, payload, self.timeout).await else {
+            self.holders.lock().unwrap().ask_last(provider, mycelium::sim_seam::mono_now_ns());
+            return None;
+        };
+        (!reply.is_empty()).then_some(reply)
     }
 }
 
@@ -188,7 +232,7 @@ impl crate::http_source::BlobFetcher for MeshRangedFetcher {
     async fn fetch_remote(&self, id: &ArtifactId) -> Result<Option<Bytes>, String> {
         for provider in self.candidates(id) {
             if let Some(bytes) = pull_artifact(&self.agent, provider.clone(), id, self.timeout).await {
-                self.holders.lock().unwrap().insert(*id, provider);
+                self.holders.lock().unwrap().pulls.insert(*id, Pull { holder: provider, size: None, gave: Vec::new() });
                 return Ok(Some(bytes));
             }
         }
@@ -203,8 +247,9 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
             if let Some(reply) = self.ask(&provider, ARTIFACT_SIZE_KIND, id.as_bytes().to_vec()).await
                 && let Ok(arr) = <[u8; 8]>::try_from(reply.as_ref())
             {
-                self.holders.lock().unwrap().insert(*id, provider);
-                return Ok(Some(u64::from_be_bytes(arr)));
+                let size = u64::from_be_bytes(arr);
+                self.holders.lock().unwrap().pulls.insert(*id, Pull { holder: provider, size: Some(size), gave: Vec::new() });
+                return Ok(Some(size));
             }
         }
         Ok(None)
@@ -215,13 +260,45 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
             return Ok(Some(Bytes::new()));
         }
         let len = len.min(MESH_RANGE_CHUNK_BYTES);
-        for provider in self.candidates(id) {
+        // What a holder of the artifact answers with: every byte asked for, up to its end. A shorter answer would let a pull go on for ever.
+        let (due, one) = {
+            let known = self.holders.lock().unwrap();
+            let pull = known.pulls.get(id);
+            let due = pull.and_then(|p| p.size).map(|size| len.min(size.saturating_sub(offset)));
+            (due, pull.filter(|_| known.alone.contains(id)).map(|p| p.holder.clone()))
+        };
+        let candidates = match one { Some(holder) => vec![holder], None => self.candidates(id) };
+        for provider in candidates {
             if let Some(reply) = self.ask(&provider, ARTIFACT_RANGE_KIND, range_request(id, offset, len)).await {
-                self.holders.lock().unwrap().insert(*id, provider);
+                let mut known = self.holders.lock().unwrap();
+                if due.map_or(reply.len() as u64 > len, |due| reply.len() as u64 != due) {
+                    known.wrong_bytes(&provider, id, mycelium::sim_seam::mono_now_ns());
+                    continue;
+                }
+                let pull = known.pulls.entry(*id).or_insert_with(|| Pull { holder: provider.clone(), size: None, gave: Vec::new() });
+                if !pull.gave.contains(&provider) { pull.gave.push(provider.clone()); }
+                pull.holder = provider;
                 return Ok(Some(reply));
             }
         }
         Ok(None)
+    }
+
+    fn pull_ended(&self, id: &ArtifactId, how: crate::http_source::PullEnd) {
+        use crate::http_source::PullEnd::*;
+        let mut known = self.holders.lock().unwrap();
+        let Some(pull) = known.pulls.remove(id) else { return };
+        let now = mycelium::sim_seam::mono_now_ns();
+        match how {
+            Good => { known.alone.remove(id); }
+            Stopped => known.ask_last(&pull.holder, now),
+            WrongBytes => match pull.gave.as_slice() {
+                [] => known.wrong_bytes(&pull.holder, id, now),
+                [one] => known.wrong_bytes(one, id, now),
+                // Bytes of several, and no telling whose were wrong.
+                _ => { known.alone.insert(*id); }
+            },
+        }
     }
 }
 
@@ -334,6 +411,37 @@ mod tests {
     use super::*;
     use crate::artifact::RangedArtifactSource;
     use crate::InMemorySource;
+
+    /// Who is asked after a pull that failed. Wrong bytes of one holder: not asked for that artifact, and last for others. Of several, nobody
+    /// is blamed, and the next pull is of one alone. One that stopped is asked last.
+    #[test]
+    fn a_holder_that_failed_is_passed_over() {
+        use crate::http_source::{PullEnd, RangedBlobFetcher};
+        let node = |port| NodeId::new("127.0.0.1", port).unwrap();
+        let (x, y) = (node(7001), node(7002));
+        let agent = Arc::new(GossipAgent::new(node(7000), mycelium::GossipConfig::default()));
+        let [a, b] = [ArtifactId::of(b"a"), ArtifactId::of(b"b")];
+        let fresh = || MeshRangedFetcher::new(Arc::clone(&agent), vec![x.clone(), y.clone()], Duration::from_secs(1));
+        let pulled = |f: &MeshRangedFetcher, holder: &NodeId, gave: &[&NodeId], how| {
+            f.holders.lock().unwrap().pulls.insert(a, Pull { holder: holder.clone(), size: Some(4), gave: gave.iter().map(|n| (*n).clone()).collect() });
+            f.pull_ended(&a, how);
+        };
+        let f = fresh();
+        pulled(&f, &x, &[&x, &y], PullEnd::WrongBytes);
+        assert_eq!(f.candidates(&a), [x.clone(), y.clone()], "no telling whose they were");
+        assert!(f.holders.lock().unwrap().alone.contains(&a));
+        pulled(&f, &x, &[&x], PullEnd::WrongBytes);
+        assert_eq!((f.candidates(&a), f.candidates(&b)), (vec![y.clone()], vec![y.clone(), x.clone()]));
+        pulled(&f, &y, &[&y], PullEnd::Good);
+        assert!(!f.holders.lock().unwrap().alone.contains(&a));
+        let f = fresh();
+        pulled(&f, &x, &[&x], PullEnd::Stopped);
+        assert_eq!(f.candidates(&a), [y.clone(), x.clone()]);
+        // It said a size that was refused, and gave nothing.
+        let f = fresh();
+        pulled(&f, &y, &[], PullEnd::WrongBytes);
+        assert_eq!(f.candidates(&a), [x]);
+    }
 
     fn alloc_port() -> u16 {
         mycelium::test_util::alloc_port()

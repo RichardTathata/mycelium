@@ -181,7 +181,7 @@ payload. Integers are little-endian.
 
 | Domain | Payload, in order |
 |---|---|
-| `catalogue/entry` | proposed (1 byte, 0 or 1) · kind (1) · content address (32) · size in bytes (8) · disk bytes (8) · memory bytes (8) · sequence (8) · expires at, Unix ms (8) · the capability, encoded, to the end |
+| `catalogue/entry` | proposed (1 byte, 0 or 1) · kind (1) · content address (32) · size in bytes (8) · disk bytes (8) · memory bytes (8) · sequence (8) · issued at, Unix ms (8) · expires at, Unix ms (8) · the capability, encoded, to the end |
 | `catalogue/acceptance` | the publisher's key id (32) · **the fleets it is for**: `00` for any, or `01`, a count of 1 to 64 (1 byte) and that many ids (32 each), ascending and without a repeat · the `catalogue/entry` payload |
 
 A line carries the signer's public key beside the signature. A reader first asks whether it trusts that key's id. The one field

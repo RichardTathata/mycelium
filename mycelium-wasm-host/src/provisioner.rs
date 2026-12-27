@@ -393,9 +393,9 @@ pub struct Provisioner {
     /// What the last round found of each trusted line that an operator should know, by catalogue key and sequence, so each is
     /// said once ([`note_lines`](Self::note_lines)).
     noted_lines: HashMap<(String, u64), LineNote>,
-    /// Which signatures of the catalogue's lines hold, by the SHA-256 of the line: those of the lines that are in it, refused ones too,
-    /// so each line is checked once while it stands ([`judge_lines`](Self::judge_lines)).
-    judged: HashMap<[u8; 32], Verdict>,
+    /// Which signatures of the catalogue's lines hold, refused ones too, so each line is checked once while it stands
+    /// ([`judge_lines`](Self::judge_lines)).
+    judged: Judged,
     /// Whether an artifact's bytes are here to install, for a node that fetches them beside its rounds. `None`: the source is asked
     /// at the install.
     at_hand: Option<AtHand>,
@@ -482,8 +482,18 @@ struct Verdict {
     acceptance: bool,
 }
 
-fn digest_of(entry: &InstallableEntry) -> [u8; 32] {
-    *ArtifactId::of(&entry.encode()).as_bytes()
+/// A verdict beside each line of the catalogue, by its place there; `None` where the line is not checked yet, or never is.
+#[derive(Default)]
+struct Judged {
+    places: HashMap<LineName, Vec<usize>>,
+    verdicts: Vec<Option<Verdict>>,
+}
+
+/// What a line is found by: its namespace, its name and its artifact, which together are its key in the store.
+type LineName = (Arc<str>, Arc<str>, ArtifactId);
+
+fn line_name(e: &InstallableEntry) -> LineName {
+    (Arc::clone(&e.provides.namespace), Arc::clone(&e.provides.name), e.artifact)
 }
 
 /// What [`Provisioner::note_lines`] says of a line.
@@ -558,7 +568,7 @@ impl Provisioner {
         runtimes.insert(ArtifactKind::WasmComponent, Arc::new(wasm));
         let mut prov = Self {
             agent,
-            catalog,
+            catalog: InstallableCatalog::new(),
             source,
             runtimes,
             declared_kinds: None,
@@ -572,7 +582,7 @@ impl Provisioner {
             trusted_publishers: Vec::new(),
             trusted_reviewers: Vec::new(),
             noted_lines: HashMap::new(),
-            judged: HashMap::new(),
+            judged: Judged::default(),
             at_hand: None,
             publisher_bindings: PublisherBindings::default(),
             unbound_refused: AtomicU64::new(0),
@@ -590,6 +600,7 @@ impl Provisioner {
             install_deadline: DEFAULT_INSTALL_DEADLINE,
             install_resolved: Arc::new(tokio::sync::Notify::new()),
         };
+        prov.set_catalog(catalog);
         if let Some(kinds) = policy_kinds {
             prov.restrict_kinds(kinds);
         }
@@ -774,7 +785,7 @@ impl Provisioner {
     /// **snapshot** at construction (`InstallableCatalog::from_kv`), so a node that starts before
     /// the librarian's entries arrive must refresh it (a stem node does, every tick).
     pub fn refresh_catalog(&mut self, catalog: InstallableCatalog) {
-        self.catalog = catalog;
+        self.set_catalog(catalog);
     }
 
     /// The entries currently resolved against.
@@ -844,30 +855,41 @@ impl Provisioner {
     }
 
     fn acceptance_of(&self, entry: &InstallableEntry) -> AcceptanceStanding {
-        let verifies = || match self.judged.get(&digest_of(entry)) {
+        let verifies = || match self.verdict_of(entry) {
             Some(v) => v.acceptance,
             None => self.provenance_ok(entry) && entry.verify_acceptance(&self.trusted_reviewers),
         };
         entry.standing_if(verifies, self.agent.fleet_id().as_ref())
     }
 
-    /// Check the signatures of the lines that came since the last time, and forget those that left. Only a line under a trusted key is
-    /// checked at all, and a refused one is remembered beside the good, so what a member gossips costs a check once and takes no good
-    /// line's place.
+    /// The verdict on `entry`, if it is a line of the catalogue, to the byte, and was checked.
+    fn verdict_of(&self, entry: &InstallableEntry) -> Option<Verdict> {
+        let lines = self.catalog.entries();
+        let at = self.judged.places.get(&line_name(entry))?.iter().copied().find(|&i| std::ptr::eq(&lines[i], entry) || lines[i] == *entry)?;
+        self.judged.verdicts[at]
+    }
+
+    /// Check the signatures of the lines that have no verdict: those that came, or changed, since the last time. Only a line under a trusted
+    /// key is checked at all, and a refused one keeps its verdict as a good one does, so what a member gossips costs a check once.
     pub(crate) fn judge_lines(&mut self) {
-        let mut judged = HashMap::with_capacity(self.catalog.entries().len());
-        for e in self.catalog.entries() {
-            let any = self.trusted_publishers.is_empty();
-            if !any && !e.signer_id().is_some_and(|k| self.trusted_publishers.contains(&k)) {
+        let any = self.trusted_publishers.is_empty();
+        for (e, verdict) in self.catalog.entries().iter().zip(&mut self.judged.verdicts) {
+            if verdict.is_some() || (!any && !e.signer_id().is_some_and(|k| self.trusted_publishers.contains(&k))) {
                 continue;
             }
-            let digest = digest_of(e);
-            let verdict = self.judged.get(&digest).copied().unwrap_or_else(|| {
-                let provenance = any || e.verify_provenance(&self.trusted_publishers);
-                Verdict { provenance, acceptance: provenance && e.verify_acceptance(&self.trusted_reviewers) }
-            });
-            judged.insert(digest, verdict);
+            let provenance = any || e.verify_provenance(&self.trusted_publishers);
+            *verdict = Some(Verdict { provenance, acceptance: provenance && e.verify_acceptance(&self.trusted_reviewers) });
         }
+    }
+
+    /// Take `catalog` up; a line that was in the last one keeps its verdict.
+    fn set_catalog(&mut self, catalog: InstallableCatalog) {
+        let mut judged = Judged { places: HashMap::with_capacity(catalog.entries().len()), verdicts: Vec::with_capacity(catalog.entries().len()) };
+        for (i, e) in catalog.entries().iter().enumerate() {
+            judged.verdicts.push(self.verdict_of(e));
+            judged.places.entry(line_name(e)).or_default().push(i);
+        }
+        self.catalog = catalog;
         self.judged = judged;
     }
 
@@ -976,7 +998,7 @@ impl Provisioner {
         if !entry.signer_id().is_some_and(|k| self.trusted_publishers.contains(&k)) {
             return false;
         }
-        self.judged.get(&digest_of(entry)).map_or_else(|| entry.verify_provenance(&self.trusted_publishers), |v| v.provenance)
+        self.verdict_of(entry).map_or_else(|| entry.verify_provenance(&self.trusted_publishers), |v| v.provenance)
     }
 
     /// **Bind publishers to the namespaces they may provide** (SR5, `docs/plans/external-security-review-2026-12-17.md`):
@@ -7027,7 +7049,7 @@ mod signed_line_round_tests {
         let e = InstallableEntry::new(Capability::new("data", "pack"), source.insert(bytes.to_vec()))
             .with_kind(ArtifactKind::Blob)
             .with_cost(bytes.len() as u64, 0)
-            .with_validity(sequence, expires_at_ms);
+            .with_validity(sequence, 1, expires_at_ms);
         (if proposed { e.as_proposed() } else { e }).signed_by(&PairKey::for_demo(7)).unwrap()
     }
 
@@ -7091,7 +7113,7 @@ mod signed_line_round_tests {
 
             // The line it was installed from expires: the install stays.
             let mut catalog = InstallableCatalog::new();
-            catalog.add(good.clone().with_validity(2, now - 1).signed_by(&PairKey::for_demo(7)).unwrap());
+            catalog.add(good.clone().with_validity(2, 1, now - 1).signed_by(&PairKey::for_demo(7)).unwrap());
             prov.refresh_catalog(catalog);
             prov.provision_round();
             assert!(prov.is_hosted(&good.artifact), "an expiry stops nothing that runs");
@@ -7226,7 +7248,7 @@ mod signed_line_round_tests {
                 let e = InstallableEntry::new(Capability::new("data", "pack"), artifact)
                     .with_kind(if way == "component" { ArtifactKind::WasmComponent } else { ArtifactKind::Blob })
                     .with_cost(bytes.len() as u64 - wrong, 0)
-                    .with_validity(1, now + DAY_MS)
+                    .with_validity(1, now, now + DAY_MS)
                     .signed_by(&PairKey::for_demo(7))
                     .unwrap();
                 let mut prov = provisioner_at(&agent, vec![e], library, place);
@@ -7298,7 +7320,7 @@ mod signed_line_round_tests {
         assert_eq!(lines.iter().map(|l| prov.provenance_ok(l)).collect::<Vec<_>>(), [true, false, false, false]);
         prov.refresh_catalog(InstallableCatalog::new());
         prov.provision_round();
-        assert!(prov.judged.is_empty());
+        assert!(prov.judged.verdicts.is_empty() && prov.judged.places.is_empty());
 
         // A host that takes any publisher's line checks its acceptance, once too.
         prov.trusted_publishers.clear();

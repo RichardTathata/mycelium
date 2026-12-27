@@ -141,7 +141,7 @@ host, from its own configuration:
 | an acceptance given in one fleet, used in another | the acceptance names its fleets, inside the reviewer's signature | one given for any fleet, on purpose |
 | an acceptance the reviewer has since narrowed, or whose line was published again | its line's expiry | until then a member can offer the earlier one again; a host ends it sooner by dropping the reviewer or the publisher from `[hosts]` |
 | a good line, copied to another key of the catalogue so that it outlives its withdrawal | a line counts at its own key only | — |
-| many lines that cannot be installed, or whose holder never answers | a stem fetches only what it could install, beside its rounds, up to a limit in all; each line's signatures are checked once | a trusted publisher's own lines can fill the stage |
+| many lines that cannot be installed, or a holder that is silent, slow or gives wrong bytes | a holder whose bytes were short or wrong is passed over; a stem fetches only what it could install, beside its rounds, up to a limit in all; each line's signatures are checked once | a trusted publisher's own lines can fill the stage |
 | a host's clock set back | nothing here | an expired line installs on that host while its clock is behind; keep the time service trusted |
 
 ### Boundary C — external egress

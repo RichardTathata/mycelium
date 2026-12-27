@@ -585,7 +585,7 @@ impl Stem {
                     let staged = Arc::clone(m);
                     prov.install_only(Arc::new(move |id: &crate::artifact::ArtifactId| crate::artifact::RangedArtifactSource::size(staged.stage(), id).is_some()));
                     let (wanted, rx) = tokio::sync::watch::channel(Vec::new());
-                    (wanted, AbortOnDrop::new(tokio::spawn(run_staging(Arc::clone(m), rx))))
+                    (wanted, AbortOnDrop::new(tokio::spawn(run_staging(Arc::clone(m), rx, UNWANTED_FOR))))
                 });
                 let ticker = tokio::spawn(async move {
                     let mut cache_cap: Option<CapabilityReg> = None;
@@ -833,6 +833,9 @@ impl StageBackoff {
     }
 }
 
+/// How long no line must have named a file of the stage before it may go to make room.
+const UNWANTED_FOR: Duration = Duration::from_secs(300);
+
 /// How many artifacts a stem pulls at once.
 const PULLS_AT_ONCE: usize = 4;
 
@@ -840,13 +843,15 @@ const PULLS_AT_ONCE: usize = 4;
 /// tried longest ago, each at most once a round and a failed one after its [`StageBackoff`]. So a line whose holder is silent costs the
 /// others one place among the pulls for the length of a request, and a new line goes ahead of it. Every round sends `wanted`, changed
 /// or not, and that is the clock here.
-async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watch::Receiver<Vec<(crate::artifact::ArtifactId, u64)>>) {
+async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watch::Receiver<Vec<(crate::artifact::ArtifactId, u64)>>, unwanted_for: Duration) {
     use std::collections::HashMap;
     let mut backoff = StageBackoff::default();
     let mut tried: HashMap<crate::artifact::ArtifactId, u64> = HashMap::new();
     let mut running: HashMap<tokio::task::Id, crate::artifact::ArtifactId> = HashMap::new();
     let mut pulls = tokio::task::JoinSet::new();
     let mut round: u64 = 0;
+    // Since when no line names a file of the stage. It counts from when the catalogue was first heard: after a restart, not before.
+    let mut unwanted: HashMap<crate::artifact::ArtifactId, u64> = HashMap::new();
     loop {
         tokio::select! {
             sent = wanted.changed() => {
@@ -869,6 +874,15 @@ async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watc
         let named: std::collections::HashSet<_> = next.iter().map(|(id, _)| *id).collect();
         backoff.retain(|id| named.contains(id));
         tried.retain(|id, _| named.contains(id));
+        let now = mycelium::sim_seam::mono_now_ns();
+        // While the catalogue is silent the time starts again every round.
+        unwanted.retain(|id, _| !named.is_empty() && !named.contains(id));
+        for id in stage.staged_here().into_iter().filter(|id| !named.contains(id)) {
+            unwanted.entry(id).or_insert(now);
+        }
+        let mut spare: Vec<_> = unwanted.iter().filter(|(_, since)| u128::from(now - **since) >= unwanted_for.as_nanos()).map(|(id, since)| (*since, *id)).collect();
+        spare.sort_by_key(|(since, _)| *since);
+        let spare: Arc<[_]> = spare.into_iter().map(|(_, id)| id).collect();
         next.retain(|(id, _)| tried.get(id).is_none_or(|at| *at < round) && backoff.due(id, round));
         next.sort_by_key(|(id, _)| tried.get(id).copied().unwrap_or(0));
         for (id, size) in next {
@@ -879,10 +893,11 @@ async fn run_staging(stage: Arc<DiskStagedSource>, mut wanted: tokio::sync::watc
                 continue;
             }
             tried.insert(id, round);
-            let (stage, wanted) = (Arc::clone(&stage), wanted.clone());
+            let (stage, wanted, spare) = (Arc::clone(&stage), wanted.clone(), Arc::clone(&spare));
             let task = pulls.spawn(async move {
-                let named = |id: &crate::artifact::ArtifactId| wanted.borrow().iter().any(|(w, _)| w == id);
-                stage.try_stage_among(&id, size, Some(&named)).await
+                // As it is when the room is made: a line may have come since.
+                let spare = || { let named = wanted.borrow(); spare.iter().filter(|id| !named.iter().any(|(w, _)| w == *id)).copied().collect() };
+                stage.try_stage_among(&id, size, &spare).await
             });
             running.insert(task.id(), id);
         }
@@ -1533,6 +1548,117 @@ mod tests {
         node.shutdown().await;
         member.shutdown().await;
         seed.shutdown().await;
+    }
+
+    /// A member with no key says that it holds the trusted artifacts. It answers their size truly, and then a byte at a time, or wrong bytes.
+    /// It holds up neither the operator's pack nor the artifacts themselves, which the library has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_holder_that_drips_or_lies_holds_up_no_install() {
+        use crate::mesh_source::{ARTIFACT_RANGE_KIND, ARTIFACT_SIZE_KIND};
+        for drips in [true, false] {
+            let lib_dir = scratch("liar-lib");
+            let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+            let key = PairKey::for_demo(12);
+            let mk = |name: String, id, size| InstallableEntry::new(Capability::new("data", name), id).with_kind(crate::artifact::ArtifactKind::Blob).with_cost(size, 1).signed_for_test(&key);
+            let mut lines: Vec<_> = (0..4u8).map(|i| mk(format!("d{i}"), lib.store(&[i; 4000]).unwrap(), 4000)).collect();
+            Manifest::from_entries(lines.clone()).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+            let seed = agent(alloc_port(), None).await;
+            let port = seed.node_id().to_socket_addr().port();
+            let member = agent(alloc_port(), Some(port)).await;
+            let _cap = member.capabilities().advertise_capability(Capability::new(LIBRARIAN_NS, LIBRARIAN_NAME), Duration::from_secs(5));
+            let (mut sizes, mut ranges) = (member.service().rpc_rx(ARTIFACT_SIZE_KIND), member.service().rpc_rx(ARTIFACT_RANGE_KIND));
+            let m = Arc::clone(&member);
+            let says = AbortOnDrop::new(tokio::spawn(async move { while let Some(q) = sizes.recv().await { m.service().rpc_respond(&q, 4000u64.to_be_bytes().to_vec()); } }));
+            let m = Arc::clone(&member);
+            let asked = Arc::new(AtomicUsize::new(0));
+            let asks = Arc::clone(&asked);
+            let gives = AbortOnDrop::new(tokio::spawn(async move {
+                while let Some(q) = ranges.recv().await {
+                    asks.fetch_add(1, Ordering::Relaxed);
+                    let m = Arc::clone(&m);
+                    tokio::spawn(async move {
+                        if drips { tokio::time::sleep(Duration::from_secs(2)).await; }
+                        m.service().rpc_respond(&q, vec![9u8; if drips { 1 } else { 4000 }]);
+                    });
+                }
+            }));
+            lines.iter().for_each(|e| assert!(crate::catalog::publish_installable(&member.kv(), e)));
+            let node = agent(alloc_port(), Some(port)).await;
+            assert!(wait_until(20, || InstallableCatalog::from_kv(&node.kv()).entries().len() == 4
+                && !node.capabilities().resolve(&CapFilter::new(LIBRARIAN_NS, LIBRARIAN_NAME)).is_empty()).await);
+            let units = NodeCapabilityConfig::from_toml_str(&format!(
+                "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"pair:{0}\"]\npublisher_namespaces={{\"pair:{0}\"=[\"data\"]}}\nplacement_root=\"{1}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
+                key.id(), scratch("liar-placed").display())).unwrap();
+            let stage = scratch("liar-stage");
+            let stem = Stem::start(Arc::clone(&node), &units, StemOptions { source: StemSource::Mesh { timeout: Duration::from_secs(5) }, stage_dir: Some(stage.clone()), ..stem_opts(&lib_dir) }).unwrap();
+            // The library comes when the liar has been asked for all four, and so has all four places.
+            assert!(wait_until(20, || asked.load(Ordering::Relaxed) >= 4).await);
+            lines.push(mk("pack".into(), lib.store(b"the operator's pack").unwrap(), 19));
+            Manifest::from_entries(lines).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+            let librarian = spawn_librarian(Arc::clone(&seed), Arc::clone(&lib) as Arc<_>, LibrarianConfig {
+                manifest_path: lib_dir.join(MANIFEST_FILE), publisher: key.id(), sync_interval: Duration::from_millis(200), manifest_source: None });
+            // Less than the 30 seconds after which a pull is given up anyway.
+            assert!(wait_until(20, || stem.hosted_count() == 1).await, "drips {drips}: the pack waited for the liar");
+            let held = || FsLibrarySource::open(&stage).unwrap().list().unwrap().len();
+            assert!(wait_until(60, || held() == 5).await, "drips {drips}: {} of 5 staged", held());
+            stem.stop().await;
+            drop((says, gives, librarian));
+            node.shutdown().await;
+            member.shutdown().await;
+            seed.shutdown().await;
+        }
+    }
+
+    /// A staged file goes to make room only when no line has named it for the time given, counted from when the catalogue was heard.
+    #[tokio::test]
+    async fn a_file_a_line_named_a_moment_ago_does_not_make_room() {
+        struct Store;
+        #[async_trait::async_trait]
+        impl crate::http_source::BlobFetcher for Store {
+            async fn fetch_remote(&self, _id: &crate::ArtifactId) -> Result<Option<bytes::Bytes>, String> { Ok(None) }
+        }
+        #[async_trait::async_trait]
+        impl crate::http_source::RangedBlobFetcher for Store {
+            async fn size(&self, _id: &crate::ArtifactId) -> Result<Option<u64>, String> { Ok(Some(6)) }
+            async fn fetch_range(&self, id: &crate::ArtifactId, _o: u64, _l: u64) -> Result<Option<bytes::Bytes>, String> {
+                Ok([&b"first "[..], b"second"].into_iter().find(|b| crate::ArtifactId::of(b) == *id).map(bytes::Bytes::from_static))
+            }
+        }
+        let [first, second] = [&b"first "[..], b"second"].map(crate::ArtifactId::of);
+        let dir = scratch("unwanted");
+        let mut left = Vec::new();
+        // An hour, and no time at all.
+        for wait in [Duration::from_secs(3_600), Duration::ZERO] {
+            let stage = Arc::new(DiskStagedSource::open(Arc::new(Store), &dir).unwrap().with_max_total_bytes(10));
+            let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+            let _run = AbortOnDrop::new(tokio::spawn(run_staging(Arc::clone(&stage), rx, wait)));
+            for round in 0..40u32 {
+                // The first run stages the first file; then the line of the other artifact comes.
+                let line = if left.is_empty() && round < 10 { first } else { second };
+                tx.send_replace(vec![(line, 6)]);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            left.push(stage.stage().list().unwrap());
+        }
+        assert_eq!(left, [vec![first], vec![second]]);
+
+        // After a restart the catalogue is silent for longer than the wait. The time counts from its first word.
+        let wait = Duration::from_secs(1);
+        let stage = Arc::new(DiskStagedSource::open(Arc::new(Store), &dir).unwrap().with_max_total_bytes(10));
+        let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+        let _run = AbortOnDrop::new(tokio::spawn(run_staging(Arc::clone(&stage), rx, wait)));
+        for _ in 0..75 {
+            tx.send_replace(Vec::new());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let heard = std::time::Instant::now();
+        while stage.stage().list().unwrap() != [first] {
+            tx.send_replace(vec![(first, 6)]);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(heard.elapsed() < Duration::from_secs(60), "the room is made in the end");
+            assert!(heard.elapsed() >= wait || stage.stage().list().unwrap() == [second], "removed {:?} after the first word", heard.elapsed());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #736's review, defect A: `[hosts].kinds` is what this stem may run, and nothing else. A stem
@@ -2462,7 +2588,7 @@ mod tests {
         assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
         assert!(!stageable(&prov, &line("route", &unbound)), "an unbound key's line is not staged");
         assert!(!stageable(&prov, &line("text", &unbound)), "in no namespace: an unbound key provides nothing here");
-        let expired = InstallableEntry::new(Capability::new("text", "echo"), id).with_validity(1, 1).signed_by(&bound).unwrap();
+        let expired = InstallableEntry::new(Capability::new("text", "echo"), id).with_validity(1, 1, 1).signed_by(&bound).unwrap();
         assert!(!stageable(&prov, &expired), "an expired line is not staged: nothing installs from it");
     }
 

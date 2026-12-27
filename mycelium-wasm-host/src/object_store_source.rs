@@ -307,7 +307,10 @@ pub async fn publish_to_store(
     // What refuses the line refuses it before its bytes are stored, as in a directory.
     let mut manifest = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
     let out = crate::tools::publish_into(&mut manifest, &d, &bytes, crate::artifact::ArtifactId::of(&bytes), key, expires_in_days)?;
-    fetcher.put_blob(Bytes::from(bytes)).await?;
+    fetcher.put_blob(Bytes::from(bytes.clone())).await?;
+    // The upload took its time: what another publisher wrote meanwhile is kept.
+    let mut manifest = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
+    let out = crate::tools::publish_into(&mut manifest, &d, &bytes, out.artifact, key, expires_in_days)?;
     fetcher.write_manifest(&manifest).await?;
     Ok(out)
 }

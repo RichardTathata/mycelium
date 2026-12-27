@@ -230,15 +230,15 @@ fn accept(args: &[String]) -> i32 {
         Ok(a) => a,
         Err(e) => return fail(e),
     };
-    if any_fleet {
-        eprintln!("mycelium-artifact: this acceptance is good in every fleet that lists this reviewer, and cannot be taken back: it stands until the line expires. A later one, for fewer fleets, does not end it");
-    }
     let key = key.pair;
     let report = |out: mycelium_wasm_host::AcceptOutcome| {
         println!(
             "accepted {}/{} ({}) published by {} — reviewer {}, for {}",
             out.provides.namespace, out.provides.name, out.artifact.to_hex(), out.signer, out.reviewer, out.audience
         );
+        if any_fleet {
+            eprintln!("mycelium-artifact: this acceptance is good in every fleet that lists this reviewer, and cannot be taken back: it stands until the line expires. A later one, for fewer fleets, does not end it");
+        }
         0
     };
     if is_url(library) {
