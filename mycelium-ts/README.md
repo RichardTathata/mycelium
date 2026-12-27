@@ -557,13 +557,30 @@ Consumer-group subscription: at most one consumer per group per entry.
 **The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
 claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
 and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
-not sent again.
+not sent again. An error of your
+handler, or a refusal such as a 401, leaves the loop below; the entry in hand is not sent again either.
+
+A client that vanishes without closing its connection holds the claim until the gateway's system gives the connection up, on Linux
+about 15 minutes by default, and the position moves past what is sent to it meanwhile.
 
 ```ts
 for (;;) {
+  const entries = agent.subscribeLogGroup("events", "workers");
   try {
-    for await (const entry of agent.subscribeLogGroup("events", "workers")) await handle(entry);
-  } catch (e) { if (e instanceof ProtectedStreamError) throw e; }
+    for (;;) {
+      let next;
+      try {
+        next = await entries.next();
+      } catch (e) {
+        if ((e as Error).name === "TypeError") break; // fetch's, for a connection that failed; a refusal goes out
+        throw e;
+      }
+      if (next.done) break;
+      await handle(next.value); // outside the try: its errors go out
+    }
+  } finally {
+    await entries.return(undefined);
+  }
   await new Promise((r) => setTimeout(r, 1000));
 }
 ```

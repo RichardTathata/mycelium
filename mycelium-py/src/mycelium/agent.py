@@ -2217,15 +2217,19 @@ class MyceliumAgent:
         that did not come through in time, a lost claim, a node that shuts down. A worker that is to go on subscribes again::
 
             while True:
-                try:
-                    async for entry in agent.subscribe_log_group("events", "workers"):
-                        process(entry)
-                except httpx.TransportError:
-                    pass
+                async with contextlib.aclosing(agent.subscribe_log_group("events", "workers")) as entries:
+                    while True:
+                        try:
+                            entry = await anext(entries)
+                        except (StopAsyncIteration, httpx.TransportError):  # the end, or a connection that failed; a refusal goes out
+                            break
+                        process(entry)  # outside the try: its errors go out
                 await asyncio.sleep(1)
 
         For up to 30 s after a renewal was cut off, nobody may hold the claim, and no entry is delivered. The position moves
-        when the gateway hands an entry to the connection: one lost on the way here is not sent again.
+        when the gateway hands an entry to the connection: one lost on the way here is not sent again, and neither is the one in
+        hand when the handler raises. A client that vanishes without closing its connection holds the claim until the gateway's
+        system gives the connection up, on Linux about 15 minutes by default.
 
         Raises :class:`ProtectedStreamError` for a stream under ``cn/``, ``wiki/`` or ``reason/``, before the
         group's claim is contended for.

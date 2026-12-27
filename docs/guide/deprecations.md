@@ -12957,7 +12957,7 @@ nobody else wants, and a lock that is held, answer as fast as before.
 | `LockService::lock`, contended | `Timeout`, with time left | tries again until its `wait` ends, and only then `Timeout` |
 | a lock won after contention | a guard with the whole TTL left | `LockGuard::deadline` is the end of the lease that was decided, which can be sooner; `lock` renews it when under half is left |
 | `elect_leader`, your election carried through by another proposer | `Timeout` | `Ok`, with yourself as leader and the basis `Observed`: `Decided` is only for votes this node counted |
-| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader; `Superseded` still, when it has not come by then |
+| `elect_leader`, another member won and its record is not here yet | `Superseded` at once, an error | waits up to 1 s for the record, and names the leader; `Superseded` still, when it has not come by then, also while a leader is live: asking again names it |
 | a renewal of a lease (a leader that calls again) that was not decided | `Timeout` in about 0.2 s | `Timeout`, as in 2.46, about 5 s later; the earlier lease still ends when it did |
 | the same, when the renewal had come to carry a value another proposer got accepted | `Ok`, with yourself as leader and the basis `Observed`, though the lease was not extended | `Timeout` |
 
@@ -13011,6 +13011,9 @@ the locks, the elections and a release. The reading of `consensus/committed/{slo
 of nodes before 2.32.0 is gone, as 3.0 reads no 2.x data. It took a committed key that came before its record for a permanent decision.
 Both keys are still written.
 
+**`consensus_rx` holds what `consensus_get` reads.** It watched the raw committed key, which can come before the record: a reader it woke
+found nothing, and was not woken again. It fires on a decision, a renewal and a release, not at a lease's end, and needs a tokio runtime.
+
 **What you do.**
 
 - A leader does its work until `deadline`, and renews well before it. Fence on `epoch` all the same.
@@ -13023,7 +13026,7 @@ Both keys are still written.
 
 - ***Check:*** `cargo test --lib --features tls -- lease_end_tests`; `pytest mycelium-py/tests/test_leadership.py`.
 - **Code:** `src/consensus.rs` (`lease_deadline`, `live_decision`), `src/agent/overlay_consistent.rs` (`Leadership`),
-  `src/agent/http/overlay.rs` (`gw_overlay_elect`, `log_group_task`).
+  `src/agent/http/overlay.rs` (`gw_overlay_elect`, `log_group_task`), `src/agent/consensus_handle.rs` (`consensus_rx`).
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

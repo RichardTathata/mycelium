@@ -260,8 +260,8 @@ pub(super) async fn gw_overlay_consistent_get(
     if let Some(refused) = refuse_protected_key_read(&q.key) {
         return refused;
     }
-    // The same read the library's `consistent_get` makes (review D6): the slot's live decision — its
-    // decision record, or the legacy reading for a slot with none — then the raw key. It read the raw
+    // The same read the library's `consistent_get` makes (review D6): the slot's live decision, from its
+    // record, then the raw key. It read the raw
     // `consensus/committed/consistent/…` key, which disagreed with the library once decisions became
     // records (and never applied a lease).
     let value = crate::consensus::live_committed_value(
@@ -826,6 +826,19 @@ impl Drop for LogClaim {
             && !top.ended && top.value.as_ref() == Some(&self.consumer) {
                 crate::consensus::release_envelope_try(&self.ctx, &self.slot, &top.env);
         }
+    }
+}
+
+/// Releases the claims of this node's consumers, for a shutdown: before its flush, so that the release reaches the others and a
+/// consumer at another node need not wait for the lease to run out. Each stream ends with its claim.
+#[cfg(feature = "consensus")]
+pub(crate) fn release_log_claims(ctx: &Arc<TaskCtx>) {
+    let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
+    let mut claims: Vec<_> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")).into_iter()
+        .filter(|(key, value)| key.ends_with("/claim") && value.starts_with(own.as_bytes())).collect();
+    claims.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (key, consumer) in claims {
+        drop(LogClaim { ctx: Arc::clone(ctx), slot: key[kept.len()..].to_string(), consumer });
     }
 }
 

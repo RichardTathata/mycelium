@@ -142,3 +142,29 @@ async fn a_second_consumer_of_a_group_waits_and_takes_over() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// **A node that shuts down releases its consumers' claims**: the next consumer, at another node, takes over well before the lease
+/// of 30 s runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_releases_a_groups_claim() {
+    use tokio_stream::StreamExt as _;
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let mk = |n: &GossipAgent| Box::pin(super::log_group_events(Arc::clone(&n.task_ctx), "down.s".into(), "g".into()));
+    let within = Duration::from_secs(15);
+    let mut first = mk(&a);
+    put_log(&b, "down.s", 0x100, "10.0.0.1:1", "x");
+    assert_eq!(tokio::time::timeout(within, first.next()).await.expect("served").expect("open")["hlc"], 0x100);
+    let mut second = mk(&b);
+    assert!(tokio::time::timeout(Duration::from_secs(2), second.next()).await.is_err(), "two active");
+    a.shutdown().await;
+    assert!(tokio::time::timeout(within, first.next()).await.expect("the stream ends").is_none());
+    let claim = "clog/down.s/g/claim";
+    let end = Instant::now() + within;
+    while crate::consensus::live_decision(&b.task_ctx.kv_state, claim).is_some_and(|d| d.value.starts_with(format!("{}:", a.node_id()).as_bytes())) {
+        assert!(Instant::now() < end, "the claim outlived its node's shutdown");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    b.shutdown().await;
+}

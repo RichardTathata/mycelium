@@ -265,6 +265,25 @@ async fn row10_a_committed_key_without_its_record_is_no_leader() {
     a.shutdown().await;
 }
 
+/// **A watched slot is told of the decision's record, and of its release.** The committed key can come first and tells nothing yet:
+/// a receiver that followed it was woken for it, and not again for the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slots_watch_follows_its_record() {
+    let a = node(port(), &[]).await;
+    let mut rx = a.consensus().consensus_rx("app/w");
+    let _ = a.kv().set("consensus/committed/app/w", Bytes::from_static(b"v"));
+    assert!(tokio::time::timeout(Duration::from_millis(300), rx.changed()).await.is_err(), "woken with no record: {:?}", rx.borrow());
+    let env = Envelope::new("app/w", Bytes::from_static(b"v"), Term::Permanent, 1, a.node_id().clone(), 7);
+    let _ = a.kv().set(life::sentinel_key("app/w"), Bytes::from_static(&life::SENTINEL));
+    let _ = a.kv().set(life::record_key("app/w", 3), env.stored().0);
+    tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.expect("told of the record").unwrap();
+    assert_eq!((rx.borrow_and_update().clone(), a.consensus().consensus_get("app/w")), (Some(Bytes::from_static(b"v")), Some(Bytes::from_static(b"v"))));
+    crate::consensus::release_envelope_try(&a.task_ctx, "app/w", &env);
+    tokio::time::timeout(Duration::from_secs(5), rx.changed()).await.expect("told of the release").unwrap();
+    assert_eq!(*rx.borrow(), None);
+    a.shutdown().await;
+}
+
 /// Row 16 / review round 2 finding 9: a decision record far above every observed ballot is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn row16_a_forged_record_ballot_is_counted() {

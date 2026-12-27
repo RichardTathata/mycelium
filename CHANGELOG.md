@@ -297,9 +297,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
 - **The gateway's log-group consumer stops at the end of its lease** (#1201). A renewal that outlasted the lease could win the claim
   again, and the consumer went on from the position it held in memory, though another could have consumed meanwhile. Two consumers
-  of one group at one node both had every entry; the second waits now. A consumer that goes releases its claim.
+  of one group at one node both had every entry; the second waits now. A consumer that goes, or whose node
+  shuts down, releases its claim.
 - **A slot whose decision record is not here is undecided** (#1201, `deprecations.md` §286). A committed key that came before its record
-  was read as a permanent decision, by the rule for decisions of nodes before 2.32.0, which is removed.
+  was read as a permanent decision, by the rule for decisions of nodes before 2.32.0, which is removed. `consensus_rx` follows the record, and holds what
+  `consensus_get` reads; it woke its reader for the committed key, which could come first, and not again for the record.
 - **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
   another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
   that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at

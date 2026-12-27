@@ -169,6 +169,8 @@ use mcp_provide::*;
 use mesh::*;
 use node::*;
 use overlay::*;
+#[cfg(feature = "consensus")]
+pub(crate) use overlay::release_log_claims;
 use schedules::*;
 use signals::*;
 

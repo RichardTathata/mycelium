@@ -690,15 +690,21 @@ The offset is persisted in the gossip KV so any node can take over if the holder
 **The stream ends, without an error, when the consumer's lease does** (a renewal that did not come through in time, a lost
 claim, a node that shuts down), so a worker subscribes again. For up to 30 s after a renewal was cut off nobody may hold the claim,
 and no entry is delivered. The position moves when the gateway hands an entry to the connection: one lost on the way to you is
-not sent again.
+not sent again. An error of your
+handler, or a refusal such as a 401, leaves the loop below; the entry in hand is not sent again either.
+
+A client that vanishes without closing its connection holds the claim until the gateway's system gives the connection up, on Linux
+about 15 minutes by default, and the position moves past what is sent to it meanwhile.
 
 ```python
 while True:
-    try:
-        async for entry in agent.subscribe_log_group("events", "workers"):
-            process(entry.value)
-    except httpx.TransportError:
-        pass
+    async with contextlib.aclosing(agent.subscribe_log_group("events", "workers")) as entries:
+        while True:
+            try:
+                entry = await anext(entries)
+            except (StopAsyncIteration, httpx.TransportError):  # the end, or a connection that failed; a refusal goes out
+                break
+            process(entry)  # outside the try: its errors go out
     await asyncio.sleep(1)
 ```
 

@@ -209,8 +209,9 @@ re-writes its record, and its marker still ends it.
 ## 7. The mixed fleet (2.31.0 and older)
 
 *History: 3.0 has no older peer. The messages this section says an older proposer sends or reads, `Prepare`, `PrepareAck`,
-`Propose`, `Promise` and `Commit`, are removed ([deprecations §276](../guide/deprecations.md)). The legacy keys are still written, and nothing decides by them: the
-legacy reading, the legacy release and the `decided` filter below are gone too.*
+`Propose`, `Promise` and `Commit`, are removed ([deprecations §276](../guide/deprecations.md)). The legacy keys are still written, and one
+reader needs them: electorates read a genesis, a retirement, a completion and a drop from `consensus/committed/electorate/…`, each with its
+certificate. Nothing else decides by them: the legacy reading, the legacy release and the `decided` filter below are gone too.*
 
 | Older node as… | What happens |
 |---|---|

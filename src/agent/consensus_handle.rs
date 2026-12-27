@@ -24,7 +24,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::helpers::{
     cached_group_members_ctx, compute_quorum_size,
-    kv_get, kv_scan_prefix, kv_set, kv_subscribe, make_consensus_engine_ctx,
+    kv_get, kv_scan_prefix, kv_set, make_consensus_engine_ctx,
     suggest_leader_ctx, declared_electorate_min, resolve_electorate, Electorate};
 use super::opacity::{
     count_opaque_members_ctx, count_opaque_system_ctx, effective_opacity_ctx,
@@ -100,19 +100,37 @@ impl ConsensusHandle {
 
     // ── Consensus ops ────────────────────────────────────────────────────────
 
-    /// Subscribes to committed values for a consensus slot.
+    /// Watches a consensus slot: the receiver holds what [`consensus_get`](Self::consensus_get) reads, from now on.
     ///
-    /// Returns a `watch::Receiver` that fires whenever the slot is committed or
-    /// overwritten. Initial value is the current committed state (or `None`).
-    ///
-    /// **Raw, lagging view**: the receiver watches the legacy `consensus/committed/{slot}` key, which
-    /// the committer still writes (and gossips) for nodes older than 2.32.0 — upgraded learners no
-    /// longer write it from the COMMIT. It fires when that key changes, reflects the stored bytes, and
-    /// applies neither a lease, nor a release, nor the decision record (row A). Treat a change as a
-    /// prompt to read [`consensus_get`](Self::consensus_get), which is authoritative.
+    /// It fires when a decision's record reaches this node (a renewal's too), when a large value arrives after its record, and
+    /// when the decision is released. **It does not fire when a lease runs out**: that is no write, so a reader that waits for
+    /// a leader to be gone reads `consensus_get` at the lease's end. Call it within a tokio runtime; it ends with the node.
     #[must_use]
     pub fn consensus_rx(&self, slot: &str) -> tokio::sync::watch::Receiver<Option<Bytes>> {
-        kv_subscribe(&self.ctx, format!("{}{}", consensus_ns::COMMITTED, slot))
+        // The slot's records, not `consensus/committed/{slot}`: that key can come before the record, and then nothing told the
+        // reader of the record itself.
+        let mut records = mycelium_core::ops::kv_subscribe_prefix(&self.ctx, crate::consensus_life::slot_prefix(slot));
+        let (ctx, slot) = (Arc::clone(&self.ctx), slot.to_string());
+        let read = move || crate::consensus::live_decision(&ctx.kv_state, &slot).map(|d| (d.token, d.value));
+        let mut last = read();
+        let (tx, rx) = tokio::sync::watch::channel(last.as_ref().map(|(_, v)| v.clone()));
+        let mut shutdown = self.ctx.shutdown_tx.subscribe();
+        self.ctx.spawn_task(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|v| *v) => return,
+                    _ = tx.closed() => return,
+                    changed = records.changed() => if changed.is_err() { return },
+                }
+                let now = read();
+                if now != last {
+                    tx.send_replace(now.as_ref().map(|(_, v)| v.clone()));
+                    last = now;
+                }
+            }
+        });
+        rx
     }
 
     /// Returns the **live** committed value for a consensus slot, or `None`.

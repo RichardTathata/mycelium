@@ -54,8 +54,9 @@ reasoning log).
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
   ([guide 04 § consumer groups](../guide/04-consensus.md)). The gateway's stream ends when its
   claim is lost or its lease ends, with a renewal still running or not: reconnect to stand for the claim again. Two consumers
-  at one node are two: the second waits. A consumer that goes releases its claim; when a renewal was cut off, nobody may hold it
-  for up to 30 s. An entry lost between the gateway and its client is not delivered again. The in-process consumer's task ends when its receiver is
+  at one node are two: the second waits. A consumer that goes, or whose node shuts down, releases its claim; when a renewal was cut off,
+  nobody may hold it for up to 30 s, and a client that vanished without closing its connection holds it until the gateway's system
+  gives the connection up (on Linux about 15 minutes by default). An entry lost between the gateway and its client is not delivered again. The in-process consumer's task ends when its receiver is
   dropped or the node shuts down; entries already in the receiver are still delivered. Its claim
   (`lock/clog/{stream}/{group}/claim`) is advisory: it is not released at shutdown or when the receiver is dropped,
   and lapses 30 s after the task's last refresh (its `expires_ms`; the in-process path writes the claim but does not

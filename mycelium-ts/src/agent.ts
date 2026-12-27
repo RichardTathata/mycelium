@@ -1667,15 +1667,30 @@ export class MyceliumAgent {
    *
    * ```ts
    * for (;;) {
+   *   const entries = agent.subscribeLogGroup("events", "workers");
    *   try {
-   *     for await (const entry of agent.subscribeLogGroup("events", "workers")) await handle(entry);
-   *   } catch (e) { if (e instanceof ProtectedStreamError) throw e; }
+   *     for (;;) {
+   *       let next;
+   *       try {
+   *         next = await entries.next();
+   *       } catch (e) {
+   *         if ((e as Error).name === "TypeError") break; // fetch's, for a connection that failed; a refusal goes out
+   *         throw e;
+   *       }
+   *       if (next.done) break;
+   *       await handle(next.value); // outside the try: its errors go out
+   *     }
+   *   } finally {
+   *     await entries.return(undefined);
+   *   }
    *   await new Promise((r) => setTimeout(r, 1000));
    * }
    * ```
    *
    * For up to 30 s after a renewal was cut off, nobody may hold the claim, and no entry is delivered. The position moves when
-   * the gateway hands an entry to the connection: one lost on the way here is not sent again.
+   * the gateway hands an entry to the connection: one lost on the way here is not sent again, and neither is the one in hand when
+   * the handler throws. A client that vanishes without closing its connection holds the claim until the gateway's system gives the
+   * connection up, on Linux about 15 minutes by default.
    * Throws `ProtectedStreamError` for a stream under `cn/`, `wiki/` or `reason/`, before the claim is contended for.
    */
   async *subscribeLogGroup(stream: string, group: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {

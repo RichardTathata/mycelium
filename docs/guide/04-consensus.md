@@ -691,7 +691,7 @@ match agent.consensus().group_propose_receipt("workers", "shift", Bytes::from("e
 // System-wide proposal (all known peers vote).
 let _ = agent.consensus().cluster_propose("global/epoch", Bytes::from("42"), ConsensusConfig::default()).await;
 
-// Subscribe to a slot — fires whenever the slot is committed.
+// Watch a slot: holds what `consensus_get` reads, and fires on a decision, a renewal and a release (not at a lease's end).
 let mut rx = agent.consensus().consensus_rx("coordinator");
 
 // Quorum trust slices (SCP §3.1). With `use_trust_slices: true` this proposer counts only
@@ -893,7 +893,9 @@ while let Some(entry) = rx.recv().await {
 **A group has one active consumer, on one node or on several.** At the gateway a stream **ends when its consumer's lease does**,
 without an error, and the worker subscribes again ([the loop](10-language-bridges.md)). Two things to know: for up to 30 s after a
 renewal was cut off nobody may hold the claim, and no entry is delivered; and the position says what was handed to the connection,
-so an entry lost on the way to a client is not delivered again. After a hand-over the next consumer starts from the position **its**
+so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim.
+**A client that vanishes without closing its connection** holds it until the gateway's system gives the connection up, on Linux about
+15 minutes by default, and the position moves past what is sent to it meanwhile. After a hand-over the next consumer starts from the position **its**
 node has: one that has not reached it yet repeats entries. Make the work idempotent by the entry's key, and read what must not be
 missed with `scan_log`.
 

@@ -165,9 +165,8 @@ pub struct ConsensusConfig {
     ///
     /// The lease window is written with the decision and gossips like any other key: since 2.32.0
     /// (row A) in the decision's lifecycle record under `consensus/life/`, which also names its
-    /// ballot and value digest, and still as the legacy 8-byte `consensus/lease/{slot}` record for
-    /// readers older than row A (measured from the committed entry's timestamp) — the same evaporation
-    /// convention capability entries use
+    /// ballot and value digest (and as the 8-byte `consensus/lease/{slot}`, which no reader decides by) — the same
+    /// evaporation convention capability entries use
     /// ([`CapEntry::is_fresh`](crate::CapEntry::is_fresh)). No background task, no
     /// renewal RPC: an expired lease is simply no longer acted upon.
     ///
@@ -992,8 +991,8 @@ pub(crate) fn ended_at(kv: &crate::store::KvState, slot: &str) -> Option<u64> {
 }
 
 /// **Release the decision `env` names** (design §5): writes its release marker — the only thing that
-/// ends it — and, while readers older than row A exist and this node still reads `env` as the slot's
-/// live decision, the legacy release form (an 8-byte lease of 0, which such a reader reads as expired).
+/// ends it — and, while this node still reads `env` as the slot's live decision, a lease of 0 in
+/// `consensus/lease/{slot}`, which `GET /consensus/{slot}` reports.
 /// It names no ballot and tombstones nothing; a marker ends only the decision whose lineage, proposer
 /// and value it names, so it can never end another (a stale guard's release writes a marker no reader
 /// of a newer decision consults). Returns the applied updates for the caller to hand to the WAL.
@@ -4022,8 +4021,6 @@ impl ConsensusEngine {
     ) -> Phase1 {
         let me = &self.task_ctx.node_id;
         let mut reports: Vec<AcceptReport> = Vec::new();
-        // The ballots whose acceptance was reported **raw** (a legacy value, before it is wrapped) —
-        // the only acceptances the legacy reading may set aside (below).
         let floor = self.floor(slot);
         // This node's own promise passes the electorate's gate like any other claim (P2 round 2, finding 1).
         let gate = tag.map(|t| &t.gate);
@@ -4279,7 +4276,7 @@ impl ConsensusEngine {
             split.note_record(&self.task_ctx, slot, ballot, crate::agent::split_decision::Door::Proposed, wall);
             persisted = self.persist_next(persisted, slot, &upd, "decision record").await;
         }
-        // The legacy keys, for readers older than row A (design §7). An adopted envelope keeps its
+        // The legacy keys: electorates read the committed one, `GET /consensus/{slot}` reports the lease. An adopted envelope keeps its
         // original window, so the legacy lease follows the envelope, not this proposer's config.
         let legacy_lease = match env.as_ref().map(|e| e.term) {
             Some(crate::consensus_life::Term::Lease { ms, .. }) => Some(ms),
@@ -4367,11 +4364,9 @@ impl ConsensusEngine {
 
     /// Writes (or clears) the epoch-lease window for `slot` at commit time.
     ///
-    /// The **legacy** lease, for readers older than row A (design §7). `Some(ms)` → write
+    /// The **legacy** lease, which `GET /consensus/{slot}` reports. `Some(ms)` → write
     /// `consensus/lease/{slot}` (WAL-appended alongside the
-    /// committed value so a restart cannot resurrect an expired slot as
-    /// permanent). `None` → tombstone any stale lease left by a previous
-    /// leased commitment, so the new permanent commit cannot be expired by it.
+    /// committed value). `None` → tombstone the one left by a previous leased commitment.
     ///
     /// Returns what is known of the commit's records with this one (`so_far` before it) — the commit
     /// receipt's `LocalDurability`.
