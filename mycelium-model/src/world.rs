@@ -392,9 +392,28 @@ impl World {
         self.nodes[i].leases.1 = self.now;
         let effects = machine.step(&self.here(i), input);
         self.nodes[i].machine = Some(machine);
+        self.note_the_view(i);
         for e in effects {
             self.perform(i, e);
         }
+    }
+
+    /// What the machine sees now: a message changes it too.
+    fn note_the_view(&mut self, i: usize) {
+        let mut saw = [None; N];
+        for (node, claim) in self.nodes[i].machine.as_ref().map(Machine::sees).unwrap_or_default() {
+            let role = match claim.stand {
+                Stand::Opening => Role::Opening,
+                Stand::Candidate => Role::Candidate,
+                Stand::Filling => Role::Fill,
+                Stand::Serving => Role::Serve,
+                Stand::Mirror => Role::Follow,
+            };
+            if let Some(j) = self.nodes.iter().position(|n| n.id == node) {
+                saw[j] = Some((role, claim.empty, !claim.accepts, !claim.whole));
+            }
+        }
+        self.nodes[i].saw = saw;
     }
 
     fn perform(&mut self, i: usize, effect: Effect<Content>) {
@@ -519,20 +538,7 @@ impl World {
         let heard = !others.is_empty();
         let sees_itself = self.quiet || self.below(16) > 0;
         self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself }));
-        let mut saw = [None; N];
-        for (node, claim) in self.nodes[i].machine.as_ref().map(Machine::sees).unwrap_or_default() {
-            let role = match claim.stand {
-                Stand::Opening => Role::Opening,
-                Stand::Candidate => Role::Candidate,
-                Stand::Filling => Role::Fill,
-                Stand::Serving => Role::Serve,
-                Stand::Mirror => Role::Follow,
-            };
-            if let Some(j) = self.nodes.iter().position(|n| n.id == node) {
-                saw[j] = Some((role, claim.empty, !claim.accepts, !claim.whole));
-            }
-        }
-        self.nodes[i].saw = saw;
+        let saw = self.nodes[i].saw;
         Some(format!("look {i}: saw {saw:?}"))
     }
 

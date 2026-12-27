@@ -36,14 +36,16 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   fills never serves by itself. So a node that lost nothing and holds something does not follow it: it would wait for ever, as
   both did in the first version. The damaged one follows it, brings what it has left, and is whole again once it holds all that
   the one holds which serves. Order: whole with items, damaged, empty.
-- **What is lost then.** If the one that takes over knew the other to the last (`Claim::knows`), nothing. If it was behind, or has
-  restarted and cannot know, it takes in the salvage first, up to the fill limit. It still lacks what the other accepted after
-  the last change that got here, and lost with the file: items that callers were told are accepted, and completions, so some
-  items may be offered again. `Status::lost_at` and `Warning::Lost` name that node.
-  "To the last" is as far as this node saw: what the other took in while it was out of sight, on the far side of a cut, nobody
-  here can know, and then no loss is named.
+- **What is lost then.** It takes in the salvage first, up to the fill limit. It still lacks what the other accepted after the last
+  change that got here, and lost with the file: items that callers were told are accepted, and completions, so some items may be
+  offered again. Whether there was any, nobody can say, so `Status::lost_at` and `Warning::Lost` name every damaged node that may
+  have served. One that was a mirror of this node, and had given it all it had, is not named: what it lost is here.
 - **Nobody copies from a damaged store that fills.** An empty node would hold the salvage, look whole, serve, and hide the loss.
   Where only empty or damaged nodes are left, the operator names the file. The others then follow that one.
+- **A node that comes back makes one pass before it opens**, whatever its log holds, if a mirror is in sight that may know more. A
+  log is some seconds old by then, and what was finished in them would be offered again; a rolling restart is just that. It says
+  to the mirrors at once that it leads, and they begin their pass on that message. So it costs messages and no looks: over stores
+  in step PASSCOST. A mirror that does not answer is waited for up to the fill limit, and named.
 - **A mirror that has not taken in its primary fills before it serves.** New work reaches it before its first pass is over, so
   it can look up to date and still hold an item that was completed while it was away. It waits for that primary to come back
   and names it. After the fill limit it serves, still naming it, and then such an item can be offered again. The cost is a
@@ -59,8 +61,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   that stopped says nothing more, so a clean stop is taken over as fast as before. A mirror asks its primary before it takes
   the role from one that is out of sight.
 - **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases, since another
-  than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so each leased item
-  goes along, in as many messages as it takes, each sent until it is answered, three times at most.
+  than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so the items that it
+  has not been sent go along; of the others only the lease goes. One message at a time to each, three times at most; one whose log
+  refuses is told again at the next look.
 - **A lease is in memory, and may be lost.** Then an item is handed out again while its first worker still has it. It happens when
   the one that takes over restarted after it was told, or when no message got through to it. It ends once the former primary
   has made its first pass as a mirror. "No second grant" holds at rest.

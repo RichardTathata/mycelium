@@ -22,3 +22,12 @@ Added 2026-12-27, from the second review:
   told the machine later; a driver does both together, later. The whole rule for writes that land late could be taken out.
 - **A clocked simulator that does not know the model found what the model lets pass:** how long nobody serves, how long an item is
   hidden, how often a lease is granted twice.
+
+Added 2026-12-27, from the third review:
+
+- **A whole log is not a present one.** A node that came back with its log served at once, and offered again what had been finished
+  since the log's last record. A rolling restart does that. Now it makes one pass first over the mirrors that it sees.
+- **A mirror that is told begins at once; one that reads an advertisement begins a look later.** Without the message, the pass
+  before opening would have cost two or three looks on each restart.
+- **"Nothing was lost" is not for the survivor to say.** It knew the other to the last that it had *heard*. A damaged node that may
+  have served is always named, and only one that had given all it had to this life is not.

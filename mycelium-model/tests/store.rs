@@ -88,6 +88,7 @@ fn planted_every_rule_is_needed() {
         ("wholewaits", "cpair crash=2 log=dw takes=0 two=0"),
         ("landkeeps", "pair crash=1 log=ww lands=1 takes=0 two=0"),
         ("nolimit", "cpair crash=1 late=0 hang=1"),
+        ("oldlog", "cpair crash=1 log=pw late=0 calm=1"),
     ];
     // An ack for an item never seen is refused so that a mistyped id is not answered ok. An empty node ranks last, and a
     // configured one listens first, so that the role does not move without need: the copy comes first in any case. That a

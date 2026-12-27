@@ -406,7 +406,7 @@ fn an_old_advertisement_does_not_open_the_doors() {
     let (primary, term) = (net.nodes[0].id.clone(), net.nodes[0].ids.term());
     let old = Claim { stand: Mirrors, follows: Some(primary), ended: Some(term), ..net.here(1, |m, h| m.claim(h)) };
     net.says.insert(1, old);
-    net.nodes[1].log_accepts = false; // so it does not begin a pass
+    net.carries = Box::new(|from, _, _| from == 0); // so it does not begin a pass
     for _ in 0..6 {
         net.now += LOOK;
         net.look(0);
@@ -424,8 +424,8 @@ fn the_wait_is_bounded_and_the_missing_are_named() {
         let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
         let claim = Claim { stand, held: 7, ..net.here(1, |m, h| m.claim(h)) };
         net.says.insert(1, claim);
-        net.nodes[1].log_accepts = false;
-        let mut looks = 0;
+        net.carries = Box::new(|from, _, _| from == 0);
+        let (mut looks, start) = (0, net.now + LOOK);
         while net.stands()[0] != Serving {
             net.now += LOOK;
             net.look(0);
@@ -433,7 +433,8 @@ fn the_wait_is_bounded_and_the_missing_are_named() {
             looks += 1;
             assert!(looks < 40);
         }
-        assert_eq!(looks, 1 + FILL_LOOKS as usize);
+        let waited = net.now - start; // a message that is lost takes its time here
+        assert!((FILL_LOOKS * LOOK..(FILL_LOOKS + 2) * LOOK).contains(&waited), "{waited} ms");
         let missing = vec![net.nodes[1].id.clone()];
         assert_eq!(net.nodes[0].warned, [Warning::FillLimit { missing: missing.clone() }]);
         let s = net.status(0);
@@ -493,8 +494,8 @@ fn the_worse_mirror_waits_two_looks_longer_for_the_better_one() {
             net.now += LOOK;
             net.look(1);
             net.drain();
-            if net.stands()[1] == Serving {
-                return look;
+            if net.stands()[1] != Mirrors {
+                return look; // and waits for what the other may know
             }
         }
         panic!("it waits for ever")
@@ -786,7 +787,7 @@ fn beside_a_damaged_store_one_that_lost_nothing_takes_the_role() {
     }
 }
 
-/// The mirror had everything to the last, and has not restarted: nothing is lost, and it says nothing.
+/// The mirror had everything to the last that it heard, and has not restarted.
 #[test]
 fn a_mirror_that_knew_the_damaged_store_whole_serves_at_once_and_misses_nothing() {
     let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
@@ -803,7 +804,7 @@ fn a_mirror_that_knew_the_damaged_store_whole_serves_at_once_and_misses_nothing(
     }
     net.run(3);
     assert!(net.equal() && net.nodes[0].ledger.value(lost.id).is_some());
-    assert_eq!((net.status(1).lost_at, net.status(1).counters.fills, net.status(0).incomplete), (vec![], 0, None));
+    assert_eq!((net.status(1).counters.fill_limit_reached, net.status(0).incomplete), (0, None));
 }
 
 /// An empty node does not serve beside a damaged one, and does not take what is left there for a whole store: the loss would be
@@ -1519,7 +1520,7 @@ fn a_lease_brings_its_item_to_a_mirror_that_was_behind() {
         net.run(1);
     }
     let messages: Vec<usize> = net.sent.iter().filter(|s| (s.0, s.1, s.2) == (0, 2, "values")).map(|s| s.3).collect();
-    assert!(messages.windows(3).any(|w| w == [2, 2, 1]), "five items, two to a message: {messages:?}");
+    assert!(messages.iter().all(|n| *n <= 2) && messages.iter().sum::<usize>() >= 5, "five items, two to a message: {messages:?}");
     assert!(out.iter().all(|at| net.nodes[2].ledger.body(*at).is_some() && net.nodes[2].leases.0.contains_key(at)), "{:?}", net.nodes[2].leases.0);
     assert!(!net.nodes[2].leases.0.contains_key(&free));
 }
@@ -2069,7 +2070,12 @@ fn a_mirror_that_knew_only_an_earlier_life_of_its_primary_waits_for_it() {
     net.run(2);
     net.reopen(0, Part::Primary, None, |c| c.start_empty = true);
     net.carries = Box::new(|_, _, _| false);
-    net.look(0);
+    // it opens when the limit is over, and the mirror has not compared
+    while net.stands()[0] != Serving {
+        net.now += LOOK;
+        (0..2).for_each(|i| net.look(i));
+        net.queue.clear();
+    }
     net.finish(0, at);
     net.queue.clear();
     net.look(1);
@@ -2109,4 +2115,207 @@ fn what_was_known_of_a_store_that_is_not_followed_any_more_is_not_all_of_it() {
     net.run(20);
     assert_eq!(net.stands()[0], Serving);
     assert_eq!(net.status(0).lost_at, [net.nodes[2].id.clone()]);
+}
+
+// ── the third review ──
+
+/// A rolling restart: the primary is back at once with a log that lacks its last seconds, and its mirror has them. One pass before
+/// the doors open, and no finished item is offered again. It takes the time of its messages, not looks.
+#[test]
+fn a_node_with_an_old_log_makes_one_pass_before_it_opens() {
+    for part in [Part::Primary, Part::Auto] {
+        let mut net = Net::new(&[part, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(1);
+        let items: Vec<ItemRef> = (0..40).map(|_| net.put(0, 1)).collect();
+        net.run(3);
+        let old = net.nodes[0].ledger.clone();
+        items[..30].iter().for_each(|at| net.finish(0, *at));
+        net.drain();
+        assert!(net.equal());
+        net.nodes[0].ledger = old;
+        // left on by the operator: it speaks of an empty store
+        net.reopen(0, part, None, |c| c.start_empty = true);
+        let mut opened = 0;
+        for look in 1..8 {
+            net.now += LOOK;
+            for i in 0..2 {
+                net.look(i);
+                while deliver(&mut net, |_, _| true) {
+                    let open = net.nodes[0].doors == Some(Doors::Open);
+                    assert!(!open || net.nodes[0].ledger.live_len() == 10, "{part:?}: it offers what is finished");
+                }
+            }
+            if opened == 0 && net.nodes[0].doors == Some(Doors::Open) {
+                opened = look;
+            }
+        }
+        assert_eq!((net.stands(), net.status(0).counters.fill_limit_reached), (vec![Serving, Mirrors], 0));
+        let waits = if part == Part::Primary { 1 } else { 4 }; // an `Auto` node looks twice at who is there before anything else
+        assert!((1..=waits).contains(&opened), "{part:?}: it opened at look {opened}");
+    }
+}
+
+/// The mirror is there and does not answer. The node opens after the limit, with what it has, and says who was missing.
+#[test]
+fn a_node_with_a_history_does_not_wait_for_a_mirror_for_ever() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(3);
+    net.reopen(0, Part::Primary, None, |_| {});
+    net.carries = Box::new(|_, _, _| false);
+    let mut looks = 0;
+    while net.stands()[0] != Serving {
+        net.now += LOOK;
+        net.look(0);
+        net.queue.clear();
+        looks += 1;
+        assert!(looks <= FILL_LOOKS + 2, "{:?}", net.status(0));
+    }
+    assert!(looks >= FILL_LOOKS);
+    let missing = vec![net.nodes[1].id.clone()];
+    assert!(net.nodes[0].warned.contains(&Warning::FillLimit { missing: missing.clone() }));
+    assert_eq!(net.status(0).waiting_for, missing);
+}
+
+/// All come back together, each with a log of its own. They do not wait for one another for ever, and none offers what another
+/// knows to be done.
+#[test]
+fn nodes_that_come_back_together_open_soon() {
+    for parts in [[Part::Primary, Part::Mirror, Part::Mirror], [Part::Auto; 3], [Part::Primary, Part::Primary, Part::Auto]] {
+        let mut net = Net::new(&parts, |_, _| {});
+        net.run(8);
+        let p = net.stands().iter().position(|s| *s == Serving).unwrap();
+        let items: Vec<ItemRef> = (0..6).map(|_| net.put(p, 1)).collect();
+        net.run(4);
+        // each has the end of another item
+        for (i, at) in (0..3).zip(&items) {
+            let _ = net.nodes[i].ledger.apply(Change::Done(Run::one(*at)));
+        }
+        for (i, part) in parts.into_iter().enumerate() {
+            net.reopen(i, part, None, |_| {});
+        }
+        net.queue.clear();
+        let mut looks = 0;
+        while !net.nodes.iter().any(|n| n.machine.stand() == Serving) {
+            net.run(1);
+            looks += 1;
+            assert!(looks <= 6, "{parts:?}: {:?}", net.stands());
+        }
+        let one = net.stands().iter().position(|s| *s == Serving).unwrap();
+        assert_eq!((net.nodes[one].ledger.live_len(), net.status(one).counters.fill_limit_reached), (3, 0), "{parts:?}");
+    }
+}
+
+/// A damaged node that served may have taken in something in its last moments, whatever this one knew of it. One that was this
+/// node's mirror, and had given it all it had, cannot have lost anything that is not here.
+#[test]
+fn a_damaged_former_primary_is_named_and_a_damaged_mirror_is_not() {
+    let file = "damaged-0000000000000003";
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    // the mirror's log
+    net.reopen(1, Part::Mirror, Some(file), |_| {});
+    net.run(8);
+    assert_eq!((net.status(0).lost_at, net.stands()), (vec![], vec![Serving, Mirrors]));
+    // the primary's: the mirror knew it to the last that it heard
+    net.reopen(0, Part::Primary, Some(file), |_| {});
+    net.run(8);
+    assert_eq!((net.status(1).lost_at, net.stands()), (vec![net.nodes[0].id.clone()], vec![Mirrors, Serving]));
+    assert_eq!(net.nodes[1].warned.iter().filter(|w| matches!(w, Warning::Lost { .. })).count(), 1, "once");
+}
+
+/// Many large items are out with workers when a primary steps down. A mirror that holds them gets the leases alone; one that is
+/// behind gets the items it lacks, a message at a time.
+#[test]
+fn a_step_down_sends_only_the_items_that_a_mirror_lacks_and_one_message_at_a_time() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| {
+        c.start_empty = true;
+        c.limits = Limits::new(4, 4096);
+    });
+    net.run(1);
+    let mut out: Vec<ItemRef> = (0..50).map(|_| net.put(0, 1000)).collect();
+    net.run(4);
+    net.carries = Box::new(|_, to, r| to != 2 || !matches!(r, Request::Values { changes, .. } if !changes.is_empty()));
+    out.extend((0..6).map(|_| net.put(0, 1000)));
+    net.drain();
+    assert_eq!((net.nodes[1].ledger.live_len(), net.nodes[2].ledger.live_len()), (56, 50));
+    out.iter().for_each(|at| net.grant(0, *at, 900_000));
+    net.nodes[0].log_accepts = false;
+    // the list itself goes on being held up: the step-down has to bring them
+    let lists = |to: usize, r: &Request<Blob>| to == 2 && matches!(r, Request::Values { changes, leases, .. } if !changes.is_empty() && leases.is_empty());
+    net.carries = Box::new(move |_, to, r| !lists(to, r));
+    let (mut items, mut most) = (0, 0);
+    while net.stands()[0] == Serving {
+        net.now += LOOK;
+        for i in 0..3 {
+            net.look(i);
+            loop {
+                while let Some(i) = net.queue.iter().position(|q| lists(q.1, &q.3)) {
+                    let (from, _, call, ..) = net.queue.remove(i).unwrap();
+                    net.step(from, Input::Reply { call, reply: None });
+                }
+                let told = |q: &(usize, usize, u64, Request<Blob>, u64)| q.0 == 0 && q.1 == 2 && matches!(&q.3, Request::Values { leases, .. } if !leases.is_empty());
+                most = most.max(net.queue.iter().filter(|q| told(q)).count());
+                if let Some(q) = net.queue.front().filter(|q| told(q)) {
+                    let Request::Values { changes, .. } = &q.3 else { unreachable!() };
+                    items += changes.len();
+                }
+                if !deliver(&mut net, |_, _| true) {
+                    break;
+                }
+            }
+        }
+    }
+    net.drain();
+    assert_eq!((most, items), (1, 6), "one at a time, and the six that it lacked");
+    assert!(out.iter().all(|at| net.nodes[2].leases.0.contains_key(at) && net.nodes[1].leases.0.contains_key(at)));
+}
+
+/// The mirror was about to take the role when the primary came back with a log some seconds old: it stands at `Filling`, and knows
+/// more. It will follow, so it is waited for like a mirror.
+#[test]
+fn one_that_fills_with_a_history_is_waited_for() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
+    let at = net.put(0, 10);
+    net.run(3);
+    let old = net.nodes[0].ledger.clone();
+    net.finish(0, at);
+    net.drain();
+    net.nodes[0].ledger = old;
+    net.reopen(0, Part::Primary, None, |_| {});
+    let fills = Claim { stand: Filling, follows: None, ended: None, ..net.here(1, |m, h| m.claim(h)) };
+    net.says.insert(1, fills);
+    for _ in 0..4 {
+        net.now += LOOK;
+        net.look(0);
+        net.drain();
+        assert!(net.stands()[0] != Serving || net.nodes[0].ledger.live_len() == 0, "it opened with an item that is finished");
+    }
+    net.says.clear();
+    net.run(3);
+    assert_eq!((net.stands(), net.equal(), net.status(0).counters.fill_limit_reached), (vec![Serving, Mirrors], true, 0));
+}
+
+/// Its log refuses what it is told: it may accept at the next look, and is told again, like one that does not answer.
+#[test]
+fn a_mirror_whose_log_refuses_a_leased_item_is_told_again() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(4);
+    net.carries = Box::new(|_, to, r| to != 2 || matches!(r, Request::State { .. }));
+    let at = net.put(0, 1);
+    net.run(3);
+    net.grant(0, at, 9_000_000);
+    net.nodes[0].log_accepts = false;
+    net.carries = Box::new(|_, to, r| to != 2 || !matches!(r, Request::Values { leases, .. } if leases.is_empty()));
+    net.nodes[2].log_accepts = false;
+    while net.stands()[0] == Serving {
+        net.run(1);
+    }
+    assert!(!net.nodes[2].leases.0.contains_key(&at));
+    net.nodes[2].log_accepts = true;
+    net.run(1);
+    assert!(net.nodes[2].leases.0.contains_key(&at) && net.nodes[2].ledger.body(at).is_some());
 }

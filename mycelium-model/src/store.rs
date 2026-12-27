@@ -136,9 +136,9 @@ pub enum Action {
     /// A primary whose log refuses steps down for a mirror that is gone since, or whose advertisement was of an earlier
     /// moment.
     LateStep(u8),
-    /// A mirror that has not taken in the primary it followed fills before it serves: it waits for that one. The model has
-    /// not kept which one it was, so it allows this while there is any other node whose present life it has not taken in. A candidate waits
-    /// for a damaged one likewise.
+    /// A mirror that has not taken in the primary it followed fills before it serves: it waits for that one, or for the other
+    /// mirrors. A mirror's view has neither here, so the model allows this at any time. A candidate waits
+    /// for a damaged one likewise, or for another candidate that has a history.
     Wait(u8),
     Sick(u8),
     Hang(u8),
@@ -235,8 +235,9 @@ pub enum Fault {
     AnyMirror,
     WholeWaits,
     LandKeeps,
+    OldLog,
 }
-pub const FAULTS: [(&str, Fault); 35] = [
+pub const FAULTS: [(&str, Fault); 36] = [
     ("donetop", Fault::DoneTop),
     ("hopup", Fault::HopUp),
     ("hopdown", Fault::HopDown),
@@ -272,6 +273,7 @@ pub const FAULTS: [(&str, Fault); 35] = [
     ("anymirror", Fault::AnyMirror),
     ("wholewaits", Fault::WholeWaits),
     ("landkeeps", Fault::LandKeeps),
+    ("oldlog", Fault::OldLog),
 ];
 #[derive(Clone)]
 pub struct StoreModel {
@@ -411,14 +413,17 @@ impl StoreModel {
     fn open(&self, s: &mut State, i: u8) {
         s.n[i as usize].role = if s.n[i as usize].second { Follow } else { Candidate };
     }
-    /// Begin to serve: at once with history, after filling without.
+    /// Begin to serve: at once with a history and nobody in sight who may know more; else after filling.
     fn begin(&self, s: &mut State, i: u8) {
         if s.n.iter().any(|n| n.role == Serve) {
             cov(6);
         }
+        let known = s.n[i as usize].view;
         let n = &mut s.n[i as usize];
         n.ended = NOBODY;
-        n.role = if (n.empty() && self.m != Fault::NoFill) || (n.hurt && self.m != Fault::HurtServes) { Fill } else { Serve };
+        // a mirror, one that reads its log, or one that is about to serve with a history, may hold what was finished since
+        let more = known.iter().flatten().any(|v| matches!(v.0, Follow | Opening) || matches!(v.0, Candidate | Fill) && !v.1) && self.m != Fault::OldLog;
+        n.role = if ((n.empty() || more) && self.m != Fault::NoFill) || (n.hurt && self.m != Fault::HurtServes) { Fill } else { Serve };
         self.anew(s, i);
         if s.n.iter().filter(|n| n.role == Serve).count() == 3 {
             cov(7);
@@ -464,9 +469,14 @@ impl StoreModel {
             }
         }
     }
-    /// The mirrors `i` sees that have not said their pass has ended.
+    /// The mirrors `i` sees that have not said their pass has ended, and those that fill with a history: they will follow.
     fn waiting(&self, s: &State, i: u8) -> bool {
         Self::seen(s, i, Follow).any(|j| s.n[j as usize].role == Follow && s.n[j as usize].ended != i)
+            || (self.m != Fault::OldLog
+                && Self::seen(s, i, Fill).any(|j| {
+                    let n = &s.n[j as usize];
+                    n.role == Fill && !n.empty() || n.role == Follow && n.ended != i
+                }))
             || (self.m != Fault::OpeningUnseen && Self::seen(s, i, Opening).any(|j| s.n[j as usize].role == Opening))
     }
     /// What it says of itself: a mirror I see has not compared with my present life, so I may lack what it holds.
@@ -634,7 +644,7 @@ impl Model for StoreModel {
                 Candidate => {
                     // a configured node listens first: it joins one that serves, and otherwise begins, whoever else is there
                     let serving = Self::seen(s, i, Serve).next().is_some() && !(n.conf && self.m == Fault::ConfDeaf);
-                    if self.log.contains(&'d') && n.sound() {
+                    if (self.log.contains(&'d') || self.lands) && n.sound() {
                         out.push(Action::Wait(i));
                     }
                     if serving || (!n.conf && self.filling(s, i).is_some()) {
@@ -774,9 +784,7 @@ impl Model for StoreModel {
                     }
                     let Some(j) = target else {
                         if Self::seen(s, i, Serve).next().is_none() {
-                            if (0..s.n.len()).any(|j| j != i as usize && n.full & 1 << j == 0) {
-                                out.push(Action::Wait(i));
-                            }
+                            out.push(Action::Wait(i));
                             // the better mirror first: its log accepts, then it has taken in all that a primary held
                             let place = |n: &Node| (n.sick, n.hurt, n.full | n.knew == 0);
                             let better = s.n.iter().enumerate().any(|(j, m)| j != i as usize && m.role == Follow && !m.hung && place(m) < place(n));
@@ -1135,11 +1143,11 @@ impl Model for StoreModel {
         }
         if self.calm && !self.late {
             for i in 0..s.n.len() {
-                if s.n[i].role == Serve
-                    && last.n[i].role != Serve
-                    && s.n[i].empty()
-                    && !matches!(a, Action::Limit(_))
-                    && s.n.iter().any(|o| o.role == Follow && !o.empty())
+                // a node that had its log, and one that had not
+                let opened = s.n[i].role == Serve && last.n[i].role != Serve && !matches!(a, Action::Limit(_));
+                let seen = |j: usize| last.n[i].view[j].is_some_and(|v| matches!(v.0, Follow | Fill));
+                if opened
+                    && s.n.iter().enumerate().any(|(j, o)| (o.role == Follow && s.n[i].empty() && !o.empty() || matches!(o.role, Follow | Fill) && seen(j) && (0..K).any(|k| o.x[k] > s.n[i].x[k])))
                 {
                     s.bad |= HASTE;
                 }
@@ -1167,7 +1175,7 @@ impl Model for StoreModel {
                         .is_none_or(|j| !matches!(j.role, Serve | Fill) || (0..m.items).all(|k| m.max(j.x[k], n.x[k]) == j.x[k]))
                 })
             }),
-            Property::always("nobody serves empty beside a mirror that holds something, before the limit", |_, s: &State| s.bad & HASTE == 0),
+            Property::always("nobody opens beside a mirror in sight that holds something further on, or empty beside one that holds anything, before the limit", |_, s: &State| s.bad & HASTE == 0),
             Property::always("an id names one put", |_, s: &State| s.bad & TWICE == 0),
             Property::always("nothing stops being offered because its node gave way", |_, s: &State| s.bad & CLIFF == 0),
             Property::always("a node whose log was damaged serves only after a mirror has compared", |_, s: &State| {

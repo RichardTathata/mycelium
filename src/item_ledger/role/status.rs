@@ -32,8 +32,9 @@ pub struct Status {
     /// Its log was damaged, and it sees no node that lost nothing and holds something: such a one would serve, and this one
     /// follow it. Start one, or accept the loss (`RoleConfig::accept_incomplete`).
     pub needs_a_whole_store: bool,
-    /// Serving: these nodes came back with a damaged log, and this store had not taken in all that they held. What they lost and
-    /// this store lacks is gone: work that was accepted, and completions, so that some items may be offered again.
+    /// Serving: these nodes came back with a damaged log, and may have served before. **They may have lost their last changes:** work
+    /// that was accepted, and completions, so that some items may be offered again. Nobody can say whether there were any. One that
+    /// was this node's mirror, and had given it all it had, is not among them.
     pub lost_at: Vec<NodeId>,
     pub log_accepts: bool,
     /// This node does not find its own advertisement: it cannot tell "nobody is there" from "I see nobody", and takes no role
@@ -86,7 +87,7 @@ pub enum Warning {
     TwoConfigured { other: NodeId },
     ConfiguredAsMirror { of: NodeId },
     Behind { node: NodeId },
-    /// It serves, and this node lost something that nobody can make up for. See [`Status::lost_at`].
+    /// It serves, and this node may have lost its last changes, which nobody can make up for. See [`Status::lost_at`].
     Lost { at: NodeId },
     /// Its log refuses changes, and this mirror has all it holds.
     SteppedDown { for_node: NodeId },

@@ -44,6 +44,10 @@ impl List {
         true
     }
 
+    pub fn has(&self, id: ItemId) -> bool {
+        self.ids.contains(&id)
+    }
+
     pub fn len(&self) -> usize {
         self.ids.len()
     }
