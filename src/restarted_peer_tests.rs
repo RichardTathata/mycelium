@@ -133,7 +133,7 @@ async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Dura
                 for a in &nodes {
                     let _ = a.kv().set(format!("down/{round}/{k}"), b"x".to_vec());
                     // Addressed frames, so the writers go on dialling.
-                    if !down.is_zero() { a.mesh().emit("t.beat", crate::signal::SignalScope::Individual(last.clone()), Bytes::from_static(b"beat")); }
+                    if !down.is_zero() { let _ = a.mesh().emit("t.beat", crate::signal::SignalScope::Individual(last.clone()), Bytes::from_static(b"beat")); }
                 }
                 stopped.elapsed() >= down && nodes.iter().all(|a| a.writer_backing_off(&last))
             }).await, "precondition: every writer to the stopped node backs off");
@@ -264,7 +264,7 @@ async fn a_request_a_relay_delivered_is_not_run_again_when_the_road_heals() {
     let mut request = || {
         n += 1;
         let payload = Bytes::from([n.to_le_bytes(), n.to_le_bytes()].concat());
-        a.mesh().emit(ECHO, crate::signal::SignalScope::Individual(id(pb)), payload);
+        let _ = a.mesh().emit(ECHO, crate::signal::SignalScope::Individual(id(pb)), payload);
     };
     for process in 1..=6 {
         TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 3_600_000);
