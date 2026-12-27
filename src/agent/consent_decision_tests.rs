@@ -738,11 +738,6 @@ async fn a_consent_key_is_refused_or_ignored_wherever_an_ed25519_key_is_read() {
     let by_hand = SharedExternalIssuers::from(TrustedExternalIssuers::new());
     by_hand.set_client_key(consent.clone(), 1, id).unwrap();
     assert!(!matches!(verify_signed_by(&consent, b"anything", &sig, &members, &by_hand.read().clone()), Authenticity::Current { .. }), "ISSUER: the fold's id read as an issuer's key");
-    // A removal's authority.
-    let removal = crate::membership::MemberRemoval { authority: consent.clone(), node: a.node_id().clone(), keys: vec![[7u8; 32]], seq: 1, issued_at_ms: 1_000, reason: "x".into() };
-    let signed = crate::membership::SignedMemberRemoval { signature: mycelium_core::tls::sign_consent_p256_in_test_build(&key.pkcs8, &removal.canonical_bytes()).unwrap(), removal };
-    let authorities = crate::membership::MembershipAuthorities::new([consent.clone()], fed.clone());
-    assert!(authorities.verify(&signed, &members).is_err(), "REMOVAL: a consent key entitled a removal");
     // ProviderBudget: a cohort declaration the consent key signed, from the consent principal it is told to trust.
     crate::agent::client_cert::refresh_through_for_test(&a.task_ctx);
     let declaration = crate::knowledge::cohort::CohortDeclaration { operator: consent.clone(), cohort: "night".into(), seq: 1, members: Default::default(), valid_from_ms: 0, valid_until_ms: u64::MAX };

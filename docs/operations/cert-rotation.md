@@ -370,29 +370,72 @@ touching the identity:
 - **A lost majority** is not repaired by any of this: a disaster-recovery genesis forced from the
   survivors' durable records is not built ([what-is-proven.md](what-is-proven.md), the third table).
 
-### Removing a member (an operator's authority, C5)
+### Removing a member
 
-Self-revocation is a node's act; **removal** is an operator's, and it names *every* key the member
-ever held so the removed node cannot come back under an older one. For an electorate member, read the
-section above first: removal is permanent, and it forecloses a restore.
+A node ends its own keys. **Removing** it is for somebody else to say: an *authority*, a key pair that every node of the fleet
+lists. For a member of an electorate read the section above first.
 
-1. **Before you need it:** every node attaches the operator authorities it will honour —
-   `agent.with_membership_authorities(authorities, external)` (`src/agent/membership_ops.rs`) —
-   and the CA key lives **off every node** (`ca_key_off_node` in the confinement report reports
-   *unmet* otherwise, because a node that can mint a removed member a new identity defeats the
-   removal).
-2. **Build and sign** a `MemberRemoval { node, keys, seq, issued_at_ms, reason }` over its
-   `canonical_bytes()` with the operator's key (`src/membership.rs`), producing a
-   `SignedMemberRemoval`.
-3. **Offer it** to any live node: `agent.offer_member_removal(&signed)`. It is written under
-   `sys/membership/removed/{node}` (monotonic by `seq`; a lower sequence is refused) and gossips.
-4. **Verify:** `agent.removed_members()` on a few nodes, or
-   `curl -s localhost:PORT/gateway/kv/keys | grep 'sys/membership/removed/'`; a connection
-   presenting any removed key is refused at the TLS handshake.
+> **A removal cannot be undone.** The name never joins this fleet again. The machine comes back only under another name, without what
+> it held as a member of an electorate.
 
-**Not covered:** gateway bearer tokens the removed member held are a separate revocation
-(`rbac.md`); and a CA key that *is* on a node can still mint a fresh identity — which is why step 1
-is a precondition, not advice. Design record: `docs/design/member-removal.md`.
+**Once, before you need it**
+
+1. On a host where no node runs, make the key:
+
+   ```bash
+   mycelium authority keygen --ca ca/ca-cert.pem --out authority/
+   ```
+
+   It prints `pair:` and 64 hex digits. The directory holds the key, the fleet it is for, and from now on a list of all it signs.
+   Keep it as you keep the CA's, offline and with a copy, and **not beside the CA's key**: whoever holds it can remove every member.
+2. List it on **every** node, and restart them:
+
+   ```toml
+   membership_authorities = ["pair:…"]
+   ```
+
+   A node that lists none removes nobody. `mycelium doctor` names an entry that is no such id, or is there twice; a start refuses it.
+3. Keep the CA's key **off every node** ([below](#issuing-node-certificates-off-node--the-ca-key-stays-with-you-idca_key_off_node)).
+   A node that has it can give a removed member another name and a certificate.
+
+**To remove one**
+
+1. Sign it, with the keys the node is known to have had. Every node adds the ones it knows itself.
+
+   ```bash
+   mycelium authority remove-member --authority authority/ --node 10.0.0.7:7946 --cert old/10_0_0_7_7946.cert.pem \
+     --reason "its disk was sold" --out remove-7.txt
+   ```
+2. Read `remove-7.txt`, or have a second person read it. The text says what the signed record below it says, letter by letter, or no
+   node takes the file; a name shows a letter from outside ASCII as its number. `mycelium authority show` checks that anywhere.
+3. Hand it to **any** running member, from any host: `mycelium authority carry remove-7.txt --gateway <url>`
+   (`POST /gateway/authority/carry`, scope `identity:write`). It is in force there at once, and the others follow.
+4. `removed_members` in `mycelium identity revocations --format json` lists it, on any gateway, and `standing` says which key signed it.
+
+Each node that has counted a removal keeps it: in its journal, so over a restart, and against a member that deletes or overwrites the
+record in the shared store, where it writes it back. **Two ways back in remain**, until the shared store refuses such a deletion:
+
+- a node **without `[persistence]`, or whose journal is lost**, knows after a restart only what the store holds;
+- a node that **joins** while the record is gone from the store does not know of it until a member writes it back, at its next start or
+  round, a minute apart.
+
+A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
+usually a second or so, it would still speak with the removed one. What it puts back in the store from its own journal stands under
+whatever was said later: it does not bring an old key's record back over the one signed again.
+
+So run with `[persistence]`, and hand the file to a new node's gateway if you doubt it.
+
+**The authority's own key**
+
+| What happened | What to do |
+|---|---|
+| A node was rotated, or its certificate renewed | nothing: a node's key signs no removal |
+| The person who held it is gone | nothing: what the key signed stands while nodes list it |
+| You want another key | `keygen` a new one; list both on every node; `mycelium authority sign-again --authority new/ --from authority/ --out again/`, and carry each file. **Before you take the old one off a node's list**, see that each entry under `standing` in `mycelium identity revocations --format json` from that node names the new key: what rests on the old one falls with it. Then take it off every list: nodes that list different keys each put back the record of their own, once a minute |
+| **It was stolen** | take it off every node's list and restart them: **all it signed falls, the thief's removals and yours**. Then `sign-again` with a new key, which reads your list and not the thief's. This is the one way a removal is undone |
+
+**Not covered:** gateway bearer tokens that the removed member held are a separate revocation ([rbac.md](rbac.md)). Design record:
+[member-removal.md](../design/member-removal.md).
 
 ### Issuing node certificates off-node — the CA key stays with you (`id.ca_key_off_node`)
 

@@ -323,7 +323,7 @@ impl NodeTls {
         imp::renewal_material(self, node_record, generation, roots)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "sim")))]
     pub(crate) fn standing_for_test(&self) -> &crate::removal::KeyStanding {
         &self.standing
     }
@@ -4736,6 +4736,8 @@ pub mod key_file;
 pub mod issue_list;
 #[cfg(feature = "tls")]
 pub mod ca_revocation;
+#[cfg(feature = "tls")]
+pub mod standing;
 #[cfg(feature = "tls")]
 pub mod node_record;
 #[cfg(feature = "tls")]

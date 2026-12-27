@@ -93,8 +93,8 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
   under `log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`, derived from the same table
   (`the_raw_listing_hides_a_component_streams_key_names`; [deprecations §101](../guide/deprecations.md)).
 - **The slot routes are for application slots, in both directions.** `GET /consensus/{slot}` refuses a slot a
-  component owns — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`,
-  `capauthz/`, and `consistent/{key}` for an owned key — **403** `protected_slot`, whatever the scopes, before the
+  component owns — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`
+  and `consistent/{key}` for an owned key — **403** `protected_slot`, whatever the scopes, before the
   store is read, so the answer is the same whether or not anything was decided; the refusal says how the decision
   is read (an electorate: `GET /gateway/govern`, `govern:read`). It still reads a lock's slot and a leader's — the
   operator's read of a holder — and every application slot. `POST /gateway/consensus/cross_group_propose`, the one

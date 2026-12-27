@@ -63,9 +63,7 @@ pub struct CapabilitiesHandle {
 /// node and name, each advertiser admitted by the capability-authorization gate `resolve` applies — so a re-read
 /// never adds an advertiser the first snapshot (`resolve`) routed around (ER35 PR B).
 pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v: u64) -> AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> {
-    // `resolve`'s reach, silently: the first snapshot is `resolve`'s, so a re-read applying only verified policies
-    // would add back, as `Added`, an advertiser an unverified policy had it leave out (round 2 of #971's review, R2-3).
-    let read = super::capability_ops::AuthzRead::resolve_reach(ctx, super::capability_ops::Door::Background);
+    let read = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
     let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
     for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&ctx.kv_state, "cap/") {
         if is_cap_locality_key(&key) { continue; }
@@ -161,8 +159,7 @@ impl CapabilitiesHandle {
         use super::capability_ops::{scan_prefix_kv_with_ts, is_cap_locality_key, parse_cap_key_or_warn};
         use super::wiring::rank_node_matches;
         let now_ms_val = now_ms();
-        // Any policy, signed or not, as `resolve` has applied it since D4; counted (ER35 PR B).
-        let read = super::capability_ops::AuthzRead::resolve_reach(&self.ctx, Door::Caller);
+        let read = super::capability_ops::AuthzRead::new(&self.ctx, Door::Caller);
         let mut out = Vec::new();
         for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&self.ctx.kv_state, "cap/") {
             if is_cap_locality_key(&key) { continue; }

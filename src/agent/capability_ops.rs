@@ -426,26 +426,25 @@ pub(super) enum Door {
     Background,
 }
 
-/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): one read's view of
-/// the `sys/capauthz/{ns}/{name}` policies. An advertiser is admitted unless a policy governs its capability and its
-/// signature-verified role claim holds none of the required roles.
+/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): one read's view of the
+/// policies over who may provide a capability ([`super::standing::policy`]). `resolve`, the gateway's lookups, `/a2a` and its card,
+/// sharding, the requirement paths, wiring and wired dispatch (a group's contributors too), demand, `watch_capabilities`, the
+/// membership governor (peers and this node itself) and the coverage-gap detector all ask here, and all get the same answer.
 ///
-/// **Only a signed policy reaches the widened doors** (round 2, B1): a policy signed under a key this node trusts for
-/// its signer ([`super::capauthz::PolicyRead::Verified`]) applies at every door — wiring and wired dispatch, demand,
-/// the gateway's lookups, `/a2a`, sharding, the requirement paths, the watches, the membership governor (peers and
-/// this node itself) and the coverage-gap detector. A legacy unsigned policy, or one that does not verify, applies at
-/// `resolve` / `resolve_for_caller` only ([`AuthzRead::resolve_reach`]) — what it decided before — and is counted on
-/// `cap_authz_unsigned_policies` at a caller-facing door. No policy, or a build without `compliance`: admitted.
+/// An advertiser is admitted unless a policy governs the capability and its signature-verified role claim holds none of the
+/// roles required. Where a policy stands in the store that no listed authority signed, and none that one did is known, nobody
+/// is; a node that lists no authority for policies admits everybody. The advertisement itself spreads all the same: a resolver
+/// declines to act on it, and no write is refused.
 ///
-/// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each
-/// unverified policy it met once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
+/// `/mcp` tools are outside this: an MCP tool is not a `cap/` advertisement.
+///
+/// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each capability
+/// with a policy that does not verify once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
 /// process; a background read counts nothing. Policies are read once per read.
 pub(super) struct AuthzRead<'a> {
     ctx:        &'a TaskCtx,
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
     door:       Door,
-    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
-    any_policy: bool,
     #[cfg(feature = "compliance")]
     tally:      std::cell::RefCell<AuthzTally>,
 }
@@ -453,50 +452,40 @@ pub(super) struct AuthzRead<'a> {
 #[cfg(feature = "compliance")]
 #[derive(Default)]
 struct AuthzTally {
-    policies:   ahash::AHashMap<(Arc<str>, Arc<str>), super::capauthz::PolicyRead>,
+    policies:   ahash::AHashMap<(Arc<str>, Arc<str>), super::standing::Policy>,
     refused:    ahash::AHashSet<NodeId>,
     unverified: ahash::AHashSet<(Arc<str>, Arc<str>)>,
 }
 
 impl<'a> AuthzRead<'a> {
-    /// A read at `door`, applying signed policies only.
     pub(super) fn new(ctx: &'a TaskCtx, door: Door) -> Self {
-        Self { ctx, door, any_policy: false, #[cfg(feature = "compliance")] tally: Default::default() }
-    }
-
-    /// `resolve`'s reach: any policy, verified or not — what an unverified policy has decided since D4, kept so no
-    /// upgrade step weakens what is enforced today. `resolve` / `resolve_for_caller` read it at [`Door::Caller`];
-    /// `watch_capabilities`' re-read at [`Door::Background`], so it matches its first snapshot (R2-3) silently.
-    pub(super) fn resolve_reach(ctx: &'a TaskCtx, door: Door) -> Self {
-        Self { ctx, door, any_policy: true, #[cfg(feature = "compliance")] tally: Default::default() }
+        Self { ctx, door, #[cfg(feature = "compliance")] tally: Default::default() }
     }
 
     /// Is `advertiser` admitted to provide `cap` in this read?
     pub(super) fn admits(&self, advertiser: &NodeId, cap: &Capability) -> bool {
         #[cfg(feature = "compliance")]
         {
-            use super::capauthz::PolicyRead;
+            use super::standing::Policy;
             let key = (Arc::clone(&cap.namespace), Arc::clone(&cap.name));
             let policy = {
                 let mut t = self.tally.borrow_mut();
                 t.policies.entry(key.clone())
-                    .or_insert_with(|| super::capauthz::read_policy(self.ctx, &cap.namespace, &cap.name))
+                    .or_insert_with(|| super::standing::policy(self.ctx, &cap.namespace, &cap.name))
                     .clone()
             };
-            let required = match policy {
-                PolicyRead::Open => return true,
-                PolicyRead::Verified(r) => r,
-                PolicyRead::Unverified(r) => {
-                    self.tally.borrow_mut().unverified.insert(key);
-                    if !self.any_policy { return true; }
-                    r
-                }
-            };
-            if super::capauthz::advertiser_authorized(self.ctx, advertiser, &required) {
-                return true;
+            if matches!(policy, Policy::Ignored | Policy::Closed) {
+                self.tally.borrow_mut().unverified.insert(key);
             }
-            self.tally.borrow_mut().refused.insert(advertiser.clone());
-            false
+            let admitted = match policy {
+                Policy::Open | Policy::Ignored => true,
+                Policy::Roles(roles) => super::rbac::advertiser_authorized(self.ctx, advertiser, &roles),
+                Policy::Closed => false,
+            };
+            if !admitted {
+                self.tally.borrow_mut().refused.insert(advertiser.clone());
+            }
+            admitted
         }
         #[cfg(not(feature = "compliance"))]
         {
@@ -524,8 +513,8 @@ impl Drop for AuthzRead<'_> {
             let refused_nodes: Vec<String> = t.refused.iter().map(|n| n.to_string()).collect();
             let unverified_caps: Vec<String> = t.unverified.iter().map(|(ns, n)| format!("{ns}/{n}")).collect();
             warn!(refused = ?refused_nodes, unverified_policies = ?unverified_caps,
-                "capauthz: routed around advertisers lacking a required role; an unsigned or unverified policy applies \
-                 at resolve only (re-issue it with set_capability_authz) — further warnings for 10 s suppressed");
+                "advertisers lack a role that a policy requires, or a policy in the store is signed by no authority on this \
+                 node's list (make one with `mycelium authority capability-policy`); further warnings for 10 s suppressed");
         }
     }
 }

@@ -50,23 +50,7 @@ fn node() -> NodeId {
 #[test]
 fn every_signing_site_signs_the_pinned_bytes() {
     let sk = key();
-    let vk = sk.verifying_key().to_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
-
-    // A member removal (owner-signed under the authority's key).
-    {
-        let removal = crate::membership::MemberRemoval {
-            authority: crate::knowledge::IssuerId::new("authority/fleet").unwrap(),
-            node: node(),
-            keys: vec![[9u8; 32]],
-            seq: 3,
-            issued_at_ms: 1_794_000_000_123,
-            reason: "compromised".into(),
-        };
-        let sig = crate::tls::sign_bytes(&sk, &removal.canonical_bytes());
-        assert!(crate::tls::verify_bytes(&vk, &removal.canonical_bytes(), &sig));
-        out.push(("root.member_removal".into(), hex(&sig)));
-    }
 
     // A knowledge record.
     {
@@ -85,6 +69,7 @@ fn every_signing_site_signs_the_pinned_bytes() {
     #[cfg(feature = "compliance")]
     {
         use crate::agent::{AuditAction, AuditCheckpoint, AuditOutcome, AuditRecord, RoleClaim, SignedAuditCheckpoint, SignedAuditRecord, SignedRoleClaim};
+        let vk = sk.verifying_key().to_bytes();
         let rec = AuditRecord {
             node_id: node(),
             seq: 7,

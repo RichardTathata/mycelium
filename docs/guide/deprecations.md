@@ -232,6 +232,7 @@ the notice.
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed, which now closes its capability |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13371,3 +13372,38 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 290. An authority over the fleet is a key of its own, and never a node's (3.0.0)
+
+**What changes.**
+
+- **A member's removal and a policy over a capability count when a key on the reader's list signed them**, a pair of Ed25519 and
+  ML-DSA-65, for this fleet. New in the configuration: `membership_authorities` and `capability_authorities`
+  (`GOSSIP_MEMBERSHIP_AUTHORITIES`, `GOSSIP_CAPABILITY_AUTHORITIES`), read at the start.
+- **A node's own key is no authority.** `member:…` in either list refuses the start. A node's key is replaced, retired and certified
+  for a time, and what it signed for good would fall with it.
+- **`mycelium authority`** makes the key and signs, offline; it had no command. The file it writes is text that a person can read, and a
+  node takes it only when the text is what the record says. `mycelium authority carry` (`POST /gateway/authority/carry`,
+  `GossipAgent::carry_standing_record`) hands it to a member.
+- **A policy that no listed authority signed closes the capability**: nobody qualifies. It was applied at `resolve` alone. On a node that
+  lists no authority every policy is ignored; it was applied at `resolve`.
+- **What a node has counted it keeps**, in the identity journal and against a deletion or an older record in the shared store.
+- **Removed:** `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`,
+  `set_capability_authz_signed`, `set_capability_authz_via_consensus`, the module `mycelium::membership`, `CapAuthzAuthorities`, and
+  the slot family `capauthz/`.
+
+`GET /gateway/identity/revoked` also has `standing`: each removal and policy in force at the node, and the key it rests on.
+
+**Why no round of consensus** (#1127). A policy counts by its signature, whoever carries it, so a round could neither add to it nor take from
+it, and a slot is decided once and for all. If several operators have to agree, the policy needs two authorities' signatures: that is
+**not built**.
+
+**What to do.** [Removing a member](../operations/cert-rotation.md#removing-a-member) and
+[who may provide a capability](../operations/rbac.md#who-may-provide-a-capability) have the steps. Sign again what stands: a record that 2.x made is
+refused as that.
+
+**Will the compiler tell me?** For the calls. Not for a policy written without an authority's signature: `cap_authz_unsigned_policies` on
+`/stats` counts it, and the log names it.
+
+- ***Check:*** `cargo test --lib --features compliance -- standing_tests capauthz_door_tests authority::tests`; `cargo test -p mycelium-core --features tls --lib tls::standing`.
+- **Code:** `mycelium-core/src/tls/standing.rs`, `src/agent/standing.rs`, `src/authority.rs`.

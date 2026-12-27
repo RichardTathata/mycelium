@@ -1809,10 +1809,9 @@ pub mod kv_ns {
     /// refused instead. Self-owned (`sys/` tripwire), never written for another node.
     pub const CALLER_CONTEXT: &str = "sys/caller-context/";
 
-    /// Member removals (closure plan C5). Key: `sys/membership/removed/{node}`, value: the
-    /// operator-signed `SignedMemberRemoval` as JSON. Written by the node that accepted it, so the
-    /// removal spreads by gossip as well as by direct offer; every reader verifies it before
-    /// applying it, so a forged entry does nothing.
+    /// Members removed. Key: `sys/membership/removed/{node}`, value: the
+    /// [`StandingRecord`](crate::tls::standing::StandingRecord) an authority signed. Written by the node it was handed
+    /// to, and again by any that has counted it and finds it gone; a reader counts one only under a key on its own list.
     pub const MEMBERSHIP_REMOVED: &str = "sys/membership/removed/";
 
     /// Persistent quorum evidence namespace (library-internal — do not write from application code).

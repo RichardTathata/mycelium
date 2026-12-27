@@ -1,7 +1,7 @@
 //! **`mycelium tls renew`**: certificates made again before they end, at the CA's directory and from the certificates alone.
 //!
 //! The CA's host sees no fleet, so it cannot know which keys were revoked or which members removed. The operator brings that as a
-//! file, [`Ended`], read from a gateway (`mycelium identity revocations --records --format json`), or says that there is none.
+//! file, [`Ended`](crate::tls_renew::Ended), read from a gateway (`mycelium identity revocations --records --format json`), or says that there is none.
 //! Each revocation in it proves itself and is checked here; the gateway is trusted for the list being whole. **A mistake is
 //! soft**: the fleet counts a revocation of a key whatever certificate the key has, so a renewed one brings nothing back.
 
@@ -44,7 +44,7 @@ impl Ended {
         if let Some(node) = doc["node"].as_str() {
             return Err(format!("it is the list of {node} alone, and says nothing of the other nodes' keys: {hint}, without --node"));
         }
-        let listed_at_ms = doc["listed_at_ms"].as_u64().ok_or_else(|| format!("it does not say when it was made: {hint}"))?;
+        let listed_at_ms = doc["listed_at_ms"].as_u64().filter(|ms| *ms > 0).ok_or_else(|| format!("it does not say when it was made: {hint}"))?;
         let mut out = Self { listed_at_ms, ..Self::default() };
         for m in members {
             let name = m.as_str().unwrap_or_default();
@@ -61,15 +61,25 @@ impl Ended {
         Ok(out)
     }
 
+    /// How old the list is by the clock of this host, for the person who renews.
+    pub fn age(&self, now_ms: u64) -> String {
+        let made = tls::utc(self.listed_at_ms);
+        let Some(old) = now_ms.checked_sub(self.listed_at_ms) else {
+            return format!("the list of what the fleet revoked is dated {made}, AHEAD OF THIS HOST'S CLOCK ({}): one of the two clocks is wrong", tls::utc(now_ms));
+        };
+        let age = match old / 60_000 { m @ 0..=119 => format!("{m} minutes"), m @ 120..=2_879 => format!("{} hours", m / 60), m => format!("{} DAYS", m / 1_440) };
+        format!("the list of what the fleet revoked was made {made}, {age} ago; what it revoked since is not on it")
+    }
+
     /// Why `node`'s `key` is not to be certified again, and what to do instead.
     pub fn why(&self, node: &NodeId, key: &[u8; 32]) -> Option<String> {
         if self.members.contains(node) {
             return Some(format!(
                 "{node} was removed from the fleet, and a removal is of the name, for good. The machine comes back only under another node \
-                 id: `mycelium tls issue --node <new ip:port>`"
+                 id: `mycelium tls issue --ca-dir <dir> --node <new ip:port> --out <dir>`"
             ));
         }
-        self.keys.contains(&(node.clone(), *key)).then(|| format!("its key was revoked, so nobody would believe it. Issue a new key: `mycelium tls issue --node {node} --force`"))
+        self.keys.contains(&(node.clone(), *key)).then(|| format!("its key was revoked, so nobody would believe it. Issue a new key: `mycelium tls issue --ca-dir <dir> --node {node} --out <dir> --force`"))
     }
 }
 
@@ -85,7 +95,7 @@ fn proven(bytes: &[u8], ca: &FleetProfile) -> Option<(NodeId, [u8; 32])> {
     (ranks && r.verify_signature(ca.fleet)).then(|| (r.revocation.node_id.clone(), r.revocation.revoked_key))
 }
 
-fn first_certificate(pem: &str) -> Option<Vec<u8>> {
+pub(crate) fn first_certificate(pem: &str) -> Option<Vec<u8>> {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
     CertificateDer::from_pem_slice(pem.as_bytes()).ok().map(|c| c.to_vec())
 }
@@ -169,17 +179,22 @@ mod tests {
         let read = |change: &dyn Fn(&mut serde_json::Value)| { let mut d = whole.clone(); change(&mut d); Ended::from_json(&d.to_string(), &profile) };
         let of_one = read(&|d| d["node"] = "10.0.0.1:7000".into()).unwrap_err();
         let undated = read(&|d| { d.as_object_mut().unwrap().remove("listed_at_ms"); }).unwrap_err();
+        let no_time = read(&|d| d["listed_at_ms"] = 0.into()).unwrap_err();
         let ended = read(&|_| {}).unwrap();
+        let ages = [4_999, 5_000 + 60_000 * 7, 5_000 + 3_600_000 * 5, 5_000 + 86_400_000 * 3].map(|now| ended.age(now));
         // The third is not on the CA's list as ended: only the fleet's says so.
         let (cert, _) = crate::issue_node_cert(&ca, &node(3), &dir.join("made-3")).unwrap();
         let removed = renew(&ca, &cert, &dir.join("out"), &ended);
         let nothing = !dir.join("out").exists();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(of_one.contains("alone") && of_one.contains("without --node"), "{of_one}");
-        assert!(undated.contains("when it was made"), "{undated}");
+        assert!(undated.contains("when it was made") && no_time == undated, "{undated} {no_time}");
+        for (age, says) in ages.iter().zip(["AHEAD OF THIS HOST'S CLOCK", " 7 minutes ago", " 5 hours ago", " 3 DAYS ago"]) {
+            assert!(age.contains(says), "{age}");
+        }
         assert_eq!((ended.unproven, ended.listed_at_ms, ended.keys.len()), (1, 5_000, 1));
         assert!(ended.keys.iter().all(|(n, key)| *n == node(1) && ended.why(n, key).is_some_and(|w| w.contains("revoked"))));
         let Outcome::Refused(why) = removed else { panic!("RENEWED: a removed member: {removed:?}") };
-        assert!(why.contains("another node id") && nothing, "{why}");
+        assert!(why.contains("another node id") && why.contains("--ca-dir <dir> --node <new ip:port> --out <dir>") && nothing, "{why}");
     }
 }
