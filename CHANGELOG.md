@@ -235,6 +235,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the stem pulled and served its bytes, though it never installed them.
 - **A publisher key is read by one strict parser** (#1130). `--trusted` and `--reviewer` panicked on a key with a multi-byte character
   across a pair of digits, and took `+f` for a byte; a host policy built in code took white space.
+- **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
+  signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
+  machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
+  the CA keys it was tried against, for as long as the node holds the record. The chain and the dates are judged each time, as before.
+- **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
+  judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
+  clock was right again.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
