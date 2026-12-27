@@ -741,12 +741,13 @@ impl FederationClient {
             s.resolver.resolve(&self.partner, export).map_err(ClientError::Resolve)?;
             s.pool.admit(&self.partner, &[]).map_err(ClientError::Outcome)?
         };
+        let mut slot = Slot { client: self, gateway: Some(first.clone()) };
         let mut attempted = vec![first.clone()];
         let mut gateway = first;
         loop {
             let Some(ep) = self.endpoint(&gateway) else {
                 // A pool id with no endpoint is a configuration fault, treated as a silent gateway.
-                match self.silent(repeatability, &mut attempted, "gateway id has no endpoint") {
+                match self.silent(repeatability, &mut attempted, &mut slot, "gateway id has no endpoint") {
                     Ok(next) => { gateway = next; continue; }
                     Err(e) => return Err(e),
                 }
@@ -769,22 +770,20 @@ impl FederationClient {
             let resp = match sent {
                 Ok(r) => r,
                 Err(e) if pin_mismatch(&e).is_some() => {
-                    // The slot comes back — the gateway is not busy, it is not the partner — and the
-                    // call ends here rather than becoming `DeliveryUnknown`, because the handshake
-                    // failed: nothing was sent, so a non-repeatable call stays retryable.
-                    self.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.partner);
+                    // The call ends here rather than becoming `DeliveryUnknown`: the handshake failed, so nothing was
+                    // sent to this gateway.
                     return Err(ClientError::Tls(TlsRefusal::PinMismatch {
                         gateway: gateway.clone(),
                         presented: pin_mismatch(&e).map(|m| crate::federation::pinning::hex32(&m.presented)),
                     }));
                 }
-                Err(e) => match self.silent(repeatability, &mut attempted, &e.to_string()) {
+                Err(e) => match self.silent(repeatability, &mut attempted, &mut slot, &e.to_string()) {
                     Ok(next) => { gateway = next; continue; }
                     Err(err) => return Err(err),
                 },
             };
             // Critical section 2: the slot comes back whatever the answer was.
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.partner);
+            drop(slot);
             let status = resp.status().as_u16();
             let value: serde_json::Value = match resp.text().await {
                 Ok(t) => serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)),
@@ -808,9 +807,28 @@ impl FederationClient {
         }
     }
 
-    fn silent(&self, repeatability: Repeatability, attempted: &mut Vec<String>, reason: &str) -> Result<String, ClientError> {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        on_gateway_silent(&mut s.pool, &self.partner, repeatability, attempted, reason).map_err(ClientError::Outcome)
+    fn silent(&self, repeatability: Repeatability, attempted: &mut Vec<String>, slot: &mut Slot<'_>, reason: &str) -> Result<String, ClientError> {
+        slot.gateway = None; // `on_gateway_silent` gives this one back, and takes the next
+        let next = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            on_gateway_silent(&mut s.pool, &self.partner, repeatability, attempted, reason).map_err(ClientError::Outcome)?
+        };
+        slot.gateway = Some(next.clone());
+        Ok(next)
+    }
+}
+
+/// One call's slot at a partner's gateway: given back however the call ends, a caller that stops waiting for it included.
+struct Slot<'a> {
+    client: &'a FederationClient,
+    gateway: Option<String>,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if let Some(gateway) = self.gateway.take() {
+            self.client.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.client.partner);
+        }
     }
 }
 

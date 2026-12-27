@@ -301,6 +301,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
+  after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after
