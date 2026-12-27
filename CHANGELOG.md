@@ -371,7 +371,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   clock was right again.
 - **A shutdown replays as recorded for every loop** (#1107; builds with `sim` only). It records its place among the loops' waits twice, and a
   replay's shutdown waits for that place; until now only the tally heartbeat's stop was recorded. `sim_seam::fence` replaces `stop_point`,
-  `step_or_stop`, `tick_or_stop` and `Waited`. Twelve background loops now look at the shutdown before their timer, so none does one more
+  `step_or_stop`, `tick_or_stop` and `Waited`. Thirteen background loops now look at the shutdown before their timer, so none does one more
   pass after it. A bundle with a shutdown in it is recorded again.
 - **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
   release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every

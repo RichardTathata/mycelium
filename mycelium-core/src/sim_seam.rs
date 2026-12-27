@@ -283,13 +283,27 @@ pub(crate) mod installed {
     pub fn install(ctx: SimContext) -> Option<SimContext> {
         EPOCH.with(|e| e.set(LAST_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1));
         BOUNDS.with(|b| b.borrow_mut().clear());
+        STRANGERS.with(|s| s.borrow_mut().clear());
         CTX.with(|c| c.borrow_mut().replace(ctx))
     }
 
     thread_local! {
         /// How many [`Deadline`](super::Deadline)s each site has made under this thread's kernel.
         static BOUNDS: RefCell<std::collections::HashMap<String, u64>> = RefCell::new(Default::default());
+        /// The streams a replay held a wait on, with no wait anywhere in the trace ([`super::waits_not_recorded`]).
+        static STRANGERS: RefCell<std::collections::BTreeSet<String>> = RefCell::new(Default::default());
     }
+
+    /// Note `stream`, on which a wait is held, if this node's recording has no wait on it at all.
+    pub fn note_held(stream: &str) {
+        use mycelium_sim::trace::ChoiceKind;
+        let known = CTX.with(|c| c.borrow().as_ref().is_none_or(|ctx| ctx.kernel.trace().entries().iter()
+            .any(|rec| rec.kind == ChoiceKind::Timer && rec.stream == stream && rec.node.as_deref() == Some(ctx.node.as_str()))));
+        if !known { STRANGERS.with(|s| s.borrow_mut().insert(stream.to_string())); }
+    }
+
+    /// See [`super::waits_not_recorded`].
+    pub fn strangers() -> Vec<String> { STRANGERS.with(|s| s.borrow().iter().cloned().collect()) }
 
     /// `site`, numbered by its use in this run.
     pub fn numbered(site: String) -> String {
@@ -869,8 +883,18 @@ const ARBITER_PATIENCE_MS: u32 = 600_000;
 /// recording never took, and diverges by name.
 #[cfg(feature = "sim")]
 async fn hold_past_the_last(stream: &str) {
-    if installed::next_own_timer(stream).is_none() { nothing_moves().await; }
+    if installed::next_own_timer(stream).is_none() {
+        installed::note_held(stream);
+        nothing_moves().await;
+    }
 }
+
+/// The streams on which the last replay of this thread **held a wait that its recording has nowhere**, sorted; also after
+/// [`take`]. A build with a loop more, or with a wait more in a pass, waits there and the shutdown ends it, so the replay consumes the
+/// whole trace and says nothing: read this to see it. A wait that the recorded run began and never completed, a timer longer than the
+/// run or one that its other side always beat, stands here too: a test names those.
+#[cfg(feature = "sim")]
+pub fn waits_not_recorded() -> Vec<String> { installed::strangers() }
 
 #[cfg(feature = "sim")]
 async fn wait_turn(op: &'static str, stream: &str, nominal_ms: u64) {
@@ -2433,6 +2457,39 @@ mod tests {
         GIVE_UP_AFTER.with(|g| g.set(std::time::Duration::from_millis(300)));
         sleep_ms("loop", 5).await;
         sleep_ms("loop", 5).await;
+    }
+
+    /// **A build with one loop more replays an old recording to its end, and the loop's stream is named.** Seen failing first: nothing
+    /// told of it. A loop that the recording has is not named, though its last wait is held.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_loop_the_recording_does_not_have_is_named() {
+        async fn node(loops: &'static [&'static str]) {
+            let (stop, _) = tokio::sync::watch::channel(false);
+            let tasks: Vec<_> = loops.iter().map(|name| {
+                let mut stop = stop.subscribe();
+                tokio::spawn(async move {
+                    let mut tick = interval_ms(*name, 30, tokio::time::MissedTickBehavior::Skip);
+                    loop { tokio::select! { biased; _ = stop.wait_for(|v| *v) => return, _ = tick.tick() => {} } }
+                })
+            }).collect();
+            sleep_ms("one", 100).await;
+            fence(FENCE_BEGIN).await;
+            fence(FENCE_STOP).await;
+            stop.send_replace(true);
+            for t in tasks { if let Err(e) = t.await { std::panic::resume_unwind(e.into_panic()); } }
+        }
+        install_recording();
+        node(&["old"]).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        for (loops, named) in [(&["old"][..], vec![]), (&["old", "new"][..], vec!["new".to_string()])] {
+            install_replaying_trace(trace.clone());
+            pause_clock_for_replay();
+            node(loops).await;
+            let ctx = installed::take().expect("installed");
+            resume_clock_after_replay();
+            assert!(ctx.kernel.is_exhausted());
+            assert_eq!(waits_not_recorded(), named);
+        }
     }
 
     /// A node cut off, its loops aborted with no shutdown: the replay's loop is held at the wait the recording never completed.
