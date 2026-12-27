@@ -168,3 +168,27 @@ async fn a_shutdown_releases_a_groups_claim() {
     }
     b.shutdown().await;
 }
+
+/// **A node that leaves does not take its claims up again**: with the shutdown's release done, the consumers that wait at the same
+/// node stay without. Seen failing first: one of them held the claim within a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leaving_node_takes_no_claim_up_again() {
+    use tokio_stream::StreamExt as _;
+    let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+    let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let mk = || Box::pin(super::log_group_events(Arc::clone(&a.task_ctx), "leave.s".into(), "g".into()));
+    let mut first = mk();
+    put_log(&a, "leave.s", 0x100, "10.0.0.1:1", "x");
+    assert_eq!(tokio::time::timeout(Duration::from_secs(15), first.next()).await.expect("served").expect("open")["hlc"], 0x100);
+    let _waiting: Vec<_> = (0..4).map(|_| mk()).collect();
+    a.task_ctx.soft_state_gate.close();
+    super::release_log_claims(&a.task_ctx);
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        assert!(crate::consensus::live_decision(&a.task_ctx.kv_state, "clog/leave.s/g/claim").is_none(), "taken up again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}

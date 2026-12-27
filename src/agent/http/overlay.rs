@@ -830,7 +830,8 @@ impl Drop for LogClaim {
 }
 
 /// Releases the claims of this node's consumers, for a shutdown: before its flush, so that the release reaches the others and a
-/// consumer at another node need not wait for the lease to run out. Each stream ends with its claim.
+/// consumer at another node need not wait for the lease to run out. Each stream ends with its claim. Called with the soft-state gate
+/// closed, which stops this node's other consumers from taking the claim up again; a claim under way at that moment can still win.
 #[cfg(feature = "consensus")]
 pub(crate) fn release_log_claims(ctx: &Arc<TaskCtx>) {
     let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
@@ -894,8 +895,11 @@ pub(super) fn log_group_task(
         // let it converge, then read the authoritative committed holder. Exactly one wins; losers
         // stand by WITHOUT releasing (their losing commit is LWW-overwritten by the winner's —
         // tombstoning would clear the winner's claim). The lease gives failover if the holder dies.
+        // This node has begun its shutdown and releases its claims (`release_log_claims`): none is taken or renewed after that. The
+        // shutdown signal comes later, after the flush.
+        let leaving = || task_ctx.soft_state_gate.is_closed();
         let (mut token, mut until) = loop {
-            if tx.is_closed() || *shutdown.borrow() { return; }
+            if tx.is_closed() || *shutdown.borrow() || leaving() { return; }
             let began = mycelium_core::sim_seam::mono_instant();
             let won = matches!(
                 crate::consensus::outcome(overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()).await),
@@ -930,6 +934,10 @@ pub(super) fn log_group_task(
             }
             let lapsed = mycelium_core::sim_seam::sleep_ms("clog/lease", left.as_millis() as u64);
             tokio::pin!(lapsed);
+            if leaving() {
+                active.store(false, std::sync::atomic::Ordering::Release);
+                return;
+            }
             if last_renew.elapsed() >= renew_every {
                 let began = mycelium_core::sim_seam::mono_instant();
                 let still = tokio::select! { biased;

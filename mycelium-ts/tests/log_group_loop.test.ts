@@ -43,6 +43,13 @@ test("a refusal leaves the loop", async () => {
   expect(String(error)).toContain("401");
 });
 
+test("a page in place of the stream leaves the loop", async () => {
+  const page: Answer = (res) => { res.writeHead(200, { "content-type": "text/html" }).end("login"); };
+  const { asked, error } = await run([page, page], async () => undefined);
+  expect(asked).toBe(1);
+  expect(String(error)).toContain("text/html");
+});
+
 test.each([new Error("no"), new TypeError("the handler's own")])("the handler's error leaves the loop: %s", async (thrown) => {
   const { asked, error } = await run([ended(1), ended(2)], async () => { throw thrown; });
   expect(asked).toBe(1);

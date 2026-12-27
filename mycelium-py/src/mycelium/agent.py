@@ -244,6 +244,10 @@ async def _raise_if_stream_refused(resp: httpx.Response, stream: str) -> None:
     as :class:`ProtectedStreamError`, and any other refusal as the :class:`httpx.HTTPStatusError` it is — never
     as the SSE reader's content-type error."""
     if resp.status_code < 400:
+        # The reader's own error for this is a transport error, which a loop that subscribes again takes for a lost connection.
+        content = resp.headers.get("content-type", "")
+        if content.partition(";")[0].strip().lower() != "text/event-stream":
+            raise RuntimeError(f"not the gateway's event stream: HTTP {resp.status_code}, content type {content!r} (a proxy's page?)")
         return
     await resp.aread()
     _raise_if_protected(resp, stream=stream)
