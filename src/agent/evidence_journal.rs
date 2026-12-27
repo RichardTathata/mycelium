@@ -132,10 +132,12 @@ pub(crate) struct PendingRefusal {
 
 #[cfg(all(feature = "gateway", feature = "tls"))]
 impl PendingRefusal {
-    /// Wait for the record, and let `settle` do what follows from it. The place is given back after that.
+    /// Wait for the record, and let `settle` do what follows from it, or from its not coming in time. The place is given back when
+    /// the writer is done with the record: one that is only late is still in the queue.
     pub(crate) async fn settled(self, settle: impl FnOnce(Result<Appended, JournalError>)) {
-        let Self { pending, place } = self;
+        let Self { mut pending, place } = self;
         settle(pending.written().await);
+        pending.left_the_queue().await;
         drop(place);
     }
 }

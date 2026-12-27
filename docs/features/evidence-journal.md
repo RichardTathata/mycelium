@@ -73,8 +73,12 @@ gateway call. Reading one record back by its hash is
   once a minute. So few, because a permit's record is written after those ahead of it, each with a sync of its own, and has to be on disk
   within [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms).
 - **So refusals can be hidden, on purpose.** Whoever is refused often enough keeps the 32 places taken, and refusals that come then,
-  his own or another caller's, leave no record. **Nothing limits that yet for each caller**; the counter shows that it happens, not
+  his own or another caller's, leave no record. Whoever is **permitted** often enough can do it too, for less: his records are written
+  between the refusals', so their places come free more slowly (32 of 100 refusals were recorded beside 600 such callers, 12 beside
+  1,100). **Nothing limits that yet for each caller**; the counter shows that it happens, not
   who did it (#1079).
+- **A refusal just answered can be missing after a crash**, or after a shutdown that ran out of time: up to 32, whose records had not
+  reached the disk. Nothing shows it. A permit is never missing so: its action waits for the record.
 - **A flood of permits still stops permits**, and so does a flood at a door under the `observe` profile, which lets run what it
   records as refused: both kinds of record are waited for, and take their places like any permit.
 - **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. While the disk keeps up, every

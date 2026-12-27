@@ -11550,7 +11550,7 @@ Wire **v12** unchanged.
 
 - **A refusal's answer does not wait for its record.** Until now it waited for the disk as a permit's does, and with the `Strict` profile
   and a slow or broken disk it became `evidence_not_recorded`. Now it is answered as itself, at once, and the record and its
-  reference in the audit chain follow.
+  reference in the audit chain follow. A place is taken until the writer is done with the record, however long the disk stands still.
 - **At most 32 refusals wait for the disk**, at all doors of the node together, a provider's included. One more is answered and **not
   recorded**, under either profile: no journal record, no reference in the chain, no attempt in the actor's history. It is counted
   on `GET /stats`, `evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned
@@ -11563,8 +11563,9 @@ Wire **v12** unchanged.
 **Why.** A refusal is complete once it is answered, and nothing waits for its record. A permit is not: the action waits.
 
 **Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: `docs/operations/audit.md` §10 says what
-to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**, his own or another's; no
-limit for each caller is built yet. Code or a test that reads a refusal's record as soon as it has the answer: wait for the record. A policy
+to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**, his own or another's, and so
+can one who is permitted often enough; no limit for each caller is built yet. **Up to 32 refusals just answered can be missing after a crash**,
+or a shutdown that ran out of time, and nothing shows it. Code or a test that reads a refusal's record as soon as it has the answer: wait for the record. A policy
 whose rule counts refusals over a window counts too few while refusals are left out. A tool that pins the guarantee at revision 2.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit

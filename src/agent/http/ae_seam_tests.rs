@@ -990,6 +990,31 @@ async fn a_flood_of_refusals_leaves_room_for_a_permit() {
     assert_eq!((left_out, recorded), ((FLOOD - WAITING) as u64, ((WAITING, 1), WAITING + 1)));
 }
 
+/// **A refusal keeps its place until the writer is done with its record**, not until the wait for it is over (#1213's second review). The
+/// disk stands still for six waits of 200 ms while refusals keep coming: 32 are in the queue at the end of it, and a permit goes
+/// ahead once the disk is back. Seen failing first: each wait that ran out let 32 more in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_stands_still_holds_no_more_refusals_than_may_wait() {
+    use super::super::evidence_journal::EvidenceProfile;
+    use super::authz::ENFORCEMENT_POINT_MCP;
+    let node = SlowDisk::up(EvidenceProfile::Strict, 200).await;
+    let began = std::time::Instant::now();
+    let mut asked = 0;
+    while began.elapsed() < Duration::from_millis(1_300) {
+        assert_eq!(node.call("tool:denied", ENFORCEMENT_POINT_MCP).await, "denied");
+        asked += 1;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let left_out = node.left_out();
+    node.agent.task_ctx.evidence_journal.get().unwrap().set_ack_timeout_ms(10_000);
+    let permit = tokio::spawn(node.call("tool:allowed", ENFORCEMENT_POINT_MCP));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    node.hold.store(0, Ordering::SeqCst);
+    let permit = permit.await.unwrap();
+    let (recorded, _) = node.down().await;
+    assert_eq!((permit.as_str(), recorded, left_out), ("proceeds", (32, 1), asked - 32));
+}
+
 /// **Permits that wait do not push out a refusal** (#1213's review): the limit is on the refusals that wait. Two hundred permits wait for
 /// a disk that does not answer, and ten refusals beside them are recorded. Seen failing with the limit on everything that
 /// waits: none was, so callers of a permitted tool could hide them.
