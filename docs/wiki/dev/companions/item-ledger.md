@@ -84,7 +84,9 @@ it asks of a disk.
   records looks like a crash, and the history is then called whole. A file that a rewrite or an opening made has its mark
   synced with it, so this never reaches further back than the last sync but one.
 - **One sync at a time.** Linux tells one of the calls that sync a file of a failed write-back, and answers the next that all
-  is well. Two at once could therefore say "synced" for what is lost.
+  is well. Two at once could therefore say "synced" for what is lost. A caller that waits asks for what was written when it
+  called, so all that wait share the next sync, and steady work keeps nobody waiting. A sync that panics is ended by a guard,
+  and counts as failed.
 - **A record's checksum covers its place:** fleet, store, file number and offset. A length that was hit is seen as damage and
   not as the end of the file, and a record of another file or place never counts. A checksum sees faults, not forgery.
 - **Written, then held; never the lock while writing.** An advance or a completion marks its item, is written with the lock
@@ -123,5 +125,6 @@ the protocol's model uses. Each planted fault (one for each rule, 87) fails at l
 `a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores` works at both stores between any two steps of a
 pass; a test of two stores at rest cannot see what that one is for.
 
-**Not built here:** leases, messages on the wire, roles. **Not protected against:** a member that sends false
+**Who serves, and how two stores become one:** [item-ledger-roles](item-ledger-roles.md). **Not built:** the driver, and the
+messages' encoding. **Not protected against:** a member that sends false
 completions.

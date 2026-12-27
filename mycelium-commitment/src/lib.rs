@@ -425,7 +425,8 @@ pub struct Awarded {
 }
 
 /// An award committed through a consensus round (CN2), with item 1's commit receipt: the cluster
-/// agreed, and `commit.local_durability` says whether *this* node has it on disk — two statements.
+/// agreed, and `commit.local_durability` says whether *this* node has it on disk — two statements. On what the first
+/// rests is at [`commit_award_linearizable`](ContractNet::commit_award_linearizable).
 #[derive(Clone, Debug)]
 pub struct AwardedLinearizable {
     pub award: Award,
@@ -981,6 +982,10 @@ impl ContractNet {
     /// [`CommitmentRefusal::AwardUnknown`]: the award may have committed elsewhere, and a retry
     /// resolves it. The commit receipt says what the cluster agreed and, separately, whether this
     /// node has it on disk.
+    ///
+    /// **What "agreed" rests on.** Usually this node counted a quorum's votes. When another proposer carried this round
+    /// through, it rests on this node's own acceptance and one gossiped decision record, which holds no votes and no
+    /// signature: a member that heard the round could have written it (`mycelium::ConsensusResult::Committed`).
     ///
     /// The committed record is reported **as what it is**: this requirement's award is `AlreadyAwarded`
     /// (unverified — any member that commits a forgery first holds the slot; see

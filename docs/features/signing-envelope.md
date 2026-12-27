@@ -6,7 +6,8 @@ One form for a signature. The signed bytes say what kind of record it is, which 
 so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
 identity key in this form, under a name of its own.
 
-**Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)); the
+**Signed in it today:** a gateway's statement of who is calling ([gateway caller identity](gateway-caller-identity.md)), and
+the end of the window it gives a call; a door's record that a [grant](grants.md) was used; the
 [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's descriptor —; the
 [consensus](consensus-electorates.md) messages; the CA's endorsement of a node's key; [AgentFacts](agentfacts.md), a
 node's document and each field; and an application's own data.

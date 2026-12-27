@@ -19,7 +19,8 @@ come back reversed relative to each other.
 - **Use it when** work arrives faster than it is done, workers come and go, and a stage should be drained by whoever is
   ready rather than dispatched by a scheduler.
 - **Not when** the work must happen exactly once at its destination: at-least-once delivery needs an idempotent effect,
-  which is a [destination commit](destination-commit.md); and not when no secondary and no WAL are configured, where a
+  which is a [destination commit](destination-commit.md). **After a change of the primary an item can be handed out twice, also
+  while its first worker still has it**: who has which item is in the primary's memory. The work must bear that; and not when no secondary and no WAL are configured, where a
   primary crash loses everything.
 
 ## Turn it on

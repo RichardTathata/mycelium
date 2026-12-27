@@ -433,7 +433,7 @@ above, the Dev-facing controls and their Ops runbooks:
 | Native gateway TLS | `GossipConfig::gateway_tls` | [gateway-tls](../operations/gateway-tls.md) |
 | Audit → SIEM/WORM export | `GossipAgent::with_audit_sink` (`AuditSink`) | [audit](../operations/audit.md) |
 | Audit retention (checkpoint/prune) | `audit_checkpoint` / `audit_prune_to_checkpoint` | [audit](../operations/audit.md) |
-| Compromise remediation | `rotate_identity_on_compromise` · `POST /gateway/identity/revoke` | [cert-rotation](../operations/cert-rotation.md) |
+| Compromise remediation | `rotate_identity_on_compromise` · `mycelium identity revoke --stolen-since` · `POST /gateway/identity/revoke` | [cert-rotation](../operations/cert-rotation.md) |
 | Authenticated identity (reject unsigned) | `require_identity_proofs` (`GOSSIP_REQUIRE_IDENTITY_PROOFS`) — **on by default** since post-360 row S, see below | [cert-rotation](../operations/cert-rotation.md) |
 | Sealed identity record (keys + proof in one entry) | `sys/identity-signed/{node}` — written automatically by every TLS node | [cert-rotation](../operations/cert-rotation.md) |
 | GDPR erasure (crypto-shred) | `SubjectKeyRegistry` (`encrypt_for`/`decrypt_for`/`destroy`) | [data-erasure](../operations/data-erasure.md) |

@@ -160,6 +160,8 @@ jobs:
       # every root integration test, by discovery (verification policy rule 3). A file gated on a
       # feature this line lacks (`decision_trace_replay`, `sim`) compiles empty here and runs below.
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
+      # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
+      - run: cargo test --features compliance --test cli_json
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
@@ -1523,6 +1525,8 @@ jobs:
     # are the proof the model can fail: one fault in each area, and a counterexample found.
     # Release, because the checker's inner loop is the whole cost (about 54 million states); without the release
     # profile's LTO and single codegen unit, which lengthen the build more than they shorten the run.
+    # A companion's stores (`src/{store,feed,world}.rs`, issues #1176 and #1181) are the crate's second subject: the design's
+    # model, and the state machine of `src/item_ledger/role/` held to it step by step. `store-scope.txt` is the longer list.
     name: Model (acceptor, Stateright)
     runs-on: ubuntu-latest
     # A fault in an engine function the model calls can make a run grow without end rather than fail (a promise
@@ -1723,6 +1727,7 @@ jobs:
         env:
           EVE_FLEET_CA: ${{ runner.temp }}/eve-ca
           RUST_LOG: warn,mycelium::agent::tasks=debug
+          TMPDIR: ${{ runner.temp }}
       - run: grep -q '^EVE FLEET OK$' "$RUNNER_TEMP/eve-fleet.log"
       # Identity-and-lifecycle I1's exit: the same tool on a fleet whose gateway is the `mycelium` binary with
       # `[authority]`, called under a grant held by the service `token:fleet/forecaster` (its client certificate from
@@ -1733,7 +1738,18 @@ jobs:
       - run: node examples/eve_weather/run_client_grant.mjs | tee "$RUNNER_TEMP/client-grant.log"
         env:
           RUST_LOG: warn,mycelium::agent::tasks=debug
+          TMPDIR: ${{ runner.temp }}
       - run: grep -q '^CLIENT GRANT OK$' "$RUNNER_TEMP/client-grant.log"
+      # The whole of each node's log, kept when the job fails: the drivers print its tail only (#990).
+      - name: Keep the nodes' logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eve-fleet-node-logs
+          path: |
+            ${{ runner.temp }}/eve-fleet-*/node-*.log
+            ${{ runner.temp }}/client-grant-*/node-*.log
+          if-no-files-found: ignore
 
   oidc-exchange-live:
     # Identity-and-lifecycle I5's exit: an OIDC user's call verified at the provider, against a real IdP. Keycloak

@@ -75,6 +75,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mycelium tls issue --node` writes as a second block of the certificate's file: copy the whole file. §268's steps produce it, and
   nothing else is asked of an operator. A node given a certificate without it refuses to start; in the fleet such a certificate is
   counted (`identity_cert_refused`) and gives no trust.
+- **Breaking: a key a node replaced ends by itself** (`deprecations.md` §277), at the end of `rotate_identity` and at the first start under
+  a new key: no peer that has the record takes a write, vote, call, grant, role claim, fact or handshake under it any more. It stayed
+  good for all of them until its certificate ended. The audit log it signed still verifies. An old key file cannot be put back:
+  a node refuses to start with it.
+- **Breaking: calling a key stolen needs the time** (§277): `revoke_identity_key(key, stolen_since_ms)`,
+  `rotate_identity_on_compromise(propagation, stolen_since_ms)`, and `stolen_since_ms` in `POST /gateway/identity/revoke`, which refuses
+  without it (`422`). An earlier time holds over a later one.
+- **Breaking: a revocation is one signed record of the node's key pair, with both keys' certificates** (§277). It goes on counting after
+  its signer's certificate ends, where it stopped before. `RevocationEvent` is gone and `SignedRevocation` has other fields.
 - **Breaking: a key ranks by when the CA first certified it** (§274), which every certificate now says
   (`1.3.6.1.4.1.67762.3.1`). It ranked by its certificate's own issue, so certifying an old key again let it revoke the key that had
   replaced it.
@@ -86,6 +95,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
+  `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
+- **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
+  the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
+  the file to any member. It counts whatever the certificates' dates, and the CA certifies the key no more.
+- **`kv_retired_key_refused`** on `GET /stats`: frames refused under a key its node only replaced, apart from
+  `kv_revoked_key_refused`. `GossipAgent::past_identity_keys` gives the keys that may have signed a node's history.
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
   `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
   the successor.
@@ -126,6 +142,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
   refused by name. The log is rewritten while changes go on. Not used by a companion yet.
 
+- **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
+  network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
+  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
+  lost. Checked step by step
+  against a model of the design (`mycelium-model`). Nothing drives it yet.
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
@@ -142,6 +164,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **A gateway's record of a call's window, and a door's record that a grant was used, count in their own fleet only.** Both are
+  signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
+  the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and
+  `mycelium_grant_use_reads_total` (a timestamp at the key now counts as `unverifiable`, and reads used as before), and `GET
+  /stats` `grant_markers_without_window` (`deprecations.md` §288): remove an alert on `legacy`. Otherwise nobody has to act: a window that does not
+  verify still reads as absent, and a use record as a use.
 - **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake
   the gateway's certificate record. The same envelope is now sent again, for at most 3.1 s and within the call's timeout; a
   provider admits it once, so the call never runs twice. A cancelled call is not sent again, and its cancel is. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,
@@ -211,6 +239,32 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
+  identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
+  peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
+  about 100 ms, and at gaps that grow to a second, whatever is left of the reconnect backoff; and a node with no route to a
+  caller, a seed or one just restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing
+  already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
+  could run it a second time: in 24 runs under load no request ran twice, of 5 795, nor of 5 639 before the change. The first
+  call after a restart was lost 768 times of 768 before, and 0 of 768 after. A peer whose host does not answer at all is left
+  to the relays until a dial gets through.
+  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
+  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it (#1194).
+- **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
+  target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
+  forwarding set now gets what was already accepted for it.
+- **A node pulls state from some member on every health tick.** A node that restarted empty in a fleet of two waited 30 to
+  40 s for the fleet's state when its first request went unanswered; it now has it at the next tick.
+- **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
+  `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
+  **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
+- **A change of the CA's roots no longer checks every node's endorsement again** (2026-12-27). Each check takes two
+  signatures, an Ed25519 and an ML-DSA-65 one. A fold cut short by the next change began again from nothing, so on a slow
+  machine, with roots that kept changing, it never finished. What was found of an endorsement is now kept with the record and
+  the CA keys it was tried against, for as long as the node holds the record. The chain and the dates are judged each time, as before.
+- **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
+  judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
+  clock was right again.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
@@ -247,6 +301,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
+  another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
+  that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at
+  most 500 ms, before it draws the next. One with no ballot left reads the slot, and waits up to `phase1_timeout` for the
+  decision. A `Timeout` that nobody won can so take about 5 s longer than it did, and trying again is right.
+  `ConsensusConfig::rival_wait` (new) bounds both waits for a caller with less time. The caller's own proposal, committed by
+  another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
+  try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
+  `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. A lock acquire that gives up
+  releases a lock decided for it meanwhile. An election that another member won names the winner when the decision's record is late,
+  and no longer answers `Superseded`. A seat claim (#1125) and an authorization policy (#1127) still count only for
+  votes this node counted. What a caller with a short deadline does: `deprecations.md` §278. Both SDKs now give the
+  calls that wait on consensus 45 s, above the gateway's own bound of 37 s, unless the caller set a timeout.
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
   until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does

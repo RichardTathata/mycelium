@@ -404,27 +404,39 @@ export interface GrantAnswer {
   [field: string]: unknown;
 }
 
+/** The timeout of a request when the caller sets none, in ms. */
+const DEFAULT_TIMEOUT_MS = 30_000;
+/**
+ * The timeout of a call that waits on consensus, when the caller sets none, in ms. The gateway answers within 36 s with the
+ * node's defaults, and an election within 37: three ballots of two 5 s phases, and what it waits for other proposers.
+ */
+const CONSENSUS_TIMEOUT_MS = 45_000;
+
 export class MyceliumAgent {
   private readonly base: string;
   private readonly timeout: number;
+  private readonly consensusTimeout: number;
   private readonly auth: Record<string, string>;
   private _nodeId: string | null = null;
 
   /**
    * @param host    Gateway host (default "127.0.0.1")
    * @param port    HTTP port the Mycelium node listens on (default 7946)
-   * @param timeout Default request timeout in milliseconds (default 30_000)
+   * @param timeout Default request timeout in milliseconds. Unless you set it, the calls that wait on consensus
+   *                (`consistentSet`, `distributedLock`, `electLeader`, `crossGroupPropose`) have 45_000 and every
+   *                other call 30_000
    * @param opts    `{ token, scheme }` — gateway bearer (defaults to `MYCELIUM_GATEWAY_TOKEN`) and
    *                `"http"` (default) or `"https"` for a gateway serving TLS
    */
   constructor(
     host = "127.0.0.1",
     port = 7946,
-    timeout = 30_000,
+    timeout?: number,
     opts: AuthOptions = {},
   ) {
     this.base = baseUrl(host, port, opts.scheme);
-    this.timeout = timeout;
+    this.timeout = timeout ?? DEFAULT_TIMEOUT_MS;
+    this.consensusTimeout = timeout ?? CONSENSUS_TIMEOUT_MS;
     this.auth = authHeaders(resolveToken(opts.token));
   }
 
@@ -1477,7 +1489,7 @@ export class MyceliumAgent {
     const data = await this._post("/gateway/overlay/consistent/set", {
       key,
       value_b64: b64(value),
-    }, { key }) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
+    }, { key }, this.consensusTimeout) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
     return commitResult(data);
   }
 
@@ -1500,7 +1512,7 @@ export class MyceliumAgent {
     const data = await this._post("/gateway/overlay/lock/acquire", {
       name,
       ttl_secs: wholeSeconds(options.ttlSecs ?? 30, 1, "ttlSecs"),
-    }) as { guard_id: string; token: string };
+    }, {}, this.consensusTimeout) as { guard_id: string; token: string };
     const guardId = data.guard_id;
     return new LockGuard(guardId, toBigInt(data.token), async () => {
       await this._delete(`/gateway/overlay/lock/${pathSegment(guardId)}`);
@@ -1512,7 +1524,7 @@ export class MyceliumAgent {
    * Returns the elected node's `"ip:port"` string.
    */
   async electLeader(group: string): Promise<string> {
-    const data = await this._post("/gateway/overlay/elect", { group }) as { leader: string };
+    const data = await this._post("/gateway/overlay/elect", { group }, {}, this.consensusTimeout) as { leader: string };
     return data.leader;
   }
 
@@ -1551,7 +1563,7 @@ export class MyceliumAgent {
         quorum: g.quorum ?? 0.5,
         veto:   g.veto   ?? false,
       })),
-    }, { slot }) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
+    }, { slot }, this.consensusTimeout) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
     return commitResult(data);
   }
 
