@@ -33,3 +33,6 @@ Added 2026-12-27, from the third review:
   have served is always named, and only one that had given all it had to this life is not.
 - **What the model lets happen at any moment, the tie accepts at any moment.** Time is not in the model, so its limit could always run
   out, and a machine that opened too soon passed as one whose wait was over. The tie now allows it only where the machine said so.
+- **Sort what is left by why, and do not call it noise.** Of the runs that still offered finished work, a sample of six looked harmless.
+  Sorting all of them by "had it heard of the other?" found one that had, and behind it a rest between passes that could outlast the
+  fill limit. The same for losses that nobody named: two of fifteen were a damaged node that was whole again before the next look.
