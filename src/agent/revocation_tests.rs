@@ -768,8 +768,17 @@ async fn the_records_that_wait_are_checked_without_another_event() {
         }
         let ledger = &a.task_ctx.identity_ledger;
         let known = || if by_the_ca { ledger.ca_ended.refused.held(&node) } else { ledger.judged_records.held(&node) };
-        // The genuine one may be among the first: that the whole pile is through shows that none waits.
-        let through = within(20, || known() >= 600 && end_of(&a, &node, &key(1)).is_some()).await;
+        // The genuine one may be among the first: that the whole pile is through shows that none waits. How long the pile takes is the
+        // machine's affair; that it goes on by itself is what is asked, so the limit is on the time without progress, well below the
+        // minute after which the next round would come.
+        let (mut most, mut moved) = (0, std::time::Instant::now());
+        let through = loop {
+            let now = known();
+            if now >= 600 && end_of(&a, &node, &key(1)).is_some() { break true; }
+            if now > most { (most, moved) = (now, std::time::Instant::now()); }
+            if moved.elapsed() > std::time::Duration::from_secs(20) { break false; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
         found.push((by_the_ca, through, known() >= 600));
         a.shutdown().await;
     }
