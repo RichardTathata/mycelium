@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("identity") => std::process::exit(identity_cli(std::env::args().skip(2).collect())),
         #[cfg(not(feature = "gateway"))]
         Some("identity") => { eprintln!("identity talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
-        // `mycelium audit evidence | note | verify` — an audit log as a file, and its check, which reads the file and the CA's certificate and
+        // `mycelium audit evidence | note | branch | verify` — an audit log as a file, and its check, which reads the file and the CA's certificate and
         // nothing else.
         #[cfg(feature = "compliance")]
         Some("audit") => std::process::exit(audit_cli(std::env::args().skip(2).collect())),
@@ -477,30 +477,40 @@ fn identity_cli(args: Vec<String>) -> i32 {
     }
 }
 
-/// `mycelium audit evidence | note | verify` ([`mycelium::audit_cli`]). `verify` opens the files it is named and nothing else.
+/// `mycelium audit evidence | note | branch | verify` ([`mycelium::audit_cli`]). `verify` opens the files it is named and nothing else.
 #[cfg(feature = "compliance")]
 fn audit_cli(args: Vec<String>) -> i32 {
     use mycelium::{audit_cli as au, identity_cli::Gateway};
     const USAGE: &str = "Usage: mycelium audit verify <file> --ca <ca-cert.pem> [--ca <earlier-ca-cert.pem>]... [--format text|json]
        mycelium audit evidence [--node <host:port>] [--out <file>] [--gateway <url>] [--token <bearer>]
        mycelium audit note [--gateway <url>] [--token <bearer>] [--format text|json]
+       mycelium audit branch --seq <n> --hash <64 hex> [--seq <n> --hash <64 hex>]... --reason <text> [--gateway <url>] [--token <bearer>] [--format text|json]
   verify    check an evidence file. It reads the file and the CA certificates, and nothing else: no node, no network
             exit 0: every record stands and follows on from the one before it; 1: not all do; 2: it cannot be read
   evidence  a node's audit log, the gateway's own by default, with all that `verify` needs beside the CA's certificate
-  note      ask three other nodes to note the gateway's node's log now, as before planned work";
+  note      ask three other nodes to note the gateway's node's log now, as before planned work
+  branch    end a conflict you can explain: the gateway's node says in its log that the history through each point was its own too, and why
+            the points are `conflict_points` of `GET /gateway/audit` at the node that reports the conflict; the record stays for good";
     let mut it = args.into_iter();
     let verb = it.next().unwrap_or_default();
     if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
-    if !matches!(verb.as_str(), "verify" | "evidence" | "note") { eprintln!("{USAGE}"); return 2; }
+    if !matches!(verb.as_str(), "verify" | "evidence" | "note" | "branch") { eprintln!("{USAGE}"); return 2; }
     let (mut gateway, mut token) = ("http://127.0.0.1:8300".to_string(), std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
     let (mut file, mut cas, mut node, mut out, mut json) = (None, Vec::new(), None, None, false);
+    let (mut seqs, mut hashes, mut reason) = (Vec::<u64>::new(), Vec::new(), None);
     while let Some(a) = it.next() {
         let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
         match (verb.as_str(), a.as_str()) {
             (_, "-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
-            ("evidence" | "note", "--gateway") => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
-            ("evidence" | "note", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
-            ("verify" | "note", "--format") => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("evidence" | "note" | "branch", "--gateway") => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
+            ("evidence" | "note" | "branch", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("verify" | "note" | "branch", "--format") => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("branch", "--seq") => match value("--seq") {
+                Ok(v) => match v.parse() { Ok(seq) => seqs.push(seq), Err(_) => { eprintln!("--seq takes a number, not `{v}`\n{USAGE}"); return 2; } },
+                Err(c) => return c,
+            },
+            ("branch", "--hash") => match value("--hash") { Ok(v) => hashes.push(v), Err(c) => return c },
+            ("branch", "--reason") => match value("--reason") { Ok(v) => reason = Some(v), Err(c) => return c },
             ("evidence", "--node") => match value("--node") { Ok(v) => node = Some(v), Err(c) => return c },
             ("evidence", "--out") => match value("--out") { Ok(v) => out = Some(v), Err(c) => return c },
             ("verify", "--ca") => match value("--ca") { Ok(v) => cas.push(v), Err(c) => return c },
@@ -528,6 +538,10 @@ fn audit_cli(args: Vec<String>) -> i32 {
             Err(e) => { eprintln!("audit verify: {e}"); 2 }
         };
     }
+    if verb == "branch" && (reason.is_none() || seqs.is_empty() || seqs.len() != hashes.len()) {
+        eprintln!("audit branch: give a --reason, and a --hash with each --seq\n{USAGE}");
+        return 2;
+    }
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => { eprintln!("audit {verb}: {e}"); return 1; }
@@ -546,6 +560,18 @@ fn audit_cli(args: Vec<String>) -> i32 {
                 None => { print!("{text}"); 0 }
             },
             Err(e) => { eprintln!("audit evidence: {e}"); 1 }
+        };
+    }
+    if verb == "branch" {
+        let points: Vec<(u64, String)> = seqs.into_iter().zip(hashes).collect();
+        return match rt.block_on(au::branch(&gw, &points, reason.as_deref().unwrap_or_default())) {
+            Ok(v) => {
+                if json { print_json(&au::document("branch", v)); }
+                else if v["waiting"] == true { println!("the node has just started and is fetching its log: it says so after that"); }
+                else { println!("said, in record {}", v["content_hash"].as_str().unwrap_or("?")); }
+                0
+            }
+            Err(e) => { eprintln!("audit branch: {e}"); 1 }
         };
     }
     match rt.block_on(au::note(&gw)) {

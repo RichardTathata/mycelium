@@ -47,6 +47,11 @@ impl Gateway {
         self.ask(self.client.post(format!("{}/{path}", self.base))).await
     }
 
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.ask(self.client.post(format!("{}/{path}", self.base)).json(body)).await
+    }
+
     async fn ask(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
         let request = match &self.token {
             Some(t) => request.bearer_auth(t),

@@ -627,6 +627,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let (conflicts, full) = ctx.agent_ctx.audit_history.troubles();
             body["audit_streams_in_conflict"] = json!(conflicts);
             body["audit_streams_full"] = json!(full);
+            // Records that wait for this node's log to come from its peers, and those that waited and are in no log.
+            {
+                let g = ctx.agent_ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+                body["audit_waiting"] = json!(g.waiting.as_ref().map_or(0, Vec::len));
+                body["audit_waiting_dropped"] = json!(g.waiting_dropped);
+            }
             // The head journal's writer is poisoned or gone, and mirroring is stopped until a restart (sticky).
             body["audit_head_journal_failed"] = json!(journal_failed);
             // #1088: records in a row the head journal did not acknowledge (a full queue, a lost ack), 0 after the

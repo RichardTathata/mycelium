@@ -1,7 +1,8 @@
-//! `mycelium audit evidence`, `note` and `verify`: a node's audit log as a file, a note on it by other nodes now, and the check of such a file.
+//! `mycelium audit evidence`, `note`, `branch` and `verify`: a node's audit log as a file, a note on it by other nodes now, the node's word on a second
+//! history, and the check of such a file.
 //!
 //! **`verify` starts nothing and asks nobody.** It reads the file and the CA certificates it is given ([`check`]), and nothing else: no
-//! configuration, no data directory, no network, no runtime. The other two ask a gateway.
+//! configuration, no data directory, no network, no runtime. The others ask a gateway.
 
 use crate::identity_cli::Gateway;
 use crate::EvidenceReport;
@@ -50,6 +51,12 @@ pub fn note_text(v: &Value) -> String {
         out += "nobody but the node itself can vouch for its latest records\n";
     }
     out
+}
+
+/// Say in the gateway's node's log that the histories through `points` (each a seq and a content hash) were its own too, and why.
+pub async fn branch(gateway: &Gateway, points: &[(u64, String)], reason: &str) -> Result<Value, String> {
+    let branches: Vec<Value> = points.iter().map(|(seq, hash)| json!({ "seq": seq, "content_hash": hash })).collect();
+    gateway.post_json("gateway/audit/branch", &json!({ "branches": branches, "reason": reason })).await
 }
 
 /// One JSON document for `--format json`.

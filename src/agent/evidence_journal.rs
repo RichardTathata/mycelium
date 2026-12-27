@@ -837,10 +837,10 @@ mod history_tests {
                 j.append(serde_json::to_vec(&record("alice", &format!("a{i}"), 9_000 + i, Verdict::Permit)).unwrap()).await.unwrap();
             }
         }
-        // Damage the second record's length prefix: the reopen truncates there, dropping two records.
+        // Cut the file in the second record's header: the reopen truncates there, and two records are gone.
         let mut bytes = std::fs::read(&path).unwrap();
         let first = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-        bytes[4 + first..4 + first + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        bytes.truncate(16 + first + 9);
         std::fs::write(&path, &bytes).unwrap();
         let j = EvidenceJournal::open(&path, EvidenceProfile::Strict).unwrap();
         assert!(j.truncated_at_open());

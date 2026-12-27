@@ -703,6 +703,7 @@ const CLASSIFIED: &[(&str, Class)] = &[
     // I4, PR 3a: a gateway's cancel of a call it sent, to the provider; accepted only from the term's issuer.
     ("sys.call-cancel.v1", Class::Refused),
     ("sys.audit-note.v1", Class::Refused),
+    ("sys.audit-head.v1", Class::Refused),
     // The bulk transport: its ticket's nonce is the credential for the staged payload.
     ("invoke.bulk", Class::Refused),
     // RPC replies: claimed on a nonce and the sender, which an emit through the gateway supplies.

@@ -395,10 +395,8 @@ async fn a_journal_repaired_at_open_cannot_rule_out_an_evicted_record() {
         let path = dir.join("evidence.log");
         // One whole frame, then a torn one: a length prefix promising more bytes than follow.
         let body = serde_json::to_vec(&evidence("op-1")).unwrap();
-        let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&body);
-        bytes.extend_from_slice(&64u32.to_le_bytes());
-        bytes.extend_from_slice(b"{\"torn\":");
+        let mut bytes = crate::agent::journal::frame(&body).unwrap();
+        bytes.extend_from_slice(&crate::agent::journal::frame(&[b' '; 64]).unwrap()[..24]);
         std::fs::write(&path, bytes).unwrap();
         a.with_evidence_journal(EvidenceJournal::open(&path, EvidenceProfile::Strict).unwrap());
     })

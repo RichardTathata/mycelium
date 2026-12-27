@@ -96,8 +96,9 @@ entry granting it — see [`rbac.md`](rbac.md) §2). Response shape:
   { "node": "10.0.0.7:8080",
     "count": 1422,
     "standing": { "attested:current_key": 1400, "attested:linked_by_current_key": 22 },
-    "conflict_from_seq": null,
+    "conflict_from_seq": null, "conflict_points": [], "explained_branches": [],
     "verify_error": null,
+    "segments": { "signed_and_linked": 1422, "unverified": 0, "linked_across_gap": 0, … },
     "head_hash": "9f86d081…",
     "records": [ { "seq": 1421, "hlc": 173…, "principal": "10.0.0.3:8080",
                    "action": "Invoke", "target": "orders/place",
@@ -107,6 +108,7 @@ entry granting it — see [`rbac.md`](rbac.md) §2). Response shape:
 ```
 
 `standing` of a stream counts its records by standing and basis; `standing` of a record is its own ([§3](#3-verifying-evidence)).
+`segments` counts signatures and links alone: a record a thief signed with the node's key is `signed_and_linked` too.
 
 Programmatically: `agent.audit_history(&node)` (each record with its standing), `agent.audit_stream(&node)` (the records alone, not
 judged), `agent.audit_verify(&node)` (the whole stream: how many records stand on each basis, or the first reason one does not),
@@ -183,9 +185,60 @@ It exits 1 when no node noted it. In code: `agent.audit_note_now().await`.
 **The link record.** At a rotation, and at a start whose newest record is under another key, the node seals a record of its own, target
 `audit/key`, principal `mycelium`: it names the record below it, and puts the history under the new key. It is one record more a rotation.
 
-**Two branches** mean that the node signed two histories, or that somebody with its key did. No reader chooses: every record from there on
+**What a start takes on.** A node goes on from its own log, and not from whatever stands in the store under its name: a record under an older key is its own only
+where something under the current key is linked on top of it, or up to the last record it wrote down that it sealed. It writes that down at every look, at a
+rotation and when it stops. **So stop a node cleanly before you give it a new key while it is down.** If it crashed, and gets a new key before it is started again,
+up to ten minutes of its last records read `not_linked`. They are kept, and the sink's copy has them.
+
+**What a node says when somebody has its key.** A record under a node's current key that it did not seal is not remembered as seen, and the node logs an `error`:
+`audit: records signed with THIS NODE'S CURRENT KEY are in its log that it did not seal`. Rotate the key and
+[call the old one stolen](cert-rotation.md#2-what-happens-to-a-replaced-key).
+
+**A look costs what is new.** The first look at a stream checks each signature; a later one checks those of new and changed records, and one at a stream in which
+nothing changed judges nothing. LOOKCOST
+
+### Two branches
+
+They mean that the node signed two histories, or that somebody with its key did. No reader chooses: every record from there on
 is `conflict`, `conflict_from_seq` names the place, the node logs an `error`, and `GET /stats` counts the stream in `audit_streams_in_conflict`.
-Treat it as an incident, and compare with the sink's copy (§4).
+Treat it as an incident until you know the cause, and compare with the sink's copy (§4).
+
+| Cause | How to tell | How to keep it from happening |
+|---|---|---|
+| two processes ran with one identity | two hosts or containers with the same certificate directory | one identity, one process |
+| its persistence directory was put back from an older backup | the second history begins where the backup ends | after a restore, give the node a new name |
+| **it restarted without `[persistence]` before it had its log back from its peers** | the second history begins at `seq` 0, at the time of a restart | `[persistence]`; or a peer that is up. Without either, `mycelium doctor` and the start warn |
+| somebody has its key | none of these | — |
+
+**A node without `[persistence]`** asks its peers at its start how far its log goes, and until it has that, for ten seconds at most, what it is to record waits: up to 1,024
+records. `audit()` answers `AuditSealed::Waiting` for such a record, and it is sealed in its turn. What is refused past the bound, or waits when the node stops, is in no
+log, and is counted: `audit_waiting_dropped` on `/stats`, with an `error` that names the first of them. If no peer answers in that time, the node goes on from what it has.
+
+**Ending a conflict you can explain.** On the node itself, name the point of the other history that the reader remembers, and say why there are two:
+
+```bash
+# At the reader that reports the conflict: the points it remembers.
+curl -s -H 'Authorization: Bearer <audit-token>' "http://READER:PORT/gateway/audit?node=<node>&limit=0" | jq '.streams[0].conflict_points'
+# → [ { "seq": 4, "content_hash": "9f86…", "seen_at_ms": 1767… } ]
+
+# At the node (scope identity:write):
+curl -s -X POST -H 'Authorization: Bearer <identity-token>' -H 'Content-Type: application/json' http://NODE:PORT/gateway/audit/branch \
+     -d '{"branches":[{"seq":4,"content_hash":"9f86…"}],"reason":"restarted without [persistence] on 27 December"}'
+```
+
+`mycelium audit branch --seq 4 --hash 9f86… --reason "…"` does the same. A witness's note that does not agree is such a point too.
+
+That seals a record, target `audit/branch`, with the points, the reason and who asked. It ends the conflict at every reader that remembers a point it names, or an
+earlier one that reader saw in the same history. Readers can remember different points: collect them from each, up to sixteen go in one record. **It hides nothing**:
+`explained_branches` lists it from then on, and `audit_verify` answers with `explained_branch`, never with a plain yes; an evidence file's report says *explained branch at seq n*. A second history that nobody explained is a
+conflict again.
+
+**A thief with the node's key can do the same.** It has to name the branch openly to do so, and once the key is called stolen from a time before that, the record counts for
+nothing and the conflict is back.
+
+**What takes the places.** A reader remembers eight histories of a stream that are there at once. Whoever holds the node's current key can fill them with runs that link to
+nothing, before the reader's first look too, and then a new history is not remembered: `audit_streams_full` on `/stats`, and a `warn`. The remedy is the same: a new key, and
+the old one called stolen, which gives the places back.
 
 ### After the fleet's CA was replaced
 
@@ -416,15 +469,20 @@ by design (the chain is meant to notice).
 | `notes` of a stream is empty for longer than the interval | the fleet has one node, the others are built without `compliance` or have `audit_witness_secs = 0`, or the stream has only notes in it | ask for a note with `mycelium audit note`: it says why each node did not |
 | a note with `agrees: false` | that member saw another record at the seq: the node's log was replaced after it, or the member does not tell the truth | treat as an incident: compare with the other witnesses and the sink's copy |
 | records read `signer_unknown` | their certificate is under a CA this node does not trust: usually the fleet's earlier CA, for a node that joined later or restarted without `[persistence]` | read them on a node that was up while that CA was trusted, or check an export with the old CA's certificate (§4) |
-| `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a persistence directory restored from an older backup, two processes with one identity), or somebody with its key did | treat as an incident; compare with the sink's archive from `conflict_from_seq` on |
+| `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a directory put back from an older backup, two processes with one identity, a restart without `[persistence]` and without a peer), or somebody with its key did | find the cause ([two branches](#two-branches)); compare with the sink's archive from `conflict_from_seq` on; if you can explain it, say so with `POST /gateway/audit/branch` |
 | `audit_streams_full` above 0; a `warn`: `audit: this node remembers points of 8 separate chains …` | a stream falls into more than eight runs that link to nothing: records deleted, or planted by a holder of the current key | look at the stream; until it is one chain again, new runs are judged without this node's memory |
+| `audit_waiting_dropped` above 0 on `/stats` | the node started without `[persistence]`, and stopped, or was given more than 1,024 records, before its log had come from its peers | the `error` in the log names the first; give the node `[persistence]` |
+| `doctor` or the start warns: `this node keeps an audit log and has neither [persistence] nor a peer to dial` | after a restart it would begin the log again at 0 | `[persistence]`, or a bootstrap peer |
+| an `error`: `audit: records signed with THIS NODE'S CURRENT KEY are in its log that it did not seal` | somebody has the node's key | [replace it](cert-rotation.md#2-what-happens-to-a-replaced-key) and call the old one stolen |
+| after a crash and a new key, the last records read `not_linked` | the node had not written down how far it had sealed when it crashed | keep them; compare with the sink's copy. Stop a node cleanly before giving it a new key |
+| "record N, at byte M, is not what was written", at a start or a read of a journal | the file was changed, the disk is failing, or the file has an older format | keep the file; put a good copy in its place, or move it away knowing what the node then forgets. The records before N are good |
 | `start()` refused: "the audit history journal cannot be read" | `{base_path}/{node}/audit/history.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing that this node forgets what it saw, and that history under an ended key may then read `not_linked` |
 | `audit_prune_to_checkpoint()` returns 0 | no checkpoint of its own that this node remembers, under its current key | make one with `audit_checkpoint()` and prune again |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |
 | `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, and the head is put back so no gap is left, unless another seal moved it in between (then `audit_verify` reports a `SequenceGap` at that slot) (#989); also an oversized `detail`, refused in any configuration; `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none); keep `detail` small |
 | `audit_verify` reports a gap at a slot holding a non-record value; `audit()` errored with "a newer value at its key" | a member planted a newer value at `sys/audit/{node}/{seq}` while the node sealed there; the seal answered an error and the record went to the sink only. The slot is held: no seal takes its `seq` again, after a restart either | treat as an incident; the sink's record at that `seq` is the superseded one, and the chain links across the slot by hash |
 | `audit_held_slots` above 0 on `/stats`; at `start()`: `audit: slots of this node's stream are held …` | a slot of the node's stream holds something that is not its record — a planted value, bytes that do not decode, a record naming another seq or node — or a tombstone (a member deleted a record). None is sealed at, since the node may have signed and offered a record there | treat as an incident; read the slot's value (`agent.kv().get(&mycelium::audit_key(&node, seq))`) and compare the sink's archive at that `seq` |
-| at `start()`: `audit: this node's head journal is ahead of its stream …` | the node offered records to the sink that its store does not hold — a write lost at a crash, records deleted and their tombstones swept, or a pruned stream whose checkpoint was removed; sealing resumes past the journal | compare the sink's archive with `sys/audit/`; the sink holds the missing records |
+| at `start()`: `audit: this node's journals are ahead of its stream …` | the node sealed records that its store does not hold — a write lost at a crash, records deleted and their tombstones swept, or a pruned stream whose checkpoint was removed; sealing resumes past the journal | compare the sink's archive with `sys/audit/`; the sink holds the missing records |
 | `start()` refused: "the audit head journal cannot be read" | `{base_path}/{node}/audit/head.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing the node then resumes from its store alone. `mycelium doctor` names the same refusal, in the same words (stage `preflight`, field `persistence`), without starting the node |
 | `audit_skipped_runs_overflow` above 0 on `/stats` | skipped slots were counted without being kept as runs: one count for each run left out of a full list (1 024 runs each for unverified and held slots), and one for each seal whose look-ahead went past 256 runs — slots interleaved so finely (records and held values alternating) that the bounded lists cannot keep them | treat as an incident (an interleaved plant); `audit_unverified_records` and `audit_held_slots` stay exact, but a slot not kept as a run may be counted again if a later seal steps over it |
 | `audit_linked_across_gap` above 0 on `/stats` (as last computed: at start and at each read of the stream segment by segment), or `linked_across_gap` in `GET /gateway/audit` `segments` / `GossipAgent::audit_segments` | records of the node whose predecessor the store does not hold — superseded by a planted value, deleted by a member, or lost at a crash — linked by signature, not by hash | treat as an incident; compare the sink's archive at the gap's `seq`s |

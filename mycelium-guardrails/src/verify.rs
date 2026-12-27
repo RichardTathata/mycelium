@@ -150,6 +150,9 @@ pub fn narrate_proof(proof: &DenialProof) -> Vec<String> {
             "  ✓ the provider's chain verifies — these denials are tamper-evident. Its records stand by its current key: {}; linked under it: {}; seen here before: {}; by its own word after a theft: {}",
             t.current_key, t.linked_by_current_key, t.seen_here, t.own_word
         ));
+        if let Some(seq) = t.explained_branch {
+            lines.push(format!("  ! explained branch at seq {seq}: the provider signed a second history from there, and says why in its log (`explained_audit_branches`)"));
+        }
     } else {
         lines.push(format!(
             "  ✗ chain did NOT verify — proof void: {}",

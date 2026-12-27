@@ -20,8 +20,8 @@ fn dir(tag: &str) -> PathBuf {
 /// One complete record `one`, then a frame claiming `claims` bytes with only `present` of them —
 /// the shape a crash mid-append leaves.
 fn torn(path: &Path, claims: u32, present: &[u8]) {
-    let mut bytes = vec![3u8, 0, 0, 0, b'o', b'n', b'e'];
-    bytes.extend_from_slice(&claims.to_le_bytes());
+    let mut bytes = super::frame(b"one").unwrap();
+    bytes.extend_from_slice(&super::frame(&vec![0; claims as usize]).unwrap()[..super::HEADER]);
     bytes.extend_from_slice(present);
     std::fs::write(path, bytes).expect("write the torn journal");
 }
@@ -41,7 +41,7 @@ async fn an_append_after_a_torn_tail_is_readable_after_a_restart() {
     let j = Journal::open(&path, "test/journal").unwrap();
     assert_eq!(
         std::fs::metadata(&path).unwrap().len(),
-        7,
+        19,
         "open truncates the torn frame before any append"
     );
     let a = j.append(b"after".to_vec()).await.expect("appended");
@@ -61,18 +61,18 @@ async fn an_append_after_a_torn_tail_is_readable_after_a_restart() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A crash can land inside the 4-byte length prefix too. Those 1–3 bytes are a torn tail, not a
+/// A crash can land inside the 16-byte header too. Those bytes are a torn tail, not a
 /// clean end, and `open` removes them the same way.
 #[tokio::test]
 async fn a_partial_length_prefix_is_a_torn_tail_too() {
     let d = dir("partial-prefix");
     let path = d.join("evidence.log");
-    let mut bytes = vec![3u8, 0, 0, 0, b'o', b'n', b'e'];
-    bytes.extend_from_slice(&[5u8, 0]);
+    let mut bytes = super::frame(b"one").unwrap();
+    bytes.extend_from_slice(&super::frame(b"after").unwrap()[..15]);
     std::fs::write(&path, bytes).unwrap();
 
     let j = Journal::open(&path, "test/journal").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 19);
     let a = j.append(b"after".to_vec()).await.unwrap();
     assert_eq!(a.seq, 1);
     drop(j);
@@ -178,10 +178,10 @@ async fn a_failed_append_poisons_the_writer_until_a_reopen_repairs_the_file() {
         "every later append is refused by name: {poisoned:?}"
     );
     drop(j);
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7 + 4, "the partial frame is on disk");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 19 + 4, "the partial frame is on disk");
 
     let j = Journal::open(&path, "test/journal").expect("the reopen repairs the file");
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7, "the partial frame is gone");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 19, "the partial frame is gone");
     let a = j.append(b"four".to_vec()).await.unwrap();
     assert_eq!(a.seq, 1, "the failed and refused appends took no sequence numbers");
     drop(j);

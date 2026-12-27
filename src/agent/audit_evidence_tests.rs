@@ -100,6 +100,35 @@ fn a_file_shows_who_saw_what_before_a_theft_and_says_from_where_on_nobody_did() 
     }
 }
 
+/// **An explained branch is said, and is no plain yes.** A witness noted the history a node lost at a restart. The file holds only once the node has explained it, by the
+/// very point the witness names, and the report says so then.
+#[test]
+fn a_file_with_an_explained_branch_says_so() {
+    let ca = ca_dir("ev-branch");
+    let (fleet, n, w) = (fleet_of(&ca), node(), NodeId::new("127.0.0.1", 7101).unwrap());
+    let (k, wk) = (certified(&ca, &n, "n"), certified(&ca, &w, "w"));
+    let lost = stream(fleet, &n, &[(&k, T), (&k, T + 1)]);
+    let r = stream(fleet, &n, &[(&k, T + 50), (&k, T + 51), (&k, T + 52)]);
+    let hex = |h: [u8; 32]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let with = |of: Option<&SignedAuditRecord>| {
+        let mut all = r.clone();
+        all.extend(of.map(|p| {
+            let said = format!("{{\"branches\":[{{\"seq\":{},\"content_hash\":\"{}\"}}],\"reason\":\"restarted\\nwithout [persistence]\"}}", p.record.seq, hex(p.record.content_hash()));
+            SignedAuditRecord::sign(record(&n, 3, T + 60, r[2].record.content_hash(), super::super::audit_start::BRANCH_TARGET, Some(said)), fleet, k.key.ed25519()).unwrap()
+        }));
+        let mut parts = vec![cert(&k), cert(&wk), Part::Note(B64.encode(noted(fleet, &w, &wk, &lost[1], T + 9).encode()))];
+        parts.extend(records_of(&all));
+        verify_evidence(&file(&n, parts), &[ca_der(&ca)]).unwrap()
+    };
+    let (silent, other, told) = (with(None), with(Some(&lost[0])), with(Some(&lost[1])));
+    let _ = std::fs::remove_dir_all(&ca);
+    assert_eq!((silent.holds(), silent.explained_branches.len()), (false, 0));
+    assert_eq!((other.holds(), other.explained_branches.len()), (false, 1), "it explained another point");
+    assert!(told.holds() && !told.notes[0].agrees && told.notes[0].explained);
+    let text = told.text();
+    assert!(text.contains("EXPLAINED BRANCH AT SEQ 1") && text.contains("restarted without [persistence]") && text.contains("of the explained branch"), "{text}");
+}
+
 /// **Two CAs.** Records under the earlier one are checked with its certificate, and each signer is shown under its own; without it they are neither forged
 /// nor good, and the report asks for it.
 #[test]

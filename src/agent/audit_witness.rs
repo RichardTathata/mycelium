@@ -118,7 +118,14 @@ fn ranked(ctx: &TaskCtx, stream: &NodeId) -> Vec<NodeId> {
     members
 }
 
-/// A stream this node may note, and since when it could have been.
+/// What of a stream its witnesses have not noted, by the notes known: the newest record that stands, and the date (HLC) of the first above what they have.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unnoted {
+    tip: (u64, [u8; 32]),
+    since: u64,
+}
+
+/// A stream that is owed a note.
 pub(crate) struct Owed {
     node: NodeId,
     tip: (u64, [u8; 32]),
@@ -127,7 +134,7 @@ pub(crate) struct Owed {
 }
 
 /// Whether `node`'s stream, as `judged`, has something its witnesses have not noted, going by the notes known.
-pub(crate) fn owed(ctx: &TaskCtx, node: &NodeId, judged: &Judged, notes: &[WitnessNote], now: u64) -> Option<Owed> {
+pub(crate) fn unnoted(ctx: &TaskCtx, node: &NodeId, judged: &Judged, notes: &[WitnessNote]) -> Option<Unnoted> {
     if node == &ctx.node_id {
         return None;
     }
@@ -145,9 +152,13 @@ pub(crate) fn owed(ctx: &TaskCtx, node: &NodeId, judged: &Judged, notes: &[Witne
     let covered = mine.max(enough);
     // The first record above that which is not a note itself.
     let first = judged.records.iter().map(|r| &r.signed.record).filter(|r| covered.is_none_or(|c| r.seq > c) && r.seq <= tip.0).find(|r| !is_note(r))?;
-    let age_ms = now.saturating_sub(mycelium_core::hlc::physical_ms(first.hlc));
+    Some(Unnoted { tip, since: first.hlc })
+}
+
+pub(crate) fn owed(ctx: &TaskCtx, node: &NodeId, of: Unnoted, now: u64) -> Option<Owed> {
+    let age_ms = now.saturating_sub(mycelium_core::hlc::physical_ms(of.since));
     let rank = ranked(ctx, node).iter().position(|m| *m == ctx.node_id)?;
-    Some(Owed { node: node.clone(), tip, age_ms, rank })
+    Some(Owed { node: node.clone(), tip: of.tip, age_ms, rank })
 }
 
 /// Of what is owed, what this node notes now: all it is a first witness of, once one is due, so that they go in one record; and what
@@ -188,6 +199,10 @@ impl Saw {
 pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut Notes, lowest: &HashMap<NodeId, u64>, now: u64) -> bool {
     let every_ms = ctx.config.audit_witness_secs.saturating_mul(1_000);
     let Some(tls) = ctx.tls.get().filter(|_| every_ms > 0) else { return false };
+    // A node that is fetching its own log does not know yet what it had noted.
+    if ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_some() {
+        return false;
+    }
     let current = tls.verifying_key_bytes();
     let mut saw: Vec<Saw> = Vec::new();
     for (node, lowest) in lowest {
@@ -236,6 +251,9 @@ pub struct AskedNote {
 pub(crate) async fn ask_now(ctx: &Arc<TaskCtx>) -> Result<(u64, Vec<AskedNote>), String> {
     let head = {
         let chain = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+        if chain.waiting.is_some() {
+            return Err("this node has just started and is fetching its audit log; ask again".into());
+        }
         chain.next_seq.checked_sub(1).map(|seq| (seq, chain.last_hash))
     };
     let (seq, hash) = head.ok_or("this node has sealed no audit record yet")?;
@@ -323,8 +341,10 @@ async fn note_now(ctx: &Arc<TaskCtx>, owner: &NodeId, ask: &Ask) -> Answer {
         }
         let saw = Saw { node: owner.to_string(), seq, content_hash: hex32(&content_hash), at_ms: now };
         let Ok(detail) = serde_json::to_string(&Note { saw: vec![saw.clone()] }) else { return no("the note cannot be written") };
-        if super::audit::seal_and_write(&at, AuditAction::Admin, "mycelium", WITNESS_TARGET, AuditOutcome::Success, Some(detail)).is_err() {
-            return no("its own audit log did not take the note");
+        match super::audit::seal_and_write(&at, AuditAction::Admin, "mycelium", WITNESS_TARGET, AuditOutcome::Success, Some(detail)) {
+            Ok(super::audit_start::AuditSealed::Sealed(_)) => {}
+            Ok(super::audit_start::AuditSealed::Waiting) => return no("it has just started and is fetching its own log; ask again"),
+            Err(_) => return no("its own audit log did not take the note"),
         }
         at.audit_history.noted_on_request(owner, seq, now);
         if let Some((node, note)) = at.tls.get().and_then(|t| saw.own(&at, t.verifying_key_bytes())) {

@@ -334,7 +334,8 @@ the `standing` of its records ([what it rests on](../operations/audit.md#3-verif
 ```bash
 curl -H 'Authorization: Bearer <audit-token>' \
      'http://NODE:PORT/gateway/audit?node=127.0.0.1:8080&limit=50'
-# → { "streams": [ { "node": "...", "verified": true, "head_hash": "…",
+# → { "streams": [ { "node": "...", "standing": { "attested:current_key": 48, "attested:linked_by_current_key": 2 },
+#                    "conflict_from_seq": null, "explained_branches": [], "verify_error": null, "head_hash": "…",
 #                    "records": [ { "seq":0, "principal":"…", "content_hash":"…" }, … ] } ] }
 ```
 
@@ -345,7 +346,7 @@ self-attestation layer references.
 [`community`](../../examples/community/README.md) skills cluster and invoke a skill — every invocation
 writes a record, and its mgmt UI at `:9050/mgmt` shows the trail — or point the
 [Ops Console](../../examples/README.md#ops-console)'s **Audit** tab at any `compliance`-built node that lists
-the page's origin in `gateway_cors_origins` (it renders each stream's verified badge, chain-tip hash, and
+the page's origin in `gateway_cors_origins` (it renders what each stream's records rest on, its chain-tip hash, and
 records over `GET /gateway/audit`; `cargo run --example observed_fleet --features metrics,compliance` is one).
 The community cluster's skill runner has no setting for that origin, so the console reads it `blocked`.
 

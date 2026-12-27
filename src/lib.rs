@@ -575,7 +575,7 @@ pub use agent::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use agent::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditBasis, AuditDoubt, AuditKeyState, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditStanding,
-    verify_evidence, AskedNote, AuditTally, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA, AuditVerifyError, JudgedRecord, WitnessNote, WITNESS_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET,
+    verify_evidence, AskedNote, AuditSealed, AuditTally, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA, AuditVerifyError, ExplainedBranch, JudgedRecord, BRANCH_TARGET, WitnessNote, WITNESS_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use agent::{

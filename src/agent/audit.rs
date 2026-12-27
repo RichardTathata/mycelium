@@ -78,6 +78,10 @@ pub(crate) struct AuditChainState {
     /// a later step over slots that were not kept may count them again. An interleaved plant is what fills the lists
     /// (#1073's review, finding 6; `GET /stats` `audit_skipped_runs_overflow`).
     pub(crate) runs_overflow: u64,
+    /// What waits for this node's log to come from its peers ([`audit_start`](super::audit_start)); `None` when nothing has to.
+    pub(crate) waiting: Option<Vec<super::audit_start::Event>>,
+    /// How many records that waited are in no log: refused past the bound, or there at a stop. `GET /stats` `audit_waiting_dropped`.
+    pub(crate) waiting_dropped: u64,
     /// The highest seq this node's head journal holds (`[persistence]` with a sink): read at recovery, raised by the
     /// drain after each append. No slot at or below it is free to seal. That is the whole rule: a slot below it may
     /// have been skipped and never signed (held, or passed over by a seal), so an empty one is not proof of a record —
@@ -144,6 +148,7 @@ impl AuditChainState {
         Self {
             next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
             unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0, journaled_high: None,
+            waiting: None, waiting_dropped: 0,
             linked_across_gap: 0, head_journal_failed: false,
             head_journal_unacked_streak: 0, head_journal_stalled: false,
         }
@@ -384,23 +389,25 @@ pub fn verify_chain_keys(
 ) -> Result<(), AuditVerifyError> {
     let mut prev = expected_first_prev;
     for (i, sr) in records.iter().enumerate() {
-        let r = &sr.record;
-        let expect_seq = expected_first_seq + i as u64;
-        if &r.node_id != owner {
-            return Err(AuditVerifyError::WrongOwner { seq: r.seq });
-        }
-        if r.seq != expect_seq {
-            return Err(AuditVerifyError::SequenceGap { expected: expect_seq, found: r.seq });
-        }
-        if r.prev_hash != prev {
-            return Err(AuditVerifyError::BrokenLink { seq: r.seq });
-        }
-        if !sr.verify(signers) {
-            return Err(AuditVerifyError::BadSignature { seq: r.seq });
-        }
-        prev = r.content_hash();
+        follows(sr, owner, expected_first_seq + i as u64, prev, || sr.verify(signers))?;
+        prev = sr.record.content_hash();
     }
     Ok(())
+}
+
+/// Whether `sr` is `owner`'s record at `seq`, linked to `prev` and signed.
+fn follows(sr: &SignedAuditRecord, owner: &NodeId, seq: u64, prev: [u8; 32], signed: impl FnOnce() -> bool) -> Result<(), AuditVerifyError> {
+    let r = &sr.record;
+    if &r.node_id != owner {
+        return Err(AuditVerifyError::WrongOwner { seq: r.seq });
+    }
+    if r.seq != seq {
+        return Err(AuditVerifyError::SequenceGap { expected: seq, found: r.seq });
+    }
+    if r.prev_hash != prev {
+        return Err(AuditVerifyError::BrokenLink { seq: r.seq });
+    }
+    if signed() { Ok(()) } else { Err(AuditVerifyError::BadSignature { seq: r.seq }) }
 }
 
 /// Verify a full stream starting at the genesis record (seq 0, zero prev_hash).
@@ -536,12 +543,33 @@ pub(crate) fn seal_and_write(
     target: impl Into<String>,
     outcome: AuditOutcome,
     detail: Option<String>,
-) -> Result<[u8; 32], crate::error::GossipError> {
-    let tls = ctx.tls.get().ok_or(crate::error::GossipError::InvalidField {
-        field:  "tls",
-        reason: "audit records require the tls identity (set GossipConfig::tls)".into(),
-    })?;
-    let hlc = ctx.hlc.tick();
+) -> Result<super::audit_start::AuditSealed, crate::error::GossipError> {
+    if ctx.tls.get().is_none() {
+        return Err(no_identity());
+    }
+    let event = super::audit_start::Event { hlc: ctx.hlc.tick(), principal: principal.into(), action, target: target.into(), outcome, detail };
+    {
+        let mut chain = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiting) = &mut chain.waiting {
+            if waiting.len() < super::audit_start::MAX_WAITING {
+                waiting.push(event);
+                return Ok(super::audit_start::AuditSealed::Waiting);
+            }
+            chain.waiting_dropped += 1;
+            return Err(crate::error::GossipError::InvalidField { field: "audit", reason: "this node has just started, its log has not come from its peers yet, and as many records as may wait are waiting".into() });
+        }
+    }
+    seal_now(ctx, event).map(super::audit_start::AuditSealed::Sealed)
+}
+
+fn no_identity() -> crate::error::GossipError {
+    crate::error::GossipError::InvalidField { field: "tls", reason: "audit records require the tls identity (set GossipConfig::tls)".into() }
+}
+
+/// [`seal_and_write`] for a record whose turn it is.
+pub(crate) fn seal_now(ctx: &TaskCtx, event: super::audit_start::Event) -> Result<[u8; 32], crate::error::GossipError> {
+    let super::audit_start::Event { hlc, principal, action, target, outcome, detail } = event;
+    let tls = ctx.tls.get().ok_or_else(no_identity)?;
 
     // Build the record and advance the chain head under the lock — the only part
     // that must be serialised (each record's prev_hash is the prior record's
@@ -556,9 +584,10 @@ pub(crate) fn seal_and_write(
     // slot with nothing at its key is taken. The sequence never wraps. Scan-then-recheck is retried at
     // most `MAX_SEAL_ATTEMPTS` times; past that (seals racing to move the head), the race is reported
     // and the free slot is found under the lock — never a refusal, never an unbounded loop.
-    let mut fields = Some((principal.into(), target.into(), detail));
+    let mut fields = Some((principal, target, detail));
     let mut attempts = 0u32;
-    let (record, key, content) = loop {
+    // The key is read where the seq is taken, under the lock: so no record under an older key stands above one under a newer.
+    let (record, key, content, signing) = loop {
         let start = {
             let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
             let mut seq = guard.next_seq;
@@ -588,7 +617,7 @@ pub(crate) fn seal_and_write(
                 let content = record.content_hash();
                 guard.next_seq  = after;
                 guard.last_hash = content;
-                break (record, audit_key(&ctx.node_id, seq), content);
+                break (record, audit_key(&ctx.node_id, seq), content, tls.signing_key());
             }
             seq
         };
@@ -608,7 +637,7 @@ pub(crate) fn seal_and_write(
     };
 
     let (seq, prev_hash) = (record.seq, record.prev_hash);
-    let signed = match SignedAuditRecord::sign(record, tls.fleet(), &tls.signing_key()) {
+    let signed = match SignedAuditRecord::sign(record, tls.fleet(), &signing) {
         Ok(s) => s,
         Err(e) => {
             put_back(ctx, seq, content, prev_hash);
@@ -663,6 +692,13 @@ pub const KEY_LINK_TARGET: &str = "audit/key";
 /// **Seal a record under this node's current key on top of a chain another key ended**: what lets the older history count once the
 /// older key has ended. At start and after a rotation; nothing when the newest record is the current key's, or there is none.
 pub(crate) fn link_under_current_key(ctx: &TaskCtx) {
+    if ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_none() {
+        link_first(ctx);
+    }
+}
+
+/// [`link_under_current_key`], ahead of what waits.
+pub(crate) fn link_first(ctx: &TaskCtx) {
     let Some(tls) = ctx.tls.get() else { return };
     let head = {
         let guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
@@ -677,7 +713,10 @@ pub(crate) fn link_under_current_key(ctx: &TaskCtx) {
     }
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let detail = serde_json::json!({ "links": { "seq": seq, "content_hash": hex(&hash) }, "key": hex(&tls.verifying_key_bytes()) });
-    if let Err(e) = seal_and_write(ctx, AuditAction::Admin, "mycelium", KEY_LINK_TARGET, AuditOutcome::Success, Some(detail.to_string())) {
+    let event = super::audit_start::Event {
+        hlc: ctx.hlc.tick(), principal: "mycelium".into(), action: AuditAction::Admin, target: KEY_LINK_TARGET.into(), outcome: AuditOutcome::Success, detail: Some(detail.to_string()),
+    };
+    if let Err(e) = seal_now(ctx, event) {
         tracing::error!(node = %ctx.node_id, error = %e, "audit: the record that links this node's history under its new key was not sealed; the next record it seals does the same");
     }
 }
@@ -1002,6 +1041,11 @@ fn read_checkpoints(ctx: &TaskCtx, node: &NodeId, keys: &Signers) -> Vec<AuditCh
     cps
 }
 
+/// The highest seq held here of `node`'s stream, whatever is at it.
+pub(crate) fn highest_seq(ctx: &TaskCtx, node: &NodeId) -> Option<u64> {
+    read_stream(ctx, node).last().map(|r| r.record.seq)
+}
+
 /// Parse the `seq` out of an audit record key `sys/audit/{node}/{seq:016x}`.
 fn parse_audit_seq(key: &str, node: &NodeId) -> Option<u64> {
     let stream = audit_stream_prefix(node);
@@ -1046,6 +1090,11 @@ pub(crate) fn prune_to_checkpoint(ctx: &TaskCtx, node: &NodeId) -> usize {
         }
     }
     pruned
+}
+
+/// Where a stream lies in the store: its records, and its checkpoints.
+pub(crate) fn prefixes_of(node: &NodeId) -> [String; 2] {
+    [audit_stream_prefix(node), format!("{AUDIT_CHECKPOINT_PREFIX}{node}/")]
 }
 
 /// Read `node`'s audit stream from the local KV view, decoded and ordered by seq. Only keys that are
@@ -1111,21 +1160,23 @@ pub struct AuditSegments {
 /// signature you verified ([`SignedAuditCheckpoint::signer`] under the node's key pairs), or `(0, [0; 32])`
 /// for a stream from genesis. A record is judged against it, not the anchor against anything.
 pub fn verify_linked(records: &[SignedAuditRecord], owner: &NodeId, keys: &AuditSigners, anchor_seq: u64, anchor_prev: [u8; 32]) -> AuditSegments {
-    walk(records, owner, keys, anchor_seq, anchor_prev, &|_| false)
+    walk(records.iter(), owner, &|i| records[i].verify(keys), anchor_seq, anchor_prev, &|_| false)
 }
 
 /// [`verify_linked`]'s implementation, shared with the node's own recovery and verification. `crossable` says whether
 /// a slot of the stream is a gap a link may cross (see [`AuditSegments::linked_across_gap`] and [`crossable`]).
-fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &AuditSigners, anchor_seq: u64, anchor_prev: [u8; 32], crossable: &dyn Fn(u64) -> bool) -> AuditSegments {
+///
+/// `signed` says whether a key of the owner signed the record at a place.
+fn walk<'a>(records: impl Iterator<Item = &'a SignedAuditRecord>, node: &NodeId, signed: &dyn Fn(usize) -> bool, anchor_seq: u64, anchor_prev: [u8; 32], crossable: &dyn Fn(u64) -> bool) -> AuditSegments {
     let mut seg = AuditSegments::default();
     let mut head_hash = anchor_prev;
     let mut min_seq = anchor_seq;
-    for sr in records {
+    for (i, sr) in records.enumerate() {
         let seq = sr.record.seq;
         let res = if seq < min_seq {
             Err(AuditVerifyError::SequenceGap { expected: min_seq, found: seq })
         } else {
-            verify_chain_keys(std::slice::from_ref(sr), node, keys, seq, head_hash)
+            follows(sr, node, seq, head_hash, || signed(i))
         };
         match res {
             Ok(()) => {
@@ -1136,7 +1187,7 @@ fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &AuditSigners, ancho
             }
             // Across a gap only: every slot since the head is crossable, and the record is the owner's, signed under
             // its keys. Every other link check stays strict.
-            Err(_) if seq > min_seq && &sr.record.node_id == node && sr.verify(keys) && (min_seq..seq).all(crossable) => {
+            Err(_) if seq > min_seq && &sr.record.node_id == node && signed(i) && (min_seq..seq).all(crossable) => {
                 if seg.first_gap_crossed.is_none() {
                     seg.first_gap_crossed = Some(AuditVerifyError::SequenceGap { expected: min_seq, found: seq });
                 }
@@ -1171,16 +1222,38 @@ fn crossable(ctx: &TaskCtx, node: &NodeId, journaled: Option<u64>, q: u64) -> bo
     }
 }
 
+/// This node's checkpoints in the store that nobody but it can have made: under its current key, or as it remembers making them. A key it replaced
+/// can sign one with any hash in it.
+fn own_checkpoints_in_store(ctx: &TaskCtx, node: &NodeId, keys: &Signers) -> Vec<AuditCheckpoint> {
+    let mut cps: Vec<AuditCheckpoint> = stored_checkpoints(ctx, node)
+        .into_iter()
+        .filter(|c| keys.of_checkpoint(c).is_some_and(|s| {
+            s.state == super::audit_history::AuditKeyState::Current || ctx.audit_history.own_checkpoints(&s.key).iter().any(|o| (o.seq, o.prev_hash) == (c.checkpoint.checkpoint_seq, c.checkpoint.prev_hash))
+        }))
+        .map(|c| c.checkpoint)
+        .collect();
+    cps.sort_by_key(|c| c.checkpoint_seq);
+    cps
+}
+
+/// Where this node's own stream goes on from at a start: [`anchor`], by its own checkpoints alone.
+fn own_anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+    anchor_at(own_checkpoints_in_store(ctx, node, keys), records)
+}
+
 /// The anchor a node's stream verifies from: genesis, or the checkpoint at its first record.
 fn anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+    anchor_at(read_checkpoints(ctx, node, keys), records)
+}
+
+fn anchor_at(cps: Vec<AuditCheckpoint>, records: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     match records.first() {
-        None => read_checkpoints(ctx, node, keys).last().map(|cp| (cp.checkpoint_seq, cp.prev_hash)),
+        None => cps.last().map(|cp| (cp.checkpoint_seq, cp.prev_hash)),
         Some(first) if first.record.seq == 0 => Some((0, [0u8; 32])),
         // The checkpoint at the first record; else the newest checkpoint below it (the boundary record
         // was removed after pruning — numbering resumes at the boundary, not at genesis among exported,
         // pruned slots); else genesis.
         Some(first) => {
-            let cps = read_checkpoints(ctx, node, keys);
             let at = cps.iter().find(|c| c.checkpoint_seq == first.record.seq)
                 .or_else(|| cps.iter().filter(|c| c.checkpoint_seq <= first.record.seq).max_by_key(|c| c.checkpoint_seq));
             Some(at.map_or((0, [0u8; 32]), |cp| (cp.checkpoint_seq, cp.prev_hash)))
@@ -1188,25 +1261,41 @@ fn anchor(ctx: &TaskCtx, node: &NodeId, keys: &Signers, records: &[SignedAuditRe
     }
 }
 
-/// `node`'s stream, segment by segment: what verifies, what does not (see [`AuditSegments`]).
-pub(crate) fn segments(ctx: &TaskCtx, node: &NodeId) -> AuditSegments {
+/// A stream read once: what each record rests on, and how they link.
+pub(crate) struct StreamRead {
+    pub(crate) judged: super::audit_history::Judged,
+    pub(crate) seg: AuditSegments,
+    /// Whether this node knows any key of the stream's owner.
+    signers: bool,
+}
+
+/// Read `node`'s stream and judge it, each signature checked once, or not at all where the last look has. **It costs the stream**: from a handler, off the
+/// runtime.
+pub(crate) fn read_judged(ctx: &TaskCtx, node: &NodeId) -> StreamRead {
     let keys = super::audit_history::signers(ctx, node);
     let (records, malformed) = read_stream_checked(ctx, node);
-    let Some((seq, prev)) = anchor(ctx, node, &keys, &records) else {
-        return AuditSegments { malformed, ..Default::default() };
-    };
-    let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
-    let mut seg = walk(&records, node, &keys.ed25519(), seq, prev, &|q| crossable(ctx, node, journaled, q));
-    seg.malformed = malformed;
-    if node == &ctx.node_id {
-        ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).linked_across_gap = seg.linked_across_gap.len() as u64;
+    let from = anchor(ctx, node, &keys, &records);
+    let judged = super::audit_history::judge(ctx, node, records, &stored_checkpoints(ctx, node), &keys);
+    let mut seg = AuditSegments::default();
+    if let Some((seq, prev)) = from.filter(|_| !keys.is_empty() || !judged.records.is_empty()) {
+        let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
+        seg = walk(judged.records.iter().map(|j| &j.signed), node, &|i| judged.signed[i], seq, prev, &|q| crossable(ctx, node, journaled, q));
+        if node == &ctx.node_id {
+            ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).linked_across_gap = seg.linked_across_gap.len() as u64;
+        }
     }
-    seg
+    seg.malformed = malformed;
+    StreamRead { judged, seg, signers: !keys.is_empty() }
+}
+
+/// `node`'s stream, segment by segment: what verifies, what does not (see [`AuditSegments`]).
+pub(crate) fn segments(ctx: &TaskCtx, node: &NodeId) -> AuditSegments {
+    read_judged(ctx, node).seg
 }
 
 /// `node`'s stream with the standing of each record.
 pub(crate) fn judged_stream(ctx: &TaskCtx, node: &NodeId) -> super::audit_history::Judged {
-    super::audit_history::judge(ctx, node, read_stream(ctx, node), &stored_checkpoints(ctx, node))
+    read_judged(ctx, node).judged
 }
 
 /// How many records of a stream stand, by basis ([`GossipAgent::audit_verify`](super::GossipAgent::audit_verify)).
@@ -1220,42 +1309,52 @@ pub struct AuditTally {
     pub witnessed: u64,
     /// The node's own word, after its key was stolen.
     pub own_word: u64,
+    /// **The lowest seq from which the node has explained a second history** ([`GossipAgent::explain_audit_branch`](super::GossipAgent::explain_audit_branch)):
+    /// the stream is not one plain history from there, though it verifies.
+    pub explained_branch: Option<u64>,
 }
 
 /// Verify `node`'s full stream: every record signed by a key of the node, linked to the one before it from genesis or a checkpoint
 /// with no gap, and standing. `Ok` says on what basis how many stand; `Err` is the first reason they do not all.
 pub(crate) fn verify_stream(ctx: &TaskCtx, node: &NodeId) -> Result<AuditTally, AuditVerifyError> {
-    use super::audit_history::{AuditBasis, AuditDoubt, AuditStanding};
-    if super::audit_history::signers(ctx, node).is_empty() {
-        return Err(AuditVerifyError::UnknownSigner);
-    }
-    let (seg, judged) = (segments(ctx, node), judged_stream(ctx, node));
-    if let Some(e) = seg.first_error.or(seg.first_gap_crossed) {
-        // A record this node cannot check is not a bad signature.
-        let unknown = AuditStanding::Unattested(AuditDoubt::SignerUnknown);
-        return Err(match judged.records.iter().find(|r| r.standing == unknown) {
-            Some(r) if matches!(e, AuditVerifyError::BadSignature { seq } if seq == r.signed.record.seq) => {
-                AuditVerifyError::Unattested { seq: r.signed.record.seq, why: AuditDoubt::SignerUnknown }
-            }
-            _ => e,
-        });
-    }
-    let mut tally = AuditTally::default();
-    for r in judged.records {
-        let seq = r.signed.record.seq;
-        match r.standing {
-            AuditStanding::Attested { basis, .. } => match basis {
-                AuditBasis::CurrentKey => tally.current_key += 1,
-                AuditBasis::LinkedByCurrentKey => tally.linked_by_current_key += 1,
-                AuditBasis::SeenHere { .. } => tally.seen_here += 1,
-                AuditBasis::Witnessed { .. } => tally.witnessed += 1,
-                AuditBasis::OwnWord => tally.own_word += 1,
-            },
-            AuditStanding::Unattested(why) => return Err(AuditVerifyError::Unattested { seq, why }),
-            AuditStanding::Conflict => return Err(AuditVerifyError::Conflict { seq }),
+    read_judged(ctx, node).verify()
+}
+
+impl StreamRead {
+    /// [`verify_stream`] of what was read.
+    pub(crate) fn verify(&self) -> Result<AuditTally, AuditVerifyError> {
+        use super::audit_history::{AuditBasis, AuditDoubt, AuditStanding};
+        if !self.signers {
+            return Err(AuditVerifyError::UnknownSigner);
         }
+        let Self { seg, judged, .. } = self;
+        if let Some(e) = seg.first_error.clone().or(seg.first_gap_crossed.clone()) {
+            // A record this node cannot check is not a bad signature.
+            let unknown = AuditStanding::Unattested(AuditDoubt::SignerUnknown);
+            return Err(match judged.records.iter().find(|r| r.standing == unknown) {
+                Some(r) if matches!(e, AuditVerifyError::BadSignature { seq } if seq == r.signed.record.seq) => {
+                    AuditVerifyError::Unattested { seq: r.signed.record.seq, why: AuditDoubt::SignerUnknown }
+                }
+                _ => e,
+            });
+        }
+        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), ..Default::default() };
+        for r in &judged.records {
+            let seq = r.signed.record.seq;
+            match r.standing {
+                AuditStanding::Attested { basis, .. } => match basis {
+                    AuditBasis::CurrentKey => tally.current_key += 1,
+                    AuditBasis::LinkedByCurrentKey => tally.linked_by_current_key += 1,
+                    AuditBasis::SeenHere { .. } => tally.seen_here += 1,
+                    AuditBasis::Witnessed { .. } => tally.witnessed += 1,
+                    AuditBasis::OwnWord => tally.own_word += 1,
+                },
+                AuditStanding::Unattested(why) => return Err(AuditVerifyError::Unattested { seq, why }),
+                AuditStanding::Conflict => return Err(AuditVerifyError::Conflict { seq }),
+            }
+        }
+        Ok(tally)
     }
-    Ok(tally)
 }
 
 /// What a restart recovered of this node's own chain head (see [`restore_chain_head`]).
@@ -1362,22 +1461,36 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     if keys.is_empty() {
         return None;
     }
-    let (mut records, malformed) = read_stream_checked(ctx, node);
-    // What a stolen key signed is this node's only as far as the node itself knows: before the theft, and no further than it had seen
-    // its own stream go. A thief can have written the rest, and this node's next record would vouch for it. Those records stay, unread.
-    let seen = ctx.audit_history.last_seen(node).map(|p| p.seq);
+    let (records, malformed) = read_stream_checked(ctx, node);
+    // **Nothing is taken on for where it stands.** Whoever has a key this node replaced can sign records on top of its log, or in the slots of its
+    // newest ones, with any date, and any member can write them; the next record would vouch for them. A record under a key that is not the current
+    // one is this node's if something under the current key links down to it, or if it is at or below what the node wrote down that it sealed last. The
+    // others stay in the store and are counted.
+    let sealed = ctx.audit_history.sealed_last();
     let mut doubtful = Vec::new();
-    records.retain(|r| {
-        let keep = keys.of_record(r).is_none_or(|s| s.may_be_own(r, seen));
-        if !keep {
-            doubtful.push(r.record.seq);
+    let mut own: std::collections::HashSet<[u8; 32]> = own_checkpoints_in_store(ctx, node, &keys).into_iter().map(|c| c.prev_hash).chain(sealed.map(|(_, hash)| hash)).collect();
+    let mut newest_own = None;
+    let mut kept: Vec<SignedAuditRecord> = Vec::with_capacity(records.len());
+    for r in records.into_iter().rev() {
+        let hash = r.record.content_hash();
+        match keys.of_record(&r) {
+            Some(s) if s.state == super::audit_history::AuditKeyState::Current || own.contains(&hash) => {
+                own.insert(r.record.prev_hash);
+                newest_own = newest_own.or(Some((r.record.seq, hash)));
+                kept.push(r);
+            }
+            Some(s) => doubtful.push((r.record.seq, if s.state == super::audit_history::AuditKeyState::Stolen { super::audit_history::AuditDoubt::KeyStolen } else { super::audit_history::AuditDoubt::NotLinked })),
+            // No key of the node signed it: the walk below says so.
+            None => kept.push(r),
         }
-        keep
-    });
+    }
+    kept.reverse();
+    let records = kept;
     // The head journal (`[persistence]` only): what this node offered to the sink, whatever the store kept. `start()`
     // refuses an unreadable journal before this runs, so an error here is read as no journal.
-    let journaled = journaled_head(ctx).ok().flatten();
-    let (anchor_seq, anchor_prev) = match anchor(ctx, node, &keys, &records) {
+    // What it wrote down of its log at the last look is known in the same way.
+    let journaled = journaled_head(ctx).ok().flatten().into_iter().chain(sealed).max_by_key(|(seq, _)| *seq);
+    let (anchor_seq, anchor_prev) = match own_anchor(ctx, node, &keys, &records) {
         Some(a) => a,
         // No record and no checkpoint — but the journal holds a head, or genesis's slot is held (#995: a seal
         // superseded at seq 0 was still offered to the sink), so there is a head to move past.
@@ -1385,13 +1498,18 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         None => return None,
     };
     let journaled_seq = journaled.map(|(j, _)| j);
-    let seg = walk(&records, node, &keys.ed25519(), anchor_seq, anchor_prev, &|q| crossable(ctx, node, journaled_seq, q));
+    let signers = keys.ed25519();
+    let seg = walk(records.iter(), node, &|i| records[i].verify(&signers), anchor_seq, anchor_prev, &|q| crossable(ctx, node, journaled_seq, q));
     // The head is the last verified record (or the anchor) — or the journal's, when it is at or past it: a record the
     // node offered to the sink is never signed again at its seq, and the next links to it by hash.
     let (mut head_next, mut last_hash) = match seg.head {
         Some((seq, hash)) => (seq.saturating_add(1), hash),
         None => (anchor_seq, anchor_prev),
     };
+    // Not below its newest record under the current key, though the records between are gone.
+    if let Some((after, hash)) = newest_own.and_then(|(seq, hash)| Some((seq.checked_add(1)?, hash))).filter(|(after, _)| *after > head_next) {
+        (head_next, last_hash) = (after, hash);
+    }
     let mut journal_ahead = None;
     if let Some((j, hash)) = journaled
         && let Some(after) = j.checked_add(1)
@@ -1410,9 +1528,9 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     let held = held_slots(ctx, node, anchor_seq.max(newest_boundary));
     let mut held_runs = Vec::new();
     let mut runs_overflow = runs_from_sorted(&held, &mut held_runs);
-    let mut unverified: Vec<u64> = seg.unverified.iter().chain(&doubtful).copied().collect();
+    let mut unverified: Vec<u64> = seg.unverified.iter().copied().chain(doubtful.iter().map(|(seq, _)| *seq)).collect();
     unverified.sort_unstable();
-    let first_error = seg.first_error.or_else(|| doubtful.first().map(|&seq| AuditVerifyError::Unattested { seq, why: super::audit_history::AuditDoubt::KeyStolen }));
+    let first_error = seg.first_error.or_else(|| doubtful.last().map(|&(seq, why)| AuditVerifyError::Unattested { seq, why }));
     let unverified_range = unverified.first().zip(unverified.last()).map(|(a, b)| (*a, *b));
     let mut unverified_runs: Vec<(u64, u64)> = Vec::new();
     runs_overflow += runs_from_sorted(&unverified, &mut unverified_runs);
@@ -1455,9 +1573,9 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
     }
     if let Some(j) = head.journal_ahead {
         tracing::warn!(node = %ctx.node_id, journaled = j, next_seq = head.next_seq,
-            "audit: this node's head journal is ahead of its stream — it offered records to the sink that the store does not \
-             hold (a write lost at a crash, or records deleted or never applied); sealing resumes past the journal's seq and \
-             links to its record, so no seq it offered is signed again");
+            "audit: this node's journals are ahead of its stream — it sealed records that the store does not \
+             hold (a write lost at a crash, or records deleted or never applied); sealing resumes past the last it wrote down and \
+             links to that, so no seq is signed again");
     }
     if head.held_count > 0 {
         tracing::error!(node = %ctx.node_id, slots = head.held_count, runs = head.held_runs.len(), first = ?head.held_runs.first(),

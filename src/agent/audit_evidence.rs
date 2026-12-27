@@ -109,6 +109,17 @@ pub struct EvidenceNote {
     pub at_ms: u64,
     /// Whether the record at that seq is the one it saw.
     pub agrees: bool,
+    /// Whether what it saw is of a second history that the node has explained.
+    pub explained: bool,
+}
+
+/// A second history the node says was its own too ([`BRANCH_TARGET`](super::audit_start::BRANCH_TARGET)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EvidenceBranch {
+    pub seq: u64,
+    pub reason: String,
+    pub asked_by: String,
+    pub said_at_seq: u64,
 }
 
 /// What an evidence file shows ([`verify_evidence`]).
@@ -129,6 +140,8 @@ pub struct EvidenceReport {
     pub breaks: Vec<u64>,
     /// The lowest seq from which two histories both have support.
     pub conflict_from_seq: Option<u64>,
+    /// The second histories the node has explained: the log is not one plain history from there.
+    pub explained_branches: Vec<EvidenceBranch>,
     pub signers: Vec<EvidenceSigner>,
     /// How many certificates in the file no CA given has issued.
     pub unknown_certificates: usize,
@@ -140,10 +153,10 @@ pub struct EvidenceReport {
 }
 
 impl EvidenceReport {
-    /// Whether every record in the file stands and follows on from the one before it, and no witness saw another history. **On what basis they stand is
+    /// Whether every record in the file stands and follows on from the one before it, and no witness saw another history that the node has not explained. **On what basis they stand is
     /// in [`standing`](Self::standing)**, and what the file cannot show in [`not_shown`](Self::not_shown).
     pub fn holds(&self) -> bool {
-        self.records > 0 && self.breaks.is_empty() && self.conflict_from_seq.is_none() && self.notes.iter().all(|n| n.agrees) && self.standing.keys().all(|k| k.starts_with("attested:"))
+        self.records > 0 && self.breaks.is_empty() && self.conflict_from_seq.is_none() && self.notes.iter().all(|n| n.agrees || n.explained) && self.standing.keys().all(|k| k.starts_with("attested:"))
     }
 
     /// The report for a person to read.
@@ -166,6 +179,10 @@ impl EvidenceReport {
         if let Some(seq) = self.conflict_from_seq {
             let _ = writeln!(o, "  from seq {seq} on there are two histories");
         }
+        for b in &self.explained_branches {
+            let clean = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+            let _ = writeln!(o, "  EXPLAINED BRANCH AT SEQ {}: the node signed a second history, and says why in record {}: \"{}\" (asked by {})", b.seq, b.said_at_seq, clean(&b.reason), clean(&b.asked_by));
+        }
         o.push_str("\nWho signed, and under which CA:\n");
         for s in &self.signers {
             let state = match (s.state, s.stolen_since_ms) {
@@ -184,7 +201,7 @@ impl EvidenceReport {
             o.push_str("  nobody\n");
         }
         for n in &self.notes {
-            let _ = writeln!(o, "  {} saw it up to seq {} at {}{}", n.witness, n.seq, utc(n.at_ms), if n.agrees { "" } else { ": ANOTHER record than the one in this file" });
+            let _ = writeln!(o, "  {} saw it up to seq {} at {}{}", n.witness, n.seq, utc(n.at_ms), match (n.agrees, n.explained) { (true, _) => "", (_, true) => ": another record, of the explained branch", _ => ": ANOTHER record than the one in this file" });
         }
         o.push_str("\nWhat this file does not show:\n");
         for line in &self.not_shown {
@@ -351,7 +368,7 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
         *standing.entry(format!("{}:{}", r.standing.name(), r.standing.basis())).or_default() += 1;
     }
     let evidence_notes: Vec<EvidenceNote> = notes.iter().filter(|n| judged.has(n.seq, &n.content_hash) || judged.disagreeing.contains(n))
-        .map(|n| EvidenceNote { witness: n.witness.to_string(), seq: n.seq, at_ms: n.at_ms, agrees: !judged.disagreeing.contains(n) })
+        .map(|n| EvidenceNote { witness: n.witness.to_string(), seq: n.seq, at_ms: n.at_ms, agrees: !judged.disagreeing.contains(n), explained: judged.explained.iter().any(|b| (b.seq, b.content_hash) == (n.seq, n.content_hash)) })
         .collect();
     let mut signers: Vec<EvidenceSigner> = Vec::new();
     for n in std::iter::once(node.clone()).chain(notes.iter().map(|n| n.witness.clone()).collect::<std::collections::HashSet<_>>()) {
@@ -384,6 +401,7 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
         standing,
         breaks,
         conflict_from_seq: judged.conflict,
+        explained_branches: judged.explained.iter().map(|b| EvidenceBranch { seq: b.seq, reason: b.reason.clone(), asked_by: b.asked_by.clone(), said_at_seq: b.said_at_seq }).collect(),
         signers,
         unknown_certificates,
         notes: evidence_notes,

@@ -101,6 +101,9 @@ pub struct Doctor {
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
     pub persistence: Option<Persistence>,
+    /// What `start()` would warn about in the configuration as a whole, though it would start: an audit log with neither `[persistence]` nor a
+    /// peer to find it with after a restart. In the JSON form, `warnings`.
+    pub warnings: Vec<String>,
     /// Each reported guarantee's row of the shared-responsibility matrix ([`matrix_row`]), by id.
     pub matrix: BTreeMap<&'static str, &'static str>,
 }
@@ -203,6 +206,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         report: None,
         confinement: None,
         persistence: None,
+        warnings: Vec::new(),
         matrix: BTreeMap::new(),
     };
     let defaults = GossipConfig::default();
@@ -245,6 +249,8 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
             return d;
         }
     };
+    #[cfg(feature = "compliance")]
+    d.warnings.extend(crate::agent::audit_start::no_memory(&cfg, &node).map(str::to_string));
     // Built, never started: no port and no directory — and no attachment, unless `run_attached` was given one, which
     // then runs as the embedder wrote it (a journal it opens is opened). The same `preflight()` and `profile_check()`
     // that `start()` runs, in its order; the report taken between them as `start()` takes it — except that `started`
@@ -533,6 +539,9 @@ impl Doctor {
             let unmet = c.unmet();
             let _ = writeln!(s, "confinement: {}", if unmet.is_empty() { "every node-level setting met".to_string() } else { format!("unmet: {}", unmet.join(", ")) });
         }
+        for w in &self.warnings {
+            let _ = writeln!(s, "warning: {w}");
+        }
         if let Some(p) = &self.persistence {
             let _ = writeln!(
                 s,
@@ -744,11 +753,7 @@ mod tests {
         let base = root.join("persist");
         let head = base.join(format!("127.0.0.1:{port}")).join("audit").join("head.journal");
         std::fs::create_dir_all(head.parent().unwrap()).unwrap();
-        let frame = |body: &[u8]| {
-            let mut f = (body.len() as u32).to_le_bytes().to_vec();
-            f.extend_from_slice(body);
-            f
-        };
+        let frame = |body: &[u8]| crate::agent::journal::frame(body).unwrap();
         let corrupt = frame(b"not a head entry");
         std::fs::write(&head, &corrupt).unwrap();
         let tls = format!("[tls]\nauto_cert_dir = \"{}\"\n", root.join("tls").display());

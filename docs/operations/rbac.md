@@ -263,6 +263,7 @@ holding a bearer with each route's scope can read:
 | `/gateway/audit` | `audit:read` | the signed audit trail: each record's principal, action, target, outcome and detail |
 | `/gateway/audit/evidence` | `audit:read` | a node's audit stream as an evidence file, with the certificates and notes that check it |
 | `/gateway/audit/note` | `audit:write` | asks three other nodes to note this node's audit stream now; it changes nothing else |
+| `/gateway/audit/branch` | `identity:write` | says in this node's log that a second history of it was its own too, and why ([when](audit.md#two-branches)) |
 | `/gateway/tuple/overview` | `tuple:read` | the tuple space's stages, depths and roles per node |
 
 Grant a token for a page with only the scopes its panels need; a token without `audit:read` reads the Audit tab

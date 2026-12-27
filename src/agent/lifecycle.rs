@@ -1284,6 +1284,9 @@ impl GossipAgent {
                 self.task_ctx.audit_history.install(opened);
             }
             super::audit::restore_chain_head(&self.task_ctx);
+            if super::audit_start::begin(&self.task_ctx) {
+                self.spawn_task(super::audit_start::settle(Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe()));
+            }
             let (ctx, stop) = (Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe());
             self.spawn_task(super::audit_history::run(ctx, stop));
         }
@@ -1501,6 +1504,8 @@ impl GossipAgent {
         super::replica_sync::serve(self);
         #[cfg(feature = "compliance")]
         super::audit_witness::serve(self);
+        #[cfg(feature = "compliance")]
+        super::audit_start::serve(self);
         // Identity-and-lifecycle I4, PR 3: serve the cancel-forward — a gateway cancelling a call it sent here. Every
         // node, so a node with no execution authority answers `no_authority` rather than leaving the gateway to time
         // out.
