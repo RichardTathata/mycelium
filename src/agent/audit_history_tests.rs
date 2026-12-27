@@ -382,6 +382,51 @@ async fn a_node_prunes_only_to_a_checkpoint_it_made_itself() {
     assert_eq!(left.map(|t| t.current_key), Ok(1), "the stream reads from the checkpoint");
 }
 
+/// Nor to one it made of another history, as after its store was lost and grew again, nor to one under a key it has replaced since.
+#[tokio::test]
+async fn a_checkpoint_of_another_history_or_under_an_older_key_prunes_nothing() {
+    let (dir, port) = fresh("prune-other");
+    let a = started(&dir, port, false).await;
+    let id = a.node_id().clone();
+    for i in 0..3 {
+        seal(&a, &format!("t/{i}"));
+    }
+    let key = a.identity_public_key().unwrap();
+    a.task_ctx.audit_history.made_checkpoint(OwnCheckpoint { seq: 2, prev_hash: [9; 32], key });
+    let another = a.audit_prune_to_checkpoint();
+    a.audit_checkpoint().unwrap();
+    a.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+    let older_key = a.audit_prune_to_checkpoint();
+    a.audit_checkpoint().unwrap();
+    // The three, and the record that linked them under the new key.
+    let own = a.audit_prune_to_checkpoint();
+    let left = a.audit_stream(&id).len();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((another, older_key, own, left), (0, 0, 4, 0));
+}
+
+/// The fleet's CA can end the key a node signs with now. The node hears it like any other, and then its own records are not under a current
+/// key to itself either.
+#[tokio::test]
+async fn a_nodes_own_key_that_the_ca_has_ended_is_not_current_to_the_node() {
+    let (dir, port) = fresh("ca-ended");
+    let a = started(&dir, port, false).await;
+    let id = a.node_id().clone();
+    seal(&a, "before");
+    let basis = || a.audit_history(&id)[0].standing.basis();
+    let good = basis();
+    let key = a.identity_public_key().unwrap();
+    a.task_ctx.key_standing.set(&id, mycelium_core::removal::NodeStanding {
+        anchored: None,
+        ended: [(key, KeyEnd::stolen(at(mycelium_core::sim_seam::wall_now_ms() + 1_000)))].into(),
+    });
+    let ended = basis();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((good, ended), ("current_key", "key_stolen"));
+}
+
 /// After a theft the node links its history under its new key at once, and the answer says that this is its own word. A record the thief
 /// wrote on top of the node's last is not taken up by a restart, so the new key does not vouch for it.
 #[tokio::test]
