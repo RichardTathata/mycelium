@@ -160,9 +160,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
-  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
-  lost. Checked step by step
-  against a model of the design (`mycelium-model`). Nothing drives it yet.
+  mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
+  whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
+  by step against a model of the design (`mycelium-model`). Nothing drives it yet.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
