@@ -1759,6 +1759,73 @@ fn an_answer_to_an_older_looks_question_does_not_open_the_doors() {
     assert!(net.stands()[0] == Serving && net.nodes[0].ledger.live_len() == 2);
 }
 
+/// The last question got lost, and by the next look another mirror is in sight, whose pass is not over. It says in a message that it
+/// is. The question that will never be answered holds nothing up: the doors open with these messages, and not at a later look.
+#[test]
+fn a_question_that_got_lost_holds_nothing_up() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    net.reopen(0, Part::Primary, None, |_| {});
+    net.nodes[2].gone = true;
+    let term = net.nodes[0].ids.term();
+    net.now += LOOK;
+    net.look(0);
+    while !net.queue.iter().any(|q| q.0 == 0 && matches!(q.3, Request::State { .. })) || claim(&net, 1).ended != Some(term) {
+        assert!(deliver(&mut net, |_, _| true), "{:?}", net.stands());
+    }
+    net.queue.clear();
+    net.nodes[2].gone = false;
+    net.now += LOOK;
+    net.look(0);
+    assert_eq!((net.stands()[0], net.status(0).waiting_for), (Filling, vec![net.nodes[2].id.clone()]));
+    net.drain();
+    assert_eq!(net.stands()[0], Serving);
+}
+
+/// Every log refuses. A primary that comes back empty is given all, page after page, and can keep none of it: that is no progress.
+/// Its mirror holds everything, and serves.
+#[test]
+fn an_empty_store_that_can_keep_nothing_leaves_the_role_to_its_mirror() {
+    for parts in [&[Part::Primary, Part::Mirror][..], &[Part::Primary, Part::Mirror, Part::Mirror]] {
+        let mut net = Net::new(parts, |_, c| c.start_empty = true);
+        net.run(1);
+        net.put(0, 1);
+        net.run(4);
+        net.nodes[0].ledger = Ledger::new();
+        net.reopen(0, Part::Primary, None, |c| c.start_empty = false);
+        (0..parts.len()).for_each(|i| net.nodes[i].log_accepts = false);
+        let mut looks = 0;
+        while !net.stands().contains(&Serving) {
+            net.run(1);
+            looks += 1;
+            assert!(looks <= 2 * FILL_LOOKS, "nobody serves: {:?}", net.stands());
+        }
+        assert_eq!((net.stands()[0], net.nodes.iter().zip(net.stands()).find(|n| n.1 == Serving).unwrap().0.ledger.live_len()), (Mirrors, 1));
+    }
+}
+
+/// What is asked to be written is no progress until it is.
+#[test]
+fn what_the_log_refuses_is_no_progress() {
+    // the mirror advertises nothing that could take the role, so the empty one goes on
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
+    let at = ItemRef { id: ItemId::new(Term::for_test(5, None, 5), 0).unwrap(), hop: 0 };
+    net.nodes[0].log_accepts = false;
+    let start = net.now;
+    net.look(0);
+    while net.stands()[0] != Serving {
+        net.now += LOOK;
+        net.look(0);
+        let (from, term) = (net.nodes[1].id.clone(), net.nodes[0].ids.term());
+        let changes = vec![Change::Live { at, body: Blob(1) }];
+        net.step(0, Input::Request { token: 1, from, request: Request::Values { to: term, of: net.nodes[1].ids.term(), changes, leases: vec![] } });
+        net.queue.clear();
+        assert!(net.now - start < 40 * LOOK, "it fills for ever");
+    }
+}
+
 /// A mirror that was silent for long is not one that has compared. It comes back, and reads its log.
 #[test]
 fn a_mirror_that_was_silent_for_long_has_to_compare_again() {

@@ -50,3 +50,10 @@ Added 2026-12-27, from the fourth review:
 - **A tie that never failed on a planted fault proves nothing about it.** "Ended" was at first taken from any time in the mirror's life.
   That let pass a node which opened after the mirror had taken "ended" back. Asked for harm, the plant shows about once in 70,000
   runs of a kind, so its seeds are in the fixed test.
+
+Added 2026-12-27, from the confirmation of the fourth review:
+
+- **A write that is asked for is not one that is made.** Where every log refused, an empty primary counted each page it was offered as
+  progress, and filled for ever.
+- **A seed is a fixed test only as long as nothing draws one number more.** Two of five still showed their fault after one more draw.
+  Each now asserts that its run gets to the state it is there for.

@@ -770,16 +770,19 @@ impl<B: Body> Machine<B> {
         self.lacks.iter().all(ended) && self.view.iter().all(|(n, c)| !may_know_more(c, history) || ended(n))
     }
 
-    /// The others that lost nothing, hold something and can take in work.
-    fn that_can_serve(&self) -> Vec<NodeId> {
-        let can = |c: &Claim| c.accepts && c.is_sound() && matches!(c.stand, Stand::Mirror | Stand::Candidate | Stand::Filling);
+    /// The others that lost nothing, hold something and can take in work. An empty store that can take in nothing does not ask for
+    /// the last: whoever holds something can at least hand it out.
+    fn that_can_serve(&self, here: &Here<'_, B>) -> Vec<NodeId> {
+        let empty = here.ledger.is_empty();
+        let can = |c: &Claim| (c.accepts || empty) && c.is_sound() && matches!(c.stand, Stand::Mirror | Stand::Candidate | Stand::Filling);
         self.view.iter().filter(|(_, c)| can(c)).map(|(n, _)| n.clone()).collect()
     }
 
     /// A node whose log refuses changes can take in no work. If another that lost nothing can, and holds something, the role is for
-    /// that one: this node tells it at once, and is a mirror. Beside none it serves what it has.
+    /// that one: this node tells it at once, and is a mirror. Beside none it serves what it has, once it has waited to its limit for those that may
+    /// know more.
     fn leaves_it_to_another(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) -> bool {
-        let others = if here.log_accepts { Vec::new() } else { self.that_can_serve() };
+        let others = if here.log_accepts { Vec::new() } else { self.that_can_serve(here) };
         if others.is_empty() {
             return false;
         }
@@ -951,7 +954,7 @@ impl<B: Body> Machine<B> {
         let looks = self.looks;
         // passed over by `leader`: it is there, and will not serve
         let damaged = self.best(Stand::Filling).is_some();
-        let leaves_it = !here.log_accepts && !self.that_can_serve().is_empty();
+        let leaves_it = !here.log_accepts && !self.that_can_serve(here).is_empty();
         let Role::Mirror(f) = &mut self.role else { return };
         if f.drawing {
             return;
@@ -1444,9 +1447,6 @@ impl<B: Body> Machine<B> {
             out.extend(that_hold(here, leases).map(Effect::Lease));
             return out.push(Effect::Answer { token, reply });
         }
-        if let Role::Filling(fill) = &mut self.role {
-            fill.progress_ms = here.now_ms;
-        }
         self.next += 1;
         self.writing.insert(self.next, (ids_of(&changes), from.0, from.1));
         self.owed.insert(self.next, Owed { token, reply, leases });
@@ -1480,6 +1480,9 @@ impl<B: Body> Machine<B> {
 
     fn written(&mut self, here: &Here<'_, B>, id: u64, ok: bool, out: &mut Vec<Effect<B>>) {
         if let Some((ids, from, life)) = self.writing.remove(&id).filter(|_| ok) {
+            if let Role::Filling(fill) = &mut self.role {
+                fill.progress_ms = here.now_ms; // now, and not when it was asked for: a log may refuse all that comes
+            }
             self.landed(Some(&from), life);
             self.list(here, ids, Some(&from), out);
         }

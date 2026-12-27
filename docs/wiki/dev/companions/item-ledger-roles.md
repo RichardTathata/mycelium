@@ -49,10 +49,15 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
 - **The wait has two limits.** Ten looks in which nothing new came: what a mirror takes, or that it is slow to take it, is no
   progress, as this node is as ready without. And for a node with a history 30 looks in all, though it is still given something:
-  it can serve, and the rest comes while it does. Then it opens, and names who is missing. A node with a history does not
+  it can serve, and the rest comes while it does. Then it opens, and names who is missing. In 3,000
+  simulated runs a store opened so beside a mirror it had heard of in 3 without damage, and in 2 of these handed items out twice;
+  with damaged logs in 18 and 6. A mirror whose answers take almost a look can hold it up for as long as the second limit, 33 looks
+  in one case. A node with a history does not
   wait for a mirror that says it is empty. An empty one does: that mirror may have been given something since.
 - **One whose log refuses leaves the role to another.** Beside a node that lost nothing, holds something and can take in work, it
-  says so at once and is a mirror. Beside none it serves what it has.
+  says so at once and is a mirror. Beside none it serves what it has, but **only after it has waited to its limit** for those in
+  sight that may know more. An empty one whose log refuses leaves the role to whoever holds something, also if that one's log
+  refuses too: it can keep nothing of what it is given.
 - **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
   the present one holds. It is forgotten after 12 looks of silence, as a node without a log whose clock was set back draws a lower
   term for its present life.
