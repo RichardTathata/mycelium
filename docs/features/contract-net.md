@@ -40,15 +40,17 @@ This feature is turned on in code, from the `mycelium-commitment` crate.
   the one you hold and do not read `cn/{requirement}` again, which any member can overwrite. When the head differs from the one
   you hold, `offer_signed` and `close` refuse by that name, and
   [`announcement_since`](../../mycelium-commitment/src/lib.rs) gives the declarer's later one, never an earlier one.
-- **What a declarer keeps over a restart:** the `Announcement` it made and the `Close`. Put them back with
-  [`announce_again`](../../mycelium-commitment/src/lib.rs), which writes nothing when it still stands, and
-  [`reassert_close`](../../mycelium-commitment/src/lib.rs). Announcing the very same terms, criteria and deadline gives back the one that stands,
+- **What a declarer keeps over a restart:** the `Announcement` it made, the `Close` and the `Award`. Put them back with
+  [`announce_again`](../../mycelium-commitment/src/lib.rs), which writes nothing when it still stands,
+  [`reassert_close`](../../mycelium-commitment/src/lib.rs) and [`award_again`](../../mycelium-commitment/src/lib.rs). A declarer that holds its
+  award never chooses anew, though a member hid it (`a_hidden_award_is_put_back_and_never_chosen_anew`). Announcing the very same terms, criteria and deadline gives back the one that stands,
   so no offer is lost (`a_restarted_declarer_keeps_its_offers`); a deadline computed anew makes another announcement, whose offers
   must be made again (`a_changed_announcement_drops_the_offers_and_the_award_made_on_the_earlier_one`).
 - Award on the checked path — [`plan_award_verified`](../../mycelium-commitment/src/lib.rs) over offers verified by a key
   resolver you supply — where a forged offer must not be a candidate.
-- [`commit_award_linearizable`](../../mycelium-commitment/src/lib.rs) where two declarers may race: a consensus round on
-  the award's slot, so exactly one commits; [`commit_award_under_mandate`](../../mycelium-commitment/src/lib.rs) checks the
+- [`commit_award_linearizable_verified`](../../mycelium-commitment/src/lib.rs) **wherever work must not be done twice**, or two
+  declarers may race: a consensus round on the award's slot, so exactly one commits, and only an award the declarer signed goes in
+  (`an_unproven_award_does_not_reach_the_slot`). `commit_award_linearizable` is the same without the check; [`commit_award_under_mandate`](../../mycelium-commitment/src/lib.rs) checks the
   acceptor's [mandate](mandates.md) — the awarded participant's own, authorising `accept` at the requirement's
   installed epoch — before any write, then commits linearizably.
 - `one_award_per_requirement_with_a_receipt_and_a_second_is_refused_not_overwritten`, in
@@ -71,12 +73,16 @@ for by drivers, each awarded exactly once, reported, and assessed by a food-bank
   the library: that is what the `_verified` path is for.
 - **A signature verifies as one kind of record, of one fleet**
   (`a_signature_of_another_kind_fleet_or_form_does_not_verify`), by a key you supply.
+- **A declarer whose key was replaced** keeps its records if the directory you supply gives both keys; one whose key was stolen signs them
+  again (`a_declarer_whose_key_changed_signs_the_same_records_again`).
 - **What a member can still do when every signature is checked**
   (`what_a_member_can_still_do_when_every_signature_is_checked`, in
   [`mycelium-commitment/src/lib.rs`](../../mycelium-commitment/src/lib.rs)): overwrite or delete the head, which stops new offers
   and closes until the declarer puts it back, and hides no award from a caller that holds the announcement; put back an older
   announcement the declarer signed, which deceives only a caller that never saw the newer one — a name used once has no
-  older one; and delete an offer a close names, which removes it from the candidates.
+  older one; delete an offer a close names, which removes it from the candidates; overwrite or delete the award at its plain key, which
+  a declarer that kept it puts back, and which leads one that restarted without it to give the work twice; and take the consensus slot
+  first, which spends the name on both paths, by name.
 - **Not built:** a single award between racing declarers on the plain path — two declarers racing `award` both commit
   and last-writer-wins keeps one; only the linearizable commit refuses the second; protection on the plain path from
   forgery — any member can append a close or write an award, and the unverified readers (`close_of`, `award_of`) can be

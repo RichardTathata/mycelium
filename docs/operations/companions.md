@@ -436,7 +436,7 @@ an absent section.
   requirement; a second is refused and the first is never overwritten.
 - **The declarer closes; then it awards (post-360 row H).** No stamp an offerer writes decides lateness — not
   `offered_at_ms`, not the HLC in its log key (both are offerer-written). At or after `deadline_ms` on its own clock
-  the declarer calls `close(requirement, key, now_ms)`, appending to `cn/{requirement}/closes` a record of every offer
+  the declarer calls `close(&announcement, key, now_ms)`, appending to `cn/{requirement}/closes` a record of every offer
   its node holds, bound to the announcement; an award counts only those and is refused `NotClosed` before a close.
   **Sign the close, keep the `Close` it returns,** and award with `plan_award_verified`: the checked path takes the
   earliest close (by its signed `closed_at_ms`) your key signed, so a forged close cannot pre-empt yours. If yours is
@@ -450,17 +450,24 @@ an absent section.
   `announced_at_ms`, `offered_at_ms`, `deadline_ms` and `closed_at_ms`, are their authors' claims: the signature proves who wrote them, not that
   they are right. A record that does not verify is left out, and with `metrics` counted in
   `mycelium_signatures_refused_total{domain="commitment/…"}`.
-- **Keep two records over a restart: the `Announcement` and the `Close`.** Every offer, close, award, report and assessment answers one
+- **Keep three records over a restart: the `Announcement`, the `Close` and the `Award`.** Every offer, close, award, report and assessment answers one
   announcement, by the digest of its terms, criteria, deadline and time. A declarer that restarts and announces with a new deadline has
   made another announcement, and its offers must be made again. Put the kept one back with `announce_again`, which writes nothing if it still
-  stands, or announce the very same words.
+  stands, or announce the very same words. Put the close back with `reassert_close` and the award with `award_again`.
+- **On the plain path a restarted declarer that did not keep its award can give the work twice.** A member writes over
+  `cn/{requirement}/award` and deletes the winner's offer; the offers left name another. A declarer that holds its award refuses to
+  choose again. Where work must not be done twice, use `commit_award_linearizable_verified`, whose slot is decided once.
+- **A name is used once, and has no `/`.** Announcing other terms after an award gives a second job. A record in the consensus slot that
+  the declarer did not sign spends the name: `UnprovenAwardHolds`, or `AwardNotWritten` on the plain path.
+- **When a declarer changes its key**, give the replaced key beside the new one in the directory, and what it signed still counts. If the
+  key was stolen, leave it out; the declarer signs its announcement, close and award again (`signed`) and puts them back.
 - **`HeadDiffers` means somebody else's text stands at `cn/{requirement}`**, or none does. Any member can write that key. The declarer
-  runs `announce_again` with what it kept; nothing signed is lost, and awards stay readable to whoever holds the announcement. If it
-  returns, look for the writer.
+  runs `announce_again` with what it kept; nothing signed is lost, and this hides no award. An award that is gone is another matter:
+  its own key was written over, and `award_again` puts it back. If either returns, look for the writer.
 - **A linearizable award is decided once for a name.** After a changed announcement the slot still holds the earlier award
   (`AwardAnswersAnotherAnnouncement`): announce under a new name.
 - **Read with the check you need.** Offers, reports and assessments are read only for their own requirement.
-  `award_of` reports only a record naming its requirement and operation; `award_of_verified(requirement, declarer,
+  `award_of` reports only a record naming its requirement and operation; `award_of_verified(&announcement, declarer,
   resolve)` only one the declarer *you* name signed; `plan_award_verified` / `commit_award_linearizable_verified` are
   the checked path. On the unverified path any member that can write `cn/{requirement}/award` can block an award.
   The checked path can still be steered by deletion: a close names offers by log position and hash, and the award re-reads them from the stream — so a member who deletes or rewrites another participant's named offer removes it from the candidates, and the award does not show it (the close and `close_sha256` are untouched). **Follow-up, not built:** carry each named offer's signed bytes inside the close and award from that copy.
