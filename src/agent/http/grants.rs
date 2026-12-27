@@ -443,25 +443,29 @@ impl Drop for DecisionClaim<'_> {
 }
 
 /// The sequence of the checkpoint written beside a grant (`…/checkpoint`), if one is **and it is this node's for this
-/// request**: signed by a key of this node's identity, its authority this node, its scope `grant:{request}`
-/// (identity-and-lifecycle I7-S, PR 2; #819's review — before, `seq` was read unverified, so a member's forged
-/// sequence ≥ 2 blocked an issue as `already_revoked`). Anything else is absent, counted
+/// request** ([`checkpoint_by`](grant_revocations::checkpoint_by)). Anything else is absent, counted
 /// (`grant_decision_memory.checkpoints_unverified`): the owner-signed rule. A tombstone is absent and not counted; the
-/// answers this node gave are its spent-decision memory's, read before this. One signed under a key this node has since replaced is
-/// absent too: whoever kept that key could otherwise date one back, and no grant would be issued here on that request.
+/// answers this node gave are its spent-decision memory's, read before this.
 fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{key}/checkpoint"))?;
-    let this_node = gateway_caller::node_principal(&ctx.node_id);
-    let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
-        c.checkpoint.authority.as_str() == this_node
-            && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
-            && gateway_caller::signed_by_node(ctx, &sig::domain::MANDATE_CHECKPOINT, &ctx.node_id, &c.checkpoint.canonical_bytes(), &c.signature.to_base64())
-    });
-    if verified.is_none() {
+    let held = grant_revocations::checkpoint_by(ctx, request, &ctx.node_id, &bytes);
+    if held.is_none() {
         ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::warn!(key, "a grant's checkpoint is not this node's signature for this request: read as absent");
     }
-    verified.map(|c| c.checkpoint.seq)
+    held.map(|c| c.seq)
+}
+
+/// The grant at `{key}/issued` and the node that issued it, if that node signed it for this request, **under a key that counts today**: this is
+/// what is shown. One signed under a key its issuer has replaced is refused at every door, and whoever kept that key can write one.
+fn issued_at(ctx: &TaskCtx, key: &str) -> Option<(SignedMandateGrant, crate::node_id::NodeId)> {
+    let bytes = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued"))?;
+    let grant = serde_json::from_slice::<SignedMandateGrant>(&bytes).ok()?;
+    let m = &grant.mandate;
+    let issuer = m.established_by.as_str().strip_prefix("node:")?.parse::<crate::node_id::NodeId>().ok()?;
+    let verified = super::gateway_authority::grant_answers_key(m, key)
+        && gateway_caller::signed_by_node(ctx, &sig::domain::MANDATE_GRANT, &issuer, &m.canonical_bytes(), &grant.signature.to_base64());
+    verified.then_some((grant, issuer))
 }
 
 /// How long the spent-decision memory holds an answer (identity-and-lifecycle I7-S, PR 2): until the latest of the
@@ -928,6 +932,12 @@ async fn decide_grant_checked(
             }
         }
         GrantDecision::Issue { ttl_secs } => {
+            // Nor where something stands at the revocation key: every door would refuse the grant.
+            if grant_revocations::is_barred(ctx, &key) {
+                ctx.grant_decision_refusals.note("revocation_key_taken");
+                ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+                return Err(GrantRefusal::door(StatusCode::CONFLICT, "revocation_key_taken", format!("{}: {}, so no door would admit a call under it. Have the agent ask again", grant_revocations::revocation_key(&key), super::gateway_authority::GRANT_BARRED)));
+            }
             // Never below a checkpoint already written (#754's review, finding 1): a later one — a revocation's —
             // stands. Checked before the first checkpoint is offered or written (#756's review, L5), so a refused issue
             // has run nothing: its execution is `None` (M1). Under the claim, and with revocation only at this node
@@ -1096,25 +1106,39 @@ fn grants_stream(
                     }
                 }
             }
-            // An answer to a request this stream reported: the record names the outcome and who answered.
+            // An answer to a request this stream reported. An issue and a revocation are what the issuing node signed; a
+            // refusal's record is signed by nobody, and names who refused on its writer's word.
             for (k, v) in crate::store::scan_kv_prefix(&tc.kv_state, "grant/") {
-                let Some((base, outcome)) = k.rsplit_once('/').filter(|(_, o)| matches!(*o, "issued" | "refused" | "revoked")) else { continue };
+                let Some((base, record)) = k.rsplit_once('/').filter(|(_, o)| matches!(*o, "issued" | "refused" | "checkpoint" | "revoked")) else { continue };
                 // An answer of a request this stream reported — or one it reported and has since seen answered (an
                 // issue followed by a revocation is two answers, each once).
                 let known = reported.contains_key(base) || answered.iter().any(|a| a.starts_with(&format!("{base}/")));
-                if !known || !answered.insert(k.to_string()) {
+                // A revocation stands at two keys, and is one answer.
+                let answer = if record == "checkpoint" { format!("{base}/revoked") } else { k.to_string() };
+                if !known || answered.contains(&answer) {
                     continue;
                 }
+                let request = base.rsplit('/').next().unwrap_or_default();
+                let (outcome, issuer, reason, at_ms) = match record {
+                    "refused" => {
+                        let detail: serde_json::Value = serde_json::from_slice(&v).unwrap_or_default();
+                        ("refused", detail["issuer"].as_str().map(str::to_string), detail["reason"].clone(), detail["at_ms"].as_u64())
+                    }
+                    "issued" => {
+                        let Some((grant, _)) = issued_at(&tc, base) else { continue };
+                        ("issued", purpose_issuer(&grant.mandate.purpose).map(str::to_string), serde_json::Value::Null, Some(grant.mandate.valid_from_ms))
+                    }
+                    _ => {
+                        let Some(revoked) = issued_at(&tc, base).and_then(|(_, issuer)| grant_revocations::revocation_of(&tc, base, &issuer)) else { continue };
+                        // Who asked for it and why is on the issuing node's evidence record.
+                        ("revoked", None, serde_json::Value::Null, Some(revoked.issued_at_ms))
+                    }
+                };
+                answered.insert(answer);
                 if outcome != "revoked" {
                     reported.remove(base);
                 }
-                let detail: serde_json::Value = serde_json::from_slice(&v).unwrap_or_default();
-                // An issued record is the signed grant, whose `purpose` names the issuer; a refusal or revocation names
-                // the issuer itself.
-                let issuer = detail["issuer"].as_str().map(str::to_string).or_else(|| {
-                    detail["mandate"]["purpose"].as_str().and_then(purpose_issuer).map(str::to_string)
-                });
-                let data = json!({ "key": base, "request": base.rsplit('/').next().unwrap_or_default(), "outcome": outcome, "issuer": issuer, "reason": detail["reason"], "at_ms": detail["at_ms"].as_u64().or_else(|| detail["mandate"]["valid_from_ms"].as_u64()) });
+                let data = json!({ "key": base, "request": request, "outcome": outcome, "issuer": issuer, "reason": reason, "at_ms": at_ms });
                 if !send_unless_shutdown(&tx, Event::default().event("grant_answered").data(data.to_string()), &mut shutdown).await {
                     return;
                 }
@@ -1302,21 +1326,25 @@ pub(super) async fn gw_grant_request_status(
         return refused(StatusCode::NOT_FOUND, "unknown_request", format!("no grant request of yours at {request}"));
     };
     let now_ms = tc.hlc.decision_now_ms();
-    // An issued record that is another request's grant is no answer to this one (the owner-signed rule's (b)): read
-    // as absent and counted. The doors verify the grant itself; this is what the caller is handed to present.
-    let answers = |g: &serde_json::Value| {
-        let ok = serde_json::from_value::<SignedMandateGrant>(g.clone()).is_ok_and(|s| super::gateway_authority::grant_answers_key(&s.mandate, &key));
-        if !ok {
-            super::gateway_authority::IssuedRefused::note(&tc.grant_issued_refused.status);
-        }
-        ok
-    };
-    let body = if let Some(r) = read("/revoked") {
-        json!({ "ok": true, "state": "revoked", "revocation": r })
+    // The grant its issuer signed for this request, or none: another request's, or one its named issuer did not sign, is read as
+    // absent and counted (the owner-signed rule). So is a revocation that is not that issuer's.
+    let issued = issued_at(tc, &key);
+    if issued.is_none() && read("/issued").is_some() {
+        super::gateway_authority::IssuedRefused::note(&tc.grant_issued_refused.status);
+    }
+    // Revoked is what the issuer signed, or what this node remembers revoking. Anything else at the revocation key ends the grant at
+    // every door too, and is said as what it is: nobody knows who meant what by it.
+    let ours = tc.grant_decisions_spent.held(&key, now_ms) == Some(crate::agent::grant_spent::Answer::Revoked);
+    let body = if let Some(c) = issued.as_ref().and_then(|(_, issuer)| grant_revocations::revocation_of(tc, &key, issuer)) {
+        json!({ "ok": true, "state": "revoked", "revocation": { "authority": c.authority.as_str(), "checkpoint_seq": c.seq, "at_ms": c.issued_at_ms } })
+    } else if ours {
+        json!({ "ok": true, "state": "revoked", "revocation": { "authority": gateway_caller::node_principal(&tc.node_id) } })
+    } else if issued.is_some() && grant_revocations::is_barred(tc, &key) {
+        json!({ "ok": true, "state": "barred", "detail": super::gateway_authority::GRANT_BARRED })
     } else if let Some(r) = read("/refused") {
         // Before the grant, as the waiting agent reads them: where both stand, the denial does.
         json!({ "ok": true, "state": "refused", "refusal": r })
-    } else if let Some(g) = read("/issued").filter(answers) {
+    } else if let Some((g, _)) = issued {
         json!({ "ok": true, "state": "issued", "grant": g })
     } else if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
         json!({ "ok": true, "state": "expired", "request": rec })
@@ -1349,8 +1377,9 @@ pub(super) struct GrantRevokeBody {
 /// the actor), as issuing is. The grant's authority is the node that signed it, so a grant is revoked **at the node
 /// that issued it** (`409 not_the_issuer` elsewhere): that node publishes the next checkpoint for the grant's scope
 /// naming the term, offers it to its own authority — whose sweep then stops work running under the grant — and
-/// writes it beside the grant (`…/checkpoint`), where every other node's authority is fed it; `…/revoked` names who
-/// and why. A revoked grant is refused at every door as `revoked`; revocation is monotonic.
+/// writes it beside the grant (`…/checkpoint`), where every other node's authority is fed it. That record is the revocation, and
+/// there is no other: who asked for it, with their signature and reason, is on this node's evidence record. A revoked grant is refused
+/// at every door as `revoked`; revocation is monotonic, and nothing a member writes beside a grant stops one.
 pub(super) async fn gw_grant_revoke(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
@@ -1363,7 +1392,7 @@ pub(super) async fn gw_grant_revoke(
         Ok(a) => a,
         Err(refusal) => return *refusal,
     };
-    match revoke_grant(&ctx.agent_ctx, Some(&actor.caller), Some(&actor.relayed), &agent, &request, body.reason).await {
+    match revoke_grant(&ctx.agent_ctx, Some(&actor.caller), Some(&actor.relayed), &agent, &request).await {
         Ok(outcome) => Json(outcome.receipt).into_response(),
         Err(refusal) => refusal.into_response(),
     }
@@ -1371,13 +1400,12 @@ pub(super) async fn gw_grant_revoke(
 
 /// Revoke the issued grant `grant/{agent}/{request}` as `caller` — the route's whole decision, callable without the
 /// route (the `grant` fault class). The next checkpoint for the grant's scope names the term, is offered to this
-/// node's authority (whose sweep stops work running under the grant) and written beside the grant; `…/revoked`
-/// names who and why.
+/// node's authority (whose sweep stops work running under the grant) and written beside the grant.
 ///
 /// A refusal on authority grounds before the preflight is recorded, counted and logged ([`record_refusal`], #911),
 /// as [`decide_grant`]'s are.
-pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str, reason: Option<String>) -> Result<GrantOutcome, GrantRefusal> {
-    let answered = revoke_grant_checked(ctx, caller, relayed, agent, request, reason).await;
+pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str) -> Result<GrantOutcome, GrantRefusal> {
+    let answered = revoke_grant_checked(ctx, caller, relayed, agent, request).await;
     if let Err(refusal) = &answered {
         let subject = presenter(caller, relayed);
         record_refusal(ctx, &subject, "revoke", agent, request, refusal, relayed.map(Relayed::evidence)).await;
@@ -1386,8 +1414,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
 }
 
 /// [`revoke_grant`]'s decision, without the record of a refusal before the preflight.
-async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str, reason: Option<String>) -> Result<GrantOutcome, GrantRefusal> {
-    let issuer = caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
+async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str) -> Result<GrantOutcome, GrantRefusal> {
     if request.contains('/') || agent.is_empty() || request.is_empty() {
         return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "the agent is named and the request is one key segment"));
     }
@@ -1398,9 +1425,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     // Before the grant is read, held until the revocation is written (#754's review, finding 1).
     let _claim = DecisionClaim::take(ctx, &key)?;
     // This node's own record (I7-S, PR 2). A revocation is on the denial side (#886's review, D-b): the memory never
-    // blocks one. A grant this node revoked whose `…/revoked` the KV no longer holds is revoked again — the
-    // revocation re-stated, counted (`revocations_restated`) — rather than refused, so a member's tombstone cannot
-    // leave the other nodes without the revocation.
+    // blocks one. A grant this node revoked whose checkpoint the KV no longer holds — gone, written over, or signed under a key
+    // this node has since replaced, which no reader takes — is revoked again: the revocation re-stated, counted
+    // (`revocations_restated`), rather than refused, so no member leaves the other nodes without it.
     let spent = &ctx.grant_decisions_spent;
     let revoked = crate::agent::grant_spent::Answer::Revoked;
     fresh_under_claim(ctx, relayed, ctx.hlc.decision_now_ms())?;
@@ -1443,10 +1470,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     if !super::gateway_authority::grant_answers_key(&grant.mandate, &key) {
         return Err(unreadable(format!("{key}/issued is the grant for term {} (scope {}), not for request {request}: nothing is revoked", grant.mandate.term.as_str(), grant.mandate.scope)));
     }
-    if mycelium_core::ops::kv_get(ctx, &format!("{key}/revoked")).is_some() {
-        // `Indeterminate` (#1078's review, L2): what refuses it is the existence of `…/revoked`, unsigned bytes any
-        // member can write. The grant itself verified as this node's, so its resource is named.
-        let refusal = GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Indeterminate);
+    // Refused only where this node's signed revocation stands whole, at both its keys, as every reader takes it.
+    if grant_revocations::stands_whole(ctx, &key) {
+        let refusal = GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Deny);
         // A grant issued before the binding names a node holder, whose own node ran the tool — as the resource is
         // derived below (#1078's review, round 2).
         let tool = grant.mandate.operations.iter().find_map(|op| op.strip_prefix("tools/call:tool:"));
@@ -1458,7 +1484,7 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     }
     if revoked_before {
         spent.restated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        tracing::warn!(key, "a grant this node revoked has no `…/revoked` in the KV: the revocation is re-stated");
+        tracing::warn!(key, "a grant this node revoked has no revocation of its in the KV: it is re-stated");
     }
     // The tool and the resource come from the **signed** grant — its one enumerated operation and its holder — not
     // from the request record, which any member can overwrite and which may be absent here (#678's review, finding 6).
@@ -1485,17 +1511,12 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             return Err(GrantRefusal::door(StatusCode::FORBIDDEN, "no_evaluator", "no action evaluator is attached: nothing can decide who may revoke, so no answer is written"));
         }
     }
-    // The next checkpoint for the grant's scope: the issue wrote sequence 1 with nothing revoked; this is 2, naming the
-    // term. A later revocation of the same grant is refused above, so the sequence is these two.
-    let checkpoint = crate::mandate::authority::RevocationCheckpoint {
-        authority: grant.mandate.established_by.clone(),
-        scope: grant.mandate.scope.clone(),
-        seq: 2,
-        issued_at_ms: now_ms,
-        revoked: std::iter::once(grant.mandate.term.clone()).collect(),
+    // Made again, it bears the time it was first made.
+    let revoked_at_ms = spent.revoked(now_ms).get(&key).copied().unwrap_or(now_ms);
+    let Some(signed_checkpoint) = grant_revocations::sign(ctx, &key, revoked_at_ms) else {
+        ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+        return Err(GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "not_signed", "nothing is written: this node's key did not sign"));
     };
-    let signed_checkpoint = crate::mandate::authority::SignedRevocationCheckpoint::sign(checkpoint, &sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet())
-        .map_err(cannot_sign)?;
     if let Some(authority) = ctx.execution_authority.get() {
         let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, Some(tls.fleet()), &gateway_member_keys(ctx));
         // Work admitted under the grant and still running is stopped now, not at the next sweep.
@@ -1503,11 +1524,12 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     }
     // On this node's own record, held while the grant stands (I7-S, PR 2) — **best-effort**, after the revocation is
     // offered and swept (#886's confirm round, item 2). A revocation's promise is to reach the agent's node and the
-    // provider, through `…/checkpoint` and `…/revoked`; the memory adds almost nothing to it — a re-issue is already
+    // provider, through `…/checkpoint`; the memory adds almost nothing to it — a re-issue is already
     // refused by the issue's own answer and by the verified sequence-2 checkpoint. So a journal that will not take it is
     // counted (`revocation_journal_failures`) and the records are written all the same; the answer is the KV write's.
     if let Err(e) = spent.record(&key, revoked, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms).await {
         spent.revocation_journal_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        spent.hold_revoked(&key, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms, now_ms);
         tracing::warn!(key, error = %e, "a revocation was not recorded in this node's decision journal; its records are written all the same");
     }
     let cp = match serde_json::to_vec(&signed_checkpoint) {
@@ -1519,17 +1541,32 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             return Err(GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "serialise", e.to_string()));
         }
     };
-    // Both records on disk, or the route refuses by name (external review 2026-10-31, R3 — the sibling of the use
-    // marker: a `200` with `local_durability: failed` was answered before, and a restart that kept only the WAL
+    // Both records on disk and in the store as this node wrote them, or the route refuses by name (external review
+    // 2026-10-31, R3 — the sibling of the use marker: a `200` with `local_durability: failed` was answered before, and a restart that kept only the WAL
     // re-armed the grant for the rest of its window). The in-memory revocation above already stands for this
     // process — work under the grant is refused here until a restart. Repairing the writer records nothing by
     // itself: **any** restart before the revoke is retried re-arms the grant, so the supervisor owes a retry, once
     // `/health` no longer reports `wal_refusing_appends`. `503` because the refusal is the node's state, not the
     // request's, and a retry is the answer.
-    let mut record = json!({ "schema": "mycelium.grant-revocation/1", "request": request, "issuer": issuer, "reason": reason.unwrap_or_default(), "at_ms": now_ms, "checkpoint_seq": 2 });
-    Relayed::mark(relayed, &mut record);
-    let written = match write_record_durable(ctx, format!("{key}/checkpoint"), cp).await {
-        Ok(_) => write_record_durable(ctx, format!("{key}/revoked"), record.to_string().into_bytes()).await,
+    // At its live-entry cap the store takes no value at a key that had none. A deletion it always takes, and at the revocation key that refuses
+    // too. The grant has ended everywhere once one of the two is signed; the answer says what stands at each.
+    let own_key = grant_revocations::revocation_key(&key);
+    let own = match write_record_durable(ctx, own_key.clone(), cp.clone()).await {
+        Err(ReceiptError::StoreFull { .. }) => delete_durable(ctx, &own_key).await.map(|()| None),
+        other => other.map(Some),
+    };
+    let written = match own {
+        Ok(own) => {
+            let at_own = if own.is_some() { "signed" } else { "deletion" };
+            let (receipt, at_checkpoint) = match (write_record_durable(ctx, format!("{key}/checkpoint"), cp).await, own) {
+                (Err(ReceiptError::StoreFull { .. }), Some(own)) => (Ok(own), "no_room"),
+                (checkpoint, _) => (checkpoint, "signed"),
+            };
+            receipt.map(|mut r| {
+                r["stands"] = json!({ "revoked": at_own, "checkpoint": at_checkpoint });
+                r
+            })
+        }
         Err(e) => Err(e),
     };
     ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
@@ -1540,10 +1577,27 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
             Ok(GrantOutcome { receipt })
         }
         Err(e) => {
-            // Forgotten here, so the retry the supervisor owes is admitted (I7-S, PR 2); journaled only when the write
-            // cannot reach the disk.
-            spent.withdraw(&key, revoked, now_ms, write_absent(&e)).await;
-            Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
+            // Forgotten where the disk did not take it, journaled only when the write cannot reach the disk (I7-S, PR 2). Not where the
+            // records are written again while the grant stands: another member wrote over one, or there was no room for either.
+            if matches!(e, ReceiptError::StoreFull { .. }) {
+                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, but its store has no room for the signed revocation. It wrote a deletion at {own_key} instead, on which every door it reaches refuses a new call; work under way elsewhere goes on. It writes the signed one when there is room: {e}")));
+            }
+            if !is_superseded(&e) {
+                spent.withdraw(&key, revoked, now_ms, write_absent(&e)).await;
+            }
+            if is_superseded(&e) {
+                let at_doors = if grant_revocations::is_barred(ctx, &key) {
+                    "The grant is refused all the same, here and at every door this reaches: something stands at its revocation key, whoever wrote it. Work under way elsewhere may go on until this node's record stands"
+                } else {
+                    "Another node's door may still take the grant until then"
+                };
+                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, and writes the revocation again while the grant stands; for now {e}. {at_doors}")));
+            }
+            // The disk failed between the two records.
+            if grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_some() {
+                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the signed revocation stands at {own_key}, and every door it reaches refuses the grant; the grant's checkpoint is not known to be on this node's disk. Retry once the WAL writer is repaired: {e}")));
+            }
+            Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, no other node hears of it, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
         }
     }
 }
@@ -1558,16 +1612,44 @@ fn cannot_sign(e: sig::SignError) -> GrantRefusal {
 /// ER43: then it is neither on the WAL nor gossiped). A node with no `[persistence]` writes in
 /// memory and answers `Ok` with `local_durability: not_configured` — the rung `kv_set_with_receipt` reports with no
 /// WAL — as [`write_record`] does; that node has never claimed a disk.
+///
+/// **`Ok` says that the store held this value** when it was read back. The write takes its stamp before it waits for the disk, so
+/// another member's can come in between and win; then it is written over that one, a few times, and an `Err` where it still does not stand
+/// ([`SUPERSEDED`]).
 async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<serde_json::Value, ReceiptError> {
-    if tc.wal.get().is_none() {
-        return write_record(tc, key, value).await;
+    let (at, bytes) = (key.clone(), Bytes::from(value.clone()));
+    let receipt = if tc.wal.get().is_none() {
+        write_record(tc, key, value).await?
+    } else {
+        let op = mycelium_core::receipt::OperationId::generate(&tc.node_id);
+        let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
+        let r = mycelium_core::ops::kv_set_requiring_sync(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await?;
+        json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() })
+    };
+    let stands = || mycelium_core::ops::kv_get(tc, &at).is_some_and(|held| held == bytes);
+    for _ in 0..8 {
+        if stands() {
+            return Ok(receipt);
+        }
+        let _ = mycelium_core::ops::kv_set_over(tc, Arc::from(at.as_str()), bytes.clone());
     }
-    let op = mycelium_core::receipt::OperationId::generate(&tc.node_id);
-    let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
-    match mycelium_core::ops::kv_set_requiring_sync(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await {
-        Ok(r) => Ok(json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() })),
-        Err(e) => Err(e),
+    if stands() { Ok(receipt) } else { Err(ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason: SUPERSEDED.into() }) }
+}
+
+/// A deletion at `key`, applied, sent to the others and **on disk** before this answers `Ok`; on a node with no `[persistence]`, applied and sent.
+async fn delete_durable(ctx: &TaskCtx, key: &str) -> Result<(), ReceiptError> {
+    let gone = tombstone_applied(ctx, key);
+    match ctx.wal.get() {
+        Some(wal) => wal.append_sync(gone).await.map(|_| ()).map_err(|e| ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason: e.to_string() }),
+        None => Ok(()),
     }
+}
+
+/// Why [`write_record_durable`] failed where the disk did not.
+const SUPERSEDED: &str = "another member keeps writing over the record";
+
+fn is_superseded(e: &ReceiptError) -> bool {
+    matches!(e, ReceiptError::DurabilityNotEstablished { reason, .. } if reason == SUPERSEDED)
 }
 
 /// What the decider is told when an answer's record was not written, or is not known to be.
@@ -1663,6 +1745,7 @@ use mycelium_core::receipt::ReceiptError;
 fn not_written(e: &ReceiptError) -> (StatusCode, &'static str) {
     match e {
         ReceiptError::StoreFull { .. } => (StatusCode::INSUFFICIENT_STORAGE, "store_full"),
+        e if is_superseded(e) => (StatusCode::SERVICE_UNAVAILABLE, "superseded"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "not_durable"),
     }
 }

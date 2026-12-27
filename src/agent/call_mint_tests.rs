@@ -1013,7 +1013,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
-            (format!("{base}/revoked"), b"{}".to_vec()),
         ] {
             super::state_machine::write_owned_kv(ctx, &k, v);
         }
@@ -1044,7 +1043,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     let past = floor.max(marker_floor) + 1;
     assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 3, "its issued, its checkpoint and its own marker");
     assert!(!held(&format!("{genuine}/issued")) && !held(&format!("{genuine}/checkpoint")) && !held(&marker(&genuine, "provider")));
-    for k in [genuine.clone(), format!("{genuine}/consumed"), format!("{genuine}/revoked"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
+    for k in [genuine.clone(), format!("{genuine}/consumed"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
         assert!(held(&k), "{k}: another agent's, unsigned, or forged — left alone");
     }
     for k in [forged.clone(), format!("{forged}/issued"), format!("{forged}/checkpoint")] {
@@ -1052,11 +1051,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
-    let status = resp.status().as_u16();
-    let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!((status, v["state"].as_str()), (200, Some("revoked")), "the unsigned revoked record still answers: {v}");
-    mycelium_core::ops::kv_delete(ctx, Arc::from(format!("{genuine}/revoked").as_str()));
     let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();

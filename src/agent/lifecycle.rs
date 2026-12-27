@@ -1277,6 +1277,11 @@ impl GossipAgent {
             }
         }
 
+        // What this node has revoked, written again where a member changed it while it was away (#1167). Here, where a start is no longer
+        // refused, and with the journals read back.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        super::grant_revocations::start(&self.task_ctx);
+
         // Post-360 row K2: this node's own tally keys re-asserted before any connection comes up, so a peer's
         // collection of its old records while it was away is older than what it holds (#642's review, round 4).
         #[cfg(all(feature = "gateway", feature = "tls"))]

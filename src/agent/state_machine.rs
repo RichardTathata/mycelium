@@ -718,6 +718,7 @@ impl AgentStateMachine {
                     // From the arguments, at the agent's own point: a provider without `with_provider_enforcement` never
                     // assesses the call.
                     let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, super::fleet_of(&self.ctx), &super::gateway_member_keys(&self.ctx));
+                    let assessment = super::gateway_authority::unless_barred(&self.ctx, &presented.grant.mandate, assessment);
                     match assessment.binding.map(|b| b.state) {
                         Some(super::action_evaluator::MandateState::Established) => {
                             #[cfg(feature = "metrics")]
@@ -727,7 +728,7 @@ impl AgentStateMachine {
                                 .map_err(|e| PolicyViolation::GrantRefused(format!("{tool}: the grant does not serialise: {e}")));
                         }
                         Some(super::action_evaluator::MandateState::Refused(r)) => return Err(PolicyViolation::GrantRefused(format!("{tool}: {r}"))),
-                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_REVOKED => {
+                        Some(super::action_evaluator::MandateState::Unknown(why)) if why == super::gateway_authority::GRANT_REVOKED || why == super::gateway_authority::GRANT_BARRED => {
                             return Err(PolicyViolation::GrantRefused(format!("{tool}: not established — {why}")));
                         }
                         // Not established *yet*: the issuer's checkpoint may land after the grant did. Wait on, to the expiry.

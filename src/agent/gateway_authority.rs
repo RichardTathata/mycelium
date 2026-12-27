@@ -503,6 +503,9 @@ pub struct ExecutionAuthority {
 /// The words `assess` gives a revoked grant's standing — read by the agent's wait, which treats this one unknown
 /// standing as final (adopter-surface X3, second PR).
 pub(crate) const GRANT_REVOKED: &str = "the grant is revoked";
+/// The same for a grant with something else at its revocation key: a deletion, or what is not its issuer's revocation. It hides one, or
+/// a member ended the grant; either way no call runs under it.
+pub(crate) const GRANT_BARRED: &str = "something was written where only the grant's revocation is";
 
 /// The key a grant's checkpoints are written under by the issuing gateway: `grant/{holder segment}/{request}/checkpoint`.
 pub(crate) fn grant_checkpoint_key(grant: &crate::mandate::Mandate) -> String {
@@ -594,25 +597,38 @@ pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionA
     if !grant.is_grant() {
         return;
     }
-    if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &grant_checkpoint_key(grant))
-        && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
-    {
-        let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
+    for key in [grant_checkpoint_key(grant), super::grant_revocations::revocation_key(&grant_base(grant))] {
+        if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key)
+            && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
+        {
+            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
+        }
     }
 }
 
-/// Every grant checkpoint under `grant/` offered to `authority` — run when the prefix changes, so a grant issued or
-/// revoked at another node is known to this node's verifier and to its sweep without a call to prompt it.
-pub(crate) fn feed_grant_checkpoints(ctx: &super::TaskCtx, authority: &ExecutionAuthority) {
-    let now_ms = ctx.hlc.decision_now_ms();
-    let members = super::gateway_member_keys(ctx);
-    for (key, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, "grant/") {
-        if key.ends_with("/checkpoint")
-            && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
-            // A checkpoint the view holds already is not verified again (#678's review, finding 4).
-            && !authority.holds_checkpoint(&signed.checkpoint.authority, &signed.checkpoint.scope, signed.checkpoint.seq)
-        {
-            let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &members);
+/// `assessment` of a presented grant, unless **something stands at the grant's revocation key** (#1167): then it is not established, whoever
+/// wrote that. For a new call only: work under way is stopped by the issuer's signature, in [`ExecutionAuthority::sweep`].
+pub(crate) fn unless_barred(ctx: &super::TaskCtx, grant: &crate::mandate::Mandate, mut assessment: Assessment) -> Assessment {
+    if grant.is_grant()
+        && let Some(binding) = assessment.binding.as_mut().filter(|b| b.state == super::action_evaluator::MandateState::Established)
+        && super::grant_revocations::is_barred(ctx, &grant_base(grant))
+    {
+        binding.state = super::action_evaluator::MandateState::Unknown(GRANT_BARRED.into());
+    }
+    assessment
+}
+
+/// The key of a grant's request, under which its other records are: `grant/{holder segment}/{request}`.
+fn grant_base(grant: &crate::mandate::Mandate) -> String {
+    format!("grant/{}/{}", grant_holder_segment(grant.holder.as_str()), grant.term.as_str())
+}
+
+/// The checkpoint and the revocation of every grant with work running here, offered to `authority` where it does not hold them.
+pub(crate) fn feed_running_grants(ctx: &super::TaskCtx, authority: &ExecutionAuthority) {
+    for grant in authority.running_grants() {
+        // Its revocation is sequence 2, and there is no third.
+        if !authority.holds_checkpoint(&grant.established_by, &grant.scope, 2) {
+            feed_grant_checkpoint(ctx, authority, &grant, ctx.hlc.decision_now_ms());
         }
     }
 }
@@ -1096,6 +1112,14 @@ impl ExecutionAuthority {
     /// registered under (identity-and-lifecycle I4): which mandate's lapse stopped it.
     pub fn named_stop_records(&self) -> Vec<NamedStop> {
         self.stops.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+    }
+
+    /// The grants under which work is running, each once.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    fn running_grants(&self) -> Vec<crate::mandate::Mandate> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let of: std::collections::BTreeMap<_, _> = running.values().filter_map(|r| r.work.mandate.as_ref()).filter(|m| m.is_grant()).map(|m| ((&m.established_by, &m.term), m)).collect();
+        of.into_values().cloned().collect()
     }
 
     /// Work currently running under this authority.

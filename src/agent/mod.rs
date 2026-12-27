@@ -68,6 +68,9 @@ pub(crate) mod provider_enforcement;
 pub(crate) mod grant_use;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_journals;
+/// A grant's revocation, written where a member cannot undo it and kept there (#1167).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_revocations;
 /// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
 /// spent-decision memory, and the start fence where it cannot remember.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -2677,21 +2680,10 @@ impl GossipAgent {
         // Adopter-surface X3 (second PR): a grant's checkpoints travel in the KV (`grant/{agent}/{request}/checkpoint`);
         // every one that lands here is offered to this authority, so a grant issued — or revoked — at another node is
         // known to this node's verifier and to its sweep.
-        {
-            let (ctx, authority) = (Arc::clone(&self.task_ctx), Arc::clone(&authority));
-            let mut shutdown = self.task_ctx.shutdown_tx.subscribe();
-            self.task_ctx.spawn_task(async move {
-                // Woken by a checkpoint's write only, not by every key under the prefix (#678's review, finding 4).
-                let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&ctx.core)).subscribe_prefix_with_predicate("grant/", |k: &str| k.ends_with("/checkpoint"));
-                loop {
-                    tokio::select! {
-                        _ = capability_ops::await_shutdown(&mut shutdown) => break,
-                        changed = rx.changed() => { if changed.is_err() { break; } }
-                    }
-                    gateway_authority::feed_grant_checkpoints(&ctx, &authority);
-                }
-            });
-        }
+        // Woken by a checkpoint's or a revocation's write only, not by every key under the prefix (#678's review, finding 4).
+        grant_revocations::feed(&self.task_ctx, Arc::clone(&authority));
+        // What is deleted at a revocation key is remembered, for the store does not for long (#1167).
+        grant_revocations::GrantEndings::start(&self.task_ctx);
         // Identity-and-lifecycle I4: a `call:` mandate's checkpoints travel in the KV too
         // (`call/{gateway}/{term}/checkpoint`). A write under the family wakes this loop, which reads the written key
         // if this node holds that call's window — never the family, and not the windows it holds — so a call

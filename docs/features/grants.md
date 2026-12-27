@@ -49,11 +49,9 @@ This feature is turned on in code.
   `grant:{request}`: any other record, a genuine grant copied from another request included, is refused
   `409 unreadable_grant` and nothing is revoked. The agent's wait and `GET /gateway/grants/request/{request}` read such
   a copy as no answer. Each such **read** is counted on `/stats` as `grant_issued_refused` (`revoke` · `agent_wait` ·
-  `status`); the SDKs poll every 0.5 s, so one copy counts once per poll. **Revoking can still be denied.** A member who
-  writes a copy, garbage or a tombstone to `…/issued` stops the issuing node revoking that request, and the grant stays
-  live until its `valid_until`. Refusing beats revoking the wrong term. Closing it needs the issuing node's own memory
-  of what it issued: identity-and-lifecycle I7-S's decision journal (PR 2). The status route verifies no signature: a
-  forged grant with the right term and holder is handed out as `issued`, and every door refuses it. A
+  `status`); the SDKs poll every 0.5 s, so one copy counts once per poll. **A member who removes or writes over `…/issued` still
+  prevents a revocation** ([#1219](https://github.com/RichardTathata/mycelium/issues/1219), *not built*): the route needs the grant's body, and refusing beats
+  revoking the wrong term. A
   grant is issued for an agent on this
   node or on a fleet member this node holds the key of; the agent's node decides whether that issuer may
   ([`entitle_grants_from_fleet`](../../src/mandate/grant.rs)). [`gw_grants_stream`](../../src/agent/http/grants.rs) —
@@ -65,7 +63,7 @@ This feature is turned on in code.
   a grant **held by a client principal** (identity-and-lifecycle I1): a service with a client certificate on record
   asks with `POST /gateway/grants/request` (`mcp:invoke`, `{"tool", "arguments", "arguments_class", "window_secs"}`)
   and reads the answer at `GET /gateway/grants/request/{request}` (`pending`, `issued` with the signed grant,
-  `refused`, `revoked`, `expired`). The request lands under `grant/{hex(principal)}/{request}` — a node principal is
+  `refused`, `revoked`, `barred`, `expired`). The request lands under `grant/{hex(principal)}/{request}` — a node principal is
   written as it is, a client's principal in hex ([`grant_holder_segment`](../../src/agent/gateway_authority.rs)) — in
   the record shape the agent's door writes ([`grant_request_record`](../../src/agent/state_machine.rs): a classified
   argument set is withheld, since a client has no policy listing renderable classes), so the supervisor's pending
@@ -121,7 +119,7 @@ This feature is turned on in code.
     the grade accepted for it, and a decision at another grade is `403 decision_grade_not_accepted`. The evidence
     record carries `signed_with`: the key's kind, the grade, whose statement the grade is (`grade_source`; for a
     consent key the issuing operator's, which no node can check) and which certificate it was read from. A refusal's
-    and a revocation's record carry an unsigned copy, which a member can rewrite; an issue's record carries none.
+    record carries an unsigned copy, which a member can rewrite; an issue's and a revocation's carry none.
     A request under a `consent:` holder is answered `409 consent_holder`: a consent principal never holds a grant.
   - **One answer per request** (#754's review): a decision takes a claim on its request at this node before it reads
     the request and holds it until the answer is written, so concurrent copies of one decision — issue or
@@ -133,15 +131,14 @@ This feature is turned on in code.
     `subject` is the decider. The grant's `purpose` names the decider and the relay.
   - **What is kept, and what re-verifies it** (#754's review): the evidence record's `signed_decision` holds the signed
     body (the fleet's id, the decider, node, holder, request, clock, key and signature), the decision's terms and `relayed_by`; a
-    refusal's or revocation's record holds the body as `signed` and `relayed_by`. `SignedDecision::verify_signature`
+    refusal's record holds the body as `signed` and `relayed_by`. `SignedDecision::verify_signature`
     re-checks the signature from those fields and the id of the fleet the record is of; whether its key was the decider's current client key at `t` is read
     from the decider's `sys/client-cert/` records. **`verify_signature` checks the signature only**, so a re-verifier
     must also check that the signature is this record's:
-    - pass `verify_signature` the id of **the fleet whose record it is**, not the body's `f`, and the record's **own** decision and terms — a refusal record's `refuse` and `reason`, a
-      revocation record's `revoke` and `reason`; for an evidence record, the decision its own `operation` names
+    - pass `verify_signature` the id of **the fleet whose record it is**, not the body's `f`, and the record's **own** decision and terms — a refusal record's `refuse` and `reason`; for an evidence record, the decision its own `operation` names
       (`grant.issue`, `grant.refuse`, `grant.revoke`) — the record's fact, not the body's — with the `ttl_secs` and
       `reason` kept beside the body in `signed_decision`;
-    - compare `signed.decider` with the record's actor: a refusal's or revocation's `issuer`, the evidence record's
+    - compare `signed.decider` with the record's actor: a refusal's `issuer`, the evidence record's
       `subject`;
     - compare the signed `request`, `agent` and `node` with the record: the request and holder its path names
       (`grant/{holder}/{request}/…`) and the node that wrote it.
@@ -185,7 +182,7 @@ This feature is turned on in code.
     record alone. The listings (`pending`, the stream, A2A's open-request watch) read the KV and are availability: a
     rewritten or tombstoned record is listed as the KV says, and the node then refuses to apply a decision to it.
   - **The node remembers what it answered** (identity-and-lifecycle I7-S, PR 2; #813's review, F1, the replay half).
-    Before, a replay found the request answered only in the KV (`…/issued`, `…/refused`, `…/revoked`), records any
+    Before, a replay found the request answered only in the KV (`…/issued`, `…/refused`), records any
     member can tombstone — with one gone, the same signed body was admitted again inside its window, up to **900 s of
     node time** at the default drift. Now the addressed node keeps **its own record of the answers it gave**: a journal
     under `[persistence]` (`grants/decisions.journal`, stream `grant/decisions`, never gossiped), appended and fsynced
@@ -196,11 +193,10 @@ This feature is turned on in code.
     journal's fsync and the KV write — then the request is answered, with no KV record, until the answer's bound. Every
     decider is covered — a service's decision and a consent decider's. The signature is
     checked fresh again under the per-request claim, at the instant the memory is read.
-    - **A revocation is on the denial side, and the memory never blocks one.** A revocation of a grant this node
-      revoked whose `…/revoked` is still in the KV is `409 already_revoked`, as before; one whose `…/revoked` was removed
-      is **written again** (counted `revocations_restated`). A revocation is journaled **best-effort**, after it is offered
+    - **A revocation is on the denial side, and the memory never blocks one.** `409 already_revoked` is answered only where both records
+      of it stand as this node signs them today; otherwise it is **written again** (counted `revocations_restated`). A revocation is journaled **best-effort**, after it is offered
       to the execution authority and swept: a journal that will not take it is counted
-      (`revocation_journal_failures`) and `…/checkpoint` and `…/revoked` are written all the same, the route answering
+      (`revocation_journal_failures`) and both records are written all the same, and kept while the process runs, the route answering
       as the KV write does — the revocation's promise is to reach the agent's node and the provider, and a re-issue is
       already refused by the issue's answer and the verified sequence-2 checkpoint.
     - **How long:** an answer is held until the latest of its signature's admission span (`t` plus 300 s plus the
@@ -243,7 +239,8 @@ This feature is turned on in code.
     - **What the journal does not change:** a member who writes a copy, garbage or a tombstone to `…/issued` still
       stops this node revoking that request (`unreadable_grant` / `not_issued`) — the revoke route needs the grant's
       own signed body to sign the revoking checkpoint, and the journal holds no grant body. That denial (v2.40.1's
-      note) stands; the grant lapses at its `valid_until`.
+      note) stands; the grant lapses at its `valid_until`. **So a member can still prevent a revocation this way** (*not built*,
+      [#1219](https://github.com/RichardTathata/mycelium/issues/1219): the journal has to remember what the grant was for).
     - **Not built:** two gateways answering one request each remember only their own answer (the claim serialises one
       node's decisions); a journal entry corrupted inside a complete frame is skipped, counted
       (`journal_undecoded`), and raises the start fence.
@@ -459,7 +456,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   [§110](../guide/deprecations.md)): the issuer deletes its own signed `issued` and `checkpoint` past the later of
   the window + 2·skew and the issue + [`grant_retention_secs`](../reference/configuration.md#grant_retention_secs);
   each door deletes the markers and releases it signed past their time + the retention; nobody deletes another
-  agent's record, and unsigned records (the request, `consumed`, `revoked`, `refused`) stay — so the holder's
+  agent's record, and unsigned records (the request, `consumed`, `refused`) stay — so the holder's
   `GET /gateway/grants/request/{r}` still answers `expired`, never `unknown_request`. A door keeps its marker at
   least until the grant's own window ends, whatever the retention: no verifier caps a `grant:` window. An issuer that has
   replaced its key leaves the grants it signed before where they are.
@@ -467,12 +464,56 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   enumerated operation and its holder), not from the request record, and publishes the next checkpoint for the grant's scope naming the
   term, offers it to its own authority — whose sweep judges work under a grant by that standing and its window, not by
   the resource gate, and stops it within the drain bound (sweep interval plus the handler's own stop) — and writes it
-  beside the grant, where every node's authority is fed it; a revoked grant is refused at every door as
-  *not established — revoked*, the AE vocabulary for revocation; one that lands at a provider after its preflight
-  permitted and before the work is registered is refused as not established, `mandate_lapsed_before_run`
-  (`deprecations.md` §84), not run
-  out of the sweep's reach. Revoking is an action the evaluator decides
-  (`grant.revoke`); a node that did not issue the grant answers `409 not_the_issuer`.
+  to the shared store, from which every node's authority is fed. A revoked grant is refused at every door as *not established*, the
+  words `the grant is revoked` with it; one revoked between a provider's preflight and the start of the work is refused as
+  `mandate_lapsed_before_run` (`deprecations.md` §84). Revoking is an action the evaluator decides (`grant.revoke`); a node that did not
+  issue the grant answers `409 not_the_issuer`.
+  - **A member cannot undo it** ([`is_barred`](../../src/agent/grant_revocations.rs)). The issuing node writes its signed revocation
+    twice, over the grant's checkpoint and at `…/revoked`. A door refuses on either. At `…/revoked` it refuses on **anything**, a deletion
+    too, and lets a new call through only where nothing was ever written, so what hides a revocation there is itself a refusal. While
+    the grant stands, the issuing node writes both again when a member has changed them, after its own restart too, without `[persistence]` as
+    soon as it finds its signed revocation at another node: at once, then after 1 s,
+    2 s, 4 s and so on to every 30 s, two messages each time, whatever the member's pace (`/stats`
+    `grant_decision_memory.revocations_reasserted`). A provider remembers a deletion there in its journal, for the store
+    forgets one after 3,000 s at the defaults: 65,536 at a time, `/stats` `grant_endings.held` and, for those that found no room,
+    `.refused`. The journal is not compacted: a member that never stops makes it grow by about 8 MB an hour, or 64 MB with the longest keys.
+  - **What `200` says:** this node has ended the grant and stopped work under it here, its disk has the revocation, and the store
+    held both records when it read them back. `stands` names what is at each: `signed`; for `revoked` also `deletion`, where the node's store
+    is full (`max_store_entries`) and took no new value: a door refuses on that too, and the signed record follows when there is room. **It does not say that a provider knows.** That takes as long as the message, and a provider that is
+    away learns of it when it is back. `503 superseded` says that a member keeps writing over the records; the detail says
+    whether the grant is refused all the same. `507 store_full`: the checkpoint was deleted too, and a deletion at `…/revoked` is all there
+    is. New calls are refused; work under way at another node goes on until the signed record has room, which the node keeps trying.
+    `503 not_durable`: this node's disk did not take it. Usually no other node has heard of it, and it ends with this
+    process, so repeat it; where the signed record at `…/revoked` was written before the disk failed, the detail says that it stands.
+  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes.
+  - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*
+    - A member deletes the record at `…/revoked` **and writes the grant's first checkpoint back**, while a provider is away. A node that comes back is
+      not told of a deletion, and that checkpoint, which the issuing node did sign, says that nothing is revoked. Up, the issuing node writes both
+      again. It stays hidden while that node is down, and when it is back without `[persistence]` and finds its revocation nowhere.
+    - The same at an issuing node whose store is full, with no deletion by the member: the node's own deletion is not told to a provider that comes
+      back, and where a member writes the first checkpoint back, it stands until the node's next turn, 30 s at most.
+    - A provider starts with an empty store and is told by a dishonest member first.
+    - A member undoes the revocation within 250 ms of an issuing node's return without `[persistence]`, before that node has taken it up.
+    - More than 65,536 deletions in an hour at made-up keys: the provider remembers no more, and has only its store's, 3,000 s each.
+    - More than 4,096 copies of a revocation under made-up holders: an issuing node that is back without `[persistence]` takes up no more.
+  - **Any member can end any grant**, by writing at its `…/revoked`. The holder is told `barred`, not `revoked`. It can also
+    prevent an issue so, `409 revocation_key_taken`: a request's id holds 64 random bits that are new at each start of the node that
+    makes it, so nobody knows it beforehand, but every member sees the request, and the ids of one node differ only in their
+    clock value after that. An operator sees it in `/stats` `grant_decisions_refused.revocation_key_taken`; the agent asks again.
+  - **Who asked for it and why, the holder is not told.** It is in the evidence journal of the node that issued the grant, as a
+    `grant.revoke` record with the decider's signature and reason. Under `compliance`, `GET /gateway/audit` on that node names the
+    record's hash and `GET /gateway/records/evidence/{sha256}` serves it. Both need the scope `audit:read`; a supervisor's
+    `grant:issue` gets `403`.
+- **What a member's write can still do**, since the request, `consumed` and `refused` are signed by nobody (*not built*: plan row
+  [I4a](../plans/identity-and-lifecycle.md)). None of it lets a call run that nobody granted.
+
+  | A member writes | What follows |
+  |---|---|
+  | a `refused` | the waiting agent stops, the request can no longer be answered, and the lists drop it. The holder, the agent and the stream are **told of a refusal nobody made**, with the member's words as its reason |
+  | anything at `issued` | the request can no longer be answered, and the lists drop it. Where a grant stood, it cannot be revoked (above). A waiting agent stops on what is no grant. Shown to nobody as an issue: the holder and the stream are told of a grant only where its issuer signed it |
+  | anything at `revoked` | the grant ends for new calls, or its request cannot be answered with one (above) |
+  | over the request | the lists show what was written; a decision that names something else is refused |
+  | a tombstone over `consumed` | the agent can take the same grant once more while its request stands; each door still admits it once |
 - **Across nodes.** A supervisor at any gateway issues for an agent on a member node whose key the gateway holds; the
   grant and its checkpoint travel in the KV, the agent's node feeds its authority the checkpoint before it assesses —
   and waits, not refuses, while the grant has landed and its checkpoint has not — and its entitlement table decides
@@ -520,14 +561,14 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     the node relies on its own journal, its own signature check, or the decision's own signed statement. The refusal
     stands either way: absence fails closed. So `indeterminate`: a record that does not check,
     `arguments_unverified`, `decision_names_another_request` (the request record), `not_the_issuer` (`established_by`
-    in `…/issued`), `already_answered` from `…/issued` / `…/refused`, `already_revoked` from `…/revoked`, `expired` by
+    in `…/issued`), `already_answered` from `…/issued` / `…/refused`, `expired` by
     the request record's expiry — and, where the node could not establish authority at all, a body that does not
     decode or names an empty grade, a block without a grade, a build or configuration that judges no such decision, a
     consent certificate not on record, a key no certificate here names (`not_the_decider`, its record absent — which covers the ordinary forgery, a
     stranger signing with a fresh key of its own: this node cannot tell that key from a genuine one whose certificate
     has not gossiped in yet; the refusal, `403 not_the_decider`, and its count are unchanged, so an exporter should not
     read `deny` as the only sign of a forgery), a node
-    without an identity, the start fence. `deny`: `already_answered` from this node's own journal, `expired` by the
+    without an identity, the start fence. `deny`: `already_answered` from this node's own journal, `already_revoked` from this node's own signature, `expired` by the
     decision's own block, a superseded key (this node's own mark), and every refusal of a decision's own signature,
     terms, scope or grade.
   - **`checked`** = `["refused before the evaluator: {code}"]`, then — where the refusal came after the request's

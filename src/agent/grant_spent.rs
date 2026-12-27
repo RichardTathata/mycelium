@@ -3,7 +3,7 @@
 //! member can delete it.
 //!
 //! Before it, the decision routes knew a request was answered only from `grant/{agent}/{request}/issued`,
-//! `…/refused` and `…/revoked`: KV records any admitted member can tombstone. With the answer gone, the same signed
+//! `…/refused` and the revocation beside them: KV records any admitted member can tombstone. With the answer gone, the same signed
 //! decision body was admitted again while its signature was fresh — up to 900 s of node time at the default drift —
 //! two `grant.issue` records from one signature. The answer now rests on this memory first:
 //!
@@ -15,7 +15,7 @@
 //! - **The fold in memory**, read under the route's per-request claim (`DecisionClaim`, `http/grants.rs`), with the
 //!   signature checked fresh again at that instant: an issue or refusal of a request this node answered is `409
 //!   already_answered` **whatever the KV holds** — a refusal the KV did not explain is counted (`answered_off_record`).
-//!   A revocation is on the denial side and is never blocked: one whose `…/revoked` the KV lost is written again
+//!   A revocation is on the denial side and is never blocked: one the KV lost is written again
 //!   (`restated`).
 //! - **The start fence, where it cannot remember** — no journal (no `[persistence]`), a journal that did not exist
 //!   before this start (a first start, or one deleted with the WAL kept), or one that held an entry that did not
@@ -110,6 +110,8 @@ struct Held {
     answer: Answer,
     /// Node time after which nothing this answer guards can be admitted any more.
     until_ms: u64,
+    /// When it was given: for a revocation the first time, however often it is made again.
+    at_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,9 +187,11 @@ pub(crate) struct SpentDecisions {
     pub(crate) undecoded: AtomicU64,
     /// Compactions of the journal that failed.
     pub(crate) compactions_failed: AtomicU64,
-    /// Revocations of a grant this node had revoked, whose `…/revoked` the KV no longer held: re-stated, never refused
+    /// Revocations of a grant this node had revoked, which the KV no longer held: re-stated, never refused
     /// (a revocation is on the denial side; #886's review, D-b).
     pub(crate) restated: AtomicU64,
+    /// Records of a revocation written again because a member had written over them or deleted them (`grant_revocations`).
+    pub(crate) reasserted: AtomicU64,
     /// Revocations the journal did not take: journaled best-effort, so the revocation's records were written all the
     /// same (#886's confirm round, item 2). `GET /stats` `grant_decision_memory.revocation_journal_failures`.
     pub(crate) revocation_journal_failures: AtomicU64,
@@ -203,8 +207,11 @@ impl std::fmt::Debug for SpentDecisions {
 }
 
 /// Fold one answer into `held`: a revocation outranks the issue it revokes; the bound is the later of the two.
-fn merge(held: &mut HashMap<String, Held>, key: String, answer: Answer, until_ms: u64) {
-    let e = held.entry(key).or_insert(Held { answer, until_ms });
+fn merge(held: &mut HashMap<String, Held>, key: String, answer: Answer, until_ms: u64, at_ms: u64) {
+    let e = held.entry(key).or_insert(Held { answer, until_ms, at_ms });
+    if answer == Answer::Revoked {
+        e.at_ms = if e.answer == answer { e.at_ms.min(at_ms) } else { at_ms };
+    }
     if answer == Answer::Revoked || e.answer != Answer::Revoked {
         e.answer = answer;
     }
@@ -365,7 +372,7 @@ impl SpentDecisions {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             for bytes in existing {
                 match super::grant_journals::decode::<Entry>(&bytes) {
-                    Some(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms()))),
+                    Some(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms())), at_ms),
                     Some(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
                     None => {
                         undecoded += 1;
@@ -420,6 +427,18 @@ impl SpentDecisions {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).get(key).filter(|h| h.until_ms > now_ms).map(|h| h.answer)
     }
 
+    /// The grants this node has revoked and still holds the answer of, those that stand, and when it revoked each.
+    pub(crate) fn revoked(&self, now_ms: u64) -> std::collections::BTreeMap<String, u64> {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.iter().filter(|(_, h)| h.answer == Answer::Revoked && h.until_ms > now_ms).map(|(k, h)| (k.clone(), h.at_ms)).collect()
+    }
+
+    /// Hold the revocation made at `at_ms`, which the journal does not have, in this process: it is re-asserted all the same.
+    pub(crate) fn hold_revoked(&self, key: &str, until_ms: u64, at_ms: u64, now_ms: u64) {
+        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
+        merge(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()), key.to_string(), Answer::Revoked, until_ms, at_ms);
+    }
+
     /// How many answers the memory holds now (`/stats`, tests).
     pub(crate) fn len(&self) -> usize {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -469,7 +488,7 @@ impl SpentDecisions {
         self.append(&Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now_ms }).await?;
         let pruned = {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            merge(&mut held, key.to_string(), answer, until_ms);
+            merge(&mut held, key.to_string(), answer, until_ms, now_ms);
             let kept = |held: &HashMap<String, Held>| (held.len() + self.unestablished.len()) as u64;
             let due = kept(&held) >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
             if due {
