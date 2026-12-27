@@ -2384,29 +2384,55 @@ impl ConsensusEngine {
     }
 
     /// Put the records a reader needs for `own`, decided at `ballot` by another proposer, on this node's stable storage,
-    /// and say what that came to: the rung `commit_decision` reports for a commit of this node's own.
+    /// and say what that came to, as `commit_decision` does for a commit of this node's own: one bound for a log that does
+    /// not answer, and the records after it handed over without a wait.
     async fn sync_decision(&self, own: &crate::consensus_life::Envelope, ballot: u64) -> crate::LocalDurability {
-        use crate::LocalDurability;
-        if self.task_ctx.config.persistence.is_none() { return LocalDurability::NotConfigured; }
-        let Some(wal) = self.task_ctx.wal.get() else {
-            return LocalDurability::Failed("persistence is configured but this node's WAL is not open; nothing was written".into());
-        };
+        // Before the first write, as there.
+        let wal_open = self.task_ctx.wal.get().is_some();
         let mut keys = vec![crate::consensus_life::sentinel_key(&own.slot)];
         if own.stored().1.is_some() { keys.push(crate::consensus_life::value_key(&own.slot, &own.value_digest)); }
         keys.push(crate::consensus_life::record_key(&own.slot, ballot));
+        let mut persisted = Synced::Yes;
         for key in keys {
             let held = self.task_ctx.kv_state.store.pin().get(key.as_str()).and_then(|e| e.data.clone().map(|v| (v, e.timestamp)));
-            let synced = match held {
-                Some((value, timestamp)) => wal.append_sync(crate::framing::SyncEntry { key: Arc::from(key.as_str()), value, timestamp, is_tombstone: false }).await.is_ok(),
-                None => false,
+            persisted = match held {
+                Some((value, stamp)) => {
+                    let upd = mycelium_core::framing::make_gossip_update_stamped(
+                        &self.task_ctx.node_id, self.task_ctx.default_ttl, Arc::from(key.as_str()), value, false, stamp);
+                    self.persist_next(persisted, &own.slot, &upd, "a decision another proposer committed").await
+                }
+                // Replaced or gone since it was read: there is nothing to put on the disk.
+                None => Synced::Failed,
             };
-            if !synced {
-                tracing::error!(slot = %own.slot, key = %key, "consensus: a decision another proposer committed did not reach stable storage on this node");
-                return LocalDurability::Failed("the decision's WAL append did not acknowledge; durability not established".into());
-            }
         }
-        if self.record_decided(&own.slot, ballot).await { LocalDurability::OnDisk } else {
-            LocalDurability::Failed("the decided ballot's WAL append did not acknowledge; durability not established".into())
+        if ballot > self.decided_floor(&own.slot) {
+            let upd = self.decided_update(&own.slot, ballot);
+            persisted = self.persist_next(persisted, &own.slot, &upd, "decided ballot").await;
+        }
+        self.local_durability(wal_open, persisted)
+    }
+
+    /// What a receipt says of this node's disk, given what is known of a commit's records and whether the WAL was open when
+    /// the first of them was written.
+    fn local_durability(&self, wal_open: bool, persisted: Synced) -> crate::LocalDurability {
+        use crate::LocalDurability;
+        match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
+            (false, ..) => LocalDurability::NotConfigured,
+            // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
+            // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
+            (true, true, Synced::Yes) => LocalDurability::OnDisk,
+            (true, true, Synced::Unknown { handed }) => LocalDurability::Unknown(format!(
+                "the log did not answer for the commit's records within {} ms; {}",
+                self.task_ctx.config.wal_ack_timeout_ms,
+                if handed { "it holds them and may still write them" }
+                else { "its queue had no room for at least one, which was not handed to it and which only a snapshot of the store will write" },
+            )),
+            (true, true, Synced::Failed) => LocalDurability::Failed(
+                "the commit's WAL append did not acknowledge; durability not established".into(),
+            ),
+            (true, false, _) => LocalDurability::Failed(
+                "persistence is configured but this node's WAL is not open; nothing was written".into(),
+            ),
         }
     }
 
@@ -4248,7 +4274,6 @@ impl ConsensusEngine {
         lease_ms:   Option<u64>,
         written:    Synced,
     ) -> crate::CommitReceipt {
-        use crate::LocalDurability;
         // Read before the first write: a WAL that opens during this commit did not take all of it.
         let wal_open = self.task_ctx.wal.get().is_some();
         let env = crate::consensus_life::Envelope::decode(envelope);
@@ -4303,24 +4328,7 @@ impl ConsensusEngine {
         self.emit_async(
             Arc::from(consensus_kind::COMMIT), scope.clone(), self.sign_payload(encode_consensus_msg(&commit_term)),
         ).await;
-        let durability = match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
-            (false, ..) => LocalDurability::NotConfigured,
-            // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
-            // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
-            (true, true, Synced::Yes) => LocalDurability::OnDisk,
-            (true, true, Synced::Unknown { handed }) => LocalDurability::Unknown(format!(
-                "the log did not answer for the commit's records within {} ms; {}",
-                self.task_ctx.config.wal_ack_timeout_ms,
-                if handed { "it holds them and may still write them" }
-                else { "its queue had no room for at least one, which was not handed to it and which only a snapshot of the store will write" },
-            )),
-            (true, true, Synced::Failed) => LocalDurability::Failed(
-                "the commit's WAL append did not acknowledge; durability not established".into(),
-            ),
-            (true, false, _) => LocalDurability::Failed(
-                "persistence is configured but this node's WAL is not open; nothing was written".into(),
-            ),
-        };
+        let durability = self.local_durability(wal_open, persisted);
         crate::CommitReceipt::new(Arc::clone(slot), envelope.clone(), ballot, durability)
     }
 

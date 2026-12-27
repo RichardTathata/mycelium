@@ -39,6 +39,14 @@ wants (0.17 s) and a held one (about 1 ms) cost what they did.
 
 #882's own test, two nodes and one lock: 0 failures in 640 loaded runs, where it was 6 in 640.
 
+**No message was added:** a proposer reads the prepares it is sent anyway, so wire 13 and its digest are unchanged.
+
+**With the bounded local waits (#1152):** a rival's decision reaches the others after its own log has answered for the
+slot's first record, or after `wal_ack_timeout_ms` (5 s). That is as long as `phase1_timeout`, the most a spent proposal
+waits, so beside a rival whose disk has stalled a caller can still be told `Timeout` for a slot that is then decided; its
+retry reads the decision. For its own decision, committed by a rival, a node's receipt says what `commit_decision` says:
+`Unknown` when its log did not answer, after one bound for all the records.
+
 **Not built:** a bound that adapts to the fleet; more ballots. Pages: `acceptor-model.md`,
 `docs/features/consensus-electorates.md`, guide 04, `docs/operations/diagnostics.md`, `docs/operations/what-is-proven.md`,
 `docs/plans/post-360-hardening.md` §3.6.

@@ -171,3 +171,32 @@ async fn of_two_proposers_at_one_ballot_the_one_that_sorts_lower_stands_back() {
     }
     a.shutdown().await;
 }
+
+/// **A decision a rival committed is claimed for this disk as this node's own commit is** (#1152): a log that does not answer
+/// costs one bound for all the records, the answer is `Unknown`, and every record is in the log's hands. Seen failing first
+/// with a wait for each record, and `Failed`, which says that the log answered.
+#[tokio::test(start_paused = true)]
+async fn an_own_decision_a_rival_committed_waits_once_for_a_log_that_does_not_answer() {
+    use mycelium_core::persistence::{WalHandle, WalMsg};
+    const BOUND_MS: u64 = 4_000;
+    let mut cfg = crate::GossipConfig::default();
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(std::env::temp_dir().join("never-opened")));
+    cfg.bind_port = crate::test_util::alloc_port();
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+    let (tx, mut log) = tokio::sync::mpsc::channel(64);
+    assert!(a.task_ctx.wal.set(Arc::new(WalHandle::from_parts(tx, crate::config::SyncMode::Flush).with_ack_timeout_ms(BOUND_MS))).is_ok());
+    let e = crate::agent::electorate::engine(&a.task_ctx);
+    let own = envelope(b"mine", a.node_id(), 1, 10);
+    plant(&e, 3, &own);
+
+    let since = tokio::time::Instant::now();
+    let r = e.settle(timeout(), &spent(&own, true), Duration::ZERO).await.expect("its own decision");
+    let took = since.elapsed();
+    assert!(matches!(r.local_durability, crate::LocalDurability::Unknown(_)), "{r:?}");
+    assert!(took < Duration::from_millis(BOUND_MS * 3 / 2), "one bound, not one a record: {took:?}");
+    let mut handed = Vec::new();
+    while let Ok(m) = log.try_recv() { if let WalMsg::Append { entry, .. } = m { handed.push(entry.key.to_string()); } }
+    for key in [sentinel_key(SLOT), record_key(SLOT, 3), format!("{}{SLOT}", consensus_ns::DECIDED)] {
+        assert!(handed.contains(&key), "{key} was not handed to the log: {handed:?}");
+    }
+}
