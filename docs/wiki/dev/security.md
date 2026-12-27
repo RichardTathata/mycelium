@@ -361,10 +361,14 @@ nobody has met. Audit verification still reads the history set.
   itself ended stands, unless that key was certified after the cut-off (`Ends::upholds`). Never decide it by a record's stamp: the thief
   writes it. `EndedKeys` keeps the records of up to four signers for one key, since dropping an honest one that a thief's outbids would
   bring the key back once the thief's falls.
-- **A slice of checks needs a memory that junk cannot empty, and something that asks for the next slice** (`Judged`, `IdentityLedger::more`).
+- **A slice of checks needs a memory that junk cannot empty, something that asks for the next slice** (`Judged`, `IdentityLedger::more`),
+  **and a size that grows with the pile** (`ca_ended::slice`): every pass reads the pile, so a fixed slice costs its square. The large
+  slice is checked before the judging lock, which connections wait for.
   Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
   directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
   answer never does, since it folds on its own thread.
+- **A task that serves several channels in a fixed order starves the later ones** when a pass outlasts the pause between two changes: take
+  every channel that has something in each pass (`start_identity_watcher`).
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
   same records are offered to the anchors only when valid now.
 - **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).

@@ -278,10 +278,8 @@ reported as `audit_unverified`, never sealed over). Seal a checkpoint with the *
 - **A node whose certificate does not name it** (no `mycelium://<node>`; `tls issue` never makes one) is trusted for
   nothing by its peers: none of its keys signs anything they accept.
 
-**Ownership limit (by design):** only the node itself, holding its *current* key, can revoke
-its own keys — the coordinator-free trade-off. A **fully-compromised or offline** node is the
-operator's case, below; an earlier version of this paragraph said that mechanism was *not yet
-provided*, which stopped being true with member removal (C5, v2.15.0).
+**Who can end a node's keys:** the node itself, under a key it was certified for later; and the fleet's CA, for any key of any node,
+with the node running or not. No other member can, whatever it writes.
 
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation

@@ -1960,32 +1960,42 @@ impl GossipAgent {
                         _ = mycelium_core::sim_seam::sleep_ms("identity/watcher-rest", rest_ms) => {}
                     }
                 }
-                enum Woke { Identity, Revocation, CaRevocation, ClientCert, Commitment }
-                let (woke, open) = tokio::select! { biased;
+                // Which kind woke it, and then every other that has something: were only the first served, a kind that changes
+                // without a pause would starve those after it.
+                let (mut identity, mut revocation, mut by_ca, mut client, mut commitment) = (false, false, false, false, false);
+                let open = tokio::select! { biased;
                     _ = shutdown_rx.wait_for(|v| *v) => break,
-                    res = rx.changed() => (Woke::Identity, res.is_ok()),
-                    res = rev_rx.changed() => (Woke::Revocation, res.is_ok()),
-                    res = ca_rx.changed() => (Woke::CaRevocation, res.is_ok()),
-                    _ = ctx.identity_ledger.more.notified() => (Woke::CaRevocation, true),
-                    res = client_rx.changed() => (Woke::ClientCert, res.is_ok()),
-                    res = commit_rx.changed() => (Woke::Commitment, res.is_ok()),
+                    res = rx.changed() => { identity = true; res.is_ok() }
+                    res = rev_rx.changed() => { revocation = true; res.is_ok() }
+                    res = ca_rx.changed() => { by_ca = true; res.is_ok() }
+                    _ = ctx.identity_ledger.more.notified() => { by_ca = true; true }
+                    res = client_rx.changed() => { client = true; res.is_ok() }
+                    res = commit_rx.changed() => { commitment = true; res.is_ok() }
                 };
                 if !open {
                     break;
                 }
+                for (due, rx) in [(&mut identity, &mut rx), (&mut revocation, &mut rev_rx), (&mut by_ca, &mut ca_rx), (&mut client, &mut client_rx), (&mut commitment, &mut commit_rx)] {
+                    if rx.has_changed().unwrap_or(false) {
+                        rx.mark_unchanged();
+                        *due = true;
+                    }
+                }
                 let began = mycelium_core::sim_seam::mono_now_ns();
-                match woke {
-                    Woke::Identity => resync(),
-                    Woke::Revocation => {
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        super::revocation::refresh(&ctx);
-                    }
-                    Woke::CaRevocation => super::revocation::refresh(&ctx),
-                    Woke::ClientCert => super::client_cert::refresh(&ctx),
-                    Woke::Commitment => {
-                        super::ca_commit::scan(&ctx);
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                    }
+                // Those that take no signature of the pile first. `resync` ends with what the other two do.
+                if client {
+                    super::client_cert::refresh(&ctx);
+                }
+                if commitment {
+                    super::ca_commit::scan(&ctx);
+                }
+                if (commitment || revocation) && !identity {
+                    super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                }
+                if identity {
+                    resync();
+                } else if revocation || by_ca {
+                    super::revocation::refresh(&ctx);
                 }
                 let took = mycelium_core::sim_seam::mono_since(began);
                 rest_ms = took.as_millis() as u64;
