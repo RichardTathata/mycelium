@@ -410,6 +410,7 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         // Adopter-surface X3: the supervisor's door.
         "/gateway/grants/pending"         => "grant:read",
         "/gateway/grants/stream"          => "grant:read",
+        "/gateway/grants/issued/{request}" => "grant:read",
         "/gateway/grants/{agent}/{request}" => "grant:issue",
         // Identity-and-lifecycle I1: a client principal asks for a grant, and reads its answer, as a caller of tools.
         "/gateway/grants/request"         => "mcp:invoke",

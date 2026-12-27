@@ -25,12 +25,14 @@ type During = Box<dyn FnOnce(&dc::Prompt)>;
 struct Scripted {
     answers: VecDeque<Approval>,
     prompts: Rc<RefCell<Vec<dc::Prompt>>>,
+    to_revoke: Rc<RefCell<Vec<dc::RevocationPrompt>>>,
     during: Option<During>,
+    during_a_revocation: Option<Box<dyn FnOnce()>>,
 }
 
 impl Scripted {
     fn answering(answers: impl IntoIterator<Item = Approval>) -> Self {
-        Self { answers: answers.into_iter().collect(), prompts: Rc::default(), during: None }
+        Self { answers: answers.into_iter().collect(), prompts: Rc::default(), to_revoke: Rc::default(), during: None, during_a_revocation: None }
     }
 }
 
@@ -41,6 +43,14 @@ impl dc::Approver for Scripted {
             during(prompt);
         }
         self.answers.pop_front().unwrap_or(Approval::Dismissed)
+    }
+
+    fn ask_to_revoke(&mut self, prompt: &dc::RevocationPrompt) -> Approval {
+        self.to_revoke.borrow_mut().push(prompt.clone());
+        if let Some(during) = self.during_a_revocation.take() {
+            during();
+        }
+        self.answers.pop_front().expect("no more answers than prompts")
     }
 }
 
@@ -194,7 +204,7 @@ async fn a_request_with_no_record_prompts_nothing_and_the_queue_answers_busy_pas
         move |_| late.borrow_mut().extend([handle.offer(&ids[1]), handle.offer(&ids[2]), handle.offer(&ids[3])])
     }));
     let mut said: Vec<(String, dc::Answer)> = Vec::new();
-    let counts = tokio::time::timeout(Duration::from_secs(60), dc::serve(&gw, &store, &mut approver, queue, 600, &mut |r, answer| said.push((r.to_string(), answer.clone())))).await.expect("the queue drains within 60 s");
+    let counts = tokio::time::timeout(Duration::from_secs(60), dc::serve(&gw, &store, &mut approver, queue, dc::Asked::Requests { ttl_secs: 600 }, &mut |r, answer| said.push((r.to_string(), answer.clone())))).await.expect("the queue drains within 60 s");
     let still_open: Vec<String> = pending_rows(http_port).await.iter().filter_map(|r| r["request"].as_str().map(str::to_string)).collect();
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -383,4 +393,174 @@ async fn dev_refuses_a_request_recorded_under_the_legacy_digest() {
     assert!(matches!(answer, dc::Answer::NoRecord(dc::NoRecord::ArgumentsUnverified(_))), "LEGACY: {answer:?}");
     assert!(!issued, "nothing issued");
     assert!(approver.prompts.borrow().is_empty(), "no prompt shown");
+}
+
+/// The rule of a unit under which `ALEX` decides, and a node whose developer is enrolled, with `n` requests by the forecaster.
+async fn developers_node(tag: &str, n: usize) -> (PathBuf, u16, Arc<GossipAgent>, dc::Enrolment, Vec<String>) {
+    let dir = scratch(tag);
+    let http_port = alloc_port();
+    let unit = unit_with(&decides(ALEX, ""));
+    let a = started_with(&dir, http_port, None, &unit, |cfg| cfg.gateway_consent_principals = consent_table(&["alex"])).await;
+    let _ = forecaster_key(&a, &dir);
+    let (_store, enrolment) = enrolled(&a, &dir, "alex");
+    let requests = ask(http_port, n).await;
+    (dir, http_port, a, enrolment, requests)
+}
+
+async fn put(http_port: u16, enrolment: &dc::Enrolment, approver: &mut Scripted, request: &str, ttl_secs: Option<u64>) -> dc::Answer {
+    let gw = gateway(http_port);
+    let answered = async {
+        match ttl_secs {
+            Some(ttl) => dc::answer_one(&gw, enrolment, approver, request, ttl).await,
+            None => dc::revoke_one(&gw, enrolment, approver, request).await,
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), answered).await.expect("answered within 30 s")
+}
+
+fn grant_key(request: &str) -> String {
+    format!("grant/{}/{request}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER))
+}
+
+/// **A person revokes a grant at the terminal, and what is revoked is shown first** (#1167). Of three grants `dev` approved, one is
+/// put to the person and dismissed, one is answered `approve` — the word of the other question, which revokes nothing — and
+/// one `revoke`: the node ends that one, on the record of `consent:fleet/alex` at `tty`, and the signature verifies from the
+/// record. The prompt names the holder, the tool, the resource and the digest of the signed grant, and the arguments, last the lines that count.
+#[tokio::test]
+async fn a_grant_is_revoked_at_devs_prompt_and_what_is_revoked_is_shown() {
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke", 3).await;
+    let mut approver = Scripted::answering([Approval::Approve, Approval::Approve, Approval::Approve, Approval::Dismissed, Approval::Approve, Approval::Revoke]);
+    for request in &requests {
+        let approved = put(http_port, &enrolment, &mut approver, request, Some(600)).await;
+        assert!(approved.admitted(), "{approved:?}");
+    }
+    let mut answers = Vec::new();
+    for request in &requests {
+        answers.push(put(http_port, &enrolment, &mut approver, request, None).await);
+    }
+    // The holder's own token reads no grant there, its own included: the route shows every holder's.
+    let route = format!("/gateway/grants/issued/{}", segment(&requests[0]));
+    let read = [http(http_port, "fc-secret", reqwest::Method::GET, &route, None).await, http(http_port, "relay-secret", reqwest::Method::GET, &route, None).await];
+    let revoked: Vec<bool> = requests.iter().map(|r| mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/checkpoint", grant_key(r))).is_some_and(|b| String::from_utf8_lossy(&b).contains(r#""seq":2"#))).collect();
+    let fleet = a.fleet_id().unwrap();
+    a.shutdown().await;
+    let journal = journal_of(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!((&answers[0], &answers[1]), (&dc::Answer::Dismissed, &dc::Answer::Dismissed), "an empty line and `approve` revoke nothing");
+    let dc::Answer::Signed { decision: "revoke", status: 200, .. } = &answers[2] else { panic!("REVOKED: {:?}", answers[2]) };
+    assert_eq!(revoked, [false, false, true]);
+    assert_eq!((read[0].0, read[0].1.get("grants")), (403, None), "{}", read[0].1);
+    assert_eq!((read[1].0, &read[1].1["grants"][0]["state"]), (200, &"live".into()), "{}", read[1].1);
+    let record = decided(&journal, "grant.revoke", ALEX);
+    assert_eq!(record.len(), 1, "one revocation, by the consent principal");
+    let kept = record[0].signed_decision.clone().unwrap_or_default();
+    assert_eq!((kept["signed_with"]["key"].as_str(), kept["signed_with"]["grade"].as_str()), (Some("p256"), Some("tty")), "{kept}");
+    let body: crate::SignedDecision = serde_json::from_value(kept["signed"].clone()).expect("the signed body is kept");
+    assert!(body.shown.is_none() && body.verify_signature(fleet, "revoke", None, kept["reason"].as_str()), "{kept}");
+    let prompts = approver.to_revoke.borrow();
+    let text = &prompts[2].text;
+    let digest: String = crate::arguments_digest(&serde_json::json!({"city": "Lyon", "n": 2})).iter().map(|b| format!("{b:02x}")).collect();
+    for shown in [&requests[2], FORECASTER, &format!("tool       {TOOL}"), &format!("tool:{TOOL}@{}", a.node_id()), &digest, "\"city\":\"Lyon\"", ALEX, "grade tty"] {
+        assert!(text.contains(shown), "the prompt names {shown}:\n{text}");
+    }
+    assert!(text.find("arguments ") < text.find("holder "), "what the holder chose is above the lines that count:\n{text}");
+}
+
+/// **What cannot be revoked is answered by name, with no prompt** (#1167): an id nobody asked for, a request nobody has answered,
+/// one that was refused, a grant that has ended, and one that is revoked. One that only a member's record ended is `barred`, not
+/// revoked: it is asked about, the prompt says so, and it is ended by its node.
+#[tokio::test]
+async fn what_cannot_be_revoked_is_answered_by_name() {
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-names", 5).await;
+    let mut approver = Scripted::answering([Approval::Refuse, Approval::Approve, Approval::Approve, Approval::Approve, Approval::Revoke, Approval::Revoke]);
+    let mut admitted = Vec::new();
+    for (request, ttl) in requests[1..].iter().zip([600, 1, 600, 600]) {
+        admitted.push(put(http_port, &enrolment, &mut approver, request, Some(ttl)).await.admitted());
+    }
+    admitted.push(put(http_port, &enrolment, &mut approver, &requests[3], None).await.admitted());
+    assert!(a.kv().set(format!("{}/revoked", grant_key(&requests[4])), bytes::Bytes::from_static(b"{}")));
+    let (_, row) = http(http_port, "relay-secret", reqwest::Method::GET, &format!("/gateway/grants/issued/{}", segment(&requests[4])), None).await;
+    assert_eq!(row["grants"][0]["state"], "barred", "{row}");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let mut words = Vec::new();
+    for request in std::iter::once("no-such-request").chain(requests.iter().map(String::as_str)) {
+        words.push(put(http_port, &enrolment, &mut approver, request, None).await.word());
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(admitted, [true; 5]);
+    assert_eq!(words, ["unknown_request", "not_issued", "not_issued", "grant_ended", "already_revoked", "signed"]);
+    let told: Vec<bool> = approver.to_revoke.borrow().iter().map(|p| p.text.contains("barred")).collect();
+    assert_eq!(told, [false, true], "the two that could be revoked were the only ones asked about");
+}
+
+/// **No record a member can write hides a live grant or changes what is shown** (#1167). Under the grant's id a member writes a
+/// request of another holder and rewrites the grant's own request to other arguments: the grant is found, its signed fields are
+/// shown, and the arguments, which do not hash to its digest, are not. A record in the grant's own place that is not the
+/// node's signature is not shown at all. And a grant another start of the question revoked while the prompt was up is not
+/// signed for again.
+#[tokio::test]
+async fn no_members_record_hides_a_grant_or_changes_what_is_shown() {
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-forged", 3).await;
+    let mut approver = Scripted::answering([Approval::Approve, Approval::Approve, Approval::Approve, Approval::Revoke, Approval::Revoke]);
+    for request in &requests {
+        assert!(put(http_port, &enrolment, &mut approver, request, Some(600)).await.admitted());
+    }
+    let kv = a.kv();
+    let read = |key: &str| serde_json::from_slice::<serde_json::Value>(&mycelium_core::ops::kv_get(&a.task_ctx, key).expect("a record")).unwrap();
+    let write = |key: String, v: &serde_json::Value| assert!(kv.set(key, bytes::Bytes::from(serde_json::to_vec(v).unwrap())));
+    let mut asked = read(&grant_key(&requests[0]));
+    write(format!("grant/{}/{}", crate::agent::gateway_authority::grant_holder_segment("token:fleet/nobody"), requests[0]), &asked);
+    asked["arguments"] = serde_json::json!({"city": "Paris"});
+    write(grant_key(&requests[0]), &asked);
+    let mut forged = read(&format!("{}/issued", grant_key(&requests[1])));
+    forged["mandate"]["valid_until_ms"] = serde_json::json!(u64::MAX);
+    write(format!("{}/issued", grant_key(&requests[1])), &forged);
+
+    let hidden = put(http_port, &enrolment, &mut approver, &requests[0], None).await;
+    let shown = approver.to_revoke.borrow()[0].text.clone();
+    let not_ours = put(http_port, &enrolment, &mut approver, &requests[1], None).await;
+    approver.during_a_revocation = Some(Box::new({
+        let (a, key) = (Arc::clone(&a), grant_key(&requests[2]));
+        move || a.kv().delete(format!("{key}/issued")).then_some(()).expect("removed")
+    }));
+    let gone = put(http_port, &enrolment, &mut approver, &requests[2], None).await;
+    a.shutdown().await;
+    let journal = journal_of(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(hidden.admitted(), "{hidden:?}");
+    assert!(shown.contains(FORECASTER) && !shown.contains("Paris") && shown.contains("arguments  not shown"), "{shown}");
+    assert_eq!(not_ours.word(), "grant_unreadable", "{not_ours:?}");
+    assert!(!gone.admitted() && !matches!(gone, dc::Answer::Signed { .. }), "a grant that went while the question stood is not signed for: {gone:?}");
+    assert_eq!(decided(&journal, "grant.revoke", ALEX).len(), 1);
+}
+
+/// **A grant is revoked where it was issued, and `dev` says where that is** (#1167): asked through another member's gateway, it names
+/// the node that issued the grant and asks nothing.
+#[tokio::test]
+async fn a_grant_issued_elsewhere_is_answered_with_the_node_that_issued_it() {
+    let (dir, http_port, a, enrolment, requests) = developers_node("dev-revoke-elsewhere", 1).await;
+    let mut approver = Scripted::answering([Approval::Approve]);
+    assert!(put(http_port, &enrolment, &mut approver, &requests[0], Some(600)).await.admitted());
+    let (dir_b, http_b) = (scratch("dev-revoke-elsewhere-b"), alloc_port());
+    let (id, cfg) = config(&dir_b, http_b, &Node { certs: dir.join("tls"), bootstrap: vec![a.node_id().clone()], authority: false, port: None });
+    let b = GossipAgent::new(id, cfg);
+    b.start().await.unwrap();
+    assert!(until(|| mycelium_core::ops::kv_get(&b.task_ctx, &format!("{}/issued", grant_key(&requests[0]))).is_some(), Duration::from_secs(15)).await, "B holds the grant's record");
+    let mut there = put(http_b, &enrolment, &mut approver, &requests[0], None).await;
+    for _ in 0..50 {
+        if there.word() == "issued_elsewhere" {
+            break; // B has A's identity key by now, and the grant's signature verifies
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        there = put(http_b, &enrolment, &mut approver, &requests[0], None).await;
+    }
+    b.shutdown().await;
+    a.shutdown().await;
+    for d in [&dir, &dir_b] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert_eq!(there, dc::Answer::NoGrant(dc::NoGrant::IssuedElsewhere(format!("node:{}", a.node_id()))));
+    assert!(approver.to_revoke.borrow().is_empty());
 }

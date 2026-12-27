@@ -1354,6 +1354,70 @@ pub(super) async fn gw_grant_request_status(
     Json(body).into_response()
 }
 
+/// `GET /gateway/grants/issued/{request}` (`grant:read`) — **what became of the requests with this id**, for a supervisor
+/// about to revoke (#1167): one row for each holder that has one, with the grant where this node issued one.
+///
+/// `state` is what this node can vouch for: a grant and its revocation count under their issuer's signature, or not at all.
+/// - `live`: a grant signed by this node, for this request and holder, that has neither ended nor been revoked;
+/// - `ended`: such a grant, past its `valid_until_ms`;
+/// - `revoked`: such a grant, and this node's revocation of it, in its journal or standing whole;
+/// - `barred`: such a grant that no door takes for a new call, because something else stands at its revocation key: a revocation still
+///   ends it, and stops the work under way;
+/// - `issued_elsewhere`: a grant signed by another member, `issuer`, whose node is the one that can revoke it;
+/// - `unreadable`: something at `…/issued` that is none of these;
+/// - `refused` (a record nobody signs), `expired`, `pending`: no grant was issued.
+///
+/// `grant` is the signed grant; `arguments` is the request record's, unsigned.
+pub(super) async fn gw_grants_issued(State(ctx): State<Arc<HttpCtx>>, Path(request): Path<String>) -> axum::response::Response {
+    if request.is_empty() || request.contains('/') {
+        return refused(StatusCode::BAD_REQUEST, "bad_request", "request is one key segment");
+    }
+    let tc = &ctx.agent_ctx;
+    let now_ms = tc.hlc.decision_now_ms();
+    // By key: the record of a request can be gone while its grant stands.
+    let bases: std::collections::BTreeSet<String> = crate::store::scan_kv_prefix(&tc.kv_state, "grant/")
+        .iter()
+        .filter_map(|(k, _)| {
+            let mut parts = k.split('/');
+            (parts.nth(2) == Some(request.as_str())).then(|| k.split('/').take(3).collect::<Vec<_>>().join("/"))
+        })
+        .collect();
+    let rows: Vec<serde_json::Value> = bases.iter().filter_map(|key| issued_row(tc, key, now_ms)).collect();
+    Json(json!({ "ok": true, "request": request, "grants": rows, "now_ms": now_ms })).into_response()
+}
+
+/// One row of [`gw_grants_issued`]; `None` where the key holds neither a request nor an answer.
+fn issued_row(ctx: &TaskCtx, key: &str, now_ms: u64) -> Option<serde_json::Value> {
+    let read = |suffix: &str| mycelium_core::ops::kv_get(ctx, &format!("{key}{suffix}"));
+    let record = read("").and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    if read("/issued").is_none() {
+        let state = match &record {
+            _ if read("/refused").is_some() => "refused",
+            Some(r) if r["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) => "expired",
+            Some(_) => "pending",
+            None => return None,
+        };
+        return Some(json!({ "key": key, "state": state }));
+    }
+    let Some((grant, issuer)) = issued_at(ctx, key) else {
+        super::gateway_authority::IssuedRefused::note(&ctx.grant_issued_refused.status);
+        return Some(json!({ "key": key, "state": "unreadable" }));
+    };
+    if issuer != ctx.node_id {
+        return Some(json!({ "key": key, "state": "issued_elsewhere", "issuer": grant.mandate.established_by.as_str() }));
+    }
+    let state = if grant.mandate.valid_until_ms <= now_ms {
+        "ended"
+    } else if ctx.grant_decisions_spent.held(key, now_ms) == Some(crate::agent::grant_spent::Answer::Revoked) || grant_revocations::stands_whole(ctx, key) {
+        "revoked"
+    } else if grant_revocations::is_barred(ctx, key) {
+        "barred"
+    } else {
+        "live"
+    };
+    Some(json!({ "key": key, "state": state, "grant": grant, "arguments": record.map(|r| r["arguments"].clone()).unwrap_or_default() }))
+}
+
 /// Is `agent` the principal (`node:{ip}:{port}`) of a fleet member whose identity key this node holds?
 fn is_member_agent(ctx: &TaskCtx, agent: &str) -> bool {
     agent

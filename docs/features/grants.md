@@ -37,7 +37,13 @@ This feature is turned on in code.
   `{"decision": "issue"|"refuse", "ttl_secs", "reason", "signed"}`, the decider's signature naming the block (the
   block is the request record's tool, resource, digest and expiry; a decision naming none is `403
   decision_names_nothing` by default, below), and `POST /gateway/grants/{agent}/{request}/revoke`
-  (the same scopes) with `{"reason", "signed"}` at the node that issued. **A body without `signed` is refused `403
+  (the same scopes) with `{"reason", "signed"}` at the node that issued. `GET /gateway/grants/issued/{request}` (`grant:read`,
+  [`gw_grants_issued`](../../src/agent/http/grants.rs)) is what a supervisor reads before that: for each holder with this
+  request, the state this node can vouch for and the grant it signed, with the arguments of the request's record. **It shows every
+  holder's grants, as `pending` shows every holder's requests:** whoever holds `grant:read` reads both. A holder needs only
+  `mcp:invoke`, which does not open it, and reads its own grant at `GET /gateway/grants/request/{request}`. In a build without
+  `compliance` there are no scopes, and any valid bearer opens both. To read a grant is not to hold it: a call needs the
+  holder's key. **A body without `signed` is refused `403
   decision_unsigned`, whichever scope the bearer holds** (signed decisions below). Issuing, refusing and revoking are actions the evaluator sees (`grant.issue` · `grant.refuse` ·
   `grant.revoke` on `tool:{tool}@{agent node}`, the caller as the actor; a `503 not_durable` on revoke means the supervisor
   owes a retry — until the retried revoke is on disk the revocation holds only in this process, and any restart re-arms the

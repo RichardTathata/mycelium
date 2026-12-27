@@ -403,6 +403,7 @@ checkpoint from the issuer naming the term. The decision record carries the gran
 GET  /gateway/grants/pending                      grant:read   — the open requests, oldest first
 POST /gateway/grants/{agent}/{request}            grant:issue or grant:relay — {"decision": "issue"|"refuse", "ttl_secs", "reason", "signed" (naming "shown")}
 POST /gateway/grants/{agent}/{request}/revoke     grant:issue or grant:relay — {"reason", "signed"}, at the node that issued
+GET  /gateway/grants/issued/{request}             grant:read   — what became of a request here: live · barred · ended · revoked · issued_elsewhere · …, with the signed grant
 GET  /gateway/grants/stream                       grant:read   — SSE: grant_request once each, grant_answered on issue · refuse · revoke, grant_expired on a lapse
 ```
 

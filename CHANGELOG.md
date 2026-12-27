@@ -99,6 +99,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
+  revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
+  `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
 - **A catalogue line expires, and its size is signed** (2026-12-27, `deprecations.md` §282). A line is good for a year, or for
   `publish --expires-in-days`; then no node installs from it (`line_expired`), and what it installed stays. Hosts warn thirty days
   before (`mycelium_artifact_lines_expiring`, `mycelium_artifact_lines_expired`), and publishing again renews it.

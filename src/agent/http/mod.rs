@@ -506,6 +506,7 @@ pub(super) fn build_gateway(
         .route("/grants/stream",            get(grants::gw_grants_stream))
         .route("/grants/request",           post(grants::gw_grant_request))
         .route("/grants/request/{request}", get(grants::gw_grant_request_status))
+        .route("/grants/issued/{request}",  get(grants::gw_grants_issued))
         // A decision is a few hundred bytes; axum's `Json` default is 2 MiB (#1078's review, M1).
         .route("/grants/{agent}/{request}", post(grants::gw_grant_decide).layer(axum::extract::DefaultBodyLimit::max(grants::GRANT_DECISION_BODY_LIMIT)))
         .route("/grants/{agent}/{request}/revoke", post(grants::gw_grant_revoke).layer(axum::extract::DefaultBodyLimit::max(grants::GRANT_DECISION_BODY_LIMIT)));

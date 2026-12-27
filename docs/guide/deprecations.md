@@ -11894,9 +11894,11 @@ from the record afterwards.
 - **Every supervisor that decides with a bearer token alone**, whether through the SDKs without a `signer` or by hand.
 - **A supervisor this gateway knows only through OIDC, or a positional token.** It has no certificate a gateway can check, so
   it cannot sign. Decide through a named-token service principal that holds a client certificate, or give the person a
-  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **A consent
-  principal cannot revoke with what ships**: `mycelium dev consent approve` signs an issue or a refusal, and the SDK
-  signers refuse a consent key. Where such a person revoked with their bearer, give the revocation to a service principal.
+  [consent certificate](../features/consent-certificates.md) and an entry in `gateway_consent_principals`. **Such a person
+  approves with `mycelium dev consent approve` and, from 3.0, revokes with** `mycelium dev consent revoke --issuer <issuer> --name
+  <name> --gateway <the gateway that issued the grant> --token <bearer> <request>`, whose bearer holds `grant:read` and
+  `grant:relay`; the gateway has to be 3.0 too. 2.46 has no command that signs a revocation, and the SDK signers refuse a consent
+  key: until then, give the revocation to a service principal ([#1167](https://github.com/RichardTathata/mycelium/issues/1167)).
 - **A gateway without `[tls]` or `gateway_identity_issuer`.** It can check no signature (`decision_unverifiable`,
   `gateway_identity_issuer_unset`), so its routes answer no grant request at all until both are set.
 - **A gateway that cannot remember an earlier process, deciding requests that other nodes created.** Every issue is signed
