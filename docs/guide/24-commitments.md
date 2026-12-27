@@ -87,31 +87,71 @@ async fn award_pickup(
     driver: &ContractNet, driver_key: &SigningKey,
     directory: &HashMap<String, [u8; 32]>, now: u64, deadline: u64,
 ) -> Result<Awarded, CommitmentRefusal> {
-    hub.announce("pickup-9", "2 crates", "delivered before 15:00", deadline, now);
-    driver.offer_signed("pickup-9", "2 km", Some(driver_key), now)   // the participant signs
-        .ok_or(CommitmentRefusal::NotAnnounced)?;
+    // Keep what this returns: the close and the award are about this text, and so is the declarer after a restart.
+    let pickup = hub.announce_signed("pickup-9", "2 crates", "delivered before 15:00", deadline, Some(hub_key), now)?;
+
+    // The participant reads the announcement the hub signed, judges its terms, and signs an offer on that text.
+    let seen = driver.announcement_of_verified("pickup-9", "hub", |p| directory.get(p).copied())
+        .ok_or(CommitmentRefusal::AnnouncementUnproven)?;
+    driver.offer_signed(&seen, "2 km", Some(driver_key), now)?;
 
     // At or after the deadline the declarer closes, signed: the close names the offers that arrived in time.
-    hub.close("pickup-9", Some(hub_key), deadline)?;
-    // The checked path: the close must verify under the key of the declarer *you* name ("hub"), only offers
-    // their participants signed are candidates, and only an award "hub" signed counts as already made.
-    let plan = hub.plan_award_verified("pickup-9", AwardRule::LowestParticipant, deadline, "hub",
+    hub.close(&pickup, Some(hub_key), deadline)?;
+    // The checked path: the announcement you hold and the close must verify under the key of the declarer *you* name
+    // ("hub"), only offers on it that their participants signed are candidates, and only an award "hub" signed counts.
+    let plan = hub.plan_award_verified(&pickup, AwardRule::LowestParticipant, deadline, "hub",
         |p| directory.get(p).copied())?;
-    hub.commit_award(plan.signed(hub_key)).await   // signed too, so `verify_award` can check the declarer
+    let fleet = hub.fleet_id()?;                        // every signature is for one fleet: this node's
+    hub.commit_award(plan.signed(fleet, hub_key)).await   // signed too, so `verify_award` can check the declarer
 }
 ```
 
 This is compiled and run as `mycelium-commitment/tests/guide_award.rs`, which holds this block to its source byte
-for byte. `offers_verified` (which `plan_award_verified` uses) checks each offer against the key of the participant
+for byte. `offers_verified` (which `plan_award_verified` uses) takes the offers on the announcement **you hold** and checks each against the key of the participant
 **the offer names**, so an offer signed by its forger fails — which is the attack worth stopping, not the careless
 one. The close must verify under the key of the declarer **you** pin, not the one a writable head names, and only an
 award that declarer signed counts as already made, so a member's unsigned close or award does not block this path
 and a forged offer is not a candidate on it. It is not unsteerable: a member who deletes or rewrites a named offer
-removes it from the candidates (the crate doc's follow-up). `plan_award` (or `plan_award_from` over `offers()`) is the unchecked path, unchanged: any member able to
+removes it from the candidates (the crate doc's follow-up). `plan_award` (or `plan_award_from` over `offers()`) is the unchecked path: any member able to
 write the award key or append a close can block or steer it there. Provenance is the declarer's decision, not the
 crate's policy. Awards sign symmetrically (`Award::signed`, `verify_award`), because an award names a declarer too.
 
-**What a verifying signature buys, precisely.** It proves the holder of that key made the record.
+**A signature needs a fleet.** Each is made and checked as one kind of record in one fleet, whose id the node reads from its CA
+certificate: `fleet_id()`. On a node without a `[tls]` identity the signing and checking verbs answer `NoFleet` and write
+nothing; the unsigned path works there. An offer, an award or a close from another fleet does not verify, even under the same key.
+
+**An offer answers one announcement.** Every record after the announcement carries its digest. An offer is a promise about one
+text, so when the hub announces other terms, or the same terms with another deadline, the offers made on the earlier text do not count
+and the drivers are asked again. That holds on the unchecked path too.
+
+**What the hub keeps over a restart** is the `Announcement` that `announce_signed` returned, the `Close`, and the `Award` that
+`commit_award` returned. `announce_again`, `reassert_close` and `award_again` put them back, and decide nothing new. A hub that announces the very same words gets
+the standing announcement back, with its offers. A deadline worked out anew from the clock is not the same words; after an award, that is a
+second job. Before it announces something else under the name, a hub that restarted puts its last announcement back, so that the new one is
+dated after it.
+
+**A caller holds its announcement.** The head `cn/{requirement}` is one key that any member can overwrite. So the checked readers
+take the announcement you hold, and nothing written there hides an award. Where the present matters, in
+`offer_signed` and `close`, the answer is `HeadDiffers`: the head differs from the one you hold. `announcement_since` then
+gives you the declarer's later announcement if there is one, and refuses an older one put back.
+
+**One handle for a declarer.** What a hub decided is held by its `ContractNet` and the clones of it. A second `ContractNet::new` for the same
+name knows nothing of it, as after a restart.
+
+**An award can be hidden, too.** On the plain path it lies at one key, `cn/{requirement}/award`, that any member can write over. A
+member that also deletes the winner's offer leaves offers that name another driver. The hub does not choose again: it answers `AlreadyAwarded`
+with the award it holds, and `award_again` puts that back. But a hub that restarted and did not keep its award would send a second
+driver. **So where the work must not be done twice, commit with `commit_award_linearizable_verified`.** Its slot is decided once
+for the fleet. It checks the award before it goes in: one that is unsigned, or about another announcement, is refused and does not
+spend the name.
+
+**When the hub's key changes.** The directory you pass may give several keys for one name. Give a key that was merely replaced beside the
+new one, and what it signed still counts. Leave out one that was stolen: nothing it signed counts, and the hub signs the same announcement,
+close and award again under the new key and puts them back. Every offer still answers, because a record is named without its signature.
+Announcing the same words under the new key is not that: it makes another announcement. A replaced key keeps its full power while your
+directory gives it, for new records too, so leave out one that may have leaked.
+
+**What a verifying signature buys, precisely.** It proves the holder of that key made the record, as that kind of record, here.
 Whether the key belongs to the participant it names is the identity layer's question: for a member, the
 fleet CA's certificate says so ([09 · Security](09-security.md)); for any other key, whoever configured it. And nothing stops the forged offer being *written*; it stops
 it being *awarded*. That is refusal at the decision point, not prevention at the medium, which is
@@ -132,6 +172,13 @@ pub enum CommitmentRefusal {
     Mandate(MandateRefusal),
     MandateNotTheAcceptors { holder, acceptor },
     Encoding(String),
+    HeadDiffers { head, older },  // the head is not the announcement you hold
+    AnnouncementUnproven,         // not signed by the declarer you name
+    AwardAnswersAnotherAnnouncement(Box<Award>),
+    AwardUnproven,                // not signed by the declarer you name: not put into the slot
+    AwardNotWritten { standing }, // a reader would not find it
+    NoFleet,                      // a key, or a check, on a node with no [tls] identity
+    // … and the close's own refusals
 }
 ```
 
@@ -219,6 +266,14 @@ offer carries information, and not merely to make a queue feel deliberate.
   from, and whether it really is that participant's, is the identity layer's question. Authority
   lives in the gateway's caller context and in mandates; the contract net records who said what, and
   now lets a declarer check that the saying was theirs.
+- **Not which announcement is the latest, to a newcomer.** A member can put back an older one the declarer did sign, with the offers
+  and the award made on it. Who holds the newer one refuses it; who never saw it cannot tell. A new name for each requirement
+  leaves no older one to put back.
+- **Not that an offer stays.** A member can delete an offer that a close names, and the award then goes to another.
+- **Not, on the plain path, one award in all circumstances.** A member can write over an award and delete the winner's offer. A declarer
+  that restarted without its award then gives the work to another. The linearizable path has no such case.
+- **Not that a name can be awarded.** A member can take the consensus slot of a requirement first. Both paths then refuse, and say
+  whose record stands there; announce under another name.
 - **Not exactly-once effect.** The award is durable to the rung its receipt names. Making the *work*
   exactly-once is the destination's job — chapter 18's rung 4.
 - **Not fairness.** `LowestParticipant` is deterministic, which is a different property from fair. It

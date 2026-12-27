@@ -185,7 +185,7 @@ describe("ordered-log requests use the gateway's names (F08)", () => {
           c.enqueue(enc.encode(`data: {"stream":"s","hlc":${HLC_2},"value_b64":""}\n\n`));
         },
       });
-      return new Response(body, { status: 200 });
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as typeof fetch;
     const gen = agent().subscribeLog("s", { sinceHlc: HLC_2 });
     const first = await gen.next();

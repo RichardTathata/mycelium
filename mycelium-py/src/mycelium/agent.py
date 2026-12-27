@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, Optional
 
@@ -243,6 +244,11 @@ async def _raise_if_stream_refused(resp: httpx.Response, stream: str) -> None:
     as :class:`ProtectedStreamError`, and any other refusal as the :class:`httpx.HTTPStatusError` it is — never
     as the SSE reader's content-type error."""
     if resp.status_code < 400:
+        # The reader's own error for this is a transport error, which a loop that subscribes again takes for a lost connection.
+        content = resp.headers.get("content-type", "")
+        if content.partition(";")[0].strip().lower() != "text/event-stream":
+            raise RuntimeError(f"not the gateway's event stream: HTTP {resp.status_code}, content type {content!r} (a proxy's page?)")
+        resp.headers["content-type"] = "text/event-stream"  # the reader compares the case, which a media type does not have
         return
     await resp.aread()
     _raise_if_protected(resp, stream=stream)
@@ -662,6 +668,47 @@ class KvReceipt:
         return self.local_durability == "on_disk"
 
 
+@dataclass(frozen=True)
+class Leadership:
+    """Who leads a group, and **until when** (``elect_leader_receipt``; the Rust ``Leadership``).
+
+    ``deadline`` is on this process's ``time.monotonic()`` clock: when a leader must have stopped, or renewed. It is counted
+    from the moment the request was sent, so it is not past the lease's end, however long the answer took. The two exceptions: the gateway node's clock
+    was set back while it answered, and this machine slept since, which stops the monotonic clock on most systems.
+    The end on the wall clock of the node that answered is ``expires_at_ms``. Both are ``None`` for a permanent leadership.
+
+    ``epoch`` is the fencing token: have the resource refuse a lower one. ``basis`` is ``"decided"`` when the gateway's node
+    counted a quorum's votes for itself, and ``"observed"`` when it reads who leads.
+    """
+    leader: str
+    epoch: int
+    basis: str
+    expires_at_ms: Optional[int]
+    deadline: Optional[float]
+
+    @property
+    def seconds_left(self) -> float:
+        """What is left until ``deadline``, never below 0; ``inf`` for a permanent leadership."""
+        return float("inf") if self.deadline is None else max(0.0, self.deadline - time.monotonic())
+
+    @property
+    def is_over(self) -> bool:
+        """Whether ``deadline`` has passed."""
+        return self.seconds_left == 0.0
+
+    @staticmethod
+    def _from_json(data: dict, sent: float) -> "Leadership":
+        # Absent is not permanent: a gateway that does not say is not read as "for ever".
+        if "lease_ends_in_ms" not in data:
+            raise RuntimeError("the gateway did not say when the leadership ends (older than 3.0.0); its node may have become the leader "
+                               "all the same, for 30 s or the ttl_secs asked for: use elect_leader")
+        ends = data["lease_ends_in_ms"]
+        return Leadership(
+            leader=data["leader"], epoch=int(data["epoch"]), basis=data["basis"], expires_at_ms=data["expires_at_ms"],
+            deadline=None if ends is None else sent + ends / 1000.0,
+        )
+
+
 @dataclass(frozen=True, kw_only=True)
 class CommitResult:
     """Outcome of a consensus-backed write (``consistent_set``, ``cross_group_propose``).
@@ -760,7 +807,7 @@ class LockGuard:
 #: The timeout of a request when the caller sets none. Compared by identity, so a caller's own ``30.0`` is a choice.
 _DEFAULT_TIMEOUT = 30.0
 #: The timeout of a call that waits on consensus, when the caller sets none. The gateway answers within 36 s with the
-#: node's defaults, and an election within 37: three ballots of two 5 s phases, and what it waits for other proposers.
+#: node's defaults, and an election within 38: three ballots of two 5 s phases, and what it waits for other proposers.
 _CONSENSUS_TIMEOUT = 45.0
 
 
@@ -995,7 +1042,7 @@ class MyceliumAgent:
           ``decision_in_flight`` while another decision on the request is being answered at that node — retry, and it
           answers ``already_answered`` once that one is written;
         - a signed decision: 400 ``decision_signature_malformed``; 403 ``not_the_decider`` (another key, a superseded
-          one, or terms the signature does not cover); 403 ``decision_retargeted``; 409 ``not_addressed_here``; 403
+          one, or terms the signature does not cover); 403 ``decision_wrong_fleet``; 403 ``decision_retargeted``; 409 ``not_addressed_here``; 403
           ``stale``; 403 ``decider_lacks_scope``; 403 ``decision_unverifiable`` (the node has no identity); 409
           ``gateway_identity_issuer_unset``; 403 ``decision_grade_mismatch`` (a body naming a grade other than the
           one recorded for its key — a service's is ``service``; identity-and-lifecycle I7);
@@ -2021,6 +2068,25 @@ class MyceliumAgent:
             raise RuntimeError(data.get("error", "election failed"))
         return data["leader"]
 
+    def elect_leader_receipt(self, group: str, *, ttl_secs: Optional[float] = None) -> Leadership:
+        """Elect a leader for ``group``, as :meth:`elect_leader`, and say **until when**: a :class:`Leadership`.
+
+        ``ttl_secs`` is the lease asked for (30 s when omitted; 1–3600). Calling again renews it. The lease that was decided can
+        have begun with an earlier call, so act as the leader until :attr:`Leadership.deadline`, and not for ``ttl_secs``.
+        Raises ``RuntimeError`` when the gateway does not say when the lease ends (older than 3.0.0). The election was held
+        all the same, and the gateway's node may lead until its lease ends."""
+        body: dict[str, Any] = {"group": group}
+        if ttl_secs is not None:
+            body["ttl_secs"] = whole_seconds(ttl_secs, name="ttl_secs")
+        sent = time.monotonic()
+        with self._pool.sync(timeout=self._consensus_timeout) as c:
+            resp = c.post("/gateway/overlay/elect", json=body)
+            _raise_if_superseded(resp)
+            data = resp.raise_for_status().json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error", "election failed"))
+        return Leadership._from_json(data, sent)
+
     # ── Cross-group consensus ───────────────────────────────────────────────
 
     def cross_group_propose(
@@ -2152,10 +2218,23 @@ class MyceliumAgent:
 
         At most one consumer at a time processes entries; offset is persisted
         in the mesh so work is not duplicated across concurrent consumers.
-        Yields :class:`LogEntry` objects::
+        Yields :class:`LogEntry` objects. **The iterator ends, without an error, when the consumer's lease does**: a renewal
+        that did not come through in time, a lost claim, a node that shuts down. A worker that is to go on subscribes again::
 
-            async for entry in agent.subscribe_log_group("events", "workers"):
-                process(entry)
+            while True:
+                async with contextlib.aclosing(agent.subscribe_log_group("events", "workers")) as entries:
+                    while True:
+                        try:
+                            entry = await anext(entries)
+                        except (StopAsyncIteration, httpx.TransportError):  # the end, or a connection that failed; a refusal goes out
+                            break
+                        process(entry)  # outside the try: its errors go out
+                await asyncio.sleep(1)
+
+        For up to 30 s after a renewal was cut off, nobody may hold the claim, and no entry is delivered. The position moves
+        when the gateway hands an entry to the connection: one lost on the way here is not sent again, and neither is the one in
+        hand when the handler raises. A client that vanishes without closing its connection holds the claim until the gateway's
+        system gives the connection up, on Linux about 15 minutes by default.
 
         Raises :class:`ProtectedStreamError` for a stream under ``cn/``, ``wiki/`` or ``reason/``, before the
         group's claim is contended for.

@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use mycelium::GossipAgent;
 
 use crate::artifact::{ArtifactId, ArtifactKind, ArtifactSource};
+use mycelium::sig::KeyId;
+
 use crate::catalog::InstallableEntry;
 use crate::host::{HostState, Instance, WasmHost, WasmHostError};
 
@@ -30,15 +32,15 @@ use crate::host::{HostState, Instance, WasmHost, WasmHostError};
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FuelPolicy {
-    pub operator_publishers: Vec<[u8; 32]>,
+    pub operator_publishers: Vec<KeyId>,
     pub agent_budget:        Option<u64>,
     pub operator_budget:     Option<u64>,
 }
 
 impl FuelPolicy {
-    /// The budget an entry signed by `signer` runs under.
-    pub fn budget_for(&self, signer: &[u8]) -> Option<u64> {
-        if self.operator_publishers.iter().any(|k| k.as_slice() == signer) {
+    /// The budget an entry signed by `signer` runs under ([`InstallableEntry::signer_id`]; `None`: unsigned).
+    pub fn budget_for(&self, signer: Option<&KeyId>) -> Option<u64> {
+        if signer.is_some_and(|k| self.operator_publishers.contains(k)) {
             self.operator_budget
         } else {
             self.agent_budget
@@ -68,7 +70,8 @@ pub enum InvocationOutcome {
 pub struct InvocationRecord {
     pub artifact: ArtifactId,
     pub provides: String,
-    pub signer:   Vec<u8>,
+    /// The publisher's key id; `None` for an unsigned entry.
+    pub signer:   Option<KeyId>,
     pub outcome:  InvocationOutcome,
 }
 
@@ -307,7 +310,7 @@ pub trait ArtifactRuntime: Send + Sync {
     /// by `signer` would run under — `Some(None)` metered-capable but unbounded for that signer, `None` (the default)
     /// for a kind that runs no guest code under fuel (a blob). The provisioner refuses an entry when the attached host
     /// policy names a budget for its publisher and this says there is none.
-    fn fuel_budget_for(&self, _signer: &[u8]) -> Option<Option<u64>> {
+    fn fuel_budget_for(&self, _signer: Option<&KeyId>) -> Option<Option<u64>> {
         None
     }
 
@@ -375,7 +378,7 @@ struct Served {
     log:      InvocationLog,
     artifact: ArtifactId,
     provides: String,
-    signer:   Vec<u8>,
+    signer:   Option<KeyId>,
     /// The namespace its state is confined to ([`state_namespace`]), for a replacement instance.
     ns:       Arc<str>,
     again:    Reinstantiate,
@@ -387,7 +390,7 @@ struct Served {
 
 impl Served {
     fn record(&self, outcome: InvocationOutcome) -> InvocationRecord {
-        InvocationRecord { artifact: self.artifact, provides: self.provides.clone(), signer: self.signer.clone(), outcome }
+        InvocationRecord { artifact: self.artifact, provides: self.provides.clone(), signer: self.signer, outcome }
     }
 
     fn fresh(&self, agent: &GossipAgent) -> Result<Instance, WasmHostError> {
@@ -781,7 +784,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
         Some(self.host.memory_cap())
     }
 
-    fn fuel_budget_for(&self, signer: &[u8]) -> Option<Option<u64>> {
+    fn fuel_budget_for(&self, signer: Option<&KeyId>) -> Option<Option<u64>> {
         // The budget `install` gives the entry, computed the same way.
         Some(match &self.policy {
             Some(p) => p.budget_for(signer),
@@ -835,11 +838,12 @@ impl WasmComponentRuntime {
         })
         .await
         .map_err(|e| InstallError::Host(format!("read thread: {e}")))??;
-        // ER36 (R12-08): the completion tick reports the bytes verified, not the catalogue's `size_bytes` — a ranking
-        // hint that may be 0 (unknown) or wrong.
+        // ER36 (R12-08): the completion tick reports the bytes verified, not the catalogue's `size_bytes`, which may state
+        // none (0). A signed line that states a size is held to it.
         let fetched = bytes.len() as u64;
+        entry.size_agrees(fetched).map_err(InstallError::Verify)?;
         let budget = match &self.policy {
-            Some(p) => p.budget_for(&entry.signer),
+            Some(p) => p.budget_for(entry.signer_id().as_ref()),
             None => self.host.fuel_per_call(),
         };
         // Zero-gaps Z4 (D4): a `tool/*` component may describe itself — kind `describe` answering
@@ -894,7 +898,7 @@ impl WasmComponentRuntime {
             log: Arc::clone(&self.log),
             artifact: entry.artifact,
             provides,
-            signer: entry.signer.clone(),
+            signer: entry.signer_id(),
             ns: state_ns,
             again: Reinstantiate { host: Arc::clone(&self.host), component, budget, memory_limit },
             gone: Arc::clone(&gone),
@@ -1212,12 +1216,13 @@ impl BlobRuntime {
 /// will place.
 fn pull_to_temp(
     source: &(dyn ArtifactSource + Send + Sync),
-    id: &crate::artifact::ArtifactId,
+    entry: &InstallableEntry,
     chunk_bytes: u64,
     tmp: &std::path::Path,
     progress: &ProgressFn,
     abandoned: &std::sync::atomic::AtomicBool,
 ) -> Result<(), InstallError> {
+    let id = &entry.artifact;
     let gone = || abandoned.load(std::sync::atomic::Ordering::Acquire);
     let abandon = || InstallError::Fetch("the install was abandoned (its deadline passed): the pull stops here".into());
     use sha2::{Digest, Sha256};
@@ -1227,6 +1232,8 @@ fn pull_to_temp(
         if let Some(ranged) = source.as_ranged()
             && let Some(total) = ranged.size(id)
         {
+            // Before a byte is pulled: a source that has some other size has some other artifact.
+            entry.size_agrees(total).map_err(InstallError::Verify)?;
             let mut file = std::fs::File::create(tmp)
                 .map_err(|e| InstallError::Place(format!("create temp: {e}")))?;
             let mut hasher = Sha256::new();
@@ -1262,6 +1269,7 @@ fn pull_to_temp(
             }
             crate::artifact::verify_artifact(&bytes, id)
                 .map_err(|e| InstallError::Verify(e.to_string()))?;
+            entry.size_agrees(bytes.len() as u64).map_err(InstallError::Verify)?;
             std::fs::write(tmp, &bytes).map_err(|e| InstallError::Place(format!("write temp: {e}")))?;
             let len = bytes.len() as u64;
             progress(len, len);
@@ -1332,9 +1340,12 @@ impl ArtifactRuntime for BlobRuntime {
 
         if dest.exists() {
             // Content-addressed name ⇒ already placed and verified; reactivate only. ER36 (R21, R12-08's second
-            // site): the completion tick reports the placed file's length, not the catalogue's `size_bytes` hint;
+            // site): the completion tick reports the placed file's length, not the catalogue's `size_bytes`;
             // a length that cannot be read is reported unknown (`0`), as `ProgressFn` defines it.
             let placed = dest.metadata().map(|m| m.len()).unwrap_or(0);
+            if placed != 0 {
+                entry.size_agrees(placed).map_err(InstallError::Verify)?;
+            }
             progress(placed, placed);
         } else {
             static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1352,14 +1363,14 @@ impl ArtifactRuntime for BlobRuntime {
             // Before, the rename followed the await here, so a dropped future left the finished temp file behind.
             let pull = {
                 let source = Arc::clone(&source);
-                let id = entry.artifact;
+                let line = entry.clone();
                 let chunk = self.chunk_bytes;
                 let (tmp, dest) = (tmp.clone(), dest.clone());
                 let progress = Arc::clone(&progress);
                 let abandoned = Arc::clone(&abandoned.0);
                 let placements = Arc::clone(&self.placements);
                 tokio::task::spawn_blocking(move || {
-                    pull_to_temp(&*source, &id, chunk, &tmp, &progress, &abandoned)?;
+                    pull_to_temp(&*source, &line, chunk, &tmp, &progress, &abandoned)?;
                     std::fs::rename(&tmp, &dest).map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
                     // A stale install that places after a newer one's claim stays a non-owner; one that places after
                     // the owner's uninstall owns what it placed, so its own uninstall removes it.

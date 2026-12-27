@@ -447,10 +447,10 @@ async fn test_gateway_units_declare_one_handle_for_a_whole_unit() {
         .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n" })).send().await.unwrap();
     assert_eq!(r.status(), 422);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "hosting sections");
-    // #1086 (§252): a `[hosts]` key that is not `ed25519:<64 hex>` is refused by the loader, by field name, before the
+    // #1086 (§252): a `[hosts]` key that is not `pair:<64 hex>` is refused by the loader, by field name, before the
     // hosting check — as wire-check and the stem refuse it. Seen failing first: 422 `hosting sections`.
     let r = client.post(format!("{base}/gateway/units/declare"))
-        .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"ed25519:coop-ci\"]\n" })).send().await.unwrap();
+        .json(&serde_json::json!({ "toml": "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"pair:coop-ci\"]\n" })).send().await.unwrap();
     assert_eq!(r.status(), 400, "the loader refuses a placeholder key");
     let body = r.json::<serde_json::Value>().await.unwrap();
     assert_eq!(body["error"], "invalid unit file");

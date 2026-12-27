@@ -322,8 +322,6 @@ fn spawn_handler_on(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
-        #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         execution_authority: std::sync::OnceLock::new(),
@@ -2253,7 +2251,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
     assert_eq!(stats["sessions_closed_by_removal"], 0, "{stats}");
     assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
-        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0,
+        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0, "ended": 0,
     }), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
@@ -2816,7 +2814,7 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
     let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
-    // The rotation retires the old key too: where B holds that record already, the refusal is counted there.
+    // By either name: a rotation also retires the old key, and where B knows that before the replay comes, it is refused as that.
     let bounds = &b.task_ctx.transport_bounds;
     let refused = bounds.kv_identity_stale_refused.load(Ordering::Relaxed) + bounds.kv_retired_key_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
@@ -5992,8 +5990,6 @@ async fn test_subscribe_notified_via_gossip() {
         door_kinds: papaya::HashMap::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -12405,7 +12401,7 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
 
 /// WS-F M16-A prerequisite: the public node-identity signing surface (`sign_with_identity` +
 /// `identity_public_key`) lets a public-API consumer self-certify a document under the node
-/// identity and a fetcher verify it — the foundation AgentFacts emission builds on.
+/// identity and a fetcher verify it.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn test_wsf_public_identity_signing_round_trips() {
@@ -12425,7 +12421,7 @@ async fn test_wsf_public_identity_signing_round_trips() {
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.unwrap();
 
-    let doc = b"agent-facts-document-bytes";
+    let doc = b"a document's bytes";
     let sig = a.sign_with_identity(doc).expect("tls node signs");
     let pk = a.identity_public_key().expect("tls node has a public key");
 
@@ -12461,6 +12457,7 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let bare = GossipAgent::new(id.clone(), GossipConfig::default());
     assert_eq!(bare.sign_app("orders", b"x"), Err(SignAppError::NoIdentity));
+    assert_eq!(bare.sign_origin(&domain::FACTS_FIELD, b"x"), None);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.tls = Some({
@@ -12483,6 +12480,12 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     assert_eq!(sig::verify_app(fleet, &orders, &keys, b"x", &signed), Ok(&keys[0]));
     assert_eq!(sig::verify_app(fleet, &other, &keys, b"x", &signed), Err(Refusal::Signature));
     assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed), Err(Refusal::Signature));
+    // A record that states its fleet: under its own kind and its own fleet only.
+    let field = a.sign_origin(&domain::FACTS_FIELD, b"x").unwrap();
+    let stated = sig::OriginFleet(fleet);
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, stated, &keys, b"x", &field), Ok(&keys[0]));
+    assert_eq!(sig::verify(&domain::FACTS_DOCUMENT, stated, &keys, b"x", &field), Err(Refusal::Signature));
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, sig::OriginFleet(elsewhere), &keys, b"x", &field), Err(Refusal::Signature));
     for bad in ["", "Orders", "a/b"] {
         assert_eq!(a.sign_app(bad, b"x"), Err(SignAppError::Name), "{bad:?}");
     }
@@ -17689,12 +17692,11 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17778,7 +17780,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -17796,12 +17798,9 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-    let proof = mycelium_core::tls::sign_bytes(
-        &holder_key,
-        &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)),
-    );
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
 
     let send = |meta: Option<serde_json::Value>| {
         let mut params = serde_json::json!({
@@ -17897,12 +17896,11 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17969,7 +17967,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -17982,9 +17980,9 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &at(&me), &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
+        let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &at(&me), &digest), agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     };
     let (unary_grant, stream_grant) = (grant("i5-unary"), grant("i5-stream"));
     let call = |method: &'static str, meta: serde_json::Value| async move {
@@ -18057,12 +18055,11 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
 
     // The table first: what counts as refused before any send.
@@ -18167,7 +18164,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
     let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .expect("an authority is attached");
     let mandate = Mandate {
         holder: PrincipalId::new(CALLER).unwrap(),
@@ -18180,9 +18177,9 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-    let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("federation.call", resource, &digest)));
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("federation.call", resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
     let call = || async {
         let r = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{http_port}/gateway/federation/call"))
@@ -18219,12 +18216,11 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier, GRANT_SCOPE_PREFIX};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18299,7 +18295,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
         agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -18312,9 +18308,9 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
+        let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request(op, resource, &digest), agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     };
     let post = |path: &'static str, mut body: serde_json::Value, meta: &serde_json::Value| {
         body["_meta"] = meta.clone();
@@ -18464,17 +18460,16 @@ impl GrantNode {
     /// on none), its revocation standing offered: the `_meta` that presents it.
     fn grant(&self, term: &str, op: &str, resource: &str) -> serde_json::Value {
         use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
-        use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-        use crate::mandate::grant::{possession_message, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+        use crate::mandate::authority::RevocationCheckpoint;
+        use crate::mandate::grant::GRANT_SCOPE_PREFIX;
         use crate::mandate::{Mandate, PrincipalId, TermId};
-        use base64::Engine;
         let wall_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let digest = arguments_digest(&serde_json::json!({}));
         let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
         let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms, revoked: Default::default() };
         self.agent
-            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&self.authority_key, c, self.agent.fleet_id().expect("a node with [tls]")))
             .expect("an authority is attached");
         let mandate = Mandate {
             holder: PrincipalId::new(Self::CALLER).unwrap(),
@@ -18487,9 +18482,9 @@ impl GrantNode {
             valid_from_ms: 0,
             valid_until_ms: wall_ms + 600_000,
         };
-        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-        let proof = mycelium_core::tls::sign_bytes(&self.holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
-        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+        let grant = crate::mandate::test_sign::grant(&self.authority_key, mandate, self.agent.fleet_id().expect("a node with [tls]"));
+        let proof = crate::mandate::test_sign::possession(&self.holder_key, &grant.mandate, &possession_request(op, resource, &digest), self.agent.fleet_id().unwrap());
+        serde_json::json!({ "mandate": PresentedMandate::new(grant, &proof) })
     }
 
     async fn post(&self, path: &str, mut body: serde_json::Value, meta: &serde_json::Value) -> (u16, String) {
@@ -18612,12 +18607,11 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18702,7 +18696,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).expect("an authority is attached");
 
@@ -18729,15 +18723,12 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(&arguments).unwrap());
     let proof = agent
-        .sign_with_identity(&possession_message(&grant.mandate, &possession_request("tools/call", &tool, &digest)))
+        .prove_possession(&grant.mandate, &possession_request("tools/call", &tool, &digest))
         .expect("a tls identity");
-    let presented = serde_json::to_value(PresentedMandate {
-        grant,
-        possession: base64::engine::general_purpose::STANDARD.encode(proof),
-    })
+    let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
     .unwrap();
     let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
     assert!(r.get("error").is_none(), "an established mandate is admitted at the provider: {r}");
@@ -18784,12 +18775,11 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
 
     let authority_key = SigningKey::from_bytes(&[57u8; 32]);
@@ -18861,7 +18851,7 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]"))
     };
     agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
 
@@ -18877,11 +18867,11 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 600_000,
     };
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
     let present = |op: &str, res: &str, arguments: &serde_json::Value| {
         let digest = crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap());
-        let proof = agent.sign_with_identity(&possession_message(&grant.mandate, &possession_request(op, res, &digest))).unwrap();
-        serde_json::to_value(PresentedMandate { grant: grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = agent.prove_possession(&grant.mandate, &possession_request(op, res, &digest)).unwrap();
+        serde_json::to_value(PresentedMandate::new(grant.clone(), &proof)).unwrap()
     };
 
     let tool_args = serde_json::json!({});
@@ -18950,12 +18940,11 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
     use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint,
     };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
     use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
     use crate::{ReferenceEvaluator, Rule};
-    use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19023,7 +19012,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
         revoked: Default::default(),
     };
     agent
-        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .offer_revocation_checkpoint(&crate::mandate::test_sign::checkpoint(&authority_key, c, agent.fleet_id().expect("a node with [tls]")))
         .unwrap();
 
     let text = "dispatch";
@@ -19044,9 +19033,9 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     assert!(mandate.is_current(an_hour_ago), "a decision on the frozen clock would admit it");
     assert!(!mandate.is_current(wall));
 
-    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
-    let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("skill.invoke", &resource, &digest)));
-    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let grant = crate::mandate::test_sign::grant(&authority_key, mandate, agent.fleet_id().expect("a node with [tls]"));
+    let proof = crate::mandate::test_sign::possession(&holder_key, &grant.mandate, &possession_request("skill.invoke", &resource, &digest), agent.fleet_id().unwrap());
+    let presented = PresentedMandate::new(grant, &proof);
 
     // A node that has heard nothing for an hour.
     agent.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(an_hour_ago, 0));
@@ -19179,7 +19168,8 @@ struct C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
     /// This node's evidence records, as [`decided_in`] reads them.
-    fn decided(&self) -> (usize, usize, usize) {
+    async fn decided(&self) -> (usize, usize, usize) {
+        self.agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
         decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
@@ -19365,8 +19355,7 @@ async fn c7_node(federation: bool) -> C7Node {
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 async fn c7_bypass_matrix_arm(arm: C7Arm) {
     use crate::agent::gateway_authority::{possession_request, PresentedMandate};
-    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
-    use crate::mandate::grant::{possession_message, SignedMandateGrant};
+    use crate::mandate::authority::RevocationCheckpoint;
     use crate::mandate::{Mandate, PrincipalId, TermId};
     use base64::Engine;
     use ed25519_dalek::SigningKey;
@@ -19379,7 +19368,8 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     let (c, m) = (&c_node, &m_node);
 
     let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let checkpoint = |seq: u64, revoked: &[&str]| {
+    // Each node is a fleet of its own: the authority signs for the one it speaks to.
+    let checkpoint = |to: &C7Node, seq: u64, revoked: &[&str]| {
         let cp = RevocationCheckpoint {
             authority: PrincipalId::new("operator:acme").unwrap(),
             scope: "depot".into(),
@@ -19387,13 +19377,13 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &cp.canonical_bytes()).to_vec(), checkpoint: cp }
+        crate::mandate::test_sign::checkpoint(&authority_key, cp, to.agent.fleet_id().expect("a node with [tls]"))
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 1, &[])).unwrap();
     }
 
-    let grant_for = |holder: &str| {
+    let grant_for = |at: &C7Node, holder: &str| {
         let mandate = Mandate {
             holder: PrincipalId::new(holder).unwrap(),
             established_by: PrincipalId::new("operator:acme").unwrap(),
@@ -19410,19 +19400,19 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate }
+        crate::mandate::test_sign::grant(&authority_key, mandate, at.agent.fleet_id().expect("a node with [tls]"))
     };
-    let client_grant = grant_for(C7_CALLER);
-    let member_grant = grant_for(&format!("node:{}", m.me));
+    let client_grant = grant_for(c, C7_CALLER);
+    let member_grant = grant_for(m, &format!("node:{}", m.me));
     assert_ne!(client_grant.mandate.digest(), member_grant.mandate.digest(), "two appointments, each verified on its own node");
     let digest_of = |v: &serde_json::Value| crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(v).unwrap());
     let client_mandate = |op: &str, res: &str, args: &serde_json::Value| {
-        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&client_grant.mandate, &possession_request(op, res, &digest_of(args))));
-        serde_json::to_value(PresentedMandate { grant: client_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = crate::mandate::test_sign::possession(&holder_key, &client_grant.mandate, &possession_request(op, res, &digest_of(args)), c.agent.fleet_id().unwrap());
+        serde_json::to_value(PresentedMandate::new(client_grant.clone(), &proof)).unwrap()
     };
     let member_mandate = |op: &str, res: &str, args: &serde_json::Value| {
-        let proof = m.agent.sign_with_identity(&possession_message(&member_grant.mandate, &possession_request(op, res, &digest_of(args)))).unwrap();
-        serde_json::to_value(PresentedMandate { grant: member_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
+        let proof = m.agent.prove_possession(&member_grant.mandate, &possession_request(op, res, &digest_of(args))).unwrap();
+        serde_json::to_value(PresentedMandate::new(member_grant.clone(), &proof)).unwrap()
     };
 
     let http = reqwest::Client::new();
@@ -19513,23 +19503,22 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         let mut answers: Vec<(String, String)> = Vec::new();
         let mut decided_by: Vec<(String, (usize, usize, usize))> = Vec::new();
         let before = (c.counts(), m.counts());
-        let mut mark = c.decided();
-        let mut note = |door: &str, mark: &mut (usize, usize, usize)| {
-            let now = c.decided();
+        let mut mark = c.decided().await;
+        let mut note = |door: &str, now: (usize, usize, usize), mark: &mut (usize, usize, usize)| {
             decided_by.push((door.to_string(), (now.0 - mark.0, now.1 - mark.1, now.2 - mark.2)));
             *mark = now;
         };
         answers.push(("/mcp tools/call".into(), mcp_call().await));
-        note("/mcp tools/call", &mut mark);
+        note("/mcp tools/call", c.decided().await, &mut mark);
         for method in A2A_SENDS {
             answers.push((format!("/a2a {method}"), a2a(method).await));
-            note(&format!("/a2a {method}"), &mut mark);
+            note(&format!("/a2a {method}"), c.decided().await, &mut mark);
         }
         let (status, body) = federation_call().await;
         answers.push(("/gateway/federation/call".into(), format!("{status} {body}")));
-        note("/gateway/federation/call", &mut mark);
+        note("/gateway/federation/call", c.decided().await, &mut mark);
         answers.push(("client envelope at C's provider".into(), client_envelope().await));
-        note("client envelope at C's provider", &mut mark);
+        note("client envelope at C's provider", c.decided().await, &mut mark);
         answers.push(("member mcp.invoke".into(), member_tool().await));
         answers.push(("member skill.invoke".into(), member_skill().await));
         answers.push(("member depot.custom (SDK serve)".into(), member_custom().await));
@@ -19569,7 +19558,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         C7Arm::Revoked => &["t1"],
     };
     for n in [c, m] {
-        n.agent.offer_revocation_checkpoint(&checkpoint(2, revoked)).unwrap();
+        n.agent.offer_revocation_checkpoint(&checkpoint(n, 2, revoked)).unwrap();
     }
     let (answers, at_c, at_m, decided_by) = try_every_door().await;
     assert_decided(arm, "after seq 2", &decided_by, arm == C7Arm::Revoked);
@@ -25555,6 +25544,421 @@ async fn a_refused_append_after_a_stall_clears_it_and_flags_the_journal_failed()
     assert_eq!(refused, (0, false, true), "the refusal clears the streak and the stall and flags the journal failed");
     assert_eq!(on_stats, (serde_json::json!(0), serde_json::json!(false), serde_json::json!(true)), "on /stats");
     assert_eq!(seqs, vec![0], "nothing after the stall was offered");
+}
+
+/// **#1088: the head journal starts anew after a failed append, without a restart.** The append of seq 1 fails part-way. Seqs 1
+/// and 2 are withheld and counted, and the flag is up. Once the backoff is over, the next record starts a fresh journal: it is
+/// journalled before the sink sees it, the flag is cleared, and the file holds the last entry acknowledged before the failure
+/// and the new one, and nothing of the torn frame. A restart after it signs no seq again. Seen failing first: nothing after
+/// seq 0 was ever offered.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn mirroring_resumes_without_a_restart_after_a_failed_append() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = GossipAgent::new(id.clone(), cfg.clone());
+    a.with_audit_sink(Arc::new(JournalFirstSink(path.clone(), Arc::clone(&seen))));
+    a.start().await.unwrap();
+    let audit = |a: &GossipAgent, t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = |a: &GossipAgent| a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = |a: &GossipAgent| a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit(&a, "t0");
+    poll_until(|| !seen.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit(&a, "t1");
+    audit(&a, "t2");
+    poll_until(|| unmirrored(&a) >= 2, 5_000).await;
+    assert!(failed(&a), "the journal is flagged while it is down");
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit(&a, "t3");
+    audit(&a, "t4");
+    poll_until(|| seen.lock().unwrap().len() >= 3, 5_000).await;
+    let (offered, count, still) = (seen.lock().unwrap().clone(), unmirrored(&a), failed(&a));
+    let entries: Vec<u64> = crate::agent::journal::read_journal(&path).unwrap().iter()
+        .map(|b| serde_json::from_slice::<serde_json::Value>(b).unwrap()["seq"].as_u64().unwrap()).collect();
+    a.shutdown().await;
+    drop(a);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    assert_eq!(offered, vec![(0, true), (3, true), (4, true)], "each was in the journal before the sink saw it");
+    assert_eq!((count, still), (2, false), "the two withheld stay counted, and the flag is cleared");
+    assert_eq!(entries, vec![0, 3, 4], "the fresh file begins with the last entry acknowledged before the failure");
+    // Without its store, only the journal can say which seqs were offered.
+    std::fs::remove_dir_all(base.join("data").join(id.to_string()).join("kv")).unwrap();
+
+    let b = GossipAgent::new(id.clone(), cfg);
+    b.with_audit_sink(Arc::new(JournalFirstSink(path, Arc::clone(&seen))));
+    b.start().await.unwrap();
+    audit(&b, "after");
+    poll_until(|| seen.lock().unwrap().len() >= 4, 5_000).await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(seen.lock().unwrap()[3], (5, true), "no seq is signed again");
+}
+
+/// **#1088: the wait before the head journal is started anew** is 1 s, doubles with each failure up to a minute, and is 1 s again
+/// for a journal that has taken an append since.
+#[cfg(feature = "compliance")]
+#[test]
+fn the_wait_for_a_failed_head_journal_doubles_to_a_minute() {
+    use crate::agent::audit::HeadDown;
+    const S: u64 = 1_000_000_000;
+    let waits = |d: &HeadDown, at: u64| (1..=61).find(|s| d.due(at + s * S)).unwrap();
+    let (mut down, mut got) = (HeadDown::again(None, 7), Vec::new());
+    for _ in 0..8 {
+        got.push(waits(&down, 7));
+        down = HeadDown::again(Some(down), 7);
+    }
+    assert_eq!(got, [1, 2, 4, 8, 16, 32, 60, 60]);
+    assert!(!down.due(0), "a clock read before the failure's is no reason to try");
+    assert_eq!(waits(&HeadDown::again(None, 7), 7), 1);
+}
+
+/// A node with a head journal whose next append the test can make fail, and one record (seq 0) offered to its sink.
+#[cfg(all(feature = "compliance", unix))]
+struct HeadNode {
+    agent: GossipAgent,
+    cfg: GossipConfig,
+    id: NodeId,
+    base: std::path::PathBuf,
+    path: std::path::PathBuf,
+    fault: Arc<std::sync::atomic::AtomicBool>,
+    got: Arc<std::sync::Mutex<Vec<crate::SignedAuditRecord>>>,
+}
+
+#[cfg(all(feature = "compliance", unix))]
+impl HeadNode {
+    async fn up(tag: &str) -> Self {
+        let (id, cfg, base, _http) = audit_test_node(tag);
+        let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+        let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent = sink_node(&cfg, &id, &got).await;
+        let node = Self { agent, cfg, id, base, path, fault, got };
+        node.seal(1);
+        node.offered_are(1).await;
+        node
+    }
+    fn seal(&self, n: usize) {
+        for _ in 0..n {
+            self.agent.audit(crate::AuditAction::Invoke, "p", "t", crate::AuditOutcome::Success, None).unwrap();
+        }
+    }
+    fn offered(&self) -> Vec<u64> {
+        self.got.lock().unwrap().iter().map(|r| r.record.seq).collect()
+    }
+    async fn offered_are(&self, n: usize) {
+        poll_until(|| self.got.lock().unwrap().len() >= n, 5_000).await;
+    }
+    async fn withheld_are(&self, n: u64) {
+        poll_until(|| self.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= n, 5_000).await;
+    }
+    fn is_flagged(&self) -> bool {
+        self.agent.task_ctx.audit_chain.lock().unwrap().head_journal_failed
+    }
+    /// Stop it, and start it again over the same directory; `lose_the_store` first.
+    async fn again(&mut self, lose_the_store: bool) {
+        self.agent.shutdown().await;
+        if lose_the_store {
+            std::fs::remove_dir_all(self.base.join("data").join(self.id.to_string()).join("kv")).unwrap();
+        }
+        self.agent = sink_node(&self.cfg, &self.id, &self.got).await;
+    }
+    async fn down(self) {
+        self.agent.shutdown().await;
+        crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&self.path.display().to_string());
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// **#1088: a journal that is not there is not started anew**: neither where its directory is missing, as with a volume that was
+/// unmounted, nor where the directory is there without the old file. The fresh one would land on another disk, and once
+/// the volume is back its older journal would let the node sign again what it had offered. The node stays down, and
+/// resumes when the volume is back. Seen failing first: the journal was made in the empty mount point, and after the volume came back
+/// and the store was lost the sink got seq 4 twice.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_is_not_there_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-gone").await;
+    node.seal(2);
+    node.offered_are(3).await;
+    let (dir, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("volume"));
+    std::fs::rename(&dir, &away).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(1);
+    node.withheld_are(2).await;
+    assert!(!dir.exists() && node.is_flagged(), "no directory is made, and it stays down");
+    std::fs::create_dir(&dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.withheld_are(3).await;
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none() && node.is_flagged(), "nor a file in an empty mount point");
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    node.seal(1);
+    node.offered_are(4).await;
+    assert!(!node.is_flagged(), "with the volume it resumes");
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(6).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!(offered, [0, 1, 2, 6, 7, 8], "no seq is offered twice");
+}
+
+/// **#1088: another journal of that name is not this one.** A start without its volume leaves a journal under the mount point; with
+/// the volume unmounted later that one is there, and it is not to be replaced. The node stays down, and resumes when its own
+/// is back. Seen failing first: it started anew over the old one and went on offering, record 4 first.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn another_head_journal_of_that_name_is_not_started_anew() {
+    let mut node = HeadNode::up("q1088-other").await;
+    let (dir, under, away) = (node.path.parent().unwrap().to_path_buf(), node.base.join("under"), node.base.join("volume"));
+    std::fs::create_dir(&under).unwrap();
+    std::fs::copy(&node.path, under.join("head.journal")).unwrap();
+    let old = std::fs::read(&node.path).unwrap();
+    node.seal(2);
+    node.offered_are(3).await;
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::rename(&under, &dir).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(1);
+    node.withheld_are(1).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    node.seal(2);
+    poll_until(|| node.agent.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= 3 || node.offered().len() > 3, 5_000).await;
+    let (offered, flagged) = (node.offered(), node.is_flagged());
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+    let after = std::fs::read(dir.join("head.journal")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::rename(&away, &dir).unwrap();
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    node.seal(1);
+    node.offered_are(offered.len() + 1).await;
+    node.again(true).await;
+    node.seal(2);
+    node.offered_are(offered.len() + 3).await;
+    let all = node.offered();
+    node.down().await;
+    assert_eq!((offered, flagged), (vec![0, 1, 2], true), "nothing is offered over another journal");
+    assert_eq!((files, after == old), (vec!["head.journal".into()], true), "and it is as it was, with nothing beside it");
+    assert_eq!(all, [0, 1, 2, 6, 7, 8], "with its own back it resumes, and no seq is offered twice");
+}
+
+/// **#1088: where no record was ever acknowledged, a start names them all.** The first append failed, so the journal is there and
+/// holds nothing. A node's very first start names nothing. Seen failing first: the next start said nothing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn records_that_no_journal_took_are_named_at_the_next_start() {
+    let named = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let (id, cfg, base, _http) = audit_test_node("q1088-none");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let agent = sink_node(&cfg, &id, &got).await;
+    let mut node = HeadNode { agent, cfg, id, base, path, fault, got };
+    node.seal(2);
+    node.withheld_are(2).await;
+    let first = named(log.take());
+    node.again(false).await;
+    let second = named(log.take());
+    node.seal(1);
+    node.offered_are(1).await;
+    node.again(false).await;
+    let third = named(log.take());
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((first, second, third), (vec![], vec!["from=0 to=1".to_string()], vec![]));
+    assert_eq!(offered, [2]);
+}
+
+/// **#1088: a try that hangs at the disk is the only one**, however far it got: the lock on the journal comes after calls that can
+/// hang as well. While it is out no other begins, and what it opens in the end is what the next try takes. One that wakes after
+/// its node has gone writes nothing: the file may be another start's by then. Seen failing first: a second try hung as the first
+/// did, and the one that woke late put its older entry over a newer journal.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_new_start_that_hangs_is_waited_for_and_not_repeated() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::agent::journal::{HeldSync, HELD, REACHED};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-hang-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let hold = Arc::new(HeldSync::new(0));
+    test_hooks::HEAD_JOURNAL_HOLD.pin().insert(path.display().to_string(), Arc::clone(&hold));
+
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(1)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    assert_eq!(hold.load(Ordering::SeqCst), REACHED);
+    hold.store(HELD, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    let second = j.start_anew().await.expect_err("nor yet");
+    assert!(began.elapsed() < Duration::from_secs(1) && second.contains("has not ended"), "no second one hangs beside it: {second}");
+    assert_eq!(hold.swap(0, Ordering::SeqCst), HELD, "nor began");
+    let mut tries = 0;
+    while j.start_anew().await.is_err() {
+        tries += 1;
+        assert!(tries < 100, "what the first try opened is never taken");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    j.record(&agent.task_ctx, &record(2)).await.unwrap();
+
+    // Again, and this time its node goes while it hangs, and another start goes on.
+    fault.store(true, Ordering::SeqCst);
+    j.record(&agent.task_ctx, &record(3)).await.unwrap_err();
+    hold.store(HELD, Ordering::SeqCst);
+    j.start_anew().await.expect_err("the disk does not answer");
+    drop(j);
+    let mut next = HeadJournal::open(&path, read_head_journal(&path).unwrap()).unwrap();
+    next.record(&agent.task_ctx, &record(9)).await.unwrap();
+    drop(next);
+    hold.store(0, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_HOLD.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(9), "the one that woke late wrote nothing");
+}
+
+/// **#1088: the node names every record it did not offer**, by the lowest and the highest seq: two seals can reach the drain
+/// swapped, and a node stopped while its journal was down names them when it starts. While the journal is down each record is
+/// counted and only the tries are logged. Seen failing first: with 1, 2 and 4 withheld and 3 the next to come, it named 1 to 2; after a
+/// restart it named nothing; and 500 records withheld were 500 warnings.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn the_records_not_offered_are_named_by_range() {
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let ranges = |log: Vec<String>| log.iter().filter_map(|l| l.find("from=").map(|at| l[at..].split_whitespace().take(2).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+    let log = crate::test_util::Warnings::capture();
+    let node = HeadNode::up("q1088-range").await;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let drain = node.agent.task_ctx.audit_sink_tx.get().unwrap().clone();
+    let arrive = |seq| drain.try_send(SignedAuditRecord::sign(AuditRecord { node_id: node.id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk)).unwrap();
+    node.fault.store(true, Ordering::SeqCst);
+    [2, 4, 1].into_iter().for_each(arrive);
+    node.withheld_are(3).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    [3, 5].into_iter().for_each(arrive);
+    node.offered_are(3).await;
+    let swapped = ranges(log.take());
+    drop(drain);
+    node.down().await;
+
+    let mut node = HeadNode::up("q1088-range-restart").await;
+    node.fault.store(true, Ordering::SeqCst);
+    node.seal(500);
+    node.withheld_are(500).await;
+    let while_down = log.take().iter().filter(|l| l.contains("head journal")).count();
+    node.again(false).await;
+    let restarted = ranges(log.take());
+    node.seal(1);
+    node.offered_are(2).await;
+    let offered = node.offered();
+    node.down().await;
+    assert_eq!((swapped, restarted), (vec!["from=1 to=4".to_string()], vec!["from=1 to=500".to_string()]));
+    assert_eq!(offered, [0, 501]);
+    assert!(while_down <= 2, "{while_down} warnings for 500 records");
+}
+
+/// **#1088: only a refusal is a reason to start the head journal anew.** An append it did not answer leaves its writer as it was,
+/// perhaps still writing.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
+    use crate::agent::audit::{read_head_journal, test_hooks, HeadJournal};
+    use crate::{AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1088-answer-{}", id.as_str().replace(':', "-")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("head.journal");
+    let (fault, stall) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    test_hooks::HEAD_JOURNAL_STALL.pin().insert(path.display().to_string(), Arc::clone(&stall));
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    let record = |seq| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "p".into(), action: AuditAction::Invoke, target: "t".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: [0; 32] }, &sk);
+    let mut j = HeadJournal::open(&path, None).unwrap();
+    j.record(&agent.task_ctx, &record(0)).await.unwrap();
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(1)).await.is_err() && !j.is_down(), "not answered");
+    fault.store(true, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(2)).await.is_err() && j.is_down(), "refused");
+    j.start_anew().await.unwrap();
+    assert!(!j.is_down());
+    stall.store(1, Ordering::SeqCst);
+    assert!(j.record(&agent.task_ctx, &record(3)).await.is_err() && !j.is_down(), "the fresh one, not answered");
+    j.record(&agent.task_ctx, &record(4)).await.unwrap();
+    drop(j);
+    test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    test_hooks::HEAD_JOURNAL_STALL.pin().remove(&path.display().to_string());
+    let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(head, Some(4));
+}
+
+/// **#1088: while the disk is still bad, the journal is tried again and not given up.** Something that cannot be replaced lies
+/// where the fresh file is written, so the first try fails: the record is withheld, the flag stays, and the next try is twice as
+/// far away. Once it is gone, a record after that resumes the mirroring. Seen failing first: nothing resumed.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_head_journal_that_cannot_start_anew_is_tried_again() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-reopen-again");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let audit = |t: &str| a.audit(AuditAction::Invoke, "p", t, AuditOutcome::Success, None).unwrap();
+    let unmirrored = || a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    let failed = || a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    audit("t0");
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    audit("t1");
+    poll_until(|| unmirrored() >= 1, 5_000).await;
+    let in_the_way = path.with_extension("journal.compact");
+    std::fs::create_dir_all(in_the_way.join("x")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t2");
+    poll_until(|| unmirrored() >= 2, 5_000).await;
+    std::fs::remove_dir_all(&in_the_way).unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t3");
+    poll_until(|| unmirrored() >= 3, 5_000).await;
+    let before = (failed(), got.lock().unwrap().len());
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    audit("t4");
+    poll_until(|| got.lock().unwrap().len() >= 2, 5_000).await;
+    let seqs: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
+    let after = failed();
+    a.shutdown().await;
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(before, (true, 1), "1.1 s after a try that failed is too soon for the next");
+    assert_eq!((seqs, after), (vec![0, 4], false), "and 2.2 s after it is not");
 }
 
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen

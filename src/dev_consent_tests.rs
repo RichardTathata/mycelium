@@ -4,6 +4,10 @@
 //! itself is `tests/dev_consent_cli.rs`.
 
 use super::*;
+use rustls::pki_types::pem::PemObject;
+
+/// The fleet of a test that reads no file naming one.
+const FLEET: FleetId = FleetId::from_bytes([1; 32]).unwrap();
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mycelium-dev-consent-{tag}-{}", std::process::id()));
@@ -186,14 +190,14 @@ mod with_a_key {
         let store = Store::at(root.join("home").join("consent"), "fleet", "alex").unwrap();
         let key = store.create_key(false).unwrap();
         let pem = std::fs::read_to_string(crate::issue_consent_cert(&ca, "fleet", "alex", &key.spki_pem(), ConsentGrade::Tty, &out).unwrap()).unwrap();
-        let enrolment = store.enrol(&pem).expect("enrolled while the gate is open");
+        let enrolment = store.enrol(&pem, FLEET).expect("enrolled while the gate is open");
         let record = PromptRecord::find(&serde_json::json!([row("r1")]), "r1").unwrap();
         enrolment.sign("n", &record, "issue", Some(60), None, 1).expect("and it signs");
         mycelium_core::tls::with_provisional_consent_grade_closed(|| {
-            assert_eq!(Enrolment::check(key, "consent:fleet/alex", &pem).expect_err("no certificate is checked").code(), "consent_grade_oid_provisional");
+            assert_eq!(Enrolment::check(key, "consent:fleet/alex", &pem, FLEET).expect_err("no certificate is checked").code(), "consent_grade_oid_provisional");
             assert_eq!(enrolment.sign("n", &record, "issue", Some(60), None, 1).expect_err("nothing is signed").code(), "consent_grade_oid_provisional");
             assert_eq!(store.enrolment().expect_err("no enrolment is read").code(), "consent_grade_oid_provisional");
-            assert_eq!(store.enrol(&pem).expect_err("no certificate is kept").code(), "consent_grade_oid_provisional");
+            assert_eq!(store.enrol(&pem, FLEET).expect_err("no certificate is kept").code(), "consent_grade_oid_provisional");
         });
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -235,7 +239,7 @@ mod with_a_key {
             ("not a certificate", "hello".to_string(), "not_a_consent_certificate"),
         ] {
             // Every wrong case is collected, so one failing run names each of them.
-            match store.enrol(&pem) {
+            match store.enrol(&pem, FLEET) {
                 Err(refused) if refused.code() == code => {}
                 Err(refused) => wrong.push(format!("{what}: refused {}, not {code}", refused.code())),
                 Ok(_) => wrong.push(format!("{what}: ENROLLED, not refused {code}")),
@@ -246,10 +250,10 @@ mod with_a_key {
             }
         }
         assert!(wrong.is_empty(), "ENROL: {wrong:#?}");
-        let said = store.enrol(&issue(&key.spki_pem(), "alex", ConsentGrade::OsPresenceMacosUnbound, "os2")).unwrap_err().to_string();
+        let said = store.enrol(&issue(&key.spki_pem(), "alex", ConsentGrade::OsPresenceMacosUnbound, "os2"), FLEET).unwrap_err().to_string();
         assert!(said.contains("os_presence(macos, unbound)") && said.contains("--grade tty") && said.contains("software key"), "the refusal says what the key is: {said}");
 
-        let enrolled = store.enrol(&tty).expect("its own key, its own principal, tty");
+        let enrolled = store.enrol(&tty, FLEET).expect("its own key, its own principal, tty");
         assert_eq!((enrolled.principal(), enrolled.grade()), ("consent:fleet/alex", ConsentGrade::Tty));
         assert_eq!(store.enrolment().expect("checked again on use").cert_pem(), tty);
 
@@ -272,6 +276,46 @@ mod with_a_key {
         let replaced = store.create_key(true).expect("replaced when asked");
         assert_ne!(replaced.point(), key.point());
         assert_eq!(store.enrolment().expect_err("the certificate names the old key").code(), "enrolled_key_mismatch");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Without the id of the fleet nothing is signed**, and the refusal says where the id is (nothing else would do: a
+    /// gateway asked for it could name another fleet). A key and its certificate with no file naming the fleet, with one that
+    /// is another person's, or with one that is no such file, is not an enrolment; the file `tls issue --consent` writes is
+    /// read, and what is signed is for the fleet it names.
+    #[test]
+    fn without_the_id_of_the_fleet_nothing_is_signed() {
+        let root = scratch("no-fleet");
+        let (ca, out) = (root.join("ca"), root.join("out"));
+        crate::mint_ca(&ca).expect("a CA");
+        let store = Store::at(root.join("home").join("consent"), "fleet", "alex").unwrap();
+        let key = store.create_key(false).unwrap();
+        let pem = std::fs::read_to_string(crate::issue_consent_cert(&ca, "fleet", "alex", &key.spki_pem(), ConsentGrade::Tty, &out).unwrap()).unwrap();
+        let beside = out.join(mycelium_core::tls::consent_file_name("fleet", "alex"));
+        let issued = std::fs::read_to_string(&beside).expect("the issuer writes it beside the certificate");
+        let fleet = store.fleet_in(&beside, Ok(issued.clone())).expect("the fleet it names");
+        let ca_der = rustls::pki_types::CertificateDer::from_pem_slice(&std::fs::read(ca.join("ca-cert.pem")).unwrap()).unwrap();
+        assert_eq!(fleet, mycelium_core::tls::fleet_profile(&ca_der).unwrap().fleet, "the CA's");
+
+        let enrolment = store.enrol(&pem, fleet).unwrap();
+        let record = PromptRecord::find(&serde_json::json!([row("r1")]), "r1").unwrap();
+        let signed = enrolment.sign("n", &record, "issue", Some(60), None, 1).unwrap();
+        assert_eq!(signed.f, fleet.to_string());
+        assert!(signed.verify_signature(fleet, "issue", Some(60), None) && !signed.verify_signature(FLEET, "issue", Some(60), None), "for that fleet alone");
+
+        let others = mycelium_core::tls::client_file("consent:fleet/dana", fleet);
+        for (what, kept, says) in [("no file", None, "no such file"), ("another person's", Some(others.as_str()), "consent:fleet/dana"), ("no such file's text", Some("{}"), "schema")] {
+            std::fs::remove_file(store.fleet_path()).unwrap();
+            if let Some(kept) = kept {
+                consent_key::store_public(&store.fleet_path(), kept.as_bytes()).unwrap();
+            }
+            let refused = store.enrolment().map(|_| ()).expect_err(what);
+            let said = refused.to_string();
+            assert_eq!(refused.code(), "fleet_unknown", "{what}: {said}");
+            assert!(said.contains(says) && said.contains("`consent-fleet-alex.json`") && said.contains("--ca-dir"), "{what}: {said}");
+            consent_key::store_public(&store.fleet_path(), issued.as_bytes()).unwrap();
+        }
+        assert_eq!(store.enrolment().expect("the file again").fleet(), fleet);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

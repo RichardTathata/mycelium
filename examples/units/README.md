@@ -31,7 +31,7 @@ runs require local Ollama and `MODEL_GGUF`; only their stem versions run in CI.
 For `llm_agent`, the target explicitly skips the interactive browser code run and
 checks only the stem recut; the browser still reads `examples/node_n*.toml`.
 Stems use `docker/docker-compose.stem-examples.yml`. The hosting units'
-`trusted_publishers` is the public half of the suite's test seed (`make stem-keys`), a fixture.
+`trusted_publishers` is the suite's test publisher, `keys/publisher.pem`: a fixture anyone can sign with.
 
 **Not here, and why:** `mcp_tool_authority`, `authority_drain`, `composed_commit` and
 `procurement_authority` declare MCP tools and mandates only — a tool is not a capability and the

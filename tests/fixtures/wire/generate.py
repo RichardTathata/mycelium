@@ -162,7 +162,7 @@ CALLER_ENVELOPES = {
     'signed': called(sig=CARRIED),
     'every-field': called(
         p='oidc:https://idp.example/ålice', s=['mesh:write', 'tool:*'], sig=CARRIED, m={'grant': {'action': 'tool:pay'}},
-        r='account/7', cs={'k': 'a2V5', 'sig': 'c2ln'}, cn={'t': 1_799_999_999_999, 'i': '00000000000000ff', 'c': 3},
+        r='account/7', cs={'f': 'f', 'k': 'a2V5', 'sig': 'c2ln'}, cn={'t': 1_799_999_999_999, 'i': '00000000000000ff', 'c': 3},
         ot='eyJ.a.b', cm={'seq': 1}),
 }
 

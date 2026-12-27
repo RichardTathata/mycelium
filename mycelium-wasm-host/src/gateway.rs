@@ -33,15 +33,17 @@ use serde_json::{json, Value};
 
 use mycelium::{LocalApplication, OperationId};
 
-use crate::catalog::{hex_line, InstallableEntry, PublisherBindings, PublisherStanding};
+use mycelium::sig::KeyId;
+
+use crate::catalog::{hex_line, key_name, InstallableEntry, PublisherBindings, PublisherStanding};
 use crate::tools::kind_name;
 
 /// The route's state: whose entries it admits, and which key a local librarian owns.
 pub struct ArtifactGateway {
     agent:               Arc<GossipAgent>,
-    trusted:             Vec<[u8; 32]>,
+    trusted:             Vec<KeyId>,
     bindings:            PublisherBindings,
-    librarian_publisher: Option<[u8; 32]>,
+    librarian_publisher: Option<KeyId>,
 }
 
 /// The router carrying `POST /gateway/artifacts/publish` (scope family `artifact:publish`).
@@ -56,9 +58,9 @@ pub struct ArtifactGateway {
 /// and an unbound key's also `mycelium_artifact_publisher_unbound_total{at="publish"}`.
 pub fn artifact_router_with_bindings(
     agent: Arc<GossipAgent>,
-    trusted: Vec<[u8; 32]>,
+    trusted: Vec<KeyId>,
     bindings: PublisherBindings,
-    librarian_publisher: Option<[u8; 32]>,
+    librarian_publisher: Option<KeyId>,
 ) -> Router {
     let state = Arc::new(ArtifactGateway { agent, trusted, bindings, librarian_publisher });
     Router::new().route("/gateway/artifacts/publish", post(gw_publish)).with_state(state)
@@ -70,6 +72,7 @@ struct PublishBody {
     entry_hex: String,
 }
 
+#[cfg(test)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -83,20 +86,27 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
         return refuse(StatusCode::BAD_REQUEST, "malformed entry", "entry_hex is not hex");
     };
     let Some(entry) = InstallableEntry::decode(&bytes) else {
-        return refuse(StatusCode::BAD_REQUEST, "malformed entry", "entry_hex does not decode as a catalogue line (unknown format version or kind, or a truncated line)");
+        return refuse(StatusCode::BAD_REQUEST, "malformed entry", "entry_hex does not decode as a catalogue line (another format version, 2.x's among them, an unknown kind, or a truncated line)");
     };
     if gw.trusted.is_empty() {
         return refuse(StatusCode::FORBIDDEN, "no trusted publishers configured", "this node's [hosts].trusted_publishers is empty, so no entry can be vouched for here");
     }
-    if entry.signer.len() != 32 || entry.signature.len() != 64 {
+    let Some(signer) = entry.signer_id() else {
         return refuse(StatusCode::FORBIDDEN, "unsigned entry", "the catalogue takes only entries a publisher signed");
-    }
-    let signer: [u8; 32] = entry.signer.as_slice().try_into().expect("checked");
+    };
     if !gw.trusted.contains(&signer) {
-        return refuse(StatusCode::FORBIDDEN, "untrusted publisher", format!("ed25519:{} is not in this node's trusted publishers", hex(&signer)));
+        return refuse(StatusCode::FORBIDDEN, "untrusted publisher", format!("{} is not in this node's trusted publishers", key_name(&signer)));
     }
     if !entry.verify_provenance(&gw.trusted) {
         return refuse(StatusCode::FORBIDDEN, "provenance does not verify", "the signature does not cover this entry as presented — altered after signing, or forged");
+    }
+    // #1128: a name or a namespace the shadow lane keeps for itself, which every node refuses at catalogue load.
+    if let Some((reason, why)) = crate::tools::shadow_lane_problem(&entry) {
+        return refuse(StatusCode::FORBIDDEN, reason, why);
+    }
+    // By this node's clock, as its provisioner reads it.
+    if entry.is_expired(mycelium::sim_seam::wall_now_ms()) {
+        return refuse(StatusCode::FORBIDDEN, "line_expired", crate::tools::expired_problem(&entry));
     }
     // SR9, ordered as the provisioner orders it (#1060 review round 1, L4): a line in a substrate namespace, or naming a
     // plumbing mark, is refused for every publisher, so that refusal is the one named, ahead of the binding.
@@ -120,8 +130,8 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
                 StatusCode::FORBIDDEN,
                 "namespace_not_bound",
                 format!(
-                    "ed25519:{} is bound on this node to {} ([hosts].publisher_namespaces), not to {}/{}",
-                    hex(&signer),
+                    "{} is bound on this node to {} ([hosts].publisher_namespaces), not to {}/{}",
+                    key_name(&signer),
                     bound.join(", "),
                     entry.provides.namespace,
                     entry.provides.name
@@ -135,9 +145,9 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
                 StatusCode::FORBIDDEN,
                 "namespace_not_bound",
                 format!(
-                    "ed25519:{} has no binding on this node ([hosts].publisher_namespaces), so it may provide no namespace here, \
+                    "{} has no binding on this node ([hosts].publisher_namespaces), so it may provide no namespace here, \
                      not {}/{} (deprecations.md §243)",
-                    hex(&signer),
+                    key_name(&signer),
                     entry.provides.namespace,
                     entry.provides.name
                 ),
@@ -149,7 +159,7 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
         return refuse(
             StatusCode::CONFLICT,
             "librarian-managed signer",
-            format!("ed25519:{} is a librarian's key on this node; its manifest is the truth for that key and would tombstone this line at the next sync — publish to the library instead", hex(&signer)),
+            format!("{} is a librarian's key on this node; its manifest is the truth for that key and would tombstone this line at the next sync — publish to the library instead", key_name(&signer)),
         );
     }
     // ER12 (R15-01): the receipt path the core KV route uses (`src/agent/http/kv.rs`), so the answer
@@ -179,7 +189,7 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
     let mut answer = json!({
         "key": entry.kv_key(),
         "artifact": entry.artifact.to_hex(),
-        "signer": format!("ed25519:{}", hex(&signer)),
+        "signer": key_name(&signer),
         "kind": kind_name(entry.kind),
         "provides": { "ns": entry.provides.namespace.as_ref(), "name": entry.provides.name.as_ref() },
         "operation_id": receipt.operation_id.to_string(),
@@ -198,7 +208,7 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
 #[cfg(test)]
 pub(crate) async fn publish_for_test(
     agent: &Arc<GossipAgent>,
-    trusted: Vec<[u8; 32]>,
+    trusted: Vec<KeyId>,
     bindings: PublisherBindings,
     entry: &InstallableEntry,
 ) -> (StatusCode, Value) {
@@ -211,12 +221,12 @@ pub(crate) async fn publish_for_test(
 mod tests {
     use super::*;
     use crate::artifact::ArtifactId;
-    use ed25519_dalek::SigningKey;
+    use mycelium::PairKey;
     use mycelium::{Capability, GossipConfig, NodeId};
 
     /// #1060: a key the route admits is bound (a trusted key bound nowhere is refused, §243); these tests publish under
     /// `route`.
-    fn bound_to_route(key: [u8; 32]) -> PublisherBindings {
+    fn bound_to_route(key: KeyId) -> PublisherBindings {
         let mut b = PublisherBindings::new();
         b.bind(key, vec![mycelium::capability::NamespacePattern::parse("route").expect("a pattern")]).expect("bound once");
         b
@@ -233,8 +243,8 @@ mod tests {
     /// shard holds the receipt path's awaited send for good. A stopped shard refuses at once.)
     #[tokio::test]
     async fn an_applied_line_is_answered_with_its_receipt_not_as_unwritten() {
-        let key = SigningKey::from_bytes(&[61u8; 32]);
-        let trusted = key.verifying_key().to_bytes();
+        let key = PairKey::for_demo(61);
+        let trusted = key.id();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
@@ -242,7 +252,7 @@ mod tests {
         agent.shutdown().await;
         let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![trusted], bindings: bound_to_route(trusted), librarian_publisher: None });
         let publish = |name: &str| {
-            let e = InstallableEntry::new(Capability::new("route", name), ArtifactId::of(name.as_bytes())).signed_by(&key);
+            let e = InstallableEntry::new(Capability::new("route", name), ArtifactId::of(name.as_bytes())).signed_for_test(&key);
             let body = PublishBody { entry_hex: hex(&e.encode()) };
             (e, gw_publish(State(Arc::clone(&gw)), Json(body)))
         };
@@ -268,12 +278,12 @@ mod tests {
     /// `Superseded` as "not lost or failed". Seen failing first: `503 not written`.
     #[tokio::test]
     async fn a_line_a_newer_value_holds_is_answered_superseded() {
-        let key = SigningKey::from_bytes(&[62u8; 32]);
+        let key = PairKey::for_demo(62);
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: bound_to_route(key.verifying_key().to_bytes()), librarian_publisher: None });
-        let entry = InstallableEntry::new(Capability::new("route", "held"), ArtifactId::of(b"held")).signed_by(&key);
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.id()], bindings: bound_to_route(key.id()), librarian_publisher: None });
+        let entry = InstallableEntry::new(Capability::new("route", "held"), ArtifactId::of(b"held")).signed_for_test(&key);
         // The plant: a value at the line's key stamped a minute ahead of this node's clock.
         let kv = agent.kv();
         let op = OperationId::generate(agent.node_id());
@@ -291,15 +301,15 @@ mod tests {
     /// stood (`namespace_not_bound`).
     #[tokio::test]
     async fn a_substrate_line_is_refused_reserved_namespace_ahead_of_the_binding() {
-        let (unbound, bound) = (SigningKey::from_bytes(&[64u8; 32]), SigningKey::from_bytes(&[65u8; 32]));
+        let (unbound, bound) = (PairKey::for_demo(64), PairKey::for_demo(65));
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
-        let trusted = vec![unbound.verifying_key().to_bytes(), bound.verifying_key().to_bytes()];
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted, bindings: bound_to_route(bound.verifying_key().to_bytes()), librarian_publisher: None });
+        let trusted = vec![unbound.id(), bound.id()];
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted, bindings: bound_to_route(bound.id()), librarian_publisher: None });
         for key in [&unbound, &bound] {
             for (ns, name) in [("schedule", "nightly"), ("tuple", "orders.primary")] {
-                let e = InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_by(key);
+                let e = InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_for_test(key);
                 let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&e.encode()) })).await;
                 assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("reserved_namespace")), "{ns}/{name}: {body}");
                 assert!(agent.kv().get(&e.kv_key()).is_none(), "nothing written");
@@ -313,7 +323,7 @@ mod tests {
     /// failing first with this route as it stood (`503 not written`) over the fixed core.
     #[tokio::test]
     async fn a_line_the_full_store_refuses_is_answered_store_full() {
-        let key = SigningKey::from_bytes(&[63u8; 32]);
+        let key = PairKey::for_demo(63);
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
         cfg.max_store_entries = 1;
@@ -322,8 +332,8 @@ mod tests {
         // peer). The precondition is that the local store holds the entry, and the next line asserts exactly that.
         let _ = agent.kv().set("app/fill", b"x".to_vec());
         assert!(agent.kv().get("app/fill").is_some(), "the one live entry is taken");
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: bound_to_route(key.verifying_key().to_bytes()), librarian_publisher: None });
-        let entry = InstallableEntry::new(Capability::new("route", "full"), ArtifactId::of(b"full")).signed_by(&key);
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.id()], bindings: bound_to_route(key.id()), librarian_publisher: None });
+        let entry = InstallableEntry::new(Capability::new("route", "full"), ArtifactId::of(b"full")).signed_for_test(&key);
         let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::INSUFFICIENT_STORAGE, Some("store_full")), "{body}");
         assert!(agent.kv().get(&entry.kv_key()).is_none(), "nothing was applied");

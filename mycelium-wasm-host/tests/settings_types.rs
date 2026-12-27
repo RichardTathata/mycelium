@@ -10,9 +10,11 @@ fn the_stems_defaulted_settings_are_built_by_assignment() {
     let mut opts = StemOptions::default();
     opts.self_elect_p = 1.0;
     assert_eq!(opts.max_stage_bytes, mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES);
+    assert_eq!(opts.max_stage_total_bytes, mycelium_wasm_host::DEFAULT_MAX_STAGE_TOTAL_BYTES);
+    assert_eq!(opts.least_pull_bytes_per_sec, mycelium_wasm_host::DEFAULT_LEAST_PULL_BYTES_PER_SEC);
     let mut fuel = FuelPolicy::default();
     fuel.agent_budget = Some(10);
-    assert_eq!(fuel.budget_for(&[0; 32]), Some(10));
+    assert_eq!(fuel.budget_for(None), Some(10));
     let mut limits = ProxyLimits::default();
     limits.max_connections = 2;
     assert_eq!(limits.max_open, 256);
@@ -20,7 +22,7 @@ fn the_stems_defaulted_settings_are_built_by_assignment() {
 
 #[test]
 fn the_stems_required_choices_are_taken_in_new() {
-    let mut librarian = LibrarianConfig::new("lib/manifest", [1; 32], Duration::from_secs(5));
+    let mut librarian = LibrarianConfig::new("lib/manifest", mycelium::sig::KeyId::from_bytes([1; 32]), Duration::from_secs(5));
     assert!(librarian.manifest_source.is_none());
     librarian.sync_interval = Duration::from_secs(1);
 

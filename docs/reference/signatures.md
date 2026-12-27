@@ -7,7 +7,10 @@ is right.
 
 > **Not built yet, for most records.** Signed in this form today are a gateway's
 > [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
+> [grants, revocation checkpoints and proofs of possession](#what-a-mandate-signs),
+> [a client's calls and a supervisor's decisions](#what-a-client-and-a-supervisor-sign),
 > the three `federation/` domains, `consensus/message`,
+> the two `facts/` domains, the six `commitment/` domains,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
 > places that still sign by hand are listed in
@@ -33,7 +36,8 @@ encoding must have that property too; each record's does or will.
 The **key id** is `SHA-256("mycelium/key/v3" 0x00 ‖ suite ‖ public key bytes)`. The verifier computes it from the key it
 chose, so a signature cannot be presented under another key.
 
-**The fleet id** is `SHA-256("mycelium/fleet/v3" 0x00 ‖ Ed25519 key ‖ ML-DSA-65 key)` over the keys of the fleet's first CA. Every CA
+**The fleet id** is written as 64 lowercase hex digits; `mycelium tls show` prints it, and in Rust
+`"…".parse::<mycelium::sig::FleetId>()` reads it. It is `SHA-256("mycelium/fleet/v3" 0x00 ‖ Ed25519 key ‖ ML-DSA-65 key)` over the keys of the fleet's first CA. Every CA
 certificate of the fleet carries it ([oid-arcs.md](oid-arcs.md#the-fleet-profile)), and a node reads it there.
 
 ## Suites
@@ -154,9 +158,11 @@ fleet does not compile.
 | `rights/head` | Ed25519 | fleet |
 | `facts/document` | Ed25519 | origin |
 | `facts/field` | Ed25519 | origin |
+| `commitment/announcement` | Ed25519 | fleet |
 | `commitment/offer` | Ed25519 | fleet |
 | `commitment/close` | Ed25519 | fleet |
 | `commitment/award` | Ed25519 | fleet |
+| `commitment/report` | Ed25519 | fleet |
 | `commitment/assessment` | Ed25519 | fleet |
 | `catalogue/entry` | pair | none |
 | `catalogue/acceptance` | pair | none |
@@ -176,6 +182,20 @@ strings.
 
 A descriptor is for whoever reads it and names no reader.
 
+### What a catalogue payload holds
+
+The scope is *none*: a publisher's line is good in every fleet that trusts the key, and an acceptance names its fleets in the
+payload. Integers are little-endian.
+
+| Domain | Payload, in order |
+|---|---|
+| `catalogue/entry` | proposed (1 byte, 0 or 1) · kind (1) · content address (32) · size in bytes (8) · disk bytes (8) · memory bytes (8) · sequence (8) · issued at, Unix ms (8) · expires at, Unix ms (8) · the capability, encoded, to the end |
+| `catalogue/acceptance` | the publisher's key id (32) · **the fleets it is for**: `00` for any, or `01`, a count of 1 to 64 (1 byte) and that many ids (32 each), ascending and without a repeat · the `catalogue/entry` payload |
+
+A line carries the signer's public key beside the signature. A reader first asks whether it trusts that key's id. The one field
+of a line outside its signature is the install estimate. A line with bytes after its end, or with an attribute that is NaN, is not read, and in the catalogue it counts only at the key
+its own name and content address give.
+
 ### What a consensus payload holds
 
 The encoded message, whose bytes `tests/fixtures/wire/13.txt` pins for each kind. A `consensus.*` signal carries it with the
@@ -194,6 +214,90 @@ The record or the checkpoint in the fixed-width encoding: little-endian integers
 
 A record's hash is SHA-256 of its payload, without the signature. **A good signature on a record says which key signed it, and not when**
 ([what a reader is told](../operations/audit.md#3-verifying-evidence)).
+
+### What an AgentFacts payload holds
+
+Both payloads are JSON in its RFC 8785 form (JCS): members in order, no spaces, one spelling for each number. A payload with a
+number of magnitude 2^53 or more is refused, on both sides.
+
+| Domain | Payload |
+|---|---|
+| `facts/document` | the served `document` |
+| `facts/field` | `{"f": field, "n": node, "t": issued_at_ms, "v": value}` |
+
+The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercase hex digits.
+
+### What a commitment payload holds
+
+The record as JSON, without spaces, its members in the order below and no `signature` member. Times and log positions are whole
+numbers. The key is the participant's, the declarer's or the assessor's own, which the reader is configured with.
+`announcement_sha256` is the lowercase hex SHA-256 of the announcement's payload: every other record answers one announcement.
+
+| Domain | Members, in order |
+|---|---|
+| `commitment/announcement` | `requirement`, `declarer`, `terms`, `criteria`, `deadline_ms`, `announced_at_ms` |
+| `commitment/offer` | `requirement`, `announcement_sha256`, `participant`, `bid`, `offered_at_ms` |
+| `commitment/close` | `requirement`, `declarer`, `deadline_ms`, `announcement_sha256`, `closed_at_ms`, `offers` (a list of `hlc`, `sha256`) |
+| `commitment/award` | `requirement`, `announcement_sha256`, `participant`, `declarer`, `offer_hlc`, `awarded_at_ms`, `operation_id`, `close_sha256` |
+| `commitment/report` | `requirement`, `announcement_sha256`, `participant`, `outcome` (`"Fulfilled"`, `"Unknown"` or `{"Failed": why}`), `operation_id`, `reported_at_ms` |
+| `commitment/assessment` | `requirement`, `announcement_sha256`, `assessor`, `satisfied`, `note`, `assessed_at_ms` |
+
+## Checking AgentFacts from outside the fleet
+
+To check that a record is whole, a reader needs no key, certificate or setting of the fleet: what it fetched holds everything.
+To know **whose** it is, it needs the node's public key from the fleet's operator ([below](#what-a-good-signature-says)).
+
+| | `/.well-known/agent-facts.json` | each field of `/.well-known/agent-facts/domain.json` |
+|---|---|---|
+| domain | `domain`, which must be `facts/document` | the board's `domain`, which must be `facts/field` |
+| fleet id | `fleet` | the field's `fleet` |
+| public key | `public_key_b64`, 32 bytes | the `public_key_b64` of the `nodes` entry that lists the field |
+| carried signature | `signature_b64` | the field's `signature` |
+| payload | `document`, in RFC 8785 form | `{"f": field, "n": node, "t": issued_at_ms, "v": value}`, in RFC 8785 form |
+
+1. Refuse a record without `fleet`: its node does not run 3.x and must be upgraded. For a field, refuse one whose
+   `node` is not that of its `nodes` entry.
+2. **To know whose record it is**, take the key the operator gave you **for the node it names**, and refuse the record unless
+   `public_key_b64` is that key. A document names its node in `id`, `did:mycelium:{node}`; a board in the entry's `node`. Refuse a node you
+   hold no key for. Do not accept any key of the fleet: one node could then sign for another.
+3. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
+   form.
+4. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
+   `SHA-256("mycelium/key/v3" 00 ‖ 01 ‖ public key)`, and the hint must be its first 8 bytes.
+5. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
+6. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
+7. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
+8. Judge its age by your own clock. A document is good for `ttl` seconds from its `issuedAt`, in milliseconds. A field has
+   `issued_at_ms` and no end: set a bound of your own. An older record, still genuine, can be served to you again.
+9. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
+
+```python
+def signed_bytes(domain: str, fleet: str, public_key: bytes, payload: bytes) -> bytes:
+    key_id = hashlib.sha256(b"mycelium/key/v3\0\x01" + public_key).digest()
+    name = domain.encode()
+    return (b"mycelium/sig/v3\0" + bytes([1, len(name)]) + name + b"\x02" + bytes.fromhex(fleet)
+            + key_id + len(payload).to_bytes(8, "little") + payload)
+```
+
+### What a good signature says
+
+The holder of that key signed this record, and nothing in it has changed since. No more:
+
+**Only the key tells who signed.** Anybody can make a key and sign a document or a field that names your node and states your
+fleet's id, and every check above passes. `public_key_b64`, `fleet` and, on a board, which node a key belongs to are what the
+sender says. That is why step 2 needs a key you had before you fetched; the fleet id is a filter, not a proof. A record that carries the CA's certificate for its key
+is not built.
+
+- **A stolen key** signs what verifies here, whatever the fleet has revoked, until the reader stops trusting that key: the operator
+  has to tell you.
+- **A document's `id` is not checked against its key**, and neither is a board's `node`.
+- A field signed before its node changed keys does not verify with the board's one key until the node publishes it again.
+
+[`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json) has a document, a board, their
+payloads, changed ones with the name each is refused under, and a document and a board by another key that state this node and
+fleet. The Python and TypeScript SDKs have no public function for
+this; their tests (`mycelium-py/tests/test_sig_v3.py`, `mycelium-ts/tests/sig_v3.test.ts`) check that file by the steps above
+and can be copied. In Rust, use `mycelium-agentfacts`: `SignedFacts::from_served` and `SignedField::from_served`.
 
 ## Names set aside
 
@@ -234,21 +338,60 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
 for the node the record names. A window that fails is absent. A use record that fails reads as a use.
 
+## What a mandate signs
+
+`text` and integers are as above. The fleet is the one that is to accept the record, also when its authority is outside it.
+
+| Domain | Payload, in order |
+|---|---|
+| `mandate/grant` | `text` `mycelium.mandate/grant/1` · `text` holder · `text` the authority that established it · `text` purpose · `text` scope · `u32` count of operations, and each as `text` · `u64` epoch · `text` term · `u64` valid from (ms) · `u64` valid until (ms) |
+| `mandate/checkpoint` | `text` `mycelium.mandate/revocation-checkpoint/1` · `text` authority · `text` scope · `u64` sequence · `u64` issued at (ms) · `u32` count of revoked terms, and each as `text`, in ascending order of their bytes |
+| `mandate/possession` | the SHA-256 of the first payload (32) · `u32` length and bytes of the request the grant is presented for |
+
+In JSON the signature stands beside what it signs: `{"mandate": {…}, "signature": "<base64>"}` for a grant and
+`{"checkpoint": {…}, "signature": "<base64>"}` for a checkpoint, with the names of the Rust types' fields inside. What a caller presents is
+`{"grant": {…}, "possession": "<base64>"}`.
+
+The holder makes the proof with its own key: a client with its certificate's, a node with its identity's. The request is the
+operation, the resource before `@` and the digest of the arguments (`possession_request`), so a proof serves one call; in an
+advertisement of a protected capability it is that advertisement.
+
+## What a client and a supervisor sign
+
+`text` and integers are as above. Both sign on their own device, for the fleet whose id `mycelium tls issue` wrote beside
+their certificate, in `client-{issuer}-{name}.json` or `consent-{issuer}-{name}.json`. The id travels beside the signature as `f`,
+64 lowercase hex digits. It is a hint for the refusal: a node that reads another fleet's there says so
+(`client_signature_wrong_fleet`, `decision_wrong_fleet`), and it verifies under its own fleet's id whatever `f` holds.
+**A client never asks a gateway for the id**: a gateway that chose the fleet could have the client sign for another one.
+
+| Domain | Payload, in order |
+|---|---|
+| `call/client` | `text` principal · `text` operation · `text` the resource without a provider · SHA-256 of the arguments' canonical JSON (32) · `u64` issued at (ms) · `u64` the client process's instance · `u64` its counter |
+| `grant/decision-service`, `grant/decision-consent` | `text` decider · `text` the node it is addressed to · `text` the grant's holder · `text` request · `text` decision, `issue`, `refuse` or `revoke` · `text` the grant's life in seconds, in decimal, empty where there is none · `text` reason, empty where there is none · `u64` issued at (ms) · one byte, `1` where a grade is named and `0` where not · `text` the grade, empty where there is none · one byte, `1` where the decision names what the decider saw and `0` where not; for `1`, `text` tool · `text` resource · `text` arguments digest · `u64` the request's expiry (ms) |
+
+**The decider's principal picks the domain**, and with it the kind of key: `consent:` is a person's P-256 key and
+`grant/decision-consent`, every other principal a service's Ed25519 key and `grant/decision-service`. The length of the key that a
+decision carries picks nothing, so a decision signed by the other kind of key verifies nowhere, in
+`SignedDecision::verify_signature` as little as at the gateway.
+
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
 `app/{name}` in the node's fleet (`GossipAgent::fleet_id`), and [`sig::verify_app`](../../mycelium-core/src/sig.rs) checks them. The name is 1 to 64 of `a-z`, `0-9`,
 `.` and `-`, and the prefix is always added, so an application cannot make a record of the substrate.
 
+**One exception:** `GossipAgent::sign_origin` signs in the two `facts/` domains, as this node in its own fleet, and it signs the payload
+it is given. An application that calls it can make a document or a field of any content, a document naming another node included.
+
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
-it never makes a signature this format would accept. A software consent key refuses them too. `tls::sign_bytes` does not:
+it never makes a signature this format would accept. A software consent key signs grant decisions and nothing else. `tls::sign_bytes` does not:
 it takes the key itself, and whoever holds the key could sign without it.
 
 ## Checking an implementation
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The payloads of `call/envelope`, `call/window` and `grant/use` are of the record's own layout, with what
+signatures, from a script that uses no Mycelium code. The payloads of the `call/`, `grant/` and `mandate/` domains are of the record's own layout, with what
 they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does

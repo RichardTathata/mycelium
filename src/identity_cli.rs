@@ -46,14 +46,18 @@ impl Gateway {
         Err(format!("{}: HTTP {}: {why}", self.base, status.as_u16()))
     }
 
-    /// The counted revocations, of every node or of `node` (`GET /gateway/identity/revoked`).
-    pub async fn revocations(&self, node: Option<&str>) -> Result<Vec<Value>, String> {
+    /// The counted revocations, of every node or of `node`, with the fleet's id and the members removed
+    /// (`GET /gateway/identity/revoked`). `records`: with each signed record.
+    pub async fn revocations(&self, node: Option<&str>, records: bool) -> Result<Value, String> {
         let mut url = reqwest::Url::parse(&format!("{}/gateway/identity/revoked", self.base)).map_err(|e| format!("{}: {e}", self.base))?;
         if let Some(node) = node {
             url.query_pairs_mut().append_pair("node", node);
         }
+        if records {
+            url.query_pairs_mut().append_pair("records", "true");
+        }
         let answer = self.ask(self.client.get(url)).await?;
-        answer["revocations"].as_array().cloned().ok_or_else(|| format!("{}: the answer lists no revocations", self.base))
+        if answer["revocations"].is_array() { Ok(answer) } else { Err(format!("{}: the answer lists no revocations", self.base)) }
     }
 
     /// Hand `text`, a file `mycelium tls revoke` wrote, to the gateway's node; what it says, as the list has it.

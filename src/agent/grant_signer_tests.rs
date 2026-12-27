@@ -2,6 +2,7 @@
 //! unsigned body (`decision_unsigned`, §9 O6), so a test that sends one as a supervisor's bearer has it signed here, as
 //! the SDKs' `signer` option signs — under a client certificate from the node's own CA, issued on first use.
 
+use crate::sig::FleetId;
 use crate::{GossipAgent, Shown};
 use rustls::pki_types::pem::PemObject;
 use std::collections::HashMap;
@@ -32,6 +33,29 @@ pub(crate) fn register(a: &Arc<GossipAgent>, certs: &Path) {
 /// `name`'s newest key under the CA at `certs` is `key`: a test that published its own certificate signs with it.
 pub(crate) fn remember(certs: &Path, name: &str, key: &ed25519_dalek::SigningKey) {
     KEYS.lock().unwrap().insert((certs.to_path_buf(), name.to_string()), key.clone());
+}
+
+/// The fleet of each node these tests published a certificate at, by its name, and of each key so certified.
+static FLEETS: LazyLock<Mutex<HashMap<Vec<u8>, FleetId>>> = LazyLock::new(Default::default);
+
+/// `key`, certified and published at `a`, signs for `a`'s fleet ([`fleet_for`]).
+pub(crate) fn of_fleet(a: &GossipAgent, key: &[u8]) {
+    let fleet = a.fleet_id().expect("a node with [tls]");
+    let mut fleets = FLEETS.lock().unwrap();
+    fleets.insert(a.node_id().to_string().into_bytes(), fleet);
+    fleets.insert(key.to_vec(), fleet);
+}
+
+/// The fleet a signature by `key`, addressed to `node`, is to be for: the key's, else the node's; a fleet of no node where
+/// neither was published.
+pub(crate) fn fleet_for(key: &[u8], node: &str) -> FleetId {
+    let fleets = FLEETS.lock().unwrap();
+    fleets.get(key).or_else(|| fleets.get(node.as_bytes())).copied().unwrap_or(crate::mandate::test_sign::FLEET)
+}
+
+/// [`fleet_for`] an Ed25519 key.
+pub(crate) fn fleet_of(key: &ed25519_dalek::SigningKey, node: &str) -> FleetId {
+    fleet_for(key.verifying_key().as_bytes(), node)
 }
 
 /// The gateways whose deciders sign with a clock ahead ([`past_the_start_fence`]).
@@ -92,14 +116,15 @@ pub(crate) async fn sign_body(port: u16, name: &str, path: &str, body: &mut Opti
     }
     let Some((_, holder)) = super::gateway_authority::grant_holder_from_path(&percent_decoded(agent)) else { return };
     let Some((a, decider, key)) = key_of(port, name).await else { return };
+    let Some(fleet) = a.fleet_id() else { return };
     let ahead = if AHEAD.lock().unwrap().contains(&port) { a.task_ctx.config.max_clock_drift_ms - 250 } else { 0 };
     let (node, request, t) = (a.node_id().to_string(), percent_decoded(request), mycelium_core::sim_seam::wall_now_ms() + ahead);
     let ttl = (decision == "issue").then(|| b["ttl_secs"].as_u64()).flatten();
     let reason = (decision != "issue").then(|| b["reason"].as_str().map(str::to_string)).flatten();
     let shown: Option<Shown> = b.as_object_mut().and_then(|o| o.remove("shown")).and_then(|s| serde_json::from_value(s).ok());
     let signed = match &shown {
-        Some(s) => crate::sign_grant_decision_naming(&key, &decider, &node, &holder, &request, &decision, ttl, reason.as_deref(), t, s),
-        None => crate::sign_grant_decision(&key, &decider, &node, &holder, &request, &decision, ttl, reason.as_deref(), t),
+        Some(s) => crate::sign_grant_decision_naming(&key, fleet, &decider, &node, &holder, &request, &decision, ttl, reason.as_deref(), t, s),
+        None => crate::sign_grant_decision(&key, fleet, &decider, &node, &holder, &request, &decision, ttl, reason.as_deref(), t),
     };
     b["signed"] = serde_json::to_value(signed).unwrap();
 }

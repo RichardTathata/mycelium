@@ -1007,6 +1007,8 @@ pub async fn run_emergent_detectors(
     let mut osc_tracker = FlapTracker::default();
     loop {
         tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|v| *v) => break,
             _ = tick.tick() => {
                 let now = now_ms();
                 // Publish this node's store self-report (Phase 2 cross-node convergence health).
@@ -1135,7 +1137,6 @@ pub async fn run_emergent_detectors(
                         .set(ctx.schema_mismatch.load(Ordering::Relaxed) as f64);
                 }
             }
-            _ = shutdown.wait_for(|v| *v) => break,
         }
     }
 }

@@ -776,6 +776,8 @@ pub async fn run_swim_prober(
     let mut round_ended: Option<Instant> = None;
     loop {
         tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => break,
             _ = ticker.tick() => {
                 ticks = ticks.wrapping_add(1);
                 let round = ProberRound {
@@ -787,7 +789,6 @@ pub async fn run_swim_prober(
                 state.health().settle_round(late);
                 round_ended = Some(crate::sim_seam::mono_instant());
             }
-            _ = shutdown_rx.changed() => break,
         }
     }
     alive.store(false, Ordering::Relaxed);

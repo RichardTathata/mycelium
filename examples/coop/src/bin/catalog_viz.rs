@@ -38,7 +38,7 @@ use tokio::{signal, time};
 
 use coop::common::{alloc_ports, spawn_depot, DepotOpts, Loads};
 use coop::install::trusted_line;
-use ed25519_dalek::SigningKey;
+use mycelium::PairKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
     ArtifactKind,
@@ -237,15 +237,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // seed; production keys come from a KMS.
     let lib_dir = std::env::temp_dir().join(format!("coop-catalog-viz-lib-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&lib_dir);
-    let publisher_key = SigningKey::from_bytes(&[42u8; 32]);
-    let publisher_pub = publisher_key.verifying_key().to_bytes();
+    let publisher_key = PairKey::for_demo(42);
+    let publisher_pub = publisher_key.id();
 
     let optimizer_wasm = std::fs::read(OPTIMIZER_WASM_PATH)?; // runtime read — no include_bytes!
     let library = Arc::new(FsLibrarySource::open(&lib_dir)?);
     let artifact_id = library.store(&optimizer_wasm)?;
     let entry0 = InstallableEntry::new(Capability::new("route", "optimize"), artifact_id)
         .with_cost(optimizer_wasm.len() as u64, 1)
-        .signed_by(&publisher_key);
+        .valid_for_days(365).signed_by(&publisher_key).unwrap();
     Manifest::from_entries(vec![entry0]).save(&lib_dir.join(MANIFEST_FILE))?;
     println!("[ci] stored the optimizer in the library + wrote the signed manifest (no node yet)");
 
@@ -418,7 +418,7 @@ async fn story_loop(
     namespace: &str,
     invoke_kind: &Arc<str>,
     filter: &CapFilter,
-    publisher_pub: &[u8; 32],
+    publisher_pub: &mycelium::sig::KeyId,
 ) {
     loop {
         // ── Frame 1 — the librarian serves the signed manifest (origin alive). ──

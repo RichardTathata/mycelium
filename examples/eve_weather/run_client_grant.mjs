@@ -207,6 +207,8 @@ function issueClient(name, force) {
   return {
     cert: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.cert.pem`), "utf8"),
     key: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.key.pem`), "utf8"),
+    // Who the certificate names and the fleet it is of: what the service signs as, and for.
+    file: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.json`), "utf8"),
   };
 }
 async function publish(cert) {
@@ -219,12 +221,12 @@ async function publish(cert) {
 }
 const first = issueClient("forecaster", false);
 const published = await publish(first.cert);
-const signer = new sdk.ClientSigner(first.key, "token:fleet/forecaster");
+const signer = sdk.ClientSigner.fromClientFile(first.key, first.file);
 const mcp = new sdk.McpClient(gw, { token: "forecaster-token", signer });
 const supervisor = new sdk.MyceliumAgent("127.0.0.1", node(1).http, 30_000, { token: "treasurer-token" });
 const treasurer = issueClient("treasurer", false);
 const treasurerPublished = await publish(treasurer.cert);
-const decider = new sdk.ClientSigner(treasurer.key, "token:fleet/treasurer");
+const decider = sdk.ClientSigner.fromClientFile(treasurer.key, treasurer.file);
 for (const p of [published, treasurerPublished]) console.log(`published: ${p.principal}, key ${p.key.slice(0, 16)}…`);
 
 async function refusal(call) {
@@ -284,7 +286,7 @@ await supervisor.grantDecide(row0, "issue", { signer: decider });
 console.log("the treasurer's decision without its signature: REFUSED — decision_unsigned; signed, it is answered");
 
 // ── A foreign key's signature, refused at the gateway's own check ───────────
-const foreign = new sdk.ClientSigner(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), "token:fleet/forecaster");
+const foreign = sdk.ClientSigner.fromClientFile(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), first.file);
 const foreignRefused = await refusal(() => new sdk.McpClient(gw, { token: "forecaster-token", signer: foreign }).callTool("get_weather", leeds));
 if (reason(foreignRefused) !== "client_key_unknown") fail(`a foreign key: ${reason(foreignRefused)}`);
 console.log(`a foreign key's cs: REFUSED — ${reason(foreignRefused)}`);
@@ -324,7 +326,7 @@ await publish(second.cert);
 const superseded = await refusal(() => mcp.callTool("get_weather", leeds));
 if (reason(superseded) !== "client_key_superseded") fail(`the superseded key: ${reason(superseded)}`);
 console.log(`the older key after a newer certificate: REFUSED — ${reason(superseded)}`);
-const newMcp = new sdk.McpClient(gw, { token: "forecaster-token", signer: new sdk.ClientSigner(second.key, "token:fleet/forecaster") });
+const newMcp = new sdk.McpClient(gw, { token: "forecaster-token", signer: sdk.ClientSigner.fromClientFile(second.key, second.file) });
 const madrid = { city: "Madrid" };
 const asked4 = await newMcp.requestGrant("get_weather", madrid);
 await until("request 4 pending", async () => (await supervisor.grantsPending()).some((r) => r.request === asked4.request));

@@ -113,7 +113,7 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     let signed_body = |s: crate::SignedDecision| serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": s});
     let issue = |t: u64| signed_at(&treasurer, &node, &r0, "issue", Some(600), None, t);
 
-    let unnamed = post_decision(http_port, "relay-secret", &r0, signed_body(crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &r0, "issue", Some(600), None, now))).await;
+    let unnamed = post_decision(http_port, "relay-secret", &r0, signed_body(crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &r0, "issue", Some(600), None, now))).await;
     let own_unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let unsigned = http_raw(http_port, "relay-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
@@ -301,8 +301,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
         valid_from_ms: 0,
         valid_until_ms: u64::MAX,
     };
-    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &mandate.canonical_bytes()).to_vec();
-    let older = crate::mandate::grant::SignedMandateGrant { mandate, signature };
+    let older = crate::mandate::test_sign::grant(&a.task_ctx.tls.get().unwrap().signing_key(), mandate, a.fleet_id().unwrap());
     assert!(a.kv().set(format!("grant/{me}/old1/issued"), bytes::Bytes::from(serde_json::to_vec(&older).unwrap())));
     assert!(a.kv().set(format!("grant/{me}/old1/revoked"), bytes::Bytes::from_static(b"{}")));
     let older_twice = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/old1/revoke", segment(&me)), Some(serde_json::json!({"reason": "r"}))).await;
@@ -358,7 +357,7 @@ async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     rec["request"] = serde_json::json!(request);
     assert!(a.kv().set(key(FORECASTER, &request), rec.to_string().into_bytes()), "a member's write");
     let node = a.node_id().to_string();
-    let signed = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
+    let signed = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
     let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
@@ -397,11 +396,12 @@ async fn a_revocation_at_a_node_with_no_identity_is_recorded_indeterminate() {
         valid_from_ms: 0,
         valid_until_ms: u64::MAX,
     };
-    let grant = crate::mandate::grant::SignedMandateGrant { mandate, signature: vec![0; 64] };
+    let grant = crate::mandate::test_sign::grant(&ed25519_dalek::SigningKey::from_bytes(&[0; 32]), mandate, crate::mandate::test_sign::FLEET);
     assert!(a.kv().set(format!("grant/{me}/r1/issued"), bytes::Bytes::from(serde_json::to_vec(&grant).unwrap())));
     let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: "token:fleet/auditor".into(), scopes: vec!["grant:issue".into()], subject_token: None };
     let answered = crate::agent::http::grants::revoke_grant(&a.task_ctx, Some(&caller), None, &me, "r1", None).await;
     let counted = a.task_ctx.grant_decision_refusals.snapshot();
+    a.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
     drop(a);
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);

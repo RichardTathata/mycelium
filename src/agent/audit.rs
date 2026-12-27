@@ -94,10 +94,9 @@ pub(crate) struct AuditChainState {
     /// `audit_linked_across_gap`.
     pub(crate) linked_across_gap: u64,
     /// The head journal can take no more appends: its writer is poisoned by a failed append or is gone
-    /// ([`HeadJournalError::Poisoned`] or [`HeadJournalError::Closed`]), so nothing more is mirrored until a restart
-    /// reopens it. A full queue or a lost acknowledgement does not set it (#1088): that record is not offered and is
-    /// counted, and mirroring continues. Sticky: nothing reopens the journal while the node runs. `GET /stats`
-    /// `audit_head_journal_failed`.
+    /// ([`HeadJournalError::Poisoned`] or [`HeadJournalError::Closed`]), so nothing is mirrored until the drain has started it
+    /// anew and it has acknowledged an append, which clears this. A full queue or a lost acknowledgement does not set it
+    /// (#1088): that record is not offered and is counted, and mirroring continues. `GET /stats` `audit_head_journal_failed`.
     pub(crate) head_journal_failed: bool,
     /// Records in a row the head journal did not acknowledge for a transient reason ([`HeadJournalError::Transient`]),
     /// since its last acknowledgement; back to 0 on the next `Ok` (#1088), or when the writer is found poisoned or gone
@@ -740,6 +739,26 @@ pub(crate) mod test_hooks {
     pub(crate) static HEAD_JOURNAL_STALL: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU32>>> =
         std::sync::LazyLock::new(papaya::HashMap::new);
 
+    /// Per head-journal path (#1088): a new start waits here first, before it has the journal's lock, for as long as the test
+    /// holds it.
+    pub(crate) static HEAD_JOURNAL_HOLD: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<super::super::journal::HeldSync>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) fn wait_where_held(path: &std::path::Path) {
+        let hold = HEAD_JOURNAL_HOLD.pin().get(&path.display().to_string()).cloned();
+        if let Some(hold) = hold {
+            super::super::journal::wait_at(&hold);
+        }
+    }
+
+    pub(super) fn fault(path: &std::path::Path) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        HEAD_JOURNAL_FAULT.pin().get(&path.display().to_string()).cloned()
+    }
+
+    pub(super) fn stall(path: &std::path::Path) -> Option<std::sync::Arc<std::sync::atomic::AtomicU32>> {
+        HEAD_JOURNAL_STALL.pin().get(&path.display().to_string()).cloned()
+    }
+
     pub(super) fn plant_before_write(ctx: &super::TaskCtx, key: &str) {
         if PLANT_BEFORE_WRITE.pin().remove(&ctx.node_id.to_string()).is_none() {
             return;
@@ -783,7 +802,7 @@ const HEAD_ENTRY_VERSION: u8 = 1;
 /// Appends between compactions: the journal is folded to its highest entry, so it stays small.
 const HEAD_COMPACT_EVERY: u64 = 4096;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct HeadEntry {
     v: u8,
     seq: u64,
@@ -829,11 +848,11 @@ pub(crate) fn journaled_head(ctx: &TaskCtx) -> Result<Option<(u64, [u8; 32])>, S
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeadJournalError {
     /// The writer refused: a failed append (or a compaction failing after its rename) poisoned it, and it refuses every
-    /// later append until the journal is reopened and repaired. Permanent while the node runs. `Failed` also carries two
+    /// later append until the journal is started anew ([`HeadJournal::start_anew`]). `Failed` also carries two
     /// refusals that poison nothing — an entry that does not serialize, an entry over `u32::MAX` bytes — neither
     /// reachable for a fixed-size [`HeadEntry`].
     Poisoned,
-    /// The writer task is gone. Permanent while this `HeadJournal` holds the journal.
+    /// The writer task is gone. As [`Poisoned`](Self::Poisoned): nothing more is taken until the journal is started anew.
     Closed,
     /// The queue was full, or the acknowledgement did not arrive (the record may be on disk). The writer is as it was,
     /// so the next append can succeed. A lost acknowledgement can hide a poisoning on the same append (the write failed
@@ -854,7 +873,7 @@ impl HeadJournalError {
         }
     }
 
-    /// Whether mirroring stops until a restart: the journal can take no more appends.
+    /// Whether mirroring stops until the journal is started anew: it can take no more appends.
     pub(crate) fn stops_mirroring(self) -> bool {
         match self {
             Self::Poisoned | Self::Closed => true,
@@ -873,47 +892,149 @@ pub(crate) fn head_journal_unreadable(e: String) -> crate::GossipError {
 
 /// The head journal the sink drain writes, one entry per record before it is offered.
 pub(crate) struct HeadJournal {
-    journal: std::sync::Arc<super::journal::Journal>,
-    highest: u64,
+    path: std::path::PathBuf,
+    /// Which file it is, also while there is no handle: only that one is replaced by a new start.
+    which: std::sync::Arc<super::journal::Which>,
+    /// The file was there when this was opened, and held no entry: what was sealed before was never acknowledged.
+    pub(crate) found_empty: bool,
+    /// `None` between letting go of a poisoned journal and starting it anew.
+    journal: Option<std::sync::Arc<super::journal::Journal>>,
+    /// The entry with the highest seq the journal has acknowledged: what a journal started anew begins with.
+    last: Option<HeadEntry>,
     since_compact: u64,
+    /// The writer has refused an append, or is gone: nothing more is taken until the journal is started anew.
+    refused: bool,
+    /// The one new start that has not ended. The disk may hold it, before it has the journal's lock or after.
+    starting: Option<Starting>,
+    /// Whether anybody still waits for it: cleared when this goes.
+    wanted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+type Starting = tokio::task::JoinHandle<std::io::Result<std::sync::Arc<super::journal::Journal>>>;
+
+impl Drop for HeadJournal {
+    fn drop(&mut self) {
+        self.wanted.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How long after its journal failed the drain first starts it anew; each try that does not end in an acknowledged append
+/// doubles the wait, up to [`HEAD_REOPEN_AT_MOST_MS`].
+const HEAD_REOPEN_FIRST_MS: u64 = 1_000;
+const HEAD_REOPEN_AT_MOST_MS: u64 = 60_000;
+
+/// The head journal is down: when to start it anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeadDown {
+    wait_ms: u64,
+    since_ns: u64,
+}
+
+impl HeadDown {
+    /// It failed now, `before` being how it stood: `None` where it had taken an append since the last failure.
+    pub(crate) fn again(before: Option<Self>, now_ns: u64) -> Self {
+        let wait_ms = before.map_or(HEAD_REOPEN_FIRST_MS, |d| (d.wait_ms * 2).min(HEAD_REOPEN_AT_MOST_MS));
+        Self { wait_ms, since_ns: now_ns }
+    }
+
+    /// [`again`](Self::again), from now on: on the journal's clock, which no recording holds.
+    pub(crate) fn again_now(before: Option<Self>) -> Self {
+        Self::again(before, super::journal::clock_ns())
+    }
+
+    pub(crate) fn due(&self, now_ns: u64) -> bool {
+        now_ns.saturating_sub(self.since_ns) >= self.wait_ms * 1_000_000
+    }
 }
 
 impl HeadJournal {
-    /// Open (or create) the journal at `path`; the caller has already read it (`read_head_journal`).
-    pub(crate) fn open(path: &std::path::Path, highest: Option<u64>) -> std::io::Result<Self> {
+    /// Open (or create) the journal at `path`; the caller has already read it (`read_head_journal`), and `head` is what it said.
+    pub(crate) fn open(path: &std::path::Path, head: Option<(u64, [u8; 32])>) -> std::io::Result<Self> {
+        let found_empty = head.is_none() && path.is_file();
         #[cfg(test)]
-        {
-            let key = path.display().to_string();
-            let fault = test_hooks::HEAD_JOURNAL_FAULT.pin().get(&key).cloned();
-            let stall = test_hooks::HEAD_JOURNAL_STALL.pin().get(&key).cloned();
-            if fault.is_some() || stall.is_some() {
-                let journal = super::journal::Journal::open_with_hooks(path, HEAD_STREAM, fault, stall)?;
-                return Ok(Self { journal, highest: highest.unwrap_or(0), since_compact: 0 });
+        let journal = super::journal::Journal::open_with_hooks(path, HEAD_STREAM, test_hooks::fault(path), test_hooks::stall(path))?;
+        #[cfg(not(test))]
+        let journal = super::journal::Journal::open(path, HEAD_STREAM)?;
+        let last = head.map(|(seq, hash)| HeadEntry { v: HEAD_ENTRY_VERSION, seq, hash });
+        Ok(Self { path: path.to_path_buf(), which: std::sync::Arc::clone(journal.which()), found_empty, journal: Some(journal), last, since_compact: 0, refused: false, starting: None, wanted: std::sync::Arc::new(true.into()) })
+    }
+
+    /// **Start the journal anew** after its writer was poisoned or lost (#1088): a fresh file that begins with the last entry
+    /// acknowledged. The old file is not read ([`Journal::open_anew`](super::journal::Journal::open_anew) says why).
+    ///
+    /// The caller is the writer's only sender, and the writer answers in order: the refusal that led here was its last word on
+    /// everything sent before, so nothing is left for it to write. An entry whose acknowledgement was lost is not carried over:
+    /// its record was not offered.
+    ///
+    /// On the blocking pool, and waited for no longer than an append. **One at a time:** while a start hangs at the disk no other
+    /// begins, and what it opens in the end is taken by the next call, since nothing was acknowledged in between.
+    pub(crate) async fn start_anew(&mut self) -> Result<(), String> {
+        self.journal = None; // and with it the lock on the file
+        let bound = super::journal::ACK_TIMEOUT;
+        let held = match self.starting.take() {
+            Some(held) if !held.is_finished() => {
+                self.starting = Some(held);
+                return Err("the try before this one has not ended: the disk does not answer".into());
             }
-        }
-        Ok(Self { journal: super::journal::Journal::open(path, HEAD_STREAM)?, highest: highest.unwrap_or(0), since_compact: 0 })
+            Some(ended) => ended,
+            None => self.begin()?,
+        };
+        // Kept here while it is waited for, so that a caller that stops waiting leaves it to the next.
+        let ended = super::journal::Journal::within(bound, self.starting.insert(held)).await;
+        let ended = ended.ok_or_else(|| format!("the disk did not answer in {} ms", bound.as_millis()))?;
+        self.starting = None;
+        self.journal = Some(ended.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?);
+        (self.since_compact, self.refused) = (0, false);
+        Ok(())
+    }
+
+    fn begin(&self) -> Result<Starting, String> {
+        let (path, record) = (self.path.clone(), self.last.map(|e| serde_json::to_vec(&e)).transpose().map_err(|e| e.to_string())?);
+        let (wanted, which) = (std::sync::Arc::clone(&self.wanted), std::sync::Arc::clone(&self.which));
+        Ok(tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            test_hooks::wait_where_held(&path);
+            #[cfg(test)]
+            let hooks = super::journal::Hooks::on_append(test_hooks::fault(&path), test_hooks::stall(&path));
+            #[cfg(not(test))]
+            let hooks = Default::default();
+            super::journal::Journal::open_anew(&path, HEAD_STREAM, record.as_slice(), hooks, &wanted, &which)
+        }))
+    }
+
+    /// Whether the journal has to be [started anew](Self::start_anew) to take another entry. An append it did not answer in time
+    /// is no reason: that writer may still be writing.
+    pub(crate) fn is_down(&self) -> bool {
+        self.refused
     }
 
     /// Record `signed`'s seq and hash, fsynced, and raise `ctx`'s journaled high-water. `Err`: the record must not be
     /// offered. [`HeadJournalError::of`] says whether the journal can go on: a failed append poisons it, so every later
-    /// record is refused too until a restart reopens it; a full queue or a lost acknowledgement leaves it running.
+    /// record is refused too until it is [started anew](Self::start_anew); a full queue or a lost acknowledgement leaves it
+    /// running.
     pub(crate) async fn record(&mut self, ctx: &TaskCtx, signed: &SignedAuditRecord) -> Result<(), super::journal::JournalError> {
         let entry = HeadEntry { v: HEAD_ENTRY_VERSION, seq: signed.record.seq, hash: signed.record.content_hash() };
         let bytes = serde_json::to_vec(&entry).map_err(|e| super::journal::JournalError::Failed(e.to_string()))?;
-        self.journal.append(bytes).await?;
+        let journal = self.journal.as_ref().ok_or(super::journal::JournalError::Closed)?;
+        if let Err(e) = journal.append(bytes).await {
+            self.refused |= HeadJournalError::of(&e).stops_mirroring();
+            return Err(e);
+        }
         {
             let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
             guard.journaled_high = Some(guard.journaled_high.map_or(entry.seq, |h| h.max(entry.seq)));
         }
-        self.highest = self.highest.max(entry.seq);
+        if self.last.is_none_or(|l| l.seq <= entry.seq) {
+            self.last = Some(entry);
+        }
         self.since_compact += 1;
         if self.since_compact >= HEAD_COMPACT_EVERY {
             self.since_compact = 0;
-            let keep_from = self.highest;
+            let keep_from = self.last.map_or(0, |l| l.seq);
             let keep: super::journal::KeepRecord = Box::new(move |b: &[u8]| {
                 serde_json::from_slice::<HeadEntry>(b).map_or(true, |e| e.seq >= keep_from)
             });
-            if let Err(e) = self.journal.rewrite(keep).await {
+            if let Err(e) = journal.rewrite(keep).await {
                 tracing::warn!(error = %e, "audit: the head journal was not compacted; it keeps growing until the next try");
             }
         }
@@ -1568,6 +1689,12 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
         guard.journaled_high = head.journaled_high;
         guard.linked_across_gap = head.linked_across_gap as u64;
     }
+    // Sealed while the journal was down, or still queued when the node stopped: the chain has them, and no sink was offered them.
+    if let Some(from) = head.journaled_high.map(|j| j.saturating_add(1)).filter(|from| *from < head.next_seq && ctx.audit_sink.get().is_some()) {
+        tracing::warn!(node = %ctx.node_id, from, to = head.next_seq - 1,
+            "audit export: this node's chain goes past its head journal, so the records from `from` to `to` were not offered to the sink: \
+             re-export them from sys/audit/");
+    }
     if let Some(j) = head.journal_ahead {
         tracing::warn!(node = %ctx.node_id, journaled = j, next_seq = head.next_seq,
             "audit: this node's journals are ahead of its stream — it sealed records that the store does not \
@@ -1597,6 +1724,17 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
             next_seq = head.next_seq, verified = head.verified,
             "audit: chain head recovered from the persisted stream; sealing resumes at seq {}", head.next_seq
         ),
+    }
+}
+
+/// The head journal was there at this start and held no entry (#1088): its first append failed, or nothing was sealed while a sink
+/// was attached. Name what the chain holds: no sink is known to have been offered any of it.
+pub(crate) fn name_the_never_journaled(ctx: &TaskCtx) {
+    let next_seq = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).next_seq;
+    if let Some(from) = read_stream(ctx, &ctx.node_id).first().map(|r| r.record.seq).filter(|from| *from < next_seq) {
+        tracing::warn!(node = %ctx.node_id, from, to = next_seq - 1,
+            "audit export: this node's head journal holds no record, so none of the records from `from` to `to` is known to have been \
+             offered to the sink: re-export them from sys/audit/");
     }
 }
 

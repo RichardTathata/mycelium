@@ -988,7 +988,7 @@ async fn look_and_write(ctx: &Arc<TaskCtx>, stop: &tokio::sync::watch::Receiver<
 }
 
 /// The node's look at the streams: every [`LOOK_EVERY`], when a checkpoint was made, and once at the end.
-pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::Receiver<bool>) {
     // Whoever starts this node again in this process opens the journal anew, whatever still holds the context.
     struct Closes(Arc<TaskCtx>);
     impl Drop for Closes {
@@ -1000,11 +1000,12 @@ pub(crate) async fn run(ctx: Arc<TaskCtx>, mut stop: tokio::sync::watch::Receive
     let mut looks = 0u32;
     loop {
         let last = tokio::select! {
-            _ = stop.wait_for(|v| *v) => true,
+            biased;
+            _ = stop_rx.wait_for(|v| *v) => true,
             () = ctx.audit_history.wake.notified() => false,
             () = mycelium_core::sim_seam::sleep_ms("audit.look", LOOK_EVERY.as_millis() as u64) => false,
         };
-        if look_and_write(&ctx, &stop, last).await.is_err() {
+        if look_and_write(&ctx, &stop_rx, last).await.is_err() {
             return;
         }
         looks += 1;

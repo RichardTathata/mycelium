@@ -68,11 +68,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("skill demo/greeting answered: {answer}");
 
     std::fs::write("data/decisions.jsonl", trace.to_jsonl())?;
-    for record in read_evidence_journal(std::path::Path::new("data/evidence.log"))? {
-        println!("evidence: {}", String::from_utf8_lossy(&record));
-    }
     println!("decision trace: data/decisions.jsonl ({} records); evidence journal: data/evidence.log", trace.snapshot().len());
     b.shutdown().await;
     a.shutdown().await;
+    // After the shutdown: a refusal is answered at once, and its record follows.
+    for record in read_evidence_journal(std::path::Path::new("data/evidence.log"))? {
+        println!("evidence: {}", String::from_utf8_lossy(&record));
+    }
     Ok(())
 }

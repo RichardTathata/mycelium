@@ -22,17 +22,22 @@ async fn award_pickup(
     driver: &ContractNet, driver_key: &SigningKey,
     directory: &HashMap<String, [u8; 32]>, now: u64, deadline: u64,
 ) -> Result<Awarded, CommitmentRefusal> {
-    hub.announce("pickup-9", "2 crates", "delivered before 15:00", deadline, now);
-    driver.offer_signed("pickup-9", "2 km", Some(driver_key), now)   // the participant signs
-        .ok_or(CommitmentRefusal::NotAnnounced)?;
+    // Keep what this returns: the close and the award are about this text, and so is the declarer after a restart.
+    let pickup = hub.announce_signed("pickup-9", "2 crates", "delivered before 15:00", deadline, Some(hub_key), now)?;
+
+    // The participant reads the announcement the hub signed, judges its terms, and signs an offer on that text.
+    let seen = driver.announcement_of_verified("pickup-9", "hub", |p| directory.get(p).copied())
+        .ok_or(CommitmentRefusal::AnnouncementUnproven)?;
+    driver.offer_signed(&seen, "2 km", Some(driver_key), now)?;
 
     // At or after the deadline the declarer closes, signed: the close names the offers that arrived in time.
-    hub.close("pickup-9", Some(hub_key), deadline)?;
-    // The checked path: the close must verify under the key of the declarer *you* name ("hub"), only offers
-    // their participants signed are candidates, and only an award "hub" signed counts as already made.
-    let plan = hub.plan_award_verified("pickup-9", AwardRule::LowestParticipant, deadline, "hub",
+    hub.close(&pickup, Some(hub_key), deadline)?;
+    // The checked path: the announcement you hold and the close must verify under the key of the declarer *you* name
+    // ("hub"), only offers on it that their participants signed are candidates, and only an award "hub" signed counts.
+    let plan = hub.plan_award_verified(&pickup, AwardRule::LowestParticipant, deadline, "hub",
         |p| directory.get(p).copied())?;
-    hub.commit_award(plan.signed(hub_key)).await   // signed too, so `verify_award` can check the declarer
+    let fleet = hub.fleet_id()?;                        // every signature is for one fleet: this node's
+    hub.commit_award(plan.signed(fleet, hub_key)).await   // signed too, so `verify_award` can check the declarer
 }
 // guide:24:end
 
@@ -52,10 +57,14 @@ fn the_chapter_quotes_the_compiled_example() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_example_awards_the_signed_offer_and_not_a_forged_one() {
-    use ed25519_dalek::Signer;
     let port = mycelium::test_util::alloc_port();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
+    let cert_dir = std::env::temp_dir().join(format!("myc-cn-guide-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut tls = mycelium::config::TlsConfig::default();
+    tls.auto_cert_dir = cert_dir.clone();
+    cfg.tls = Some(tls);   // a signature is made in a fleet, which the node's CA certificate names
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
     agent.start().await.expect("the node starts");
 
@@ -73,17 +82,19 @@ async fn the_example_awards_the_signed_offer_and_not_a_forged_one() {
     // A member posts an offer naming `driver-a` (who sorts lowest) under a key that is not driver-a's. It lands
     // before the close, so the close names it — and the checked path still does not award it.
     let (now, deadline) = (1_000, 2_000);
-    hub.announce("pickup-9", "2 crates", "delivered before 15:00", deadline, now);
+    let pickup = hub.announce_signed("pickup-9", "2 crates", "delivered before 15:00", deadline, Some(&hub_key), now).expect("announced");
     let o = Offer {
-        requirement: "pickup-9".into(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: now,
-        signature: Vec::new(),
+        requirement: "pickup-9".into(), announcement_sha256: pickup.sha256(), participant: "driver-a".into(), bid: "0 km".into(), offered_at_ms: now,
+        signature: None,
     };
-    let forged = Offer { signature: SigningKey::from_bytes(&[99u8; 32]).sign(&o.canonical_bytes()).to_bytes().to_vec(), ..o };
+    let fleet = hub.fleet_id().expect("a [tls] node");
+    let forged = o.signed(fleet, &SigningKey::from_bytes(&[99u8; 32]));
     agent.kv().append("cn/pickup-9/offers", serde_json::to_vec(&forged).unwrap());
 
     let awarded = award_pickup(&hub, &hub_key, &driver, &driver_key, &directory, now, deadline).await.expect("awarded");
     assert_eq!(awarded.award.participant, "driver-b", "only an offer its participant signed is a candidate");
-    assert!(verify_award(&awarded.award, &hub_key.verifying_key().to_bytes()), "the award verifies under the hub's key");
+    assert!(verify_award(&awarded.award, fleet, &hub_key.verifying_key().to_bytes()), "the award verifies under the hub's key");
     assert!(!awarded.award.close_sha256.is_empty(), "and names the close it was chosen from");
     agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
 }

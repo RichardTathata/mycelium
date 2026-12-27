@@ -10,10 +10,10 @@ name = "librarian"
 kinds                = ["wasm-component"]
 install_budget_bytes = 1073741824
 headroom             = 0.8
-# The suite's test publisher: the public half of seed 42…42 (`make stem-keys`). A fixture, not a secret.
-trusted_publishers   = ["ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"]
+# The suite's test publisher, examples/units/keys/publisher.pem: a fixture anyone can sign with.
+trusted_publishers   = ["pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449"]
 # SR5: each trusted key bound to the names its signed lines provide here (deprecations.md §240); an unbound
 # key is refused from the release after 2.44.0 (#1060).
-publisher_namespaces = { "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12" = ["tool/unit-convert"] }
+publisher_namespaces = { "pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85b78c4543e5b449" = ["tool/unit-convert"] }
 placement_root       = "/var/lib/mycelium/artifacts"
 

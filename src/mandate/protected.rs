@@ -33,13 +33,12 @@
 
 use std::collections::BTreeSet;
 
-use base64::Engine;
-
 use super::grant::{GrantVerdict, GrantVerifier, SignedMandateGrant};
 use crate::capability::{CapValue, Capability};
 use crate::knowledge::issuer::{MemberKeySource, TrustedExternalIssuers};
 use crate::knowledge::IssuerId;
 use crate::node_id::NodeId;
+use mycelium_core::sig::{self, FleetId};
 
 /// The capability attribute carrying the advertiser's grant, as JSON.
 pub const GRANT_ATTR: &str = "mycelium.grant";
@@ -62,21 +61,21 @@ pub fn advertisement_request(node: &NodeId, cap: &Capability) -> Vec<u8> {
     out
 }
 
-/// **For an advertiser:** attach `grant` and a possession proof to `cap`. `sign` is the holder's
-/// signing function (a node's `sign_with_identity`).
+/// **For an advertiser:** attach `grant` and a possession proof to `cap`. `prove` is the holder's proof of the grant for a
+/// request (a node's: `|grant, request| agent.prove_possession(grant, request)`).
 pub fn attach_grant(
     mut cap: Capability,
     node: &NodeId,
     grant: &SignedMandateGrant,
-    sign: impl FnOnce(&[u8]) -> Option<[u8; 64]>,
+    prove: impl FnOnce(&super::Mandate, &[u8]) -> Option<sig::Signature>,
 ) -> Option<Capability> {
     let request = advertisement_request(node, &cap);
-    let proof = sign(&super::grant::possession_message(&grant.mandate, &request))?;
+    let proof = prove(&grant.mandate, &request)?;
     let json = serde_json::to_string(grant).ok()?;
     cap.attributes.insert(GRANT_ATTR.into(), CapValue::Text(json.into()));
     cap.attributes.insert(
         POSSESSION_ATTR.into(),
-        CapValue::Text(base64::engine::general_purpose::STANDARD.encode(proof).into()),
+        CapValue::Text(proof.to_base64().into()),
     );
     Some(cap)
 }
@@ -129,12 +128,14 @@ pub struct UnbackedCapability {
 /// **Filter resolved capabilities by authority** (Boundary H item H3).
 ///
 /// Candidates in unprotected namespaces pass unchanged. Candidates in protected namespaces pass only
-/// if backed; the rest are returned as observations. The router's order is preserved.
+/// if backed; the rest are returned as observations. `fleet` is the reader's
+/// own (`GossipAgent::fleet_id`): a grant counts in the fleet it was signed for. The router's order is preserved.
 pub fn filter_protected(
     candidates: Vec<(NodeId, Capability)>,
     protected: &ProtectedNamespaces,
     verifier: &mut GrantVerifier,
     now_ms: u64,
+    fleet: FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> (Vec<(NodeId, Capability)>, Vec<UnbackedCapability>) {
@@ -145,7 +146,7 @@ pub fn filter_protected(
             kept.push((node, cap));
             continue;
         }
-        match backing(&node, &cap, verifier, now_ms, members, external) {
+        match backing(&node, &cap, verifier, now_ms, fleet, members, external) {
             None => kept.push((node, cap)),
             Some(why) => unbacked.push(UnbackedCapability {
                 namespace: cap.namespace.to_string(),
@@ -164,6 +165,7 @@ fn backing(
     cap: &Capability,
     verifier: &mut GrantVerifier,
     now_ms: u64,
+    fleet: FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> Option<Unbacked> {
@@ -182,9 +184,9 @@ fn backing(
         return Some(Unbacked::OperationNotPermitted);
     }
     let proof = match text(POSSESSION_ATTR)
-        .map(|p| base64::engine::general_purpose::STANDARD.decode(p.as_bytes()))
+        .map(|p| sig::Signature::from_base64(&p))
     {
-        Some(Ok(bytes)) => bytes,
+        Some(Ok(proof)) => proof,
         Some(Err(_)) => return Some(Unbacked::Malformed),
         None => return Some(Unbacked::Grant(GrantVerdict::WrongHolder)),
     };
@@ -193,6 +195,7 @@ fn backing(
         &advertisement_request(node, cap),
         Some(&proof),
         now_ms,
+        fleet,
         members,
         external,
     );
@@ -202,11 +205,13 @@ fn backing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mandate::test_sign::FLEET;
+    use crate::mandate::Mandate;
     use crate::mandate::grant::tests::{grant, mandate, verifier, world, World};
     use ed25519_dalek::SigningKey;
 
-    fn sign_with(key: &SigningKey) -> impl FnOnce(&[u8]) -> Option<[u8; 64]> + '_ {
-        move |msg| Some(mycelium_core::tls::sign_bytes(key, msg))
+    fn sign_with(key: &SigningKey) -> impl FnOnce(&Mandate, &[u8]) -> Option<sig::Signature> + '_ {
+        move |grant, request| Some(crate::mandate::test_sign::possession(key, grant, request, FLEET))
     }
 
     fn backed(w: &World, ns: &str, name: &str, ops: &[&str]) -> (NodeId, Capability) {
@@ -216,7 +221,7 @@ mod tests {
     }
 
     fn run(w: &World, candidates: Vec<(NodeId, Capability)>) -> (Vec<(NodeId, Capability)>, Vec<UnbackedCapability>) {
-        filter_protected(candidates, &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 1_000, &w.members, &w.external)
+        filter_protected(candidates, &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 1_000, FLEET, &w.members, &w.external)
     }
 
     /// A backed capability resolves; an unbacked one in the same protected namespace is filtered out
@@ -276,14 +281,29 @@ mod tests {
         assert_eq!(unbacked[0].why, Unbacked::Grant(GrantVerdict::WrongHolder));
     }
 
+    /// **Nor does a proof made for another fleet, or one in no envelope, back an advertisement.**
+    #[test]
+    fn a_proof_for_another_fleet_or_in_no_envelope_does_not_back_a_capability() {
+        let w = world();
+        let g = grant(&w, mandate(&w, "cap/fleet", &["serve:tools/search"], 1));
+        let elsewhere = |m: &Mandate, r: &[u8]| Some(crate::mandate::test_sign::possession(&w.holder, m, r, FleetId::from_bytes([2; 32]).unwrap()));
+        let cap = attach_grant(Capability::new("tools", "search"), &w.holder_node, &g, elsewhere).unwrap();
+        let (_, unbacked) = run(&w, vec![(w.holder_node.clone(), cap.clone())]);
+        assert_eq!(unbacked[0].why, Unbacked::Grant(GrantVerdict::WrongHolder));
+        let mut bare = cap;
+        bare.attributes.insert(POSSESSION_ATTR.into(), CapValue::Text("c2ln".into()));
+        let (_, unbacked) = run(&w, vec![(w.holder_node.clone(), bare)]);
+        assert_eq!(unbacked[0].why, Unbacked::Malformed);
+    }
+
     /// Expired, and non-entitled, grants are filtered with P2's own reason.
     #[test]
     fn expired_and_non_entitled_grants_are_filtered_with_their_reason() {
         let w = world();
         let (n, cap) = backed(&w, "tools", "search", &["serve:tools/search"]);
-        let (_, late) = filter_protected(vec![(n.clone(), cap.clone())], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 50_000, &w.members, &w.external);
+        let (_, late) = filter_protected(vec![(n.clone(), cap.clone())], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/fleet"), 50_000, FLEET, &w.members, &w.external);
         assert_eq!(late[0].why, Unbacked::Grant(GrantVerdict::OutOfWindow));
-        let (_, wrong) = filter_protected(vec![(n, cap)], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/other"), 1_000, &w.members, &w.external);
+        let (_, wrong) = filter_protected(vec![(n, cap)], &ProtectedNamespaces::new(["tools"]), &mut verifier("cap/other"), 1_000, FLEET, &w.members, &w.external);
         assert_eq!(wrong[0].why, Unbacked::Grant(GrantVerdict::NotEntitled));
     }
 }
