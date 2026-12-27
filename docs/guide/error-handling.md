@@ -200,7 +200,8 @@ variant is part of the contract.
 - **`DurabilityNotEstablished`** — the required-sync write applied nothing and gossiped nothing, so no
   reader, subscriber or peer saw the value from that call. `persistence_configured` distinguishes
   *this node was never able to* from *the attempt failed*. It does **not** promise the value can never
-  appear here: the log writes before it syncs, so a later replay may restore bytes from a failed sync.
+  appear here: the log writes before it syncs, so a later replay may restore bytes from a failed sync,
+  or from one the disk had not answered within `wal_ack_timeout_ms`. `reason` says which.
 
 ---
 

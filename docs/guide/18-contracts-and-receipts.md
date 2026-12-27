@@ -37,13 +37,14 @@ cannot establish it, rather than handed a receipt that quietly claims less than 
 
 ---
 
-## Rung 2 has four states, and one of them is a lesson
+## Rung 2 has five states, and two of them are lessons
 
 ```rust
 pub enum LocalDurability {
     OnDisk,          // written and synced. The one state that establishes durability
     Buffered,        // the log took it; the bytes are in the OS page cache
     Failed(String),  // durability was not established. NOT "the record is absent"
+    Unknown(String), // the log has not answered yet. Neither durable nor failed
     NotConfigured,   // no persistence here, so nothing was promised and nothing is claimed
 }
 ```
@@ -59,6 +60,19 @@ implementing the contract, and the fix was a new state rather than a rounded-off
 Read `Failed` precisely too. The log writes the record before it syncs, so after a failure the bytes
 may or may not be on disk and a later replay may restore them. Nothing is promised. Nothing is
 denied either.
+
+And read `Unknown` as exactly what it says. A write waits for its own node's log for at most
+[`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), five seconds by default; past it
+nobody has answered, so the receipt says neither *durable* nor *failed*. A record the log
+has taken it keeps: a slow disk that comes back writes it in its place, and a later write to the same key still
+lands after it. If the log's queue never had room for the record, it is not in the log, the receipt's detail
+says so, and the next snapshot carries the value. Do not
+alert on it as a failed write, and do not act on it as a durable one. To find out, write again with
+`retry_with_receipt`, which cannot overwrite anything newer.
+
+**So a caller's own timeout must be longer than the node's.** A receipt write answers within the log's bound
+plus [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) (two seconds), seven in
+all; the kits' clients wait thirty. A client that gives up at five reads a slow disk as a lost request.
 
 ---
 
@@ -102,7 +116,8 @@ match receipt.local_durability {
     LocalDurability::OnDisk => { /* it is on disk */ }
     LocalDurability::Buffered => { /* survives a crash, not a power cut */ }
     LocalDurability::NotConfigured => { /* this node promised nothing */ }
-    LocalDurability::Failed(ref why) => { /* unknown, not absent */ }
+    LocalDurability::Failed(ref why) => { /* not established, not absent */ }
+    LocalDurability::Unknown(ref why) => { /* no answer yet: it may be, or become, durable */ }
     _ => {}
 }
 
@@ -138,7 +153,8 @@ result of that call.
 Read the limit of that carefully, because the first cut of the design claimed more. It does **not**
 promise the operation can never become visible here. The write-ahead log writes a record before it
 syncs, so a failed sync may leave bytes on disk that a later replay restores. The value can appear
-after a restart even though the call reported failure. The recovery outcome is unknown.
+after a restart even though the call reported failure. The recovery outcome is unknown. A sync the disk
+has not answered within the bound is refused the same way, and its record may land the same way.
 
 ### Retrying
 
@@ -214,8 +230,11 @@ The receipt states have one set of stable names, shared by the gateway JSON fiel
 `local_durability` and both software development kits:
 
 ```
-on_disk · buffered · not_configured · failed
+on_disk · buffered · not_configured · failed · unknown
 ```
+
+`failed` comes with `local_durability_error`, and `unknown` with `local_durability_detail`: two fields, so a client that
+treats an error field as a failure never takes an unknown for one.
 
 These strings are pinned by a test, because renaming one is a wire change for every kit. If you are
 building a client, match on these rather than on prose.

@@ -346,6 +346,8 @@ async fn run_node(role: &str) {
     let id = NodeId::new(&my_ip, port).expect("self node id");
 
     let mut cfg = GossipConfig::default();
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     cfg.cluster_name = Some(dom.clone());
     cfg.bind_address = my_ip.clone();
     cfg.bind_port = port;
@@ -417,21 +419,19 @@ async fn run_node(role: &str) {
         let e = Arc::new(
             FederationEdge::new(
                 domain(&dom),
+                signing,
                 exports.clone(),
                 DomainPolicy { domain: domain(&dom), revision: 1, grants: parse_grants(&env_or("FED_GRANTS", "")) },
                 parse_trust(&env_or("FED_TRUST", "")),
-                // Bodies bound into the credential and a per-partner slot count (`fed.body_bound`,
-                // `fed.partner_slots`); the dev posture keeps the defaults.
+                // A per-partner slot count (`fed.partner_slots`); the dev posture keeps the default.
                 if secure {
                     let mut calls = CallPolicy::default();
-                    calls.require_body_binding = true;
                     calls.max_in_flight_per_partner = 4;
                     calls
                 } else {
                     CallPolicy::default()
                 },
-            )
-            .with_signing_key(signing),
+            ),
         );
         agent = agent.with_a2a().with_federation_edge(Arc::clone(&e));
         edge = Some(e);
@@ -545,7 +545,7 @@ async fn probe_call(State(c): State<Arc<FederationClient>>, Json(req): Json<Call
 /// `POST /call_unbound` — one federated call whose credential carries **no body digest**, sent
 /// straight to one gateway (`{"gateway":"https://…","export":"…"}`), pinned like the client. A
 /// `FederationClient` always binds its body, so this is the only way the suite can put an unbound
-/// credential in front of an edge that requires binding (`fed.body_bound`). Returns the status and
+/// credential in front of an edge, which refuses it (`fed.body_bound`). Returns the status and
 /// the body the gateway answered.
 async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<UnboundReq>) -> Response {
     use mycelium::federation::{call::FederatedCaller, edge::PresentedCall};
@@ -558,6 +558,7 @@ async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<Unbound
     let presented = PresentedCall::sign(
         &FederatedCaller {
             origin_domain: p.origin.clone(),
+            destination_domain: p.partner.clone(),
             principal: p.principal.clone(),
             export: req.export.clone(),
             issued_at_ms: now,
@@ -594,6 +595,7 @@ struct UnboundReq {
 #[derive(Clone)]
 struct ProbeState {
     origin: DomainId,
+    partner: DomainId,
     principal: String,
     signing: ed25519_dalek::SigningKey,
     http: reqwest::Client,
@@ -623,22 +625,12 @@ async fn run_probe() {
     let principal = env_or("FED_PRINCIPAL", "svc/billing");
     let mut probe = ProbeState {
         origin: origin.clone(),
+        partner: partner.clone(),
         principal: principal.clone(),
         signing: signing.clone(),
         http: reqwest::Client::new(),
     };
-    let mut client = FederationClient::new(
-        origin,
-        principal,
-        signing,
-        partner,
-        endpoints,
-        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
-        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
-    );
-    if let Some(k) = env("FED_PARTNER_KEY") {
-        client = client.with_partner_key(hex32(&k));
-    }
+    let mut entry = mycelium::federation::PartnerTrust::new(partner, hex32(&must("FED_PARTNER_KEY")));
     // The partner's gateways serve HTTPS on their node identity; pin each one's SPKI, as the
     // partner publishes them (`fed.pinned`). The `pki` role writes one `.pin` per gateway.
     if let Some(dir) = env("FED_PINS_DIR") {
@@ -656,8 +648,18 @@ async fn run_probe() {
             .timeout(Duration::from_secs(30))
             .build()
             .expect("pinned HTTP client");
-        client = client.with_tls_pins(pins);
+        entry.tls_spki_sha256 = pins;
     }
+    let client = FederationClient::new(
+        origin,
+        principal,
+        signing,
+        entry,
+        endpoints,
+        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
+        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
+    )
+    .unwrap_or_else(|e| refuse(&format!("FED_PARTNER_KEY: {e}")));
     let client = Arc::new(client);
     let app = Router::new()
         .route("/ready", get(|| async { "ok" }))

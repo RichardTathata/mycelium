@@ -6,8 +6,10 @@ One form for a signature. The signed bytes say what kind of record it is, which 
 so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
 identity key in this form, under a name of its own.
 
-Of the substrate's own records, the consensus messages are signed in it, as `consensus/message`
-([consensus electorates](consensus-electorates.md)). **Not built yet:** the others. Each kind moves over in a change of its own.
+**Signed in it today:** the [federation](federation.md) records — a call's credential, a partner's catalogue, a domain's
+descriptor —, the [consensus](consensus-electorates.md) messages, the CA's
+endorsement of a node's key, and an application's own data. **Not built yet:** every
+other record of the substrate. Each kind moves over in a change of its own.
 
 ## When to use it, and when not
 

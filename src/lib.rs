@@ -102,7 +102,7 @@
 //! | `audit/{ts_unix_nanos}/{node}`      | SkillRunner's **plain** audit trail *without* `compliance` (`src/bin/skillrunner/audit.rs`) — unsigned, time-keyed JSON; with `compliance` the same records go to `sys/audit/…` instead |
 //! | `sys/audit-checkpoint/{node}/{seq}` | WS-D audit — signed mid-chain boundary enabling export-then-prune retention (`compliance`) |
 //! | `sys/revocation/{node}/{key-hex}[/{revoker-hex}]` | WS-D — signed key revocation; post-360 row Q: keyed `(revoked, revoker)`, the v1 bytes then a trailer carrying the certificates it rests on; counts only when signed by an anchored key issued after the revoked one's; honoured by every verifier of a node's key (`tls`) |
-//! | `sys/identity-cert/{node}/{key-hex}` | post-360 row Q — a node's **certificate record**: the DER of a CA-issued certificate naming the node by `mycelium://<node>`, issuance (ms) in the serial; the only source of key standing (`tls`) |
+//! | `sys/identity-cert/{node}/{key-hex}` | post-360 row Q — a node's **certificate record**: a CA-issued certificate naming the node by `mycelium://<node>`, then the CA's endorsement of the node's key pair (`mycelium_core::tls::NodeRecord`); the only source of key standing (`tls`) |
 //! | `sys/client-cert/{principal-hex}/{key-hex}` | identity-and-lifecycle I1 — a service's **client certificate**: the DER of a CA-issued certificate naming `mycelium-client://{issuer}/{name}` for the principal `token:{issuer}/{name}`, issuance (ms) in the serial; published by `POST /gateway/identity/client-cert`, judged by the certificate, never by write time; the newest supersedes (`tls`). Also identity-and-lifecycle I7's **consent certificates**, `mycelium-consent://{issuer}/{name}` over a P-256 key with its grade, for `consent:{issuer}/{name}` — `{key-hex}` the 130-digit X9.63 point; each principal its own supersession |
 //! | `sys/ca-commit/{node}/{predecessor-hex}` | identity-and-lifecycle I2 (PR 2b) — a **CA commitment a node pinned**, one key per committing CA (`{predecessor-hex}` the SHA-256 of that CA's certificate), republished by that node while it trusts that CA: the `ca-commit.pem` document (the successor CA's certificate and the old CA's signature over it, `mycelium tls commit`). **For detection only**: a node pins a commitment from the file its operator placed (`{auto_cert_dir}/ca-commit.pem`) and from nowhere else — a copy here is never a source of a pin. **Verified at read**: a reader checks a copy against a root it trusts (the old CA signed it) and compares it with its own pin; one that fails is read as absent and counted (`GET /stats` `ca_commitment_unverified`), one that verifies and differs from the pin the reader holds for that copy's CA is refused and counted (`ca_commitment_conflict`) — two commitments from one CA are a mistake or a stolen CA key. Bounded against a member flooding the prefix: a value over 4 KiB is skipped unread, a scan reads 1,024 copies in key order, and what it left is a gauge (`ca_commitment_scan_skipped`). Absence means no detection, never a different trust (`tls`) |
 //! | `sys/capauthz/{ns}/{name}`          | Gossip-level capability-authz policy (`required_roles`; resolve-time enforcement) (`compliance`) |
@@ -297,6 +297,9 @@ pub mod adapter_contract;
 pub mod shutdown;
 pub mod mesh_manifest;
 pub mod election;
+// What a companion's store knows of its items, and how two stores become one: ids, the ledger and its one operation, the
+// pages two stores compare by. Shared by the tuple space and the blackboard; opens no file and sends nothing.
+pub mod item_ledger;
 // Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
 // The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
 // `client`, item 2 PR 8); no `federation/` KV prefix.
@@ -326,8 +329,8 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. No record of
-/// the substrate is signed in this form yet.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
+/// the substrate's own records, the federation's are signed in this form so far.
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
 #[cfg(feature = "tls")]
@@ -848,9 +851,9 @@ pub mod fuzz_internals {
         }
     }
 
-    /// The two signed objects an operator ingests from a partner: a domain descriptor and a domain
-    /// policy. Both are parsed before their signatures are checked, and both carry a field a later
-    /// decision is keyed on — `exports` and `revision`.
+    /// A domain descriptor, which a partner signs and which is parsed before its signature is checked, and
+    /// a domain policy, which is this operator's own file. Both carry a field a later decision is keyed
+    /// on — `exports` and `revision`.
     pub fn federation_objects_parse(data: &[u8]) -> bool {
         use crate::federation::{DomainDescriptor, DomainPolicy};
         let Ok(text) = std::str::from_utf8(data) else { return false };

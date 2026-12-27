@@ -62,8 +62,9 @@
 //!
 //! # What is not here
 //!
-//! Of the substrate's records, only the consensus messages are signed in this form; each other moves here in a change of
-//! its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
+//! Of the substrate's records, only the federation's (`mycelium::federation`), the consensus messages and the CA's
+//! endorsement of a node's key are signed in this form; each other kind moves here in a change of its own, and `scripts/signature-sites-baseline.txt` lists every place that
+//! still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};

@@ -812,7 +812,7 @@ fn explain_cli(args: Vec<String>) -> i32 {
 /// `mycelium tls commit --ca-dir <dir> --successor <dir>` — the fleet CA commits to its successor ([`tls_commit`]).
 ///
 /// `mycelium tls pin <cert.pem>` — the hex SHA-256 of a certificate's `SubjectPublicKeyInfo`, read from its
-/// structural position: the value a partner's federation client pins (`FederationClient::with_tls_pins`) for a
+/// structural position: the value a partner's federation client pins (`PartnerTrust::tls_spki_sha256`) for a
 /// gateway that serves this certificate's key. An operator hands the partner this line, never the key
 /// (adopter-surface Y8). Exits 2 on usage or a file that is not one PEM certificate.
 ///

@@ -26,7 +26,7 @@ use mycelium::federation::{
     gateway::{on_gateway_silent, CallOutcome, GatewayPool, Repeatability},
     pinning::spki_sha256,
     session::{LinkRefusal, PartnerLink},
-    DomainDescriptor, DomainId, DomainPolicy, TrustBundle,
+    DomainDescriptor, DomainId, DomainPolicy, PartnerKeys, TrustBundle, verify_descriptor,
 };
 use std::time::{Duration, Instant};
 
@@ -66,9 +66,10 @@ fn main() {
         ],
     };
     note(format!("exports: {:?}", descriptor.exports));
+    let signature = descriptor.sign(&signing);
     note(format!(
-        "signed over {} canonical bytes, tagged so a policy signature can never authenticate it",
-        descriptor.canonical_bytes().len()
+        "signed as `federation/descriptor`, a name inside the signed bytes: verifies = {}",
+        verify_descriptor(&descriptor, &signature, &TrustBundle::trusting([(alpha.clone(), verifying)]))
     ));
 
     // ── 2. the filtered catalog ───────────────────────────────────────────────────────────────
@@ -113,18 +114,19 @@ fn main() {
     let body = br#"{"jsonrpc":"2.0","method":"tasks/send","params":{"invoice":"INV-4471","amount_pence":21900}}"#;
     let credential = FederatedCaller {
         origin_domain: beta.clone(),
+        destination_domain: alpha.clone(),
         principal: "svc/billing".into(),
         export: "invoice.submit".into(),
         issued_at_ms: now_ms,
         expires_at_ms: now_ms + 60_000,
         body_sha256: Some(FederatedCaller::digest_of(body)),
     };
-    let signature = sign(&signing, &credential.canonical_bytes());
-    let bundle = TrustBundle::trusting([(beta.clone(), verifying)]);
+    let signature = credential.sign(&signing);
+    let trust = PartnerKeys::read(TrustBundle::trusting([(beta.clone(), verifying)]));
     let call_policy = CallPolicy::default();
 
     match verify_federated_call(
-        &credential, &signature, "invoice.submit", body, &bundle, &policy, &call_policy, now_ms + 1_000,
+        &credential, &signature, &alpha, "invoice.submit", body, &trust, &policy, &call_policy, now_ms + 1_000,
     ) {
         Ok(accepted) => {
             note(format!(
@@ -139,7 +141,7 @@ fn main() {
     note("");
     note("The same credential, used for a different export:");
     match verify_federated_call(
-        &credential, &signature, "invoice.status", body, &bundle, &policy, &call_policy, now_ms + 1_000,
+        &credential, &signature, &alpha, "invoice.status", body, &trust, &policy, &call_policy, now_ms + 1_000,
     ) {
         Err(CallRefusal::WrongExport { authorised, requested }) => note(format!(
             "refused — authorises {authorised:?}, asked for {requested:?}. Binding only the caller",
@@ -155,22 +157,32 @@ fn main() {
     note("Someone on the path between the two domains rewrites the amount and forwards it:");
     let tampered = br#"{"jsonrpc":"2.0","method":"tasks/send","params":{"invoice":"INV-4471","amount_pence":2190000}}"#;
     match verify_federated_call(
-        &credential, &signature, "invoice.submit", tampered, &bundle, &policy, &call_policy, now_ms + 1_000,
+        &credential, &signature, &alpha, "invoice.submit", tampered, &trust, &policy, &call_policy, now_ms + 1_000,
     ) {
         Err(CallRefusal::BodyMismatch) => {
             note("refused — the credential binds a different body than the one that arrived.");
             note("The header is untouched and still verifies: the signature is genuine, the");
-            note("principal is real, the export is right. Only the payload moved — which until");
-            note("this binding existed was enough, and the £21,900 invoice would have been");
-            note("accepted as authentically beta's, then recorded as such in the evidence.");
+            note("principal is real, the export is right. Only the payload moved.");
         }
         other => note(format!("unexpected: {other:?}")),
     }
-    note("");
-    note("A partner that predates the binding sends no digest at all. That is accepted while");
-    note("`CallPolicy::require_body_binding` is false — a rolling-upgrade window, and one that");
-    note("gives no protection against an attacker, who would simply strip the field. Turn it on");
-    note("once every partner has upgraded.");
+    note("A call whose credential binds no body at all is refused too: there is no setting for it.");
+
+    // ── 4c. the same credential, at another partner ───────────────────────────────────────────
+    substep("4c", "…and the DOMAIN it is made for, or alpha could spend it elsewhere");
+
+    note("Gamma trusts beta too, and exports an `invoice.submit` of its own. Alpha holds a genuine");
+    note("credential of beta's — beta just sent it — and passes it on, body and all:");
+    let gamma = DomainId::new("gamma.example").expect("valid domain id");
+    let gamma_policy = DomainPolicy { domain: gamma.clone(), ..policy.clone() };
+    match verify_federated_call(
+        &credential, &signature, &gamma, "invoice.submit", body, &trust, &gamma_policy, &call_policy, now_ms + 1_000,
+    ) {
+        Err(CallRefusal::WrongDestination { made_for, this_domain }) => {
+            note(format!("refused — made for {made_for}, presented at {this_domain}."));
+        }
+        other => note(format!("unexpected: {other:?}")),
+    }
 
     // ── 5. budgets and failover ───────────────────────────────────────────────────────────────
     step(5, "Two gateways, per-partner budgets, and what a silence means");
@@ -289,16 +301,11 @@ fn self_signed_cert(name: &str) -> Vec<u8> {
     params.self_signed(&key).expect("self-signed").der().to_vec()
 }
 
-// ── signing helpers ───────────────────────────────────────────────────────────────────────────
+// ── the demo's key ───────────────────────────────────────────────────────────────────────────
 
 #[cfg(feature = "tls")]
 fn keypair() -> (ed25519_dalek::SigningKey, [u8; 32]) {
     let sk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
     let pk = sk.verifying_key().to_bytes();
     (sk, pk)
-}
-
-#[cfg(feature = "tls")]
-fn sign(sk: &ed25519_dalek::SigningKey, msg: &[u8]) -> Vec<u8> {
-    mycelium_core::tls::sign_bytes(sk, msg).to_vec()
 }

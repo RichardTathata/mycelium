@@ -148,6 +148,10 @@ test-overlay:
 	$(COMPOSE_OVERLAY) up -d --build
 	@$(COMPOSE_OVERLAY) logs -f runner & \
 	EXIT=$$(docker wait mycelium-overlay-runner); \
+	if [ "$$EXIT" != "0" ]; then \
+	    echo "── runner failed: node logs (last 1000 lines each, #877) ──"; \
+	    $(COMPOSE_OVERLAY) logs --timestamps --tail 1000 overlay-a overlay-b overlay-c 2>/dev/null || true; \
+	fi; \
 	$(COMPOSE_OVERLAY) down -v --remove-orphans 2>/dev/null || true; \
 	exit $$EXIT
 

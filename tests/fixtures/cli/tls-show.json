@@ -8,6 +8,8 @@
       "kind": "node",
       "names": "127.0.0.1:7973",
       "key_id": "<sha256>",
+      "endorsement": "valid",
+      "first_issued_ms": "<ms>",
       "issued_by": "<contains: CA generation 0>",
       "not_after_ms": 4070908800000,
       "days_left": "<days>"
@@ -36,6 +38,7 @@
       "kind": "client",
       "names": "token:fleet/svc",
       "key_id": "<sha256>",
+      "first_issued_ms": "<ms>",
       "issued_by": "<contains: CA generation 0>",
       "not_after_ms": 4070908800000,
       "days_left": "<days>"
@@ -43,6 +46,11 @@
     {
       "path": "${CA}/client-fleet-svc.key.pem",
       "kind": "client_key"
+    },
+    {
+      "path": "${CA}/issued.jsonl",
+      "kind": "issue_list",
+      "issued_keys": 2
     }
   ]
 }

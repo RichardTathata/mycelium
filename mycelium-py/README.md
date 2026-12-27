@@ -527,14 +527,15 @@ what matters at the SDK boundary is that the fields below are already this vocab
 ```python
 rcpt = agent.set("config/endpoint", b"https://api.v2/")   # since 0.2.5: the receipt, not None
 rcpt.operation_id        # rung 1: the write's stable identity on the gateway node
-rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" (None on a pre-v2.16.0 gateway)
+rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" (None on a pre-v2.16.0 gateway)
 rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")
 
-res.local_durability     # rung 2: "on_disk" | "buffered" | "not_configured" | "failed"
+res.local_durability     # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown"
 res.on_disk              # True ONLY for "on_disk" — the one state that establishes durability
 res.local_durability_error   # why, when it is "failed"
+res.local_durability_detail  # which wait ran out, when it is "unknown"
 ```
 
 Read each state precisely, because each is a different operational fact:
@@ -547,6 +548,8 @@ Read each state precisely, because each is a different operational fact:
 - **`failed`** — durability was **not established**. That is not the same as *the record is
   absent*: the log writes before it syncs, so the bytes may or may not be there and a replay may
   restore them. Nothing is promised in either direction.
+- **`unknown`** — that node's log **had not answered** when the write stopped waiting for it. The record may be on disk,
+  or reach it later. Neither durable nor failed: `local_durability_detail` says which wait ran out.
 
 **A timeout is not a negative.** `set_with_min_acks` raising `TimeoutError` means fewer peers
 *answered* in time — unreachable, mid-restart, or already holding a newer value all look the same
@@ -566,7 +569,7 @@ and may lag by up to one anti-entropy round.
 ```python
 rcpt = agent.set("config/endpoint", b"https://api.v2/")   # since 0.2.5: the receipt, not None
 rcpt.operation_id        # rung 1: the write's stable identity on the gateway node
-rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" (None on a pre-v2.16.0 gateway)
+rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" (None on a pre-v2.16.0 gateway)
 rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")
@@ -724,6 +727,11 @@ reply = fed.call("partner.example", "invoice.status", "INV-42")
 **Who the partner sees.** The credential names *the principal your bearer resolved to at your own
 gateway* — never the node, never a service account. With no token model configured that principal
 is `anonymous`, which is honest and usually not what you want in a partner's records.
+
+**The partner's name matters.** Your node signs the name it was given for the partner into every credential, and the
+partner refuses any name but its own. That, like a partner on another major release, arrives as `refused` with
+`partner_status` 400 or 401 in the body and the partner's reason in the detail: a setting for your operator, not a retry. So is `catalogue` from
+`connect`: the answer was not signed by the key your node holds for that partner, and nothing in it was relied on.
 
 **Reading a refusal** — two fields, not the message:
 
