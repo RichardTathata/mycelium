@@ -367,6 +367,8 @@ nobody has met. Audit verification still reads the history set.
   Sixty-four a fold and a shared memory cleared at 4,096 hid a genuine record for good. What this node writes or carries is counted
   directly. The watcher rests as long as each pass took (`start_identity_watcher`); a caller that waits for its own
   answer never does, since it folds on its own thread.
+- **A scan for one node's records walks all of `sys/`** (`scan_kv_prefix` has an index by the first path segment only). In a loop over
+  nodes it costs the square, and names are free to invent: read once and group (`rows_by_node`, `all_counted_revocations`).
 - **A task that serves several channels in a fixed order starves the later ones** when a pass outlasts the pause between two changes: take
   every channel that has something in each pass (`start_identity_watcher`).
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the

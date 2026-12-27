@@ -669,14 +669,15 @@ pub(super) struct RevokedQuery {
 #[cfg(feature = "tls")]
 pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<RevokedQuery>) -> Response {
     use base64::Engine as _;
-    let nodes = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
-        Some(Ok(n)) => vec![n],
+    use crate::agent::revocation::{all_counted_revocations, counted_revocations};
+    let counted = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Ok(n)) => { let of = counted_revocations(&ctx.agent_ctx, &n); vec![(n, of)] }
         Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
-        None => crate::agent::revocation::revocation_nodes(&ctx.agent_ctx),
+        None => all_counted_revocations(&ctx.agent_ctx),
     };
     let hex = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut out = Vec::new();
-    for signed in nodes.iter().flat_map(|n| crate::agent::revocation::counted_revocations(&ctx.agent_ctx, n)) {
+    for signed in counted.iter().flat_map(|(_, of)| of) {
         let r = &signed.revocation;
         let mut entry = json!({
             "node": r.node_id.to_string(),
@@ -693,7 +694,7 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
         }
         out.push(entry);
     }
-    for signed in nodes.iter().flat_map(|n| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
+    for signed in counted.iter().flat_map(|(n, _)| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
         let mut entry = ca_revocation_json(&signed);
         if q.records {
             entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));

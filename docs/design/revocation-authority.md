@@ -277,7 +277,9 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
   fold goes on where this one stopped. So a pile of junk delays a genuine record, and does not hide it
   (`identity_records_over_cap` counts what was put off).
 - **At most 16 anchored keys per node,** newest first issue first.
-- **Not done, and stated:** the fold walks every node with records on each change (coalesced by single-flight). It
+- **The store is read once for all nodes** (`rows_by_node`): three walks, however many names its paths hold. So a judging grows with the
+  records, and not with the square of the names, which any member can invent.
+- **Not done, and stated:** the fold judges every node with records on each change (coalesced by single-flight). It
   does not recompute only the node that changed. The work is bounded per node by the caps above.
 
 ## 8. Test plan, as built
