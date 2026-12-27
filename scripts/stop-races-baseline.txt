@@ -1,6 +1,7 @@
 # Recorded waits that race no stop of the node, and what each races (scripts/check-stop-races.py, #1107).
 # site: the file and the function. A loop does not belong here: it looks at its stop first.
 mycelium-core/src/persistence.rs::wal_writer_task | its channel: the writer's stop is a message in it, taken before the timer, and it stops after every task that appends; the first tick, immediate
+mycelium-core/src/writer.rs::retire_peer_writer | the end of one retired writer, at its bound; a stopping node's writers end by themselves
 mycelium-wasm-host/src/activation_egress.rs::run | one read of the socket table, abandoned at its bound
 mycelium-wasm-host/src/activation_egress.rs::start | one connection until it has authenticated; it ends with the proxy
 mycelium-wasm-host/src/activation_egress.rs::connect | one dial, at its bound; then one tunnel, which ends when either side does
@@ -14,6 +15,7 @@ src/agent/http/mcp_provide.rs::call_handler | an answer already on its way, at a
 src/agent/http/served_call.rs::run | one parked call: its answer, its age, or its own cancellation
 src/agent/lifecycle.rs::released_within | the release of a stopped node's files, at a bound
 src/agent/lifecycle.rs::start_identity_maintenance | nothing: the first tick, immediate, before the loop
+src/agent/lock_service.rs::renewed | one renewal of a lock just taken, at its bound; the caller owns the wait
 src/agent/state_machine.rs::await_grant | the write of a grant, at the grant's expiry; the caller owns the wait
 src/bin/skillrunner/main.rs::run | nothing: tokio's own interval, not recorded; it ends with the process
 src/consensus.rs::pull_manifest | the peers' answers, at a bound

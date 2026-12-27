@@ -941,6 +941,7 @@ pub(super) fn log_group_task(
             if last_renew.elapsed() >= renew_every {
                 let began = mycelium_core::sim_seam::mono_instant();
                 let still = tokio::select! { biased;
+                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
                     _ = &mut lapsed => None,
                     _ = overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()) => claimed_until(began),
                 };
@@ -965,11 +966,12 @@ pub(super) fn log_group_task(
                     "value_b64": base64::engine::general_purpose::STANDARD.encode(&row.value),
                 });
                 tokio::select! { biased;
+                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
                     _ = &mut lapsed => {
                         active.store(false, std::sync::atomic::Ordering::Release);
                         return;
                     }
-                    sent = crate::agent::capability_ops::send_unless_shutdown(&tx, (data, row), &mut shutdown) => if !sent { return; },
+                    sent = tx.send((data, row)) => if sent.is_err() { return; },
                 }
             } else {
                 // Idle: the drain loop otherwise only notices a disconnected client via a failed
