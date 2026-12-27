@@ -270,15 +270,16 @@ reported as `audit_unverified`, never sealed over). Seal a checkpoint with the *
   every pin a partner holds for it), restart the node with it, then call the old key stolen.
 - **A thief who has a node's current key** can end that node's older keys, with any time, and so discredit their history. The CA's
   revocation of the current key undoes it, except for what the thief dates before the time you give.
+- **The node itself, for its own records.** A node goes on accepting its *current* key for itself after that key was revoked, by the
+  CA too: a call its own gateway sends to a tool on the same node is still served, until the node rotates or restarts with another
+  key. Every other node refuses the key once the revocation reaches it. So restart the node with a new certificate, or stop it.
 - **Anti-entropy** entries carry no author and no signature, so a revocation cannot reach them. (An unsigned
   `Data` frame is refused at every TLS node since row F2 — `deprecations.md` §40.)
 - **A node whose certificate does not name it** (no `mycelium://<node>`; `tls issue` never makes one) is trusted for
   nothing by its peers: none of its keys signs anything they accept.
 
-**Ownership limit (by design):** only the node itself, holding its *current* key, can revoke
-its own keys — the coordinator-free trade-off. A **fully-compromised or offline** node is the
-operator's case, below; an earlier version of this paragraph said that mechanism was *not yet
-provided*, which stopped being true with member removal (C5, v2.15.0).
+**Who can end a node's keys:** the node itself, under a key it was certified for later; and the fleet's CA, for any key of any node,
+with the node running or not. No other member can, whatever it writes.
 
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation

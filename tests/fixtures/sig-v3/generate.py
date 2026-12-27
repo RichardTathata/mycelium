@@ -33,7 +33,7 @@ DOMAINS = [
     ('ca/key-endorsement', PAIR, FLEET), ('ca/key-revocation', PAIR, FLEET), ('ca/succession', PAIR, FLEET),
     ('identity/revocation', PAIR, FLEET), ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
-    ('call/envelope', ED, FLEET), ('call/exchanged-token', ED, FLEET), ('call/client', ED, FLEET),
+    ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
     ('grant/use', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
     ('mandate/checkpoint', ED, FLEET), ('federation/call', ED, NONE), ('federation/catalogue', ED, NONE),
@@ -195,6 +195,42 @@ def lay_out(suite: int, domain: str, scope: int, scope_id: bytes, key_id: bytes,
             + struct.pack('<Q', len(payload)) + payload)
 
 
+def text(value: str) -> bytes:
+    return struct.pack('<I', len(value.encode())) + value.encode()
+
+
+# What a caller envelope states. The digest is of `application_payload`, the bytes the call hands to its handler.
+CALLER = {
+    'principal': 'oidc:https://idp.example/alice', 'gateway': '10.0.0.1:7946', 'scopes': ['mcp:invoke', 'kv:read'],
+    'issued_at_ms': 1735214400123, 'application_payload': '{"aisle":4}', 'id': 113718690000000001,
+    'target': '10.0.0.2:7946', 'kind': 'skill.invoke', 'resource': 'skill:depot/dispatch@10.0.0.2:7946',
+    # What travels beside the statement: any JSON here, for its layout is its own record's.
+    'm': {'grant': {'mandate': {'term': 'r1'}, 'signature': 'c2ln'}, 'possession': 'cHJvb2Y='},
+    'cm': {'term': 'c113718690000000001'},
+    'cs': {'k': 'a2V5', 'sig': 'c2ln'},
+    'cn': {'t': 1735214400000, 'i': '00000000000000ff', 'c': 7},
+    'ot': 'eyJhbGciOiJSUzI1NiJ9.e30.c2ln',
+}
+
+
+def beside(c: dict) -> bytes:
+    """`json.dumps` with sorted names and no spaces is RFC 8785 for the strings, integers and names used here."""
+    return b''.join(bytes([c[k] is not None]) + text('' if c[k] is None else json.dumps(c[k], sort_keys=True, separators=(',', ':')))
+                    for k in ('m', 'cm', 'cs', 'cn')) + bytes([c['ot'] is not None]) + text(c['ot'] or '')
+
+
+def caller_envelope(c: dict) -> bytes:
+    resource = c['resource']
+    return (text(c['principal']) + text(c['gateway']) + struct.pack('<I', len(c['scopes'])) + b''.join(map(text, c['scopes']))
+            + struct.pack('<Q', c['issued_at_ms']) + hashlib.sha256(c['application_payload'].encode()).digest()
+            + struct.pack('<Q', c['id']) + text(c['target']) + text(c['kind'])
+            + bytes([resource is not None]) + text(resource or '') + hashlib.sha256(beside(c)).digest())
+
+
+# The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
+STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}])}
+
+
 def flipped(carried: bytes, at: int) -> dict:
     """The carried signature with the lowest bit of byte `at` changed, as pieces."""
     return {'carried': [{'at': 0, 'len': at}, {'hex': bytes([carried[at] ^ 1]).hex()}, {'at': at + 1, 'len': len(carried) - at - 1}]}
@@ -253,12 +289,14 @@ def vector_file(signer: Signer, domain: str, suite: int, scope: int) -> dict:
     key_id = hashlib.sha256(b'mycelium/key/v3\0' + bytes([suite]) + public).digest()
     scope_id = FLEET_ID if scope != NONE else bytes(32)
     vectors = []
-    for payload in (b'a payload of ' + domain.encode() + b'\0\xff\r\n', b''):
+    layout, stated = STATED.get(domain, (None, [None, None]))
+    payloads = [layout(s) for s in stated] if layout else [b'a payload of ' + domain.encode() + b'\0\xff\r\n', b'']
+    for payload, states in zip(payloads, stated):
         signed = lay_out(suite, domain, scope, scope_id, key_id, payload)
         carried = bytes([suite]) + key_id[:8] + b''.join(signer.sign(h, signed) for h in HALVES[suite])
         if suite == P256:
             carried = carried[:9] + p256_with_s(carried[9:], low=True)
-        vectors.append({'payload_hex': payload.hex(), 'signed_bytes_hex': signed.hex(), 'signature': base64.b64encode(carried).decode()})
+        vectors.append({**({'states': states} if states else {}), 'payload_hex': payload.hex(), 'signed_bytes_hex': signed.hex(), 'signature': base64.b64encode(carried).decode()})
     return {
         'domain': domain, 'suite': suite, 'scope_kind': scope, 'scope_id_hex': scope_id.hex(),
         'secret_hex': {h: {'ed25519': ED_SEED, 'ml-dsa-65': ML_DSA_SEED, 'p256': P256_SCALAR}[h].hex() for h in HALVES[suite]},

@@ -25,8 +25,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// Signatures checked in one pass over a node. When more wait, another pass follows at once (`IdentityLedger::more`).
+/// Signatures checked for one node while others wait for the judging. When more wait, another pass follows by itself
+/// (`IdentityLedger::more`), and checks as many as [`slice`] says before it takes that lock.
 const FRESH_PER_PASS: usize = 64;
+
+/// **How many records of one node a pass checks for the first time, before it takes the judging lock**: a quarter of those it knows,
+/// or none where [`FRESH_PER_PASS`] is as many. Each pass reads the whole pile, so with a fixed number the time would grow with the
+/// square of the pile.
+pub(crate) fn slice(known: usize) -> usize {
+    if known / 4 > FRESH_PER_PASS { known / 4 } else { 0 }
+}
 
 /// A record this node has counted, and whether the journal holds it.
 #[derive(Clone)]
@@ -40,12 +48,15 @@ struct Held {
 pub(crate) struct CaEnded {
     by_node: papaya::HashMap<NodeId, Vec<Held>>,
     /// The store's records that no CA here signed.
-    refused: Judged<()>,
+    pub(super) refused: Judged<()>,
 }
 
 /// What this node found when it checked a node's records, by the hash of path and bytes. **It covers exactly the records the last
 /// pass saw**, so it is as large as what the store holds, and no pile of junk pushes out what is known of the rest.
-pub(crate) struct Judged<T>(papaya::HashMap<NodeId, Arc<HashMap<[u8; 32], Verdict<T>>>>);
+pub(crate) struct Judged<T>(papaya::HashMap<NodeId, Arc<Verdicts<T>>>);
+
+/// One node's, by the hash of path and bytes.
+pub(crate) type Verdicts<T> = HashMap<[u8; 32], Verdict<T>>;
 
 impl<T> Default for Judged<T> {
     fn default() -> Self {
@@ -69,11 +80,24 @@ impl<T> Verdict<T> {
 }
 
 impl<T> Judged<T> {
-    pub(crate) fn of(&self, node: &NodeId) -> Arc<HashMap<[u8; 32], Verdict<T>>> {
+    pub(crate) fn of(&self, node: &NodeId) -> Arc<Verdicts<T>> {
         self.0.pin().get(node).cloned().unwrap_or_default()
     }
 
-    pub(crate) fn keep(&self, node: &NodeId, seen: HashMap<[u8; 32], Verdict<T>>) {
+    /// Forget the nodes that are not among `visited`: a fold comes to them no more, since nothing in the store or the memory names them.
+    pub(crate) fn only(&self, visited: &HashSet<&NodeId>) {
+        let maps = self.0.pin();
+        for node in maps.keys().filter(|node| !visited.contains(node)).cloned().collect::<Vec<_>>() {
+            maps.remove(&node);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn nodes_for_test(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn keep(&self, node: &NodeId, seen: Verdicts<T>) {
         if seen.is_empty() { self.0.pin().remove(node); } else { self.0.pin().insert(node.clone(), Arc::new(seen)); }
     }
 }
@@ -138,11 +162,31 @@ impl CaEnded {
     }
 }
 
-/// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys. A value that is no
-/// such record, or lies at another path than its own, costs a parse and no signature.
-pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Ends {
+/// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys. `ahead`: what
+/// [`check_ahead`] found.
+pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Verdicts<()>) -> Ends {
     let ledger = &ctx.identity_ledger;
-    let (held, generation, now) = (&ledger.ca_ended, tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms());
+    let (seen, waiting) = look(ctx, tls, node, ahead, FRESH_PER_PASS);
+    ledger.ca_ended.refused.keep(node, seen);
+    if waiting > 0 {
+        ledger.over_cap.fetch_add(waiting, Ordering::Relaxed);
+        ledger.more.notify_one();
+    }
+    ledger.ca_ended.of(node)
+}
+
+/// Where a large pile is known for `node`, check the next [`slice`] of it, holding no lock.
+pub(crate) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Verdicts<()> {
+    match slice(ctx.identity_ledger.ca_ended.refused.of(node).len()) {
+        0 => HashMap::new(),
+        most => look(ctx, tls, node, &HashMap::new(), most).0,
+    }
+}
+
+/// Count the genuine records in the store and say which are not, with at most `most` signatures; and how many are left. A value that
+/// is no such record, or lies at another path than its own, costs a parse and no signature.
+fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Verdicts<()>, most: usize) -> (Verdicts<()>, u64) {
+    let (held, generation, now) = (&ctx.identity_ledger.ca_ended, tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms());
     let counted: HashSet<String> = held.records(node).iter().map(SignedCaRevocation::path).collect();
     let (before, mut seen, mut fresh, mut waiting) = (held.refused.of(node), HashMap::new(), 0usize, 0u64);
     for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CA_REVOCATION_PREFIX}{node}/")) {
@@ -150,13 +194,13 @@ pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Ends {
             continue;
         }
         let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
-        if let Some(known) = before.get(&digest).filter(|v| v.holds(generation, now)) {
+        if let Some(known) = [&*before, ahead].iter().filter_map(|m| m.get(&digest)).find(|v| v.holds(generation, now)) {
             seen.insert(digest, *known);
             continue;
         }
         let read = SignedCaRevocation::decode(&bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == *path);
         let (at, signed) = match &read {
-            Some(_) if fresh == FRESH_PER_PASS => {
+            Some(_) if fresh == most => {
                 waiting += 1;
                 continue;
             }
@@ -171,12 +215,7 @@ pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Ends {
             None => drop(seen.insert(digest, Verdict { generation: at, again_ms: u64::MAX, said: () })),
         }
     }
-    held.refused.keep(node, seen);
-    if waiting > 0 {
-        ledger.over_cap.fetch_add(waiting, Ordering::Relaxed);
-        ledger.more.notify_one();
-    }
-    held.of(node)
+    (seen, waiting)
 }
 
 fn count(ctx: &TaskCtx, tls: &NodeTls, signed: &SignedCaRevocation) {

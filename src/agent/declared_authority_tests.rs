@@ -705,7 +705,7 @@ async fn door_answers(tag: &str, unit: Option<&str>, call: MemberCall, make: imp
         }
         MemberCall::Skill(ns, name) => {
             let me = crate::agent::gateway_caller::node_principal(&id);
-            let framed = crate::agent::gateway_caller::frame_with_context_and_mandate(&a.task_ctx, &id, &me, &[], bytes::Bytes::from(payload), None, Some(&format!("skill:{ns}/{name}@{id}")))
+            let framed = crate::agent::gateway_caller::frame_with_context_and_mandate(&a.task_ctx, &id, &kind, &me, &[], bytes::Bytes::from(payload), None, Some(&format!("skill:{ns}/{name}@{id}")))
                 .expect("the envelope fits");
             crate::agent::rpc::rpc_call_framed(&a.task_ctx, id.clone(), Arc::from(kind.as_str()), framed, within).await
         }

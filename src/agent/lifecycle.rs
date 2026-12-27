@@ -1479,17 +1479,8 @@ impl GossipAgent {
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
                 // store holds this node's value), so a tombstone hides the node for at most one period, not until a
                 // restart.
-                //
-                // Post-360 row E: every envelope this node frames carries an id, so a provider may refuse
-                // an id-less one in this node's name as a replay with the id stripped. The marker is this
-                // node's signed, dated statement, re-asserted so a provider honours it only while it is
-                // fresh; it is never tombstoned — at shutdown it lapses on its own, after this node's last
-                // envelopes can no longer be replayed.
-                #[cfg(feature = "tls")]
-                let id_key: Arc<str> = Arc::from(super::gateway_caller::id_marker_key(&ctx.node_id).as_str());
-                // One ticker for both (ID_MARKER_REFRESH_MS is CALLER_CONTEXT_MARKER_REFRESH_MS, 60 s).
                 let mut ticker = mycelium_core::sim_seam::interval_ms(
-                    "caller-context-markers", super::gateway_caller::marker_refresh_ms(&ctx),
+                    "caller-context-marker", super::gateway_caller::marker_refresh_ms(&ctx),
                     tokio::time::MissedTickBehavior::Skip,
                 );
                 loop {
@@ -1497,10 +1488,6 @@ impl GossipAgent {
                         _ = srx.wait_for(|v| *v) => return,
                         _ = ticker.tick() => {
                             super::gateway_caller::publish_caller_context_marker(&ctx);
-                            #[cfg(feature = "tls")]
-                            if let Some(v) = super::gateway_caller::id_marker_value(&ctx) {
-                                let _ = kv_set(&ctx, Arc::clone(&id_key), v);
-                            }
                         }
                     }
                 }
@@ -1960,43 +1947,7 @@ impl GossipAgent {
         let ctx         = Arc::clone(&self.task_ctx);
         self.spawn_task(async move {
             let mut shutdown_rx = shutdown_rx;
-            // A pile of records is checked a slice at a time, and the other tasks get their turn between.
-            let mut more = false;
-            loop {
-                if std::mem::take(&mut more) {
-                    tokio::task::yield_now().await;
-                }
-                tokio::select! { biased;
-                    _ = shutdown_rx.wait_for(|v| *v) => break,
-                    res = rx.changed() => { if res.is_err() { break; } }
-                    res = rev_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        super::revocation::refresh(&ctx);
-                        continue;
-                    }
-                    res = ca_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::revocation::refresh(&ctx);
-                        continue;
-                    }
-                    _ = ctx.identity_ledger.more.notified() => {
-                        super::revocation::refresh(&ctx);
-                        more = true;
-                        continue;
-                    }
-                    res = client_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::client_cert::refresh(&ctx);
-                        continue;
-                    }
-                    res = commit_rx.changed() => {
-                        if res.is_err() { break; }
-                        super::ca_commit::scan(&ctx);
-                        super::revocation::republish_own(&ctx, &ctx.identity_ledger);
-                        continue;
-                    }
-                }
+            let resync = || {
                 // Re-sync from one store snapshot, so a decision never straddles a write.
                 let store_guard = kv_state.store.pin();
                 let mut nodes: Vec<crate::node_id::NodeId> = Vec::new();
@@ -2019,6 +1970,60 @@ impl GossipAgent {
                 super::revocation::refresh(&ctx);
                 // An earlier certificate of this node's own may have come from a peer.
                 super::revocation::retire_replaced(&ctx);
+            };
+            // **After each piece of work this task rests for as long as it took**, so a member that writes records without
+            // end keeps it busy half the time and no more. What changes meanwhile is not lost: each of these channels
+            // remembers that something changed, and one pass takes up all of it. Whoever waits for an answer of its own
+            // folds on its own thread, and never rests (`revocation::refresh_through`, `GossipAgent::change_roots`).
+            let mut rest_ms = 0;
+            loop {
+                if rest_ms > 0 {
+                    tokio::select! { biased;
+                        _ = shutdown_rx.wait_for(|v| *v) => break,
+                        _ = mycelium_core::sim_seam::sleep_ms("identity/watcher-rest", rest_ms) => {}
+                    }
+                }
+                // Which kind woke it, and then every other that has something: were only the first served, a kind that changes
+                // without a pause would starve those after it.
+                let (mut identity, mut revocation, mut by_ca, mut client, mut commitment) = (false, false, false, false, false);
+                let open = tokio::select! { biased;
+                    _ = shutdown_rx.wait_for(|v| *v) => break,
+                    res = rx.changed() => { identity = true; res.is_ok() }
+                    res = rev_rx.changed() => { revocation = true; res.is_ok() }
+                    res = ca_rx.changed() => { by_ca = true; res.is_ok() }
+                    _ = ctx.identity_ledger.more.notified() => { by_ca = true; true }
+                    res = client_rx.changed() => { client = true; res.is_ok() }
+                    res = commit_rx.changed() => { commitment = true; res.is_ok() }
+                };
+                if !open {
+                    break;
+                }
+                for (due, rx) in [(&mut identity, &mut rx), (&mut revocation, &mut rev_rx), (&mut by_ca, &mut ca_rx), (&mut client, &mut client_rx), (&mut commitment, &mut commit_rx)] {
+                    if rx.has_changed().unwrap_or(false) {
+                        rx.mark_unchanged();
+                        *due = true;
+                    }
+                }
+                let began = mycelium_core::sim_seam::mono_now_ns();
+                // Those that take no signature of the pile first. `resync` ends with what the other two do.
+                if client {
+                    super::client_cert::refresh(&ctx);
+                }
+                if commitment {
+                    super::ca_commit::scan(&ctx);
+                }
+                if (commitment || revocation) && !identity {
+                    super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                }
+                if identity {
+                    resync();
+                } else if revocation || by_ca {
+                    super::revocation::refresh(&ctx);
+                }
+                let took = mycelium_core::sim_seam::mono_since(began);
+                rest_ms = took.as_millis() as u64;
+                #[cfg(test)]
+                ctx.identity_ledger.watcher_busy_ns.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
             }
         });
     }

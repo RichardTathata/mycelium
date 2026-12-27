@@ -1089,9 +1089,17 @@ pub struct SystemStats {
 }
 
 /// The in-flight RPC/bulk correlation map: nonce → (the node the call was sent to, the waiting
-/// oneshot, the registration id of the [`rpc::PendingReply`] that owns the entry). Only a reply from
-/// that node claims the entry; only its owner removes it.
-pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, (crate::node_id::NodeId, tokio::sync::oneshot::Sender<crate::signal::Signal>, u64)>>>;
+/// receiver, the registration id of the [`rpc::PendingReply`] or [`rpc::Replies`] that owns the entry). Only a reply
+/// from that node claims the entry; only its owner removes it.
+pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, (crate::node_id::NodeId, ReplyTo, u64)>>>;
+
+/// Where the reply to a registered call goes.
+pub(crate) enum ReplyTo {
+    /// The first reply, which ends the registration ([`rpc::PendingReply`]).
+    Once(tokio::sync::oneshot::Sender<crate::signal::Signal>),
+    /// Every reply, until its owner ends the registration ([`rpc::Replies`]). Full, a reply is dropped.
+    Every(tokio::sync::mpsc::Sender<crate::signal::Signal>),
+}
 
 // The old 22-field `TaskCtx` God Object has been split (ROADMAP §v2.0 M1): `CoreCtx`
 // (the Layers I+II infrastructure bundle) and `ReplyInterceptor` now live in the
@@ -2087,8 +2095,12 @@ impl GossipAgent {
                         );
                         let mut pending = rp.lock().unwrap_or_else(|e| e.into_inner());
                         match pending.get(&call_nonce) {
+                            Some((expected, ReplyTo::Every(tx), _)) if *expected == sig.sender => {
+                                let _ = tx.try_send(sig.clone());
+                                return true;
+                            }
                             Some((expected, _, _)) if *expected == sig.sender => {
-                                if let Some((_, tx, _)) = pending.remove(&call_nonce) {
+                                if let Some((_, ReplyTo::Once(tx), _)) = pending.remove(&call_nonce) {
                                     let _ = tx.send(sig.clone());
                                 }
                                 return true;
