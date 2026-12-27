@@ -39,6 +39,6 @@ def test_the_causal_fields_travel_in_meta_beside_the_mandate_and_are_absent_othe
 
 
 def test_a_presented_mandate_travels_in_meta_and_is_absent_otherwise():
-    mandate = {"grant": {"mandate": {}, "signature": []}, "possession": "c2ln"}
+    mandate = {"grant": {"mandate": {}, "signature": "c2ln"}, "possession": "c2ln"}
     assert _task_params("t", "depot/dispatch", "go", mandate)["_meta"] == {"mandate": mandate}
     assert "_meta" not in _task_params("t", "depot/dispatch", "go", None)

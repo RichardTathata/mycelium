@@ -7,6 +7,7 @@ is right.
 
 > **Not built yet, for most records.** Signed in this form today are a gateway's
 > [caller envelope](#what-a-caller-envelope-signs), its [window records and a door's use records](#what-a-nodes-own-call-and-grant-records-sign),
+> [grants and revocation checkpoints](#what-a-mandate-signs),
 > the three `federation/` domains, `consensus/message`,
 > `ca/key-endorsement` and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it
 > in a change of its own, and until then is signed as before. The
@@ -221,6 +222,17 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 The reader compares the gateway and the term, or the grant and the door, with the record's key, and allows the keys it trusts
 for the node the record names. A window that fails is absent. A use record that fails reads as a use.
 
+## What a mandate signs
+
+`text` and integers are as above. The fleet is the one that is to accept the record, also when its authority is outside it.
+
+| Domain | Payload, in order |
+|---|---|
+| `mandate/grant` | `text` `mycelium.mandate/grant/1` · `text` holder · `text` the authority that established it · `text` purpose · `text` scope · `u32` count of operations, and each as `text` · `u64` epoch · `text` term · `u64` valid from (ms) · `u64` valid until (ms) |
+| `mandate/checkpoint` | `text` `mycelium.mandate/revocation-checkpoint/1` · `text` authority · `text` scope · `u64` sequence · `u64` issued at (ms) · `u32` count of revoked terms, and each as `text`, in ascending order of their bytes |
+
+The holder's proof of possession is over the SHA-256 of the first payload; it is signed as before.
+
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
@@ -235,7 +247,7 @@ it takes the key itself, and whoever holds the key could sign without it.
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The payloads of `call/envelope`, `call/window` and `grant/use` are of the record's own layout, with what
+signatures, from a script that uses no Mycelium code. The payloads of `call/envelope`, `call/window`, `grant/use`, `mandate/grant` and `mandate/checkpoint` are of the record's own layout, with what
 they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does

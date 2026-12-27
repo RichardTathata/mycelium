@@ -438,7 +438,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
 - **What a door's journal does not survive, stated.** A node restarted **under a new address** is a new door
   with an empty journal (the journal sits under the node's id): it reads uses the old address made from the KV
   only. An entry that does not decode is skipped, logged and counted (`GET /stats`
-  `grant_use_journal_undecoded`), which forgets that use; a deleted
+  `grant_use_journal_undecoded`), which forgets that use; a journal with an entry of Mycelium 2.x refuses the start instead
+  ([§280](../guide/deprecations.md#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)); a deleted
   journal file reads as empty. The journal is read whole at every start and never compacted. A build with
   `gateway` and `tls` and **without `compliance`** runs this path with no member-key view beyond the keys the
   node itself trusts (`trusted_keys`): a marker it cannot verify reads used and is counted `unverifiable`, and its

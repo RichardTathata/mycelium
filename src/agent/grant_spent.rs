@@ -364,10 +364,10 @@ impl SpentDecisions {
         {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             for bytes in existing {
-                match serde_json::from_slice::<Entry>(&bytes) {
-                    Ok(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms()))),
-                    Ok(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
-                    Err(_) => {
+                match super::grant_journals::decode::<Entry>(&bytes) {
+                    Some(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms()))),
+                    Some(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
+                    None => {
                         undecoded += 1;
                         tracing::warn!(journal = %path.display(), "grant-decision journal: an entry did not decode; skipped — the start fence stands for this process");
                     }
@@ -388,7 +388,7 @@ impl SpentDecisions {
     /// file no longer stands for that).
     #[cfg(all(test, feature = "compliance"))]
     pub(crate) fn seed_ran_before_for_test(path: &std::path::Path) {
-        let entry = serde_json::to_vec(&Entry::Answered { key: "grant/seed/ran-before".into(), answer: Answer::Refused, until_ms: 0, at_ms: 0 }).unwrap();
+        let entry = super::grant_journals::encode(&Entry::Answered { key: "grant/seed/ran-before".into(), answer: Answer::Refused, until_ms: 0, at_ms: 0 }).unwrap();
         let mut frame = (entry.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(&entry);
         std::fs::write(path, frame).unwrap();
@@ -457,7 +457,7 @@ impl SpentDecisions {
 
     async fn append(&self, entry: &Entry) -> Result<(), String> {
         let Some(j) = self.journal.load_full() else { return Ok(()) };
-        let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+        let bytes = super::grant_journals::encode(entry)?;
         j.append(bytes).await.map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -530,12 +530,12 @@ impl SpentDecisions {
     async fn compact(&self, now_ms: u64) {
         let Some(j) = self.journal.load_full() else { return };
         let cap = self.hold_cap_ms();
-        let keep: KeepRecord = Box::new(move |bytes: &[u8]| match serde_json::from_slice::<Entry>(bytes) {
-            Ok(Entry::Answered { until_ms, .. }) => until_ms > now_ms,
+        let keep: KeepRecord = Box::new(move |bytes: &[u8]| match super::grant_journals::decode::<Entry>(bytes) {
+            Some(Entry::Answered { until_ms, .. }) => until_ms > now_ms,
             // A withdrawal is kept while an answer it undoes may be: it is no larger than the answer it names.
-            Ok(Entry::Withdrawn { at_ms, .. }) => at_ms.saturating_add(2 * cap) > now_ms,
+            Some(Entry::Withdrawn { at_ms, .. }) => at_ms.saturating_add(2 * cap) > now_ms,
             // An entry that does not decode is kept: it raises the fence at every start until it is understood.
-            Err(_) => true,
+            None => true,
         });
         match j.rewrite(keep).await {
             Ok(RewriteOutcome::Done(_)) => {}

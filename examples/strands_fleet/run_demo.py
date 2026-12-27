@@ -195,6 +195,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     procs["operator"] = subprocess.Popen(
         [NODE], stdout=log.open("w"), stderr=subprocess.STDOUT,
         env={**os.environ, "ROLE": "operator", "OPERATOR_PORT": str(OPERATOR_PORT), "AUTHORITY_SEED": authority_seed,
+             "FLEET_ID": (work / "ca" / "fleet-id").read_text(),
              "APPOINT": "courier"},
     )
     wait_for_line(log, "ready", procs["operator"])

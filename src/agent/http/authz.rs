@@ -1281,6 +1281,7 @@ async fn ae_decide_verified(
                 arguments,
                 presented.as_ref(),
                 now_ms,
+                super::super::fleet_of(ctx),
                 &super::gateway_member_keys(ctx),
             )
         }

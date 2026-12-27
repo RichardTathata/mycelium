@@ -148,6 +148,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
+- **Breaking: a grant and a revocation checkpoint are signed for one fleet** (`deprecations.md` §280), in the signing envelope, as
+  `mandate/grant` and `mandate/checkpoint`: one of another fleet counts for nothing, also under the same authority's key. An
+  authority signs with the fleet's id (`SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`), and a verifier takes its
+  own. In JSON the signature is one base64 string; the TypeScript type `SignedMandateGrant.signature` changes with it, from
+  `number[]` to `string`. A node without `[tls]` establishes no mandate.
+- **A gateway that restarted can cancel an earlier call from either of its two signed records**, the call's window or its checkpoint. One
+  that a member had written over made the call unknown.
+- **A node with a grant journal of 2.x does not start** (§280). `grants/uses.journal` and `grants/decisions.journal` mark their entries as
+  3.0's; the refusal, and `mycelium doctor`, name the file and what to do.
 - **A gateway's record of a call's window, and a door's record that a grant was used, count in their own fleet only.** Both are
   signed in the signing envelope, as `call/window` and `grant/use`. The window names its gateway, and a use record always states
   the end of the grant's window. Gone with the forms before: the reading `legacy` of `GET /stats` `grant_use` and

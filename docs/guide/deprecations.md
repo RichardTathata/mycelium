@@ -221,6 +221,7 @@ the notice.
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 | 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
+| 280 | a node with `[persistence]` that served or decided grants under 2.x; an authority outside the fleet that signs mandates or revocation checkpoints; Rust code that builds a `SignedMandateGrant` or a `SignedRevocationCheckpoint`, or calls `GrantVerifier::check`, `check_call_mandate`, `RevocationView::offer`, `filter_protected`, `ExecutionAuthority::assess*` or `offer_checkpoint`; a TypeScript program that reads a grant's `signature`; a node that takes mandates without `[tls]` | 3.0.0 | start 3.0 with an empty `base_path`; sign for the fleet's id (`mycelium tls show`); `SignedMandateGrant::sign`, `SignedRevocationCheckpoint::sign`; pass `GossipAgent::fleet_id()`; read a string; configure `[tls]` | **Yes** for the Rust and TypeScript items. **No** for the journal, which refuses the start by name, or for a grant signed the old way, which does not read ([§280](#280-a-grant-and-a-revocation-checkpoint-are-signed-for-one-fleet-and-a-2x-grant-journal-refuses-the-start-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -12834,6 +12835,55 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
   `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
   bytes: `tests/fixtures/wire/13.txt`.
+
+## 280. A grant and a revocation checkpoint are signed for one fleet, and a 2.x grant journal refuses the start (3.0.0)
+
+A mandate's grant and an authority's revocation checkpoint are signed in the [signing envelope](../reference/signatures.md), as
+`mandate/grant` and `mandate/checkpoint`, for **one fleet**. Before, their signatures named none, so a grant of one fleet
+counted in another where the same authority was trusted, or where a node had the same name and key.
+
+**What an operator does.**
+
+1. **Start 3.0 with an empty `base_path`.** A node that finds `grants/uses.journal` or `grants/decisions.journal` with entries of
+   2.x does not start, and `mycelium doctor` says so before: *"… was written by Mycelium 2.x and records which grants were used, in a
+   form 3.0 does not read"*. Those files are why a grant is used once. Read as empty, with no word, they would let one be used
+   again. Moving the directory away forgets the same uses and is safe, because no grant of 2.x verifies in 3.0: none is left that could be
+   used again. Whoever still needs one asks for it again.
+2. **An authority outside the fleet signs for the fleet's id**: 64 hex digits, on the line `fleet` of `mycelium tls show` over the
+   fleet's CA certificate, which is public. One that serves two fleets signs once for each.
+3. **A node that takes mandates has `[tls]`.** Without it a node is in no fleet: a mandate presented there is not established, and
+   the finding says *"this node has no [tls] identity, so it is in no fleet"*. This meets whoever tries mandates in development
+   before certificates: a node with an execution authority, an outside authority's key, and no `[tls]`. The shortest way is one
+   setting, with which the node makes its own CA and certificate at its first start, for development only:
+
+   ```toml
+   [tls]
+   auto_cert_dir = "data/tls"
+   ```
+
+   Then sign for the id that `mycelium tls show data/tls/ca-cert.pem` gives, or `GossipAgent::fleet_id()` after the start. Nodes that are to be one
+   fleet share that CA ([certificates](../operations/cert-rotation.md)).
+
+| Rust, before | Now |
+|---|---|
+| `SignedMandateGrant { mandate, signature: key.sign(&mandate.canonical_bytes()).to_bytes().to_vec() }` | `SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&key), fleet)?` |
+| `SignedRevocationCheckpoint { checkpoint, signature: … }` | `SignedRevocationCheckpoint::sign(checkpoint, &SecretKey::ed25519(&key), fleet)?` |
+| `signature: Vec<u8>` of both | `sig::Signature`; one base64 string in JSON, not an array of numbers |
+| `GrantVerifier::check(.., now_ms, members, external)`, `check_call_mandate`, `RevocationView::offer`, `filter_protected` | the reader's `FleetId` before `members` |
+| `ExecutionAuthority::{assess, assess_arguments, assess_call, offer_checkpoint}(.., now_ms, members)` | `agent.fleet_id()`, an `Option`, before `members`; `None` establishes nothing |
+| `ExecutionGateAuthority::offer_checkpoint(&signed, &members)` (`mycelium-wiki`) | `offer_checkpoint(&signed, fleet, &members)` |
+| a `match` on `UnverifiableReason` | one more: `NoFleet` |
+
+`GossipAgent::offer_revocation_checkpoint` is unchanged. In TypeScript, `SignedMandateGrant.signature` is a `string` where it was
+`number[]`; both SDKs pass the grant on as the gateway gave it, and the possession proof a holder signs is what it was.
+
+**Will the compiler tell me?** Yes for the items in the table and the TypeScript type. No for the journals, for an authority's own signing code in another
+language, or for a node without `[tls]`.
+
+- ***Check:*** `mycelium doctor` names no refusal. In this repository, `cargo test --lib --features compliance,a2a --
+  a_grant_and_a_checkpoint_of_another_fleet a_grant_journal_of_2_x a_grants_and_a_checkpoints_payload`.
+- **Code:** `src/mandate/grant.rs` (`SignedMandateGrant::{sign, authenticity}`), `src/mandate/authority.rs`
+  (`SignedRevocationCheckpoint`), `src/knowledge/issuer.rs` (`verify_record_by`), `src/agent/grant_journals.rs` (`check`).
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

@@ -137,7 +137,9 @@ Human-operator auth, not agent identity.
 federation's three records** (credential, catalogue, descriptor; `src/federation.rs` → `sign_as`, `PartnerKeys`), the consensus
 messages (`src/consensus.rs` → `sign_payload`), the CA's endorsement of a node's key, and two records a node reads back as its
 own: a call's window (`call_issuer::window_payload`) and a grant's use (`UseRecord::payload`), both through
-`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use. The other
+`gateway_caller::{sign_as, signed_by_node}`, which the next conversions can use; a mandate's grant and a
+revocation checkpoint (`SignedMandateGrant::authenticity`, `SignedRevocationCheckpoint::authenticity`), whose keys come from a reader's
+member view or its configured external issuers (`knowledge::issuer::verify_record_by`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for

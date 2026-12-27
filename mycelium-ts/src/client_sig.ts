@@ -190,10 +190,10 @@ export interface Mandate {
   valid_until_ms: number;
 }
 
-/** A grant as `GET /gateway/grants/request/{request}` serves it: the mandate and its issuer's signature bytes. */
+/** A grant as `GET /gateway/grants/request/{request}` serves it: the mandate and its issuer's signature, base64. */
 export interface SignedMandateGrant {
   mandate: Mandate;
-  signature: number[];
+  signature: string;
 }
 
 function concat(chunks: Uint8Array[]): Uint8Array {
