@@ -752,9 +752,10 @@ async fn what_a_node_wrote_stays_its_own_over_a_rotation_and_not_over_a_theft() 
     let cancel = call_issuer::begin_revoke(ctx, &held).map(|p| p.checkpoint.checkpoint.seq);
     let swept = call_issuer::collect(ctx, n.now() + 2 * GRANT_TTL_CAP_SECS * 1_000).await.call_records;
 
-    // The same key, called stolen.
+    // The same key, called stolen, and only since it retired: what is dated before is no more the node's own, for the date is the thief's
+    // to choose.
     let (a, stolen) = (Arc::clone(&n.a), old.verifying_key().to_bytes());
-    tokio::task::spawn_blocking(move || a.revoke_identity_key(stolen, before)).await.unwrap().expect("called stolen");
+    tokio::task::spawn_blocking(move || a.revoke_identity_key(stolen, ended)).await.unwrap().expect("called stolen");
     let after_theft = [own(&release), own(&late(ended))];
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);

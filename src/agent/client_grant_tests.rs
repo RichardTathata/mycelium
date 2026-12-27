@@ -500,7 +500,7 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
 }
 
 /// **Which grants an issuer that replaced its key still revokes**: one made up to the moment the old key retired, and no later one under it;
-/// and none once that key is called stolen, on either route: the issue route takes no checkpoint under it as its own, or under a
+/// and none once that key is called stolen, whatever its date, on either route: the issue route takes no checkpoint under it as its own, or under a
 /// replaced one, so neither blocks an issue. Seen failing first: a checkpoint of sequence 9 under the replaced key made
 /// the issue `already_revoked`.
 #[tokio::test]
@@ -510,7 +510,6 @@ async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_f
     let (a, _ran) = started(&dir, http_port).await;
     let _key = forecaster_key(&a, &dir);
     let old = (*a.task_ctx.tls.get().unwrap().signing_key()).clone();
-    let before = a.task_ctx.hlc.decision_now_ms();
     let mut asked = Vec::new();
     for city in ["Brest", "Vannes", "Lorient"] {
         asked.push(ask_and_issue(http_port, &serde_json::json!({"city": city})).await);
@@ -554,7 +553,7 @@ async fn a_replaced_key_counts_for_a_revocation_up_to_its_end_and_a_stolen_one_f
     block(&open[0]);
     let issued = issue(open[0].clone()).await;
     let (b, stolen) = (Arc::clone(&a), old.verifying_key().to_bytes());
-    tokio::task::spawn_blocking(move || b.revoke_identity_key(stolen, before)).await.unwrap().expect("called stolen");
+    tokio::task::spawn_blocking(move || b.revoke_identity_key(stolen, ended)).await.unwrap().expect("called stolen");
     let revoked_after = revoke(http_port, &request(2)).await;
     block(&open[1]);
     let issued_after = issue(open[1].clone()).await;
