@@ -134,7 +134,7 @@ impl UseRecord {
     }
 
     /// Signed again with `key` as a record of `fleet` (tests).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "compliance"))]
     pub(crate) fn sign_with(&mut self, key: &ed25519_dalek::SigningKey, fleet: sig::FleetId) {
         self.sig = Some(sig::sign(&sig::domain::GRANT_USE, fleet, &sig::SecretKey::ed25519(key), &self.payload()).unwrap().to_base64());
     }
