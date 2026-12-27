@@ -654,8 +654,18 @@ mod tests {
                 assert_eq!(s.len(), 1);
             }
 
-            // While the first signature counts, it stays: a second good one is not news.
+            // Two stolen keys: neither signature counts, and the first one held stays.
+            let neither = view(&a, vec![new_pk, old_pk], vec![new_pk, old_pk]);
+            let mut s = KnowledgeStore::new();
+            s.put_signed(old.clone(), Some(FLEET), &neither, &none).unwrap();
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &neither, &none), Ok(by(old_pk, true)));
+
+            // Put away as revoked, a record is never counted by its first signature, also at a reader for whom that key counts later. A
+            // second one brings it back.
             let both = view(&a, vec![new_pk, old_pk], vec![]);
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &both, &none), Ok(by(new_pk, false)));
+
+            // While the first signature counts, it stays: a second good one is not news.
             let mut s = KnowledgeStore::new();
             s.put_signed(old.clone(), Some(FLEET), &both, &none).unwrap();
             assert_eq!(s.put_signed(new, Some(FLEET), &both, &none), Ok(by(old_pk, false)));
