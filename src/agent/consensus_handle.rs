@@ -24,7 +24,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::helpers::{
     cached_group_members_ctx, compute_quorum_size,
-    kv_get, kv_scan_prefix, kv_set, kv_subscribe, make_consensus_engine_ctx,
+    kv_get, kv_scan_prefix, kv_set, make_consensus_engine_ctx,
     suggest_leader_ctx, declared_electorate_min, resolve_electorate, Electorate};
 use super::opacity::{
     count_opaque_members_ctx, count_opaque_system_ctx, effective_opacity_ctx,
@@ -100,19 +100,37 @@ impl ConsensusHandle {
 
     // ── Consensus ops ────────────────────────────────────────────────────────
 
-    /// Subscribes to committed values for a consensus slot.
+    /// Watches a consensus slot: the receiver holds what [`consensus_get`](Self::consensus_get) reads, from now on.
     ///
-    /// Returns a `watch::Receiver` that fires whenever the slot is committed or
-    /// overwritten. Initial value is the current committed state (or `None`).
-    ///
-    /// **Raw, lagging view**: the receiver watches the legacy `consensus/committed/{slot}` key, which
-    /// the committer still writes (and gossips) for nodes older than 2.32.0 — upgraded learners no
-    /// longer write it from the COMMIT. It fires when that key changes, reflects the stored bytes, and
-    /// applies neither a lease, nor a release, nor the decision record (row A). Treat a change as a
-    /// prompt to read [`consensus_get`](Self::consensus_get), which is authoritative.
+    /// It fires when a decision's record reaches this node (a renewal's too), when a large value arrives after its record, and
+    /// when the decision is released. **It does not fire when a lease runs out**: that is no write, so a reader that waits for
+    /// a leader to be gone reads `consensus_get` at the lease's end. Call it within a tokio runtime; it ends with the node.
     #[must_use]
     pub fn consensus_rx(&self, slot: &str) -> tokio::sync::watch::Receiver<Option<Bytes>> {
-        kv_subscribe(&self.ctx, format!("{}{}", consensus_ns::COMMITTED, slot))
+        // The slot's records, not `consensus/committed/{slot}`: that key can come before the record, and then nothing told the
+        // reader of the record itself.
+        let mut records = mycelium_core::ops::kv_subscribe_prefix(&self.ctx, crate::consensus_life::slot_prefix(slot));
+        let (ctx, slot) = (Arc::clone(&self.ctx), slot.to_string());
+        let read = move || crate::consensus::live_decision(&ctx.kv_state, &slot).map(|d| (d.token, d.value));
+        let mut last = read();
+        let (tx, rx) = tokio::sync::watch::channel(last.as_ref().map(|(_, v)| v.clone()));
+        let mut shutdown = self.ctx.shutdown_tx.subscribe();
+        self.ctx.spawn_task(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|v| *v) => return,
+                    _ = tx.closed() => return,
+                    changed = records.changed() => if changed.is_err() { return },
+                }
+                let now = read();
+                if now != last {
+                    tx.send_replace(now.as_ref().map(|(_, v)| v.clone()));
+                    last = now;
+                }
+            }
+        });
+        rx
     }
 
     /// Returns the **live** committed value for a consensus slot, or `None`.
@@ -122,9 +140,7 @@ impl ConsensusHandle {
     /// window has elapsed reads as `None` — the slot has reopened for
     /// re-proposal. Permanent commitments (the default) never expire.
     pub fn consensus_get(&self, slot: &str) -> Option<Bytes> {
-        crate::consensus::live_committed_value(
-            &self.ctx.kv_state, slot, crate::consensus::causal_now_ms(&self.ctx.hlc),
-        )
+        crate::consensus::live_committed_value(&self.ctx.kv_state, slot)
     }
 
     /// Declares this node's quorum trust slice for `group` (SCP §3.1).
@@ -563,9 +579,7 @@ impl ConsensusHandle {
     /// on a healthy cluster, propagation typically completes in well under one second.
     /// For read-after-write guarantees, poll until the expected value appears.
     pub fn consistent_get(&self, key: &str) -> Option<Bytes> {
-        crate::consensus::live_committed_value(
-            &self.ctx.kv_state, &format!("consistent/{key}"), crate::consensus::causal_now_ms(&self.ctx.hlc),
-        )
+        crate::consensus::live_committed_value(&self.ctx.kv_state, &format!("consistent/{key}"))
             .or_else(|| kv_get(&self.ctx, key))
     }
 
@@ -735,7 +749,8 @@ impl ConsensusHandle {
     /// A leased leadership is renewed by calling again while it is live (the same value re-commits
     /// and refreshes the lease); call every `lease / 3` or so. Once it lapses — the leader died, or
     /// stopped renewing — the slot reopens and the next election decides afresh, setting the lapsed
-    /// leader's acceptance aside. A permanent leadership never lapses: if its leader dies it is
+    /// leader's acceptance aside. **Act as the leader until [`Leadership::deadline`](crate::Leadership::deadline)**, not for a
+    /// term counted from this call: the lease can be one an earlier call began. A permanent leadership never lapses: if its leader dies it is
     /// reported until someone [releases](Self::release_leadership) it, which only the leader can.
     pub async fn elect_leader_with(
         &self,
@@ -748,17 +763,20 @@ impl ConsensusHandle {
         let value = Bytes::from(self.ctx.node_id.to_string().into_bytes());
 
         // Read the AUTHORITATIVE leader from the converged slot — never assume "I committed → I
-        // won". Carries the commit's HLC, which is the fencing token.
-        let read_slot = |this: &Self| -> Option<(NodeId, u64)> {
-            let (raw, hlc) = crate::consensus::live_committed_with_hlc(
-                &this.ctx.kv_state, &slot, crate::consensus::causal_now_ms(&this.ctx.hlc))?;
-            let id = std::str::from_utf8(&raw).ok()?.parse::<NodeId>().ok()?;
-            Some((id, hlc))
+        // won". Carries the fencing token and the end of the lease that was decided.
+        let started = mycelium_core::sim_seam::mono_instant();
+        let leadership = |this: &Self, decided: crate::consensus::LiveDecision| -> Option<Leadership> {
+            let leader = std::str::from_utf8(&decided.value).ok()?.parse::<NodeId>().ok()?;
+            Some(Leadership::read(leader, &decided, &this.ctx.node_id, started, term))
+        };
+        let read_slot = |this: &Self| -> Option<Leadership> {
+            leadership(this, crate::consensus::live_decision(&this.ctx.kv_state, &slot)?)
         };
 
         // `Decided` is this node's own count of votes (`LeadershipBasis`): a leadership another proposer carried through is
         // read from the slot, and `Observed`.
         let cfg = ConsensusConfig { committed_lease_secs: term.lease_secs(), counted_here: true, ..ConsensusConfig::default() };
+        let watch = crate::consensus::OwnClaimWatch::new(&self.ctx.own_claim_watch, &slot, &value);
         match self.group_propose(group, &slot, value.clone(), cfg).await {
             ConsensusResult::Committed { .. } => {
                 // #164 class: an optimistic `Committed` is NOT mutually exclusive on its own — the
@@ -768,19 +786,17 @@ impl ConsensusHandle {
                 let decided = self.await_converged_slot(&read_slot).await;
                 match decided {
                     // Our value survived: a quorum chose it, so this is the strongest rung.
-                    Some((leader, epoch)) if leader.to_string().as_bytes() == value.as_ref() =>
-                        Ok(Leadership { leader, epoch, basis: LeadershipBasis::Decided }),
+                    Some(l) if l.leader == self.ctx.node_id => Ok(Leadership { basis: LeadershipBasis::Decided, ..l }),
                     // Someone else's did: we are reporting what we see, not what we decided.
-                    Some((leader, epoch)) =>
-                        Ok(Leadership { leader, epoch, basis: LeadershipBasis::Observed }),
+                    Some(l) => Ok(l),
                     None => Err(ConsistencyError::Superseded),
                 }
             }
             ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
-                // Another member's acceptor can say that the slot is decided before the decision's record is here (#882).
-                self.await_converged_slot(&read_slot).await
-                    .map(|(leader, epoch)| Leadership { leader, epoch, basis: LeadershipBasis::Observed })
-                    .ok_or(ConsistencyError::Superseded),
+                // Another member's acceptor can say that the slot is decided before the decision's record is here (#882), and
+                // which value it is: an earlier leader's record that comes first is not the winner's (#1201's review).
+                crate::consensus::live_decision_told(&self.ctx, &slot, watch.told()).await
+                    .and_then(|decided| leadership(self, decided)).ok_or(ConsistencyError::Superseded),
             ConsensusResult::Timeout { ballots_tried, .. } =>
                 Err(ConsistencyError::Timeout { ballots_tried }),
             ConsensusResult::TopologyUnsatisfied { .. } =>
@@ -836,8 +852,8 @@ impl ConsensusHandle {
     /// one still gets its full second before giving up.
     async fn await_converged_slot(
         &self,
-        read: &impl Fn(&Self) -> Option<(NodeId, u64)>,
-    ) -> Option<(NodeId, u64)> {
+        read: &impl Fn(&Self) -> Option<crate::agent::overlay_consistent::Leadership>,
+    ) -> Option<crate::agent::overlay_consistent::Leadership> {
         const BUDGET_MS: u64 = 1000;
         const STEP_MS:   u64 = 25;
         let mut waited = 0;
@@ -907,8 +923,7 @@ impl Acquiring {
     /// runs past the lease's end on the clock its readers judge it by.
     fn deadline(&self, env: &crate::consensus_life::Envelope, started: std::time::Instant, ttl: Duration) -> std::time::Instant {
         let began = self.tries.iter().find(|(token, _)| *token == env.token).map_or(started, |(_, began)| *began);
-        let lease = env.expires_at_ms().map_or(ttl, |end| Duration::from_millis(end.saturating_sub(mycelium_core::sim_seam::wall_now_ms())));
-        (began + ttl).min(mycelium_core::sim_seam::mono_instant() + lease)
+        crate::consensus::lease_deadline(Some((began, ttl)), env.expires_at_ms()).unwrap_or(began + ttl)
     }
 
     /// After a lock's proposal committed: the guard, if the decision is ours (row A). Polls (bounded by the old fixed

@@ -200,6 +200,37 @@ export interface CausalOptions {
  */
 export type LocalDurability = "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" | (string & {});
 
+/**
+ * Who leads a group, and **until when** (`electLeaderReceipt`; the Rust `Leadership`).
+ *
+ * `deadline` is on this process's `performance.now()` clock: when a leader must have stopped, or renewed. It is counted from
+ * the moment the request was sent, so it is not past the lease's end, however long the answer took. The two exceptions: the
+ * gateway node's clock was set back while it answered, and this machine slept since, which stops the monotonic clock on most
+ * systems. The end on the wall clock of the node that answered is `expiresAtMs`. Both are `null` for a permanent leadership.
+ */
+export class Leadership {
+  constructor(
+    /** The leader's `"ip:port"`. */
+    readonly leader: string,
+    /** The fencing token: have the resource refuse a lower one. */
+    readonly epoch: bigint,
+    /** `"decided"`: the gateway's node counted a quorum's votes for itself. `"observed"`: it reads who leads. */
+    readonly basis: "decided" | "observed",
+    readonly expiresAtMs: number | null,
+    readonly deadline: number | null,
+  ) {}
+
+  /** What is left until `deadline`, never below 0; `Infinity` for a permanent leadership. */
+  msLeft(): number {
+    return this.deadline === null ? Infinity : Math.max(0, this.deadline - performance.now());
+  }
+
+  /** Whether `deadline` has passed. */
+  isOver(): boolean {
+    return this.msLeft() === 0;
+  }
+}
+
 export class LockGuard {
   /** Opaque guard ID used to release via HTTP. */
   readonly guardId: string;

@@ -2117,6 +2117,8 @@ impl GossipAgent {
         for key in agent_owned_keys {
             let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
         }
+        #[cfg(all(feature = "gateway", feature = "consensus"))]
+        super::http::release_log_claims(&self.task_ctx);
         // `cap-group/{name}` definitions are gossiped by whichever node
         // currently owns the CapabilityGroupHandle. We cannot tell ownership
         // from the key alone; rely on the persist task's own tombstone path
