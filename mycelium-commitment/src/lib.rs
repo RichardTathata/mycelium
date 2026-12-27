@@ -1620,12 +1620,17 @@ mod tests {
             .expect("plans from the verified set");
         assert_eq!(checked.participant, "driver-b", "no component assigns another participant's obligation");
 
+        // Two participants who each signed are each judged by their own key.
+        driver_a.offer_signed("pickup-9", "3 km", Some(&SigningKey::from_bytes(&[11u8; 32])), 3).expect("announced");
+        let both: Vec<String> = hub.offers_verified("pickup-9", &directory).into_iter().map(|(_, o)| o.participant).collect();
+        assert_eq!(both, ["driver-b", "driver-a"]);
+
         // 3. An UNSIGNED offer is not a candidate either — unproven is not the same as trusted,
         //    and a forger who simply omits the signature must not do better than one who tries.
         driver_a.offer("pickup-9", "1 km", 3);
         assert_eq!(
             hub.offers_verified("pickup-9", &directory).len(),
-            1,
+            2,
             "an unsigned offer is unproven, so it is not a candidate on the checked path",
         );
 
@@ -1638,6 +1643,15 @@ mod tests {
         );
 
         agent.shutdown().await;
+    }
+
+    /// Ed25519 over the bare `payload`, the form before the envelope, carried as the envelope's signatures are.
+    fn untagged(key: &ed25519_dalek::SigningKey, payload: &[u8]) -> Signature {
+        use mycelium_core::sig::forge;
+        let secret = SecretKey::ed25519(key);
+        let mut hint = [0; 8];
+        hint.copy_from_slice(&secret.public().id().as_bytes()[..8]);
+        forge::carry(sig::Suite::Ed25519, hint, &forge::raw(&secret, payload))
     }
 
     /// One signed record of each kind, whose signature covers what `sign` says, and whether this crate's readers take it.
@@ -1672,16 +1686,12 @@ mod tests {
     /// not.
     #[tokio::test]
     async fn a_signature_of_another_kind_fleet_or_form_does_not_verify() {
-        use mycelium_core::sig::forge;
         let agent = live().await;
         let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
         let (fleet, elsewhere) = (agent.fleet_id().unwrap(), FleetId::from_bytes([1; 32]).unwrap());
         let cases = one_of_each(&agent, &key);
         agent.shutdown().await;
         let domains = [&domain::COMMITMENT_OFFER, &domain::COMMITMENT_CLOSE, &domain::COMMITMENT_AWARD, &domain::COMMITMENT_ASSESSMENT];
-        let secret = SecretKey::ed25519(&key);
-        let mut hint = [0; 8];
-        hint.copy_from_slice(&secret.public().id().as_bytes()[..8]);
         for (name, verifies, payload) in &cases {
             for what in domains {
                 let same = what.info().name == *name;
@@ -1689,7 +1699,7 @@ mod tests {
                 assert!(!verifies(Some(sign_as(what, elsewhere, &key, payload))), "{name} signed as {} in another fleet", what.info().name);
             }
             // The form before the envelope: Ed25519 over the bare JSON.
-            assert!(!verifies(Some(forge::carry(sig::Suite::Ed25519, hint, &forge::raw(&secret, payload)))), "{name} with no envelope");
+            assert!(!verifies(Some(untagged(&key, payload))), "{name} with no envelope");
             assert!(!verifies(None), "{name} unsigned");
         }
     }
@@ -1698,20 +1708,16 @@ mod tests {
     /// where every signature here was Ed25519 over the record's bare JSON.
     #[tokio::test]
     async fn an_untagged_offer_is_not_a_candidate() {
-        use mycelium_core::sig::forge;
         let agent = live().await;
         let hub = ContractNet::new(Arc::clone(&agent), "hub");
         let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
-        let secret = SecretKey::ed25519(&key);
-        let mut hint = [0; 8];
-        hint.copy_from_slice(&secret.public().id().as_bytes()[..8]);
         hub.announce("r", "1 crate", "any", FAR_DEADLINE, 0);
         let plain = offer("driver-a");
-        let plain = Offer { signature: Some(forge::carry(sig::Suite::Ed25519, hint, &forge::raw(&secret, &plain.canonical_bytes()))), ..plain };
+        let plain = Offer { signature: Some(untagged(&key, &plain.canonical_bytes())), ..plain };
         agent.kv().append(&offers_stream("r"), encode(&plain));
         // As a release before 3.0 wrote one: the signature a list of numbers. It is not an offer at all.
         let mut old = serde_json::to_value(offer("driver-a")).unwrap();
-        old["signature"] = serde_json::json!(forge::raw(&secret, b"{}"));
+        old["signature"] = serde_json::json!(vec![7u8; 64]);
         agent.kv().append(&offers_stream("r"), serde_json::to_vec(&old).unwrap());
         agent.kv().append(&offers_stream("r"), encode(&offer("driver-a").signed(agent.fleet_id().unwrap(), &key)));
         let (read, verified) = (hub.offers("r").len(), hub.offers_verified("r", |_| Some(key.verifying_key().to_bytes())));

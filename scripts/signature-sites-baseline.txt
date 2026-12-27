@@ -15,6 +15,7 @@
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.serialization
 2 examples/strands_fleet_node.rs ed25519_dalek::Signer::sign
 1 examples/strict_eligibility.rs mycelium_core::tls::sign_bytes
+1 mycelium-commitment/src/lib.rs mycelium_core::sig::forge::raw  # tests only: a signature with no envelope, to show it is refused
 5 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
 4 mycelium-core/src/consent_key.rs mycelium_core::consent_key::SoftwareConsentKey::sign
 1 mycelium-core/src/consent_key.rs mycelium_core::tls::sign_consent_p256_in_test_build  # the test that it refuses the envelope's bytes
