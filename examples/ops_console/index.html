@@ -313,6 +313,8 @@ function audit(d){
       <span class="muted" style="font-size:12px">${esc(stands)}</span>
       <span class="muted" style="margin-left:auto;font-size:12px">${esc(s.count)} record(s)</span></div>
       ${s.verify_error?`<div class="d err">${esc(s.verify_error)}</div>`:""}
+      ${s.conflict_from_seq!=null?`<div class="d err">two histories from seq ${esc(s.conflict_from_seq)}: neither is chosen</div>`:""}
+      ${(s.explained_branches||[]).map(b=>`<div class="d">explained branch at seq ${esc(b.seq)}: “${esc(b.reason)}”, said by ${esc(b.asked_by)} in record ${esc(b.said_at_seq)}</div>`).join("")}
       ${rows?`<table><thead><tr><th>seq</th><th>principal</th><th>action</th><th>target</th><th>outcome</th><th>hash</th><th>rests on</th></tr></thead><tbody>${rows}</tbody></table>`:""}</div>`;
   }).join("");
 }

@@ -5,35 +5,35 @@ use super::*;
 use crate::agent::audit::{AuditAction, AuditCheckpoint, AuditOutcome, AuditVerifyError};
 use mycelium_core::sig::{FleetId, SecretKey};
 
-const T: u64 = 1_800_000_000_000;
+pub(crate) const T: u64 = 1_800_000_000_000;
 
-fn fleet() -> FleetId {
+pub(crate) fn fleet() -> FleetId {
     FleetId::from_bytes([3; 32]).unwrap()
 }
 
-fn node() -> NodeId {
+pub(crate) fn node() -> NodeId {
     NodeId::new("127.0.0.1", 7100).unwrap()
 }
 
-fn at(ms: u64) -> u64 {
+pub(crate) fn at(ms: u64) -> u64 {
     mycelium_core::hlc::pack(ms, 0)
 }
 
-struct Key(ed25519_dalek::SigningKey, SecretKey);
+pub(crate) struct Key(pub(crate) ed25519_dalek::SigningKey, pub(crate) SecretKey);
 
-fn key(n: u8) -> Key {
+pub(crate) fn key(n: u8) -> Key {
     let ed = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
     let pair = SecretKey::pair(&ed, &[n; 32]).unwrap();
     Key(ed, pair)
 }
 
 impl Key {
-    fn raw(&self) -> [u8; 32] {
+    pub(crate) fn raw(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
 
     /// First certified at `first`, its certificate not looked at.
-    fn signer(&self, first: u64, state: AuditKeyState, end: Option<KeyEnd>) -> Signer {
+    pub(crate) fn signer(&self, first: u64, state: AuditKeyState, end: Option<KeyEnd>) -> Signer {
         Signer {
             key: self.raw(),
             ed25519: PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &self.raw()).unwrap(),
@@ -47,12 +47,12 @@ impl Key {
     }
 }
 
-fn signers(keys: Vec<Signer>) -> Signers {
-    Signers { fleet: fleet(), keys, unchecked: Vec::new() }
+pub(crate) fn signers(keys: Vec<Signer>) -> Signers {
+    Signers { fleet: fleet(), keys, unchecked: Vec::new(), known: None }
 }
 
 /// Records on top of `(seq, hash)`: each by its key, at its time.
-fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRecord> {
+pub(crate) fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRecord> {
     let (mut seq, mut prev) = from.map_or((0, [0; 32]), |(s, h)| (s + 1, h));
     by.iter()
         .map(|(k, ms)| {
@@ -66,7 +66,7 @@ fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<SignedAuditRe
         .collect()
 }
 
-fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
+pub(crate) fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     r.last().map(|r| (r.record.seq, r.record.content_hash()))
 }
 
@@ -79,7 +79,7 @@ fn point(r: &SignedAuditRecord, k: &Key, at_ms: u64) -> Chain {
     Chain { points: vec![Point { seq: r.record.seq, hash: r.record.content_hash(), key: k.raw(), at_ms }] }
 }
 
-fn names(j: &Judged) -> Vec<&'static str> {
+pub(crate) fn names(j: &Judged) -> Vec<&'static str> {
     j.records.iter().map(|r| r.standing.basis()).collect()
 }
 
@@ -217,11 +217,11 @@ fn two_branches_with_support_are_a_conflict_from_the_fork_on() {
     assert!(judge_with(&node(), honest.clone(), &[], &keys, &[point(&honest[1], &k, T + 3)]).conflict.is_none());
 }
 
-fn look_with(h: &AuditHistory, records: &[SignedAuditRecord], keys: &Signers, now: u64) -> Judged {
+pub(crate) fn look_with(h: &AuditHistory, records: &[SignedAuditRecord], keys: &Signers, now: u64) -> Judged {
     let chains = h.lock().chains.get(&node()).cloned().unwrap_or_default();
     let j = judge_with(&node(), records.to_vec(), &[], keys, &chains);
     let held = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
-    h.remember(&node(), &j, keys, &held, now);
+    h.remember(&node(), &j, keys, &held, now, &|_| true);
     j
 }
 
@@ -237,6 +237,7 @@ fn what_was_seen_is_not_pushed_out() {
         all.extend(chain(Some((1_000 * (i + 1), [i as u8 + 1; 32])), &[(&k, T + 2)]));
         look_with(&h, &all, &keys(), T + 20 + i);
     }
+    assert_eq!(h.troubles(), (0, 1), "an operator is told");
     let inner = h.lock();
     let chains = &inner.chains[&node()];
     assert_eq!(chains.len(), MAX_CHAINS);
@@ -290,8 +291,11 @@ fn a_certificate_is_kept_while_a_record_needs_it() {
     both.sort();
     look_with(&h, &r, &keys(), T);
     assert_eq!(kept(&h), both, "not the key that signed nothing here");
-    look_with(&h, &r[1..], &keys(), T + 1);
-    assert_eq!(kept(&h), [new.raw()], "the old key's record is gone");
+    for i in 1..=6 {
+        assert_eq!(kept(&h), both);
+        look_with(&h, &r[1..], &keys(), T + i * 1_200_000);
+    }
+    assert_eq!(kept(&h), [new.raw()], "the old key's record is gone, and stayed away");
 }
 
 /// The journal gives back what was seen, across a restart and a compaction.
@@ -328,7 +332,7 @@ async fn what_was_seen_survives_a_restart() {
 
 // ── On nodes ────────────────────────────────────────────────────────────────────────────────
 
-fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipConfig {
+pub(crate) fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipConfig {
     let mut cfg = crate::GossipConfig::default();
     cfg.bind_port = port;
     let mut tls = crate::TlsConfig::default();
@@ -342,13 +346,13 @@ fn config(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipCon
     cfg
 }
 
-async fn started(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipAgent {
+pub(crate) async fn started(dir: &std::path::Path, port: u16, persisted: bool) -> crate::GossipAgent {
     let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), config(dir, port, persisted));
     a.start().await.unwrap();
     a
 }
 
-fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
+pub(crate) fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
     let port = crate::test_util::alloc_port();
     let dir = std::env::temp_dir().join(format!("myc-audit-standing-{tag}-{port}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -356,8 +360,8 @@ fn fresh(tag: &str) -> (std::path::PathBuf, u16) {
     (dir, port)
 }
 
-fn seal(a: &crate::GossipAgent, target: &str) {
-    a.audit(AuditAction::Write, "p", target, AuditOutcome::Success, None).unwrap();
+pub(crate) fn seal(a: &crate::GossipAgent, target: &str) {
+    let _ = a.audit(AuditAction::Write, "p", target, AuditOutcome::Success, None).unwrap();
 }
 
 /// A checkpoint in the store under this node's current key is not one this node made: whoever had the key could write it. Only its own
@@ -563,7 +567,7 @@ async fn an_export_carries_the_certificates_that_check_it() {
 
 // ── What a start takes on ───────────────────────────────────────────────────────────────────
 
-async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+pub(crate) async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     for _ in 0..800 {
         if ok() {
             return;
@@ -573,7 +577,7 @@ async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     panic!("{what}");
 }
 
-async fn joined(dir: &std::path::Path, port: u16, persisted: bool, peer: u16) -> crate::GossipAgent {
+pub(crate) async fn joined(dir: &std::path::Path, port: u16, persisted: bool, peer: u16) -> crate::GossipAgent {
     let mut cfg = config(dir, port, persisted);
     if let Some(p) = cfg.persistence.as_mut() {
         p.base_path = dir.join(format!("data-{port}"));
@@ -589,7 +593,7 @@ fn by_thief(id: &NodeId, fleet: FleetId, k: &ed25519_dalek::SigningKey, seq: u64
     SignedAuditRecord::sign(r, fleet, k).unwrap()
 }
 
-fn read_as(n: &crate::GossipAgent, id: &NodeId) -> Vec<(String, &'static str)> {
+pub(crate) fn read_as(n: &crate::GossipAgent, id: &NodeId) -> Vec<(String, &'static str)> {
     n.audit_history(id).iter().map(|j| (j.signed.record.target.clone(), j.standing.basis())).collect()
 }
 
@@ -713,4 +717,220 @@ async fn a_rotation_among_seals_keeps_the_keys_in_order() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(first.len() > 100 && first.first() != first.last(), "{} records", first.len());
     assert_eq!(first.windows(2).filter(|w| w[1] < w[0]).count(), 0, "an older key above a newer");
+}
+
+// ── What a look costs, and what it keeps ────────────────────────────────────────────────────
+
+/// Histories whose records are gone take no place from one that is here, however many there were; and two that stand are said.
+#[test]
+fn past_histories_take_no_place_from_a_present_one() {
+    let (k, h) = (key(1), AuditHistory::default());
+    let keys = || signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let of = |i: u8, ms: u64| chain(Some((1_000 * i as u64, [i; 32])), &[(&k, ms)]);
+    for i in 1..=MAX_CHAINS as u8 {
+        look_with(&h, &of(i, T), &keys(), T + i as u64);
+    }
+    let now = of(200, T + 9);
+    look_with(&h, &now, &keys(), T + 100);
+    assert_eq!(h.troubles(), (0, 0));
+    assert!(h.lock().chains[&node()].iter().any(|c| c.points.iter().any(|p| p.hash == now[0].record.content_hash())), "the one that is here is remembered");
+    // The same place, another record.
+    look_with(&h, &of(200, T + 10), &keys(), T + 200);
+    assert_eq!(h.troubles().0, 1);
+}
+
+/// A certificate is what shows whose records a key signed. It stays while the records are away for some looks, and for good while no CA this node trusts vouches
+/// for it: nobody could show it again.
+#[test]
+fn a_certificate_outlasts_its_records_being_away() {
+    const LOOK: u64 = 600_000;
+    let (old, new) = (key(1), key(2));
+    let keys = || signers(vec![new.signer(3, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Past, None)]);
+    let r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]);
+    let look = |h: &AuditHistory, r: &[SignedAuditRecord], i: u64, trusted: bool| {
+        let j = judge_with(&node(), r.to_vec(), &[], &keys(), &[]);
+        h.remember(&node(), &j, &keys(), &HashSet::new(), T + i * LOOK, &|_| trusted);
+        h.lock().certificates[&node()].len()
+    };
+    let h = AuditHistory::default();
+    assert_eq!(look(&h, &r, 0, true), 2);
+    assert_eq!((1..=6).map(|i| look(&h, &r[2..], i, true)).collect::<Vec<_>>(), [2; 6], "for an hour");
+    assert_eq!((look(&h, &r, 7, true), look(&h, &r[2..], 8, true)), (2, 2), "back, and counted anew");
+    assert_eq!((9..=14).map(|i| look(&h, &r[2..], i, true)).collect::<Vec<_>>(), [2, 2, 2, 2, 2, 1], "then it goes");
+    let h = AuditHistory::default();
+    look(&h, &r, 0, true);
+    assert_eq!((1..=500).map(|i| look(&h, &r[2..], i, false)).min(), Some(2), "its CA is not trusted any more");
+}
+
+/// A journal that takes nothing costs no more with time: what waits for it is the newest of each.
+#[tokio::test]
+async fn what_waits_for_the_journal_does_not_grow() {
+    let (k, h) = (key(1), AuditHistory::default());
+    let keys = || signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let path = std::env::temp_dir().join(format!("hist-full-{}", crate::test_util::alloc_port())).join("history.journal");
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    h.lock().journal = Some(crate::agent::journal::Journal::open_with_fault(&path, STREAM, Arc::clone(&fault)).unwrap());
+    let mut most = 0;
+    for i in 1..=300u64 {
+        look_with(&h, &chain(None, &[(&k, T + i)]), &keys(), T + i * 600_000);
+        h.made_checkpoint(OwnCheckpoint { seq: i, prev_hash: [1; 32], key: k.raw() });
+        h.write().await;
+        most = most.max(h.lock().unwritten.len());
+    }
+    let newest = h.lock().unwritten.get(&What::Points(node())).cloned();
+    let (version, chains) = { let inner = h.lock(); (inner.version, inner.chains[&node()].clone()) };
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    assert!(most <= MAX_POINTS + 2, "{most} entries wait");
+    assert!(matches!(newest, Some(Entry::Points { version: v, chains: c, .. }) if v == version && c == chains), "and the newest is among them");
+}
+
+/// A look checks what is new, or was changed, and no more: a record's own bytes, or its signature alone. What nobody signed is remembered too, until a
+/// certificate comes that may explain it.
+#[test]
+fn a_record_is_checked_once_until_it_or_the_keys_change() {
+    let (k, stranger, later) = (key(1), key(3), key(4));
+    let mut r = chain(None, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
+    let junk = chain(end(&r), &[(&stranger, T + 3)]);
+    r.extend(junk);
+    let mut known: Option<Arc<Checked>> = None;
+    let mut look = |r: &[SignedAuditRecord], keys: Vec<Signer>| {
+        CHECKED.set(0);
+        let s = Signers { known: known.take(), ..signers(keys) };
+        let mut j = judge_with(&node(), r.to_vec(), &[], &s, &[]);
+        known = Some(Arc::new(std::mem::take(&mut j.checked)));
+        (CHECKED.get(), names(&j))
+    };
+    let one = || vec![k.signer(1, AuditKeyState::Current, None)];
+    let good = vec!["current_key", "current_key", "current_key", "not_signed"];
+    assert_eq!(look(&r, one()), (4, good.clone()));
+    assert_eq!(look(&r, one()), (0, good.clone()));
+    // A signature that was put in the place of the right one, and a record changed: each is seen, and the others are not checked again.
+    let mut touched = r.clone();
+    touched[0].sig = r[1].sig.clone();
+    assert_eq!(look(&touched, one()), (1, vec!["not_signed", "current_key", "current_key", "not_signed"]));
+    let mut touched = r.clone();
+    touched[2].record.target = "other".into();
+    assert_eq!(look(&touched, one()).1[2], "not_signed");
+    assert_eq!(look(&r, one()), (1, good));
+    // A key more: only what nobody had signed is asked about again. The first key is no longer at the place it had.
+    let two = vec![later.signer(9, AuditKeyState::Current, None), stranger.signer(3, AuditKeyState::Past, None), k.signer(1, AuditKeyState::Past, None)];
+    assert_eq!(look(&r, two), (1, vec!["not_linked"; 4]));
+}
+
+/// **On a node: a stream in which nothing has changed is not judged again**, and each change is seen: a record more, one replaced by a member, a key ended.
+/// Reading it over the API checks nothing a look has checked.
+#[tokio::test]
+async fn a_look_judges_what_has_changed_alone() {
+    let (dir, port) = fresh("changed-alone");
+    let a = started(&dir, port, false).await;
+    let (id, ctx) = (a.node_id().clone(), Arc::clone(&a.task_ctx));
+    for i in 0..5 {
+        seal(&a, &format!("t/{i}"));
+    }
+    let look = || {
+        CHECKED.set(0);
+        let had = ctx.audit_history.checked.pin().get(&id).cloned();
+        look_at(&ctx, &id);
+        let has = ctx.audit_history.checked.pin().get(&id).cloned().unwrap();
+        (CHECKED.get(), had.is_none_or(|had| !Arc::ptr_eq(&had, &has)))
+    };
+    // The second is made with what the first remembered, the third with nothing new.
+    let first = [look(), look(), look()];
+    CHECKED.set(0);
+    let read = (a.audit_verify(&id).map(|t| t.current_key), a.audit_segments(&id).linked.len(), a.audit_history(&id).len(), CHECKED.get());
+    seal(&a, "t/5");
+    let grown = [look(), look(), look()];
+    let other = a.audit_stream(&id)[1].encode();
+    assert!(a.kv().set(crate::audit_key(&id, 3), other));
+    let replaced = look();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(first, [(5, true), (0, true), (0, false)]);
+    assert_eq!(read, (Ok(5), 5, 5, 0));
+    assert_eq!(grown, [(1, true), (0, true), (0, false)]);
+    assert!(replaced.1, "a record that was replaced is looked at");
+}
+
+/// A stop in a look keeps what was looked at, and what this node itself sealed is written first.
+#[tokio::test]
+async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
+    let (dir, port) = fresh("stop-look");
+    let a = started(&dir, port, true).await;
+    let id = a.node_id().clone();
+    seal(&a, "one");
+    let ctx = Arc::clone(&a.task_ctx);
+    let (_tx, stopped) = tokio::sync::watch::channel(true);
+    look_and_write(&ctx, &stopped, false).await.unwrap();
+    let state = || { let inner = ctx.audit_history.lock(); (inner.sealed, inner.chains.len(), inner.unwritten.len()) };
+    let between = state();
+    look_and_write(&ctx, &stopped, true).await.unwrap();
+    let after = state();
+    let head = a.audit_stream(&id).last().map(|r| (r.record.seq, r.record.content_hash()));
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(between, (head, 0, 0), "its own last record is on disk, and no stream was looked at");
+    assert_eq!(after, (head, 1, 0), "the last look comes to it");
+}
+
+/// What a look costs with 100 streams of 10,000 records:
+/// `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --lib --features compliance,a2a -- --ignored --nocapture what_a_look_costs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+async fn what_a_look_costs() {
+    let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (streams, each) = (env("LOOK_STREAMS", 100), env("LOOK_RECORDS", 10_000));
+    let (dir, port) = fresh("cost");
+    let mut cfg = config(&dir, port, true);
+    cfg.max_store_entries = 0;
+    let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+    let (fleet, ctx) = (a.fleet_id().unwrap(), Arc::clone(&a.task_ctx));
+    let put = |key: String, value: bytes::Bytes| {
+        let u = mycelium_core::framing::make_gossip_update(&ctx.node_id, 1, Arc::from(key.as_str()), value, false, &ctx.hlc);
+        crate::store::apply_and_notify(&ctx.kv_state, &u);
+    };
+    let mut ends = Vec::new();
+    let bytes = std::cell::Cell::new(0);
+    let mut grow = |of: std::ops::Range<u64>, from: u64, to: u64| {
+        for s in of {
+            let id = NodeId::new("10.0.0.1", 1_000 + s as u16).unwrap();
+            let k = ed25519_dalek::SigningKey::from_bytes(&[s as u8 + 1; 32]);
+            if from == 0 {
+                let cert = crate::agent::revocation_tests::record_of(&dir.join("certs"), &id, &k, T - 1_000_000, 2099);
+                put(crate::agent::revocation::cert_record_key(&id, &k.verifying_key().to_bytes()), cert.into());
+                ends.push([0; 32]);
+            }
+            for seq in from..to {
+                let r = AuditRecord { node_id: id.clone(), seq, hlc: at(T + seq), principal: "10.0.0.3:8080".into(), action: AuditAction::Invoke, target: "orders/place".into(), outcome: AuditOutcome::Success, detail: Some("{\"duration_ms\":12}".into()), prev_hash: ends[s as usize] };
+                ends[s as usize] = r.content_hash();
+                let b = SignedAuditRecord::sign(r, fleet, &k).unwrap().encode();
+                bytes.set(bytes.get() + b.len());
+                put(crate::audit_key(&id, seq), b);
+            }
+        }
+    };
+    grow(0..streams, 0, each);
+    let (_tx, go) = tokio::sync::watch::channel(false);
+    let time = async |what: &str| {
+        let from = std::time::Instant::now();
+        look_and_write(&ctx, &go, false).await.unwrap();
+        println!("LOOK {streams} streams of {each}: {what} {:?}", from.elapsed());
+    };
+    println!("LOOK held {} B of records", bytes.get());
+    time("the first").await;
+    let points = ctx.audit_history.lock().chains.len();
+    assert!(points as u64 >= streams, "{points} streams are remembered");
+    time("the second").await;
+    time("one with nothing new").await;
+    grow(0..streams, each, each + 10);
+    time("one with ten new records in each").await;
+    time("the one after it").await;
+    grow(0..1, each + 10, each + 11);
+    time("one with one new record in one").await;
+    let one = NodeId::new("10.0.0.1", 1_000).unwrap();
+    let from = std::time::Instant::now();
+    let verified = a.audit_verify(&one).is_ok();
+    println!("LOOK audit_verify of one stream {:?} {verified}", from.elapsed());
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -196,7 +196,7 @@ impl TraceRecorder {
     /// make it un-anchorable, and no two different records hash alike. Verification is
     /// [`verify_anchor`]: replay the run, rehash it, and compare.
     #[cfg(feature = "compliance")]
-    pub fn anchor(&self) -> Result<[u8; 32], mycelium::GossipError> {
+    pub fn anchor(&self) -> Result<mycelium::AuditSealed, mycelium::GossipError> {
         let records = replay_records(&self.agent, &self.run_id);
         let chain = digest_records(&records);
         self.agent.audit(

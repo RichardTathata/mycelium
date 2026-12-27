@@ -42,7 +42,7 @@ fn public(sk: &SigningKey) -> [u8; 32] {
 }
 
 /// The certificate record this CA makes for `sk` as `node`, first certified and issued at `issued`, good until `until` (year).
-fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32) -> Vec<u8> {
+pub(crate) fn record_of(ca: &Path, node: &NodeId, sk: &SigningKey, issued: u64, until: i32) -> Vec<u8> {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();

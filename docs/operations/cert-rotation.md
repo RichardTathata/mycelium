@@ -251,12 +251,9 @@ now they can also revoke any key. Neither is repaired by a revocation: the fleet
 certified, and **first certified later** than the key it ends. So a thief holding an old key cannot end the new one. The record
 carries both certificates and is judged by them as they were issued: it goes on counting after they have ended.
 
-**Before restarting a node that revoked its key:** the audit chain's head is recovered at `start()`
-by verifying the persisted stream under the retained keys, and a revoked key is excluded there too —
-every record it signed fails `BadSignature` and reads as unverified after the restart (kept untouched,
-reported as `audit_unverified`, never sealed over). Seal a checkpoint with the **new** key (`agent.audit_checkpoint()`) and prune
-(`agent.audit_prune_to_checkpoint()`) **before** the restart, so the head anchors at the checkpoint
-([audit.md §1, §5](audit.md)).
+**The audit log of a node that revoked its key** goes on by itself: the rotation sealed a record under the new key on top of it, and a restart goes on from there.
+**Stop a node cleanly before you give it a new key while it is down**: after a crash and a new key, up to ten minutes of its last audit records read `not_linked`
+([audit.md](audit.md#3-verifying-evidence)).
 
 **What revocation does not protect against — read before relying on it:**
 

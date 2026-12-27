@@ -9,3 +9,8 @@
 - "Not signed" and "cannot be checked here" are two answers. After a new CA they are the two a newcomer has to tell apart.
 - Left: nobody outside the fleet can check any of it until nodes sign what they saw.
 - Pages: [owner-signed-records](../owner-signed-records.md), `docs/operations/audit.md` §3, `docs/threat-model.md`.
+- **A start is a signature over what it finds.** The first record after a restart links the head it recovered, so whatever recovery takes on, the node vouches for. It takes on only
+  what its current key links or what it wrote down itself; order in the store is any member's to choose.
+- **Two histories are not always a thief.** An empty node that seals before it has its log back makes one by itself. So it waits, bounded, and a conflict that can be explained ends
+  in the open, with the explanation in the log for good.
+- A journal without a checksum turns a changed length into a torn tail, and the repair then cuts away good records. The length has a checksum of its own.

@@ -261,6 +261,7 @@ holding a bearer with each route's scope can read:
 | `/gateway/kv/keys` | `kv:read` | the key **names** under the prefix asked (names, not values) — application keys and the owned namespaces whose names are listed (`grp/`, `sys/identity`, `cap/`, `consensus/` …); never a name under `grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/` or `call/`, nor one of a component's log streams (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`), which the route leaves out for every caller |
 | `/gateway/kv` | `kv:read` | the **value** of one key under `ui/` only — the `ui/viz` link — and of no other key (the layer's rule; the route itself reads application keys only) |
 | `/gateway/audit` | `audit:read` | the signed audit trail: each record's principal, action, target, outcome and detail |
+| `/gateway/audit/branch` | `identity:write` | says in this node's log that a second history of it was its own too, and why ([when](audit.md#two-branches)) |
 | `/gateway/tuple/overview` | `tuple:read` | the tuple space's stages, depths and roles per node |
 
 Grant a token for a page with only the scopes its panels need; a token without `audit:read` reads the Audit tab

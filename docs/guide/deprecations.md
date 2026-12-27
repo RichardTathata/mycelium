@@ -13010,6 +13010,11 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
   head journal, with `[persistence]`.
 - **A rotation seals a record**, target `audit/key`, that puts the history under the new key.
 - **A node prunes only to a checkpoint it made and remembers**, under its current key.
+- **A start takes on nothing an older key signed for where it stands**, only what the current key links or the node wrote down that it sealed.
+- **A node without `[persistence]` waits for its log**: for up to ten seconds after a start what it is to record waits until its peers have sent it. `audit()` says so.
+- **A second history can be explained** by the node, in its log: `POST /gateway/audit/branch`, `explain_audit_branch` ([how](../operations/audit.md#two-branches)).
+- **A node's journals carry checksums** (audit, evidence, identity, grants, rights): a byte that was changed is refused by its place, at the open or the read. A journal a 2.x node wrote
+  is refused too.
 - **A sink is given the node's certificate records**, `AuditSink::certificate`.
 
 **Why.** A signature shows which key signed and not when. Whoever took a key could write any past with it, and the log called it verified.
@@ -13019,17 +13024,19 @@ needs. Do not remove a retry on `Timeout`: it is still right ([guide 04](04-cons
 - Read `standing` where you read `verified`, and show the basis with the record.
 - Implement `AuditSink::certificate` and keep what it is given beside the records.
 - Call `audit_checkpoint()` before `audit_prune_to_checkpoint()` after a rotation, and after a restart without `[persistence]`.
+- Stop a node cleanly before you give it a new key while it is down, and give each node `[persistence]` or a peer to dial.
 - Before you drop an old CA: let every node that must be able to check the history be up for ten minutes with `[persistence]`, or export the history with its certificates
   ([after a new CA](../operations/audit.md#after-the-fleets-ca-was-replaced)).
 
 | Before | Now |
 |---|---|
 | `audit_verify(&node) -> Result<(), _>` | `-> Result<AuditTally, _>`: how many records stand on each basis |
+| `audit(…) -> Result<[u8; 32], _>`, `anchor()` of a reasoning trace likewise | `-> Result<AuditSealed, _>`: `Sealed(hash)`, or `Waiting` in the first seconds of a node without `[persistence]`; `content_hash()` gives the hash if there is one |
 | — | `audit_history(&node) -> Vec<JudgedRecord>`: each record with its `AuditStanding` |
 | a `VerifyingKey`, or keys as `[u8; 32]`, in `verify_chain`, `verify_chain_keys`, `verify_linked`, `verify_stream_from_genesis` | `&AuditSigners`: `AuditSigners::from_certificates(&node, &ca_certs, &certificates)` |
 | `SignedAuditRecord::sign(record, &SigningKey) -> Self` | `sign(record, fleet, &SigningKey) -> Result<Self, SignError>` |
 | `AuditVerifyError` | two more: `Unattested { seq, why }`, `Conflict { seq }` |
-| `GET /gateway/audit`: `streams[].verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing` |
+| `GET /gateway/audit`: `streams[].verified`, `streams[].segments.verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing`; `segments.signed_and_linked` |
 | `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
 
 **Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline

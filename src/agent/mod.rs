@@ -206,6 +206,8 @@ mod rbac;
 pub(crate) mod audit;
 #[cfg(feature = "compliance")]
 pub(crate) mod audit_history;
+#[cfg(feature = "compliance")]
+pub(crate) mod audit_start;
 /// Key revocation: validated under `tls` (every verifier of a node's key consults it — post-360 plan
 /// row Q); issued under `compliance`.
 #[cfg(feature = "tls")]
@@ -381,6 +383,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.explain",
     "sys.replica-sync.v1",
     "sys.call-cancel.v1",
+    "sys.audit-head.v1",
     "invoke.bulk",
 ];
 
@@ -548,6 +551,8 @@ pub use audit::{
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
     AUDIT_PREFIX, KEY_LINK_TARGET,
 };
+#[cfg(feature = "compliance")]
+pub use audit_start::{AuditSealed, ExplainedBranch, BRANCH_TARGET};
 #[cfg(feature = "compliance")]
 pub use audit_history::{AuditBasis, AuditDoubt, AuditKeyState, AuditStanding, JudgedRecord};
 #[cfg(feature = "tls")]
@@ -3274,6 +3279,11 @@ impl GossipAgent {
         let _owner = self.task_ctx.identity_ledger.identity_owner.lock().await;
         let presented_before = tls.node_record();
         tls.activate(tls.reroot_material(node_record, roots)?)?;
+        #[cfg(feature = "compliance")]
+        {
+            self.task_ctx.audit_history.note_sealed(&self.task_ctx);
+            self.task_ctx.audit_history.wake.notify_one();
+        }
         self.task_ctx.peer_anchor_keys.pin().clear();
         let presented = tls.node_record();
         if presented != presented_before {
@@ -3679,7 +3689,8 @@ impl GossipAgent {
 
     /// Seal one event into this node's tamper-evident audit chain (WS2) and write
     /// it to `sys/audit/{self}/{seq}`. Returns the record's content hash — the
-    /// stable, citable identifier of the sealed event.
+    /// stable, citable identifier of the sealed event — or that it is [waiting](AuditSealed::Waiting): a node without
+    /// `[persistence]` that has just started fetches its log from its peers first, for ten seconds at most.
     ///
     /// Returns [`GossipError::InvalidField`](crate::GossipError::InvalidField) when the store did not keep the record —
     /// the live-entry cap (`max_store_entries`), an oversized `detail`, or a newer value
@@ -3701,7 +3712,7 @@ impl GossipAgent {
         target: impl Into<String>,
         outcome: audit::AuditOutcome,
         detail: Option<String>,
-    ) -> Result<[u8; 32], crate::error::GossipError> {
+    ) -> Result<AuditSealed, crate::error::GossipError> {
         audit::seal_and_write(&self.task_ctx, action, principal, target, outcome, detail)
     }
 
@@ -3718,6 +3729,18 @@ impl GossipAgent {
     /// it before.
     pub fn audit_history(&self, node: &NodeId) -> Vec<JudgedRecord> {
         audit::judged_stream(&self.task_ctx, node).records
+    }
+
+    /// **Say in this node's own log that a second history of it was its own too**, and why: the two processes, the restored backup, the restart without
+    /// `[persistence]`. `branches` are points of that history, each a seq and content hash, as `GET /gateway/audit` of a reader that sees the conflict lists
+    /// them. That ends the conflict at every reader that remembers one of them or an earlier one of the same history. The record stays, and readers show it.
+    pub fn explain_audit_branch(&self, branches: &[(u64, [u8; 32])], reason: &str, asked_by: &str) -> Result<AuditSealed, crate::error::GossipError> {
+        audit_start::explain(&self.task_ctx, branches, reason, asked_by)
+    }
+
+    /// The second histories `node` has explained in its log.
+    pub fn explained_audit_branches(&self, node: &NodeId) -> Vec<ExplainedBranch> {
+        audit::judged_stream(&self.task_ctx, node).explained
     }
 
     /// Verify `node`'s full audit stream. `Ok` means it is intact from genesis, or from a checkpoint, and every record stands; the

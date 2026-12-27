@@ -139,7 +139,9 @@ A signature shows which key signed a record and not when. So a thief's records a
 | a false history written with the stolen current key | once the key is called stolen, what no reader saw five minutes before the stated time does not stand on what was seen | until it is called stolen, it reads as the node's own; the node's word for the records of its last ten minutes (`own_word`) is worthless if the thief had the node too |
 | a second branch beside the true one | both have support: `conflict`, and nobody chooses | a member that saw neither branch before sees one history |
 | a checkpoint that makes a node delete its records | a node prunes only to a checkpoint it made and remembers | — |
-| a planted stream, for the node to go on from at its restart | the node takes up nothing a stolen key signed after the stated time, nor beyond the last record it remembers of itself | without `[persistence]` it remembers nothing |
+| records an old key signed, put on top of the node's log or in the slots of its newest records, for it to link at its restart | it takes on only what its current key links, or what it wrote down that it sealed | after a crash and a new key at once, the node's own last ten minutes read `not_linked` too |
+| a second history explained away with the stolen key | the record names it openly, and counts for nothing once the key is called stolen from before it | until then readers show it as explained |
+| junk runs under the current key, so that a reader has no place for the true history | the reader says that its places are full | until the key is called stolen, a history that came after them is not remembered |
 | the key of a CA the fleet dropped | it makes no new certificate count; one a node judged genuine before stays | a node that joined later cannot check that CA's history |
 | many records with junk certificates, so that a node keeps them | a certificate is kept only if a CA the node trusts, or trusted, issued it, and only while a record it signed is held | one for each key the CA certified for that node |
 

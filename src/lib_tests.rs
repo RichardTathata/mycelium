@@ -2640,7 +2640,7 @@ async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-history", false, proofs_by_default, proofs_by_default).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     #[cfg(feature = "compliance")]
-    let h0 = c.audit(crate::AuditAction::Invoke, "p", "t0", crate::AuditOutcome::Success, None).unwrap();
+    let h0 = c.audit(crate::AuditAction::Invoke, "p", "t0", crate::AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
     let ka = a_sk.verifying_key().to_bytes();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3643,7 +3643,7 @@ async fn an_audit_chain_sealed_under_a_key_without_a_certificate_record_survives
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let k0 = a.identity_public_key().unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let _ = a.audit(AuditAction::Read, "10.0.0.2:9000", "kv/x", AuditOutcome::Success, None).unwrap();
     let _ = a.rotate_identity(Duration::from_millis(100)).await.unwrap();
     let _ = a.audit(AuditAction::Write, "10.0.0.1:9000", "kv/y", AuditOutcome::Success, None).unwrap();
@@ -4064,7 +4064,7 @@ async fn a_raw_identity_value_a_member_writes_does_not_enter_the_owners_history(
     let _ = std::fs::remove_dir_all(&base);
     let data = base.join("data");
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("q5-raw", true, |_, _| {}, |cfg, _| cfg.persistence = Some(persisted(&data))).await;
-    let h0 = c.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = c.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let k0 = c.identity_public_key().unwrap();
     let ka_sk = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
     let ka = ka_sk.verifying_key().to_bytes();
@@ -4230,7 +4230,7 @@ async fn a_forged_high_seq_record_neither_pushes_nor_wraps_the_numbering() {
     let (id, cfg, base, _http) = audit_test_node("q7-push");
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let _ = a.audit(AuditAction::Invoke, "p", "t1", AuditOutcome::Success, None).unwrap();
     plant_audit_record(&a, format!("sys/audit/{id}/zzzz"), &id, u64::MAX - 1, [9u8; 32]);
     a.shutdown().await;
@@ -4289,7 +4289,7 @@ async fn an_audit_record_whose_key_and_body_disagree_is_ignored() {
     let (id, cfg, base, http_port) = audit_test_node("q7-mismatch");
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     plant_audit_record(&a, audit_key(&id, 5), &id, 9, h0);
     a.shutdown().await;
     drop(a);
@@ -4356,7 +4356,7 @@ async fn one_planted_record_does_not_leave_the_rest_of_the_stream_unverifiable()
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let _ = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
-    let h1 = a.audit(AuditAction::Invoke, "p", "t1", AuditOutcome::Success, None).unwrap();
+    let h1 = a.audit(AuditAction::Invoke, "p", "t1", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     plant_audit_record(&a, audit_key(&id, 2), &id, 2, h1);
     plant_audit_record(&a, audit_key(&id, 1_000_000_000), &id, 1_000_000_000, [9u8; 32]);
     a.shutdown().await;
@@ -4372,7 +4372,7 @@ async fn one_planted_record_does_not_leave_the_rest_of_the_stream_unverifiable()
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
     let seg = &audit["streams"][0]["segments"];
-    assert_eq!(seg["verified"], 4, "the tail sealed after the planted record is not reported as verified: {seg}");
+    assert_eq!(seg["signed_and_linked"], 4, "the tail sealed after the planted record is not reported as verified: {seg}");
     assert_eq!(seg["unverified"], 2, "and the two planted records are reported: {seg}");
     assert_eq!(stats["audit_unverified_records"], 2, "L1: /stats counts the unverified records, not the span");
 }
@@ -4442,7 +4442,7 @@ async fn a_planted_run_of_any_length_leaves_the_node_sealing_and_is_reported() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let other = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
     for seq in 1..=RUN {
         let r = AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
@@ -4504,7 +4504,7 @@ async fn a_seal_over_one_planted_record_costs_the_run_not_the_stream() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let other = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
     let rec = |seq: u64| SignedAuditRecord::sign(AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 }, a.fleet_id().unwrap(), &other).unwrap().encode();
     // A long stream: 20 000 records far from the head.
@@ -10363,9 +10363,9 @@ async fn test_ws2_audit_chain_writes_and_verifies_on_a_node() {
     let audit_fleet = a.fleet_id().unwrap();
 
     // Seal three events; content hashes must be distinct.
-    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap();
-    let h1 = a.audit(AuditAction::Read, "10.0.0.2:9000", "kv/secret", AuditOutcome::Denied, Some("scope".into())).unwrap();
-    let _h2 = a.audit(AuditAction::Write, "10.0.0.1:9000", "kv/x", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
+    let h1 = a.audit(AuditAction::Read, "10.0.0.2:9000", "kv/secret", AuditOutcome::Denied, Some("scope".into())).unwrap().content_hash().unwrap();
+    let _h2 = a.audit(AuditAction::Write, "10.0.0.1:9000", "kv/x", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     assert_ne!(h0, h1, "distinct events have distinct content hashes");
 
     // Collect the stream, order by key (lexicographic = seq order), decode.
@@ -10431,16 +10431,16 @@ async fn the_audit_chain_head_is_recovered_from_persistence_at_restart() {
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let vk = a.task_ctx.tls.get().expect("tls").verifying_key_bytes();
-    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let _ = a.audit(AuditAction::Read, "10.0.0.2:9000", "kv/secret", AuditOutcome::Denied, None).unwrap();
-    let h2 = a.audit(AuditAction::Write, "10.0.0.1:9000", "kv/x", AuditOutcome::Success, None).unwrap();
+    let h2 = a.audit(AuditAction::Write, "10.0.0.1:9000", "kv/x", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     assert_eq!(stream(&a).len(), 3);
     a.shutdown().await;
 
     let b = GossipAgent::new(id.clone(), cfg);
     b.start().await.unwrap();
     assert_eq!(stream(&b).len(), 3, "the persisted stream replays before anything is sealed");
-    let h3 = b.audit(AuditAction::Admin, "10.0.0.3:9000", "role/grant", AuditOutcome::Success, None).unwrap();
+    let h3 = b.audit(AuditAction::Admin, "10.0.0.3:9000", "role/grant", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let chain = stream(&b);
     assert_eq!(chain.len(), 4, "the restarted node sealed seq 3, not seq 0 again: {:?}", chain.iter().map(|r| r.record.seq).collect::<Vec<_>>());
     assert_eq!(chain[0].record.content_hash(), h0, "the genesis record is the original, not overwritten by a new seq 0");
@@ -10485,7 +10485,7 @@ async fn a_forged_record_in_the_persisted_audit_stream_does_not_seed_the_chain_h
 
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "10.0.0.1:9000", "skill/a", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     // A forged seq 1, signed by a key that is not this node's, planted through the data plane into
     // the persisted store (the same bytes an attacker with the files could write).
     let forged = AuditRecord { node_id: id.clone(), seq: 1, hlc: 1, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
@@ -10537,7 +10537,7 @@ async fn recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
-    let seal = |n: u64| a.audit(AuditAction::Invoke, "10.0.0.1:9000", format!("skill/{n}"), AuditOutcome::Success, None).unwrap();
+    let seal = |n: u64| a.audit(AuditAction::Invoke, "10.0.0.1:9000", format!("skill/{n}"), AuditOutcome::Success, None).unwrap().content_hash().unwrap();
 
     // (b) records 0,1 · checkpoint at 2 · records 2,3 · prune → [2, 3] anchored at the checkpoint.
     let _h0 = seal(0); let _h1 = seal(1);
@@ -10699,7 +10699,7 @@ async fn recovery_treats_every_slot_not_holding_a_record_of_this_node_as_held() 
         a.start().await.unwrap();
         let seal = |t: &str| a.audit(AuditAction::Invoke, "p", t.to_string(), AuditOutcome::Success, None);
         let _ = seal("t0").unwrap();
-        let h1 = seal("t1").unwrap();
+        let h1 = seal("t1").unwrap().content_hash().unwrap();
         let _ = seal("t2").unwrap();
         let key = audit_key(&id, 2);
         let rec = |node: &NodeId, seq: u64| AuditRecord { node_id: node.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h1 };
@@ -12359,7 +12359,7 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
                 "concurrent",
                 crate::AuditOutcome::Success,
                 None,
-            ).unwrap()
+            ).unwrap().content_hash().unwrap()
         }));
     }
     let content_hashes: Vec<[u8; 32]> = {
@@ -25033,7 +25033,7 @@ async fn a_record_offered_to_the_sink_is_not_resealed_when_the_store_loses_it() 
     let a = sink_node(&cfg, &id, &got).await;
     let mut h2 = [0u8; 32];
     for t in 0..3 {
-        h2 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+        h2 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     }
     poll_until(|| got.lock().unwrap().len() >= 3, 5_000).await;
     a.shutdown().await;
@@ -25073,7 +25073,7 @@ async fn a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone(
     let a = sink_node(&cfg, &id, &got).await;
     let mut h3 = [0u8; 32];
     for t in 0..4 {
-        h3 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+        h3 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     }
     poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
     let sweep = |a: &GossipAgent| crate::store::sweep_stale_tombstones(&a.task_ctx.kv_state.store, u64::MAX);
@@ -25129,7 +25129,7 @@ async fn a_superseded_slot_leaves_one_linear_chain_without_a_restart() {
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
     let seg = &audit["streams"][0]["segments"];
-    assert_eq!((seg["verified"].clone(), seg["unverified"].clone(), seg["linked_across_gap"].clone(), seg["linked_across_gap_seqs"].clone()),
+    assert_eq!((seg["signed_and_linked"].clone(), seg["unverified"].clone(), seg["linked_across_gap"].clone(), seg["linked_across_gap_seqs"].clone()),
         (serde_json::json!(3), serde_json::json!(0), serde_json::json!(1), serde_json::json!([2])), "GET /gateway/audit shows the link across the held slot: {seg}");
     let mut exported = got.lock().unwrap().clone();
     exported.sort_by_key(|r| r.record.seq);
@@ -25196,7 +25196,7 @@ async fn an_interleaved_plant_keeps_the_run_lists_bounded() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let other = ed25519_dalek::SigningKey::from_bytes(&[0x35; 32]);
     for seq in 1..=RUN {
         if seq % 2 == 1 {
@@ -25427,6 +25427,8 @@ async fn mirroring_resumes_after_a_restart_repairs_a_failed_head_journal() {
         let offered: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
         if !keep_store {
             std::fs::remove_dir_all(base.join("data").join(id.to_string()).join("kv")).unwrap();
+            // What the node wrote down at its stop knows seq 1 too.
+            std::fs::remove_file(path.with_file_name("history.journal")).unwrap();
         }
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let b = GossipAgent::new(id.clone(), cfg.clone());
@@ -25628,7 +25630,7 @@ async fn pruned_tombstones_below_the_newest_checkpoint_are_not_held() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
-    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     for t in 1..4 {
         a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
     }

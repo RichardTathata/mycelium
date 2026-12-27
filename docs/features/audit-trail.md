@@ -11,7 +11,7 @@ decisions reach the chain only as references to the [evidence journal](evidence-
 
 A signature shows which key signed a record and not when. So each record has a **standing** and what it rests on: the node's current key, a link by that key,
 this reader having seen it while its key was good, or the node's own word after a theft. A record that does not stand comes with the reason, and two
-branches with support are a conflict. `GET /gateway/audit` and `audit_history` give it for each record
+branches with support are a conflict, until the node explains the second one in its log. `GET /gateway/audit` and `audit_history` give it for each record
 ([the table](../operations/audit.md#3-verifying-evidence)).
 
 ## When to use it, and when not
