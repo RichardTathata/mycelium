@@ -49,6 +49,10 @@ run all_green                      0 DOCTEST_OK=1
 run a_flake_alone                  0 DOCTEST_OK=1 FLAKY=1
 run a_crash_beside_a_flake         1 DOCTEST_OK=1 FLAKY=1 CRASH=1
 run a_deterministic_doctest_failure 1
+# The retry's own output is in the log, after the first run's: whether it ran, and what it failed with, is not to be guessed.
+if [ "$(sed -n '/the retry of/,$p' out-a_deterministic_doctest_failure.txt | grep -c '^running ')" -lt 1 ]; then
+  echo "FAIL a_deterministic_doctest_failure (the failed retry's output is not printed)"; fails=1
+fi
 run strict_mode_fails_a_flake      1 DOCTEST_OK=1 FLAKY=1 CI_RETEST_STRICT=1
 [ "$fails" = 0 ] && echo "test-ci-retest: ok"
 exit "$fails"

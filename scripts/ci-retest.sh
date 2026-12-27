@@ -79,6 +79,8 @@ for t in "${failed[@]}"; do
       rc=1
     fi
   else
+    echo "── ci-retest: the retry of $t printed: ──"
+    cat "$retry"
     echo "── ci-retest: $t failed twice (or its retry ran nothing) — real failure ──"
     rc=1
   fi
