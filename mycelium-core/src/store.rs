@@ -521,8 +521,7 @@ pub fn store_hash(store: &papaya::HashMap<Arc<str>, StoreEntry>) -> u64 {
 
 /// Number of anti-entropy Merkle buckets. Power of two so the bucket index is a
 /// mask of the key hash. 256 × `u64` = a 2 KiB digest carried in `StateRequest`
-/// (wire v12), independent of the entry count — replacing the v11 full
-/// key→timestamp index (`O(keys)`) with an `O(buckets)` request and an
+/// independent of the entry count: an `O(buckets)` request and an
 /// `O(divergent buckets)` response.
 pub const ANTI_ENTROPY_BUCKETS: usize = 256;
 
@@ -1710,7 +1709,7 @@ mod tests {
         assert!(contended > 100_000.0, "contended throughput {contended:.0}/s below floor");
     }
 
-    /// The Merkle digest (v12 anti-entropy) must (a) fold via XOR to the same value
+    /// The Merkle digest must (a) fold via XOR to the same value
     /// as the incremental `store_hash` accumulator, and (b) localise a single-key
     /// divergence to exactly that key's bucket — the property that makes the
     /// responder's delta `O(divergence)`.

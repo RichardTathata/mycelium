@@ -3,7 +3,7 @@
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins a consensus payload, a member removal, a knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
+//! possession proof; this file pins a member removal, a knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
 //! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
@@ -52,15 +52,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
     let sk = key();
     let vk = sk.verifying_key().to_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
-
-    // A consensus payload, as `sign_payload` signs it.
-    #[cfg(feature = "consensus")]
-    {
-        let body = b"a consensus message body".to_vec();
-        let sig = crate::tls::sign_bytes(&sk, &crate::consensus::consensus_signing_message(&body));
-        assert!(crate::consensus::verify_consensus_signature(&[vk], &body, &sig));
-        out.push(("root.consensus_payload".into(), hex(&sig)));
-    }
 
     // A member removal (owner-signed under the authority's key).
     {
@@ -136,8 +127,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
 
     #[allow(unused_mut)]
     let mut not_in_this_build: Vec<&str> = Vec::new();
-    #[cfg(not(feature = "consensus"))]
-    not_in_this_build.push("root.consensus_payload");
     #[cfg(not(feature = "compliance"))]
     not_in_this_build.extend(["root.audit_record", "root.audit_checkpoint", "root.role_claim"]);
     check(&out, &not_in_this_build);

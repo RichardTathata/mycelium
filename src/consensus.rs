@@ -12,7 +12,7 @@
 //! The prepare phase (2.30.0) is what makes a value a quorum accepted reach every later proposer:
 //! before it, a proposer learned an accepted value only from a refusal, and a strictly higher ballot
 //! is never refused — so two proposers could commit different values for one slot on a stable
-//! roster. See [`ConsensusMsg::Prepare`].
+//! roster. See [`ConsensusMsg::PrepareTerm`].
 //!
 //! Committed values are written to the Layer 1 KV store at
 //! `consensus/committed/{slot}` and anti-entropy synced to late joiners.
@@ -559,56 +559,33 @@ pub(crate) fn electorate_vote_filter(trust: Option<AHashSet<u64>>, roster: Optio
 
 /// Wire payload carried inside `Signal.payload` for all consensus messages.
 ///
-/// Encoded with `bincode_cfg()` (fixed-int, same as the rest of the wire format).
+/// Encoded with `serde_fixint`, as the rest of the wire format is; a variant's number is its place here. The bytes of each
+/// are pinned in `tests/fixtures/wire/13.txt`, and the rule for changing them is [`WIRE_VERSION`](crate::framing::WIRE_VERSION)'s.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ConsensusMsg {
-    Propose {
-        slot:     Arc<str>,
-        ballot:   u64,
-        value:    Bytes,
-        proposer: NodeId,
-    },
-    Vote {
-        slot:   Arc<str>,
-        ballot: u64,
-        voter:  NodeId,
-    },
-    Commit {
-        slot:   Arc<str>,
-        ballot: u64,
-        value:  Bytes,
-    },
+    /// A refusal that names the ballot this acceptor has seen, and nothing else. Sent beside
+    /// [`PromiseTerm`](Self::PromiseTerm) when a proposal is refused.
     Nack {
         slot:        Arc<str>,
         seen_ballot: u64,
     },
-    /// **Never sent, never read: it holds variant number 4 on the wire.** Until 3.0.0 this was `VoteWithLocality`, an
-    /// unbound vote sent beside [`VoteForValue`](Self::VoteForValue) for a proposer older than 2.14.0 (`deprecations.md`
-    /// §262). A variant's number is its place in this enum, so taking the place away would give 4 to
-    /// `VoteForValue` and move every later message. [`decode_consensus_msg`] answers `None` for it, whatever follows the
-    /// number. Do not give the number to another message; add a new one at the end.
-    Retired4,
-    /// A voter's vote, **bound to the value it voted for** — the only vote a node sends or counts. It carries the
+    /// A voter's vote, **bound to the value it voted for** — the only vote there is. It carries the
     /// voter's `LocalityPath`, from which the proposer evaluates a Hard topology gate; a voter with no configured
     /// locality sends `None`, and its vote counts toward quorum but adds no topology diversity.
     ///
-    /// ## Why this variant exists
+    /// ## Why it names the value
     ///
-    /// [`Vote`](Self::Vote), and the `VoteWithLocality` form removed in 3.0.0, name a `(slot,
-    /// ballot)` and a voter, and **nothing else**. A proposer collecting votes matched on `(slot,
-    /// ballot)` alone and then committed **its own** value. Ballots are drawn from a shared KV key
-    /// (`read_ballot + 1`), so concurrent proposers pick the *same* ballot by construction, and
-    /// votes are emitted to the group scope — a **broadcast**, not a unicast to the proposer.
+    /// A vote that names a `(slot, ballot)` and a voter does not say what was accepted. Ballots are drawn from a shared
+    /// KV key (`read_ballot + 1`), so concurrent proposers pick the *same* ballot by construction, and a plain group's
+    /// votes go to the group's scope — a **broadcast**, not a unicast to the proposer.
     ///
     /// Put together: A proposes `v_A` at ballot 1, B proposes `v_B` at ballot 1, C votes once for
-    /// whichever it saw first, and **both A and B count C's vote**. Each reaches quorum. Each
+    /// whichever it saw first, and **both A and B would count C's vote**. Each reaches quorum. Each
     /// commits a different value at the same ballot — a single-decree safety violation.
     ///
-    /// The acceptor already refused to *accept* two values at one ballot (`may_cast_vote`, audit
-    /// 2026-07-15), and that was not enough: it stopped C voting twice, but C's single vote did not
-    /// say **what C accepted**, so it could not stop the counting. The NACK C sends the second
-    /// proposer does not save it either — a proposer only acts on `seen_ballot > ballot`, and this
-    /// NACK carries an *equal* ballot.
+    /// The acceptor refuses to *accept* two values at one ballot (`may_cast_vote`), and that is not enough: it stops C
+    /// voting twice, not the counting. Nor does the NACK C sends the second proposer — a proposer only acts on
+    /// `seen_ballot > ballot`, and this NACK carries an *equal* ballot.
     ///
     /// `value_digest` closes it: a vote is evidence for **one** value, and a proposer counts only
     /// evidence for the value it proposed.
@@ -620,46 +597,15 @@ pub(crate) enum ConsensusMsg {
         value_digest: [u8; 32],
         locality:     Option<LocalityPath>,
     },
-    /// A refusal that **reports what this acceptor has already accepted**, so a proposer moving to
-    /// a higher ballot can adopt it instead of overwriting it.
-    ///
-    /// ## Why a bare `Nack` was not enough
-    ///
-    /// [`Nack`](Self::Nack) carries a `seen_ballot` and nothing else, and the proposer's retry is
-    /// `ballot = …max(ballot) + 1` while **still proposing its own `value`**, which never changes
-    /// across attempts. So a value a quorum had already accepted at ballot *N* could be replaced by
-    /// a different value at *N+1* — the acceptors allow it, because `may_cast_vote` returns `true`
-    /// for any strictly greater ballot.
-    ///
-    /// The commit record guards the *committed* case (`try_commit_if_ready` refuses when
-    /// `live_committed` holds a different value), but only once it has propagated; inside that
-    /// window the overwrite stands. A refusal is not enough to close it — a strictly higher ballot
-    /// is never refused, so no `Promise` is sent — which is why [`Prepare`](Self::Prepare) exists
-    /// (2.30.0): the closing is phase 1's, and this refusal remains a hint that moves a proposer up.
-    ///
-    /// This is the classic promise: the acceptor answers a refusal with its highest accepted
-    /// `(ballot, value)`, and the proposer adopts the one with the **highest accepted ballot**
-    /// before retrying. Appended last, so older proposers drop it as an unknown variant and fall
-    /// back to the `Nack` that is still sent alongside.
-    Promise {
-        slot:           Arc<str>,
-        /// The ballot this acceptor has seen — the same field `Nack` carries.
-        seen_ballot:    u64,
-        /// The ballot at which `accepted_value` was accepted, or `0` when nothing is accepted.
-        accepted_ballot: u64,
-        /// The value this acceptor has accepted, if any.
-        accepted_value: Option<Bytes>,
-    },
     /// **Phase 1: ask before proposing.** A proposer asks the scope's acceptors to *promise*
     /// `ballot` and to report what they have already accepted, and proposes only once a quorum has
     /// promised — carrying the highest-ballot value any of them reported.
     ///
-    /// ## Why this variant exists
+    /// ## Why there is a phase 1
     ///
-    /// Without it a proposer learned an accepted value only from a **refusal** (`Promise`), and a
-    /// strictly higher ballot is never refused: the acceptor granted it and overwrote what it held.
-    /// So A could choose `v1` at ballot 1 with `{A, 1, 2}` while B, which had not yet seen A's
-    /// COMMIT, chose `v2` at ballot 2 with `{B, 2, 3}` — two values for one slot on a stable
+    /// A strictly higher ballot is never refused, so a proposer that learned of an accepted value only from a refusal
+    /// could overwrite it: A chooses `v1` at ballot 1 with `{A, 1, 2}` while B, which has not yet seen A's
+    /// COMMIT, chooses `v2` at ballot 2 with `{B, 2, 3}` — two values for one slot on a stable
     /// roster, the only guard being B's local view of the committed key (2026-10-08 review).
     /// A promise quorum intersects every accept quorum, so the value a quorum accepted is reported
     /// to every later proposer before it may propose anything.
@@ -667,60 +613,28 @@ pub(crate) enum ConsensusMsg {
     /// Ballots come from a shared KV key, so two proposers can draw the same one. An acceptor
     /// therefore promises a ballot to **one** proposer and refuses another's accept at that ballot,
     /// which keeps *one value per ballot* — the property the adoption rule depends on.
-    ///
-    /// ## Compatibility
-    ///
-    /// Sent under the `PROPOSE` kind and appended last: an acceptor predating it decodes an unknown
-    /// variant as `None` and ignores it, so an upgraded proposer **times out rather than commits**
-    /// until a quorum is upgraded — fail-closed, as `VoteForValue` was. A proposer predating it
-    /// sends no `Prepare`; upgraded acceptors still accept its higher ballots, so a fleet keeps
-    /// working mid-upgrade, and has the guarantee only once every proposer is upgraded.
-    Prepare {
-        slot:     Arc<str>,
-        ballot:   u64,
-        proposer: NodeId,
-    },
-    /// An acceptor's answer to a [`Prepare`](Self::Prepare) it granted: it will refuse any lower
-    /// ballot and any other proposer at `ballot`, and it reports what it holds.
-    PrepareAck {
-        slot:            Arc<str>,
-        ballot:          u64,
-        voter:           NodeId,
-        /// The ballot `accepted_digest` was accepted at; `0` when nothing is accepted.
-        accepted_ballot: u64,
-        /// Digest of the accepted value — present whenever something is accepted, including after
-        /// a restart, when the value itself is not known.
-        accepted_digest: Option<[u8; 32]>,
-        /// The accepted value, when this acceptor still has it.
-        accepted_value:  Option<Bytes>,
-        /// Digest of the live committed value for the slot on this acceptor, if any — a digest,
-        /// because the proposer only asks whether it is its own value, and a full value here would
-        /// double the reply for a large slot.
-        committed_digest: Option<[u8; 32]>,
-    },
-    // ── Row A (design `docs/design/lock-lifecycle.md` §3): the decision envelope on the wire ──────
-    //
-    // Appended after every older variant, so a node predating them decodes an unknown variant as
-    // `None` and drops it — the 2.30.0 `Prepare` shape: an upgraded proposer times out rather than
-    // commits until a quorum is upgraded.
-    /// Phase 1 from an upgraded proposer. An upgraded acceptor answers it with
-    /// [`PrepareAckTerm`](Self::PrepareAckTerm); an older one ignores it.
     PrepareTerm {
         slot:     Arc<str>,
         ballot:   u64,
         proposer: NodeId,
     },
-    /// An upgraded acceptor's promise: what it accepted, **flagged** as an envelope or a legacy value,
-    /// so the proposer can adopt the envelope whole (its window included) or wrap a legacy value.
+    /// An acceptor's answer to a phase 1 it granted: it will refuse any lower ballot and any other proposer at `ballot`,
+    /// and it reports what it holds, **flagged** as an envelope or a bare value, so the proposer can adopt the envelope
+    /// whole (its window included) or wrap a bare value.
     PrepareAckTerm {
         slot:                 Arc<str>,
         ballot:               u64,
         voter:                NodeId,
+        /// The ballot `accepted_digest` was accepted at; `0` when nothing is accepted.
         accepted_ballot:      u64,
+        /// Digest of the accepted value — present whenever something is accepted, including after
+        /// a restart, when the value itself is not known.
         accepted_digest:      Option<[u8; 32]>,
+        /// The accepted value, when this acceptor still has it.
         accepted:             Option<Bytes>,
         accepted_is_envelope: bool,
-        /// Digest of the live committed **value** (not envelope) on this acceptor, if any.
+        /// Digest of the live committed **value** (not envelope) on this acceptor, if any — a digest, because the
+        /// proposer only asks whether it is its own value, and a full value here would double the reply for a large slot.
         committed_digest:     Option<[u8; 32]>,
     },
     /// Phase 2 with the decision envelope (`consensus_life::Envelope`) as the value.
@@ -730,10 +644,14 @@ pub(crate) enum ConsensusMsg {
         envelope: Bytes,
         proposer: NodeId,
     },
-    /// A refusal to an envelope proposal, reporting what this acceptor holds, flagged.
+    /// A refusal that **reports what this acceptor holds**, flagged as [`PrepareAckTerm`](Self::PrepareAckTerm) flags it,
+    /// so a proposer moving to a higher ballot can adopt the value with the highest accepted ballot instead of retrying
+    /// with its own. A hint that moves a proposer up: what keeps a chosen value is phase 1.
     PromiseTerm {
         slot:                 Arc<str>,
+        /// The ballot this acceptor has seen — the same field [`Nack`](Self::Nack) carries.
         seen_ballot:          u64,
+        /// The ballot at which `accepted` was accepted, or `0` when nothing is accepted.
         accepted_ballot:      u64,
         accepted:             Option<Bytes>,
         accepted_is_envelope: bool,
@@ -745,16 +663,11 @@ pub(crate) enum ConsensusMsg {
         ballot:   u64,
         envelope: Bytes,
     },
-    /// [`Prepare`](Self::Prepare) for a slot on an **electorate group** (P2), naming the proposer's
+    /// [`PrepareTerm`](Self::PrepareTerm) for a slot on an **electorate group** (P2), naming the proposer's
     /// electorate: its `epoch` and `electorate` digest (`ElectorateDecl::digest`; zero for a genesis,
     /// epoch 0). An acceptor answers only when both are its own; otherwise it refuses with
     /// [`StaleElectorate`](Self::StaleElectorate).
-    ///
-    /// ## Compatibility
-    ///
-    /// Appended last, like `Prepare` in 2.30.0: a node predating it decodes an unknown variant as
-    /// `None` and ignores it, so a mixed electorate **times out rather than commits** until its members
-    /// are upgraded. Answered as [`PrepareTerm`](Self::PrepareTerm) is: [`PrepareAckTerm`](Self::PrepareAckTerm),
+    /// Answered as [`PrepareTerm`](Self::PrepareTerm) is: [`PrepareAckTerm`](Self::PrepareAckTerm),
     /// [`PromiseTerm`](Self::PromiseTerm).
     PrepareIn {
         slot:       Arc<str>,
@@ -788,8 +701,6 @@ pub(crate) enum ConsensusMsg {
     /// retirement to `successor` verifies there and `proposer` is a member of `successor`; the member closes `group`
     /// for good (through its gate, after any ordinary claim in flight) and puts the retirement on stable storage
     /// before it answers. Read-only: it promises nothing. Sent under `PROPOSE`, to each member individually.
-    /// Appended last, like [`PrepareIn`](Self::PrepareIn): a 2.32.0 node ignores it, so a predecessor needs a
-    /// strict majority of upgraded members to be enumerated.
     CarryManifestRequest {
         group:     Arc<str>,
         successor: Arc<str>,
@@ -835,9 +746,7 @@ pub(crate) enum ConsensusMsg {
     /// [`CarryPrepare`](Self::CarryPrepare) from a carrier that decides over **where each reported acceptance was
     /// made** (critique plan CR30): the same promise is asked, and it is answered with
     /// [`PrepareAckTagged`](Self::PrepareAckTagged). Sent by a carrier with
-    /// `GossipConfig::consensus_record_acceptance_group`; one without sends `CarryPrepare` as before. Appended last,
-    /// as every variant since `Prepare` was: a node before 2.41.0 ignores it, so a carry asked this way needs a
-    /// strict majority of the successor at 2.41.0 or later, and times out rather than decides without one.
+    /// `GossipConfig::consensus_record_acceptance_group`; one without sends `CarryPrepare`.
     CarryPrepareTagged {
         slot:        Arc<str>,
         ballot:      u64,
@@ -932,9 +841,9 @@ pub struct ConsensusListenerHandle {
 
 /// Well-known signal kind strings for consensus messages.
 pub mod consensus_kind {
-    /// The proposer's messages: phase 1's `Prepare` and phase 2's `Propose` (the candidate value).
+    /// The proposer's messages: phase 1's request for promises and phase 2's proposal (the candidate value).
     pub const PROPOSE: &str = "consensus.propose";
-    /// The acceptor's answers: phase 1's `PrepareAck` (to the proposer) and phase 2's votes.
+    /// The acceptor's answers: phase 1's promise (to the proposer) and phase 2's votes.
     pub const VOTE:    &str = "consensus.vote";
     /// Phase 2: any node broadcasts that quorum has been reached.
     pub const COMMIT:  &str = "consensus.commit";
@@ -1796,19 +1705,17 @@ impl ConsensusEngine {
 
     /// Wraps `bytes` in a `SignedConsensusMsg` when TLS is active; returns
     /// `bytes` unchanged when TLS is disabled (zero overhead on the non-TLS path).
-    /// The signature is over [`consensus_signing_message`] of `bytes` — domain-tagged — while
-    /// `msg_bytes` carries `bytes` as they are, so the frame is unchanged (wire v12).
+    /// The signature is of the domain `consensus/message`, in this node's fleet.
     pub(crate) fn sign_payload(&self, bytes: Bytes) -> Bytes {
         #[cfg(feature = "tls")]
         if let Some(tls) = self.task_ctx.tls.get() {
-            let sig = crate::tls::sign_bytes(&tls.signing_key(), &consensus_signing_message(&bytes));
-            let signed = SignedConsensusMsg {
-                msg_bytes:  bytes.clone(),
-                signer:     self.task_ctx.node_id.clone(),
-                signature:  sig.to_vec(),
-            };
-            if let Ok(encoded) = mycelium_core::serde_fixint::to_vec(&signed) {
-                return Bytes::from(encoded);
+            use mycelium_core::sig;
+            let key = sig::SecretKey::ed25519(&tls.signing_key());
+            if let Ok(signature) = sig::sign(&sig::domain::CONSENSUS_MESSAGE, tls.fleet(), &key, &bytes) {
+                let signed = SignedConsensusMsg { msg_bytes: bytes.clone(), signer: self.task_ctx.node_id.clone(), signature };
+                if let Ok(encoded) = mycelium_core::serde_fixint::to_vec(&signed) {
+                    return Bytes::from(encoded);
+                }
             }
         }
         bytes
@@ -1816,8 +1723,7 @@ impl ConsensusEngine {
 
     /// Decodes `payload` as a `ConsensusMsg`, verifying its Ed25519 signature
     /// first when TLS is enabled. Returns `None` on bad signature or decode failure.
-    /// Only the domain-tagged signature verifies (the 2.32.0 bare-form allowance is closed —
-    /// `docs/guide/deprecations.md` §23/§35).
+    /// Only a signature of the domain `consensus/message`, made in **this node's** fleet, verifies.
     fn decode_verify(&self, sig: &Signal) -> Option<ConsensusMsg> {
         // Test-only (#874 PR 1): count each decode, which under `[tls]` is one signature verification.
         #[cfg(test)]
@@ -1834,20 +1740,18 @@ impl ConsensusEngine {
     }
 
     /// [`decode_verify`](Self::decode_verify) without the count.
-    fn decode_verify_uncounted(&self, payload: &Bytes) -> Option<ConsensusMsg> {
+    pub(crate) fn decode_verify_uncounted(&self, payload: &Bytes) -> Option<ConsensusMsg> {
         #[cfg(feature = "tls")]
-        if self.task_ctx.tls.get().is_some() {
+        if let Some(tls) = self.task_ctx.tls.get() {
             let signed: SignedConsensusMsg =
                 mycelium_core::serde_fixint::from_slice(payload).ok()?;
-            // Verify against the signer's key SET (WS5 retained keys), so a rotated key still
-            // validates in-flight/historical consensus msgs.
-            // The keys this node trusts for the signer (post-360 plan row Q): an anchored node's
-            // anchored, unrevoked keys, or a legacy node's retained set minus its revocations — the one
-            // answer every verifier reads. An unknown signer has none and is refused: the fallback to
-            // the raw `sys/identity/{signer}` value (any member can write it) is gone.
-            let key_set: Vec<[u8; 32]> = self.task_ctx.trusted_keys(&signed.signer);
-            if !verify_consensus_signature(&key_set, &signed.msg_bytes, &signed.signature) {
-                tracing::warn!("dropping consensus msg: bad/unknown signature from {}", signed.signer);
+            // The keys this node trusts for the signer (post-360 plan row Q): its anchored, unrevoked keys — the one
+            // answer every verifier reads, and a set, so a rotated key still validates an in-flight message. An unknown
+            // signer has none and is refused.
+            let keys = self.task_ctx.trusted_public_keys(&signed.signer);
+            let domain = &mycelium_core::sig::domain::CONSENSUS_MESSAGE;
+            if let Err(refusal) = mycelium_core::sig::verify(domain, tls.fleet(), &keys, &signed.msg_bytes, &signed.signature) {
+                tracing::warn!("dropping consensus msg from {}: {refusal}", signed.signer);
                 return None;
             }
             let msg = decode_consensus_msg(&signed.msg_bytes)?;
@@ -2114,7 +2018,7 @@ impl ConsensusEngine {
             );
 
             // **Phase 1: ask a quorum what it has accepted before proposing anything** — see
-            // `ConsensusMsg::Prepare`. Whatever the promise quorum reports at its highest ballot
+            // `ConsensusMsg::PrepareTerm`. Whatever the promise quorum reports at its highest ballot
             // is what this ballot must carry.
             if let Some(envelope) = &carried {
                 value = envelope.clone();
@@ -3840,9 +3744,8 @@ impl ConsensusEngine {
                 tokio::select! { biased;
                     _ = &mut sleep_fut => break 'collect,
                     Some(sig) = vote_rx.recv() => {
-                        // **Only a vote bound to this value counts.** An unbound legacy vote
-                        // names a (slot, ballot) and nothing else, so a proposer that counted one
-                        // could be counting a vote cast for a *different* value at the same
+                        // **Only a vote bound to this value counts.** One counted for its
+                        // (slot, ballot) alone could be a vote cast for a *different* value at the same
                         // ballot — which two concurrent proposers reach by construction, because
                         // ballots come from a shared key. See `ConsensusMsg::VoteForValue`.
                         let want = value_digest(&value);
@@ -3947,7 +3850,7 @@ impl ConsensusEngine {
     /// **Phase 1.** Promise `ballot` locally, ask `scope` to promise it, and collect promises until
     /// `ready` says the promisers form a quorum, a refusal arrives, or `timeout` elapses.
     ///
-    /// Counts only [`PrepareAck`](ConsensusMsg::PrepareAck)s for this slot and ballot, from distinct
+    /// Counts only [`PrepareAckTerm`](ConsensusMsg::PrepareAckTerm)s for this slot and ballot, from distinct
     /// acceptors (and, with trust slices, only declared ones), and decides the value with
     /// [`choose_after_prepare`]. A refusal at or above `ballot` ends the attempt: an acceptor has
     /// promised that ballot or a higher one to someone else.
@@ -4076,8 +3979,7 @@ impl ConsensusEngine {
                         // finding 5): the sender is bound to the electorate, as votes are.
                         if tag.is_some_and(|t| !t.sent_by_member(&sig.sender)) { continue; }
                         match self.decode_verify(&sig) {
-                            Some(ConsensusMsg::Promise { slot: s, seen_ballot, .. })
-                            | Some(ConsensusMsg::PromiseTerm { slot: s, seen_ballot, .. })
+                            Some(ConsensusMsg::PromiseTerm { slot: s, seen_ballot, .. })
                                 if s == *slot && seen_ballot >= ballot =>
                                 return Phase1::Refused(seen_ballot),
                             Some(ConsensusMsg::Nack { slot: s, seen_ballot })
@@ -4180,8 +4082,7 @@ impl ConsensusEngine {
     ///
     /// The decision record (and a large value's content-addressed key) is applied and put on stable
     /// storage **first**; then the legacy keys older readers read (`committed` = the caller's value, the
-    /// 8-byte `lease`, `decided`); then the `CommitTerm` signal, which carries the whole envelope, and
-    /// the legacy `Commit` for older learners. A learner therefore never holds the decision without
+    /// 8-byte `lease`, `decided`); then the `CommitTerm` signal, which carries the whole envelope. A learner therefore never holds the decision without
     /// its window: the window is a field of the record, and every way the decision travels carries it.
     /// Returns the commit's receipt with the **envelope** as its value; `propose_receipt` / `cross_propose` translate.
     ///
@@ -4248,7 +4149,7 @@ impl ConsensusEngine {
             Some(crate::consensus_life::Term::Permanent) => None,
             None => lease_ms,
         };
-        let committed_upd = self.set_async(commit_key, raw.clone()).await;
+        let committed_upd = self.set_async(commit_key, raw).await;
         persisted = self.persist_next(persisted, slot, &committed_upd, "committed slot").await;
         persisted = self.write_lease(persisted, slot, legacy_lease).await;
         if ballot > self.decided_floor(slot) {
@@ -4260,12 +4161,6 @@ impl ConsensusEngine {
         };
         self.emit_async(
             Arc::from(consensus_kind::COMMIT), scope.clone(), self.sign_payload(encode_consensus_msg(&commit_term)),
-        ).await;
-        let commit = ConsensusMsg::Commit {
-            slot: Arc::clone(slot), ballot, value: raw,
-        };
-        self.emit_async(
-            Arc::from(consensus_kind::COMMIT), scope.clone(), self.sign_payload(encode_consensus_msg(&commit)),
         ).await;
         let durability = match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
             (false, ..) => LocalDurability::NotConfigured,
@@ -4415,9 +4310,8 @@ impl ConsensusEngine {
             tokio::select! { biased;
                 _ = &mut sleep => return BallotOutcome::Timeout,
                 Some(sig) = vote_rx.recv() => {
-                    // **Only a vote bound to this value counts.** The unbound `Vote`
-                    // names a (slot, ballot) and a voter and nothing else, so counting one risks
-                    // counting a vote cast for a *different* value at the same ballot — which two
+                    // **Only a vote bound to this value counts.** Counting one for its (slot, ballot) and voter
+                    // alone risks counting a vote cast for a *different* value at the same ballot — which two
                     // concurrent proposers reach by construction, because ballots are drawn from a
                     // shared KV key and a vote can reach a proposer it was not cast for. Sent at the
                     // proposal's scope (a plain group's, `phase2_vote_scope`), it reaches every member with a
@@ -4426,8 +4320,7 @@ impl ConsensusEngine {
                     // stream — and a relay rewriting the scope (a
                     // frame field, not signed) still broadcasts one. Addressing narrows who receives
                     // a vote; only the digest makes counting it safe. The acceptor's `may_cast_vote` stops a
-                    // voter accepting twice; it cannot stop the counting, because an unbound vote does
-                    // not say what was accepted. See `ConsensusMsg::VoteForValue`.
+                    // voter accepting twice; it cannot stop the counting. See `ConsensusMsg::VoteForValue`.
                     let want = value_digest(value);
                     let (s, b, voter, locality) = match self.decode_verify(&sig) {
                         Some(ConsensusMsg::VoteForValue {
@@ -4458,7 +4351,7 @@ impl ConsensusEngine {
                     // On an electorate group only a member's refusal moves this ballot (P2 round 2, finding 5).
                     if tag.is_some_and(|t| !t.sent_by_member(&sig.sender)) { continue; }
                     match self.decode_verify(&sig) {
-                        // A `Promise` refuses **and reports**: the proposer must adopt the accepted
+                        // A `PromiseTerm` refuses **and reports**: the proposer must adopt the accepted
                         // value at the next ballot instead of retrying with its own.
                         Some(ConsensusMsg::PromiseTerm {
                             slot: s, seen_ballot, accepted_ballot, accepted, accepted_is_envelope,
@@ -4617,10 +4510,9 @@ enum LastAttempt {
 /// Why a proposal timed out, as `mycelium_consensus_timeouts_total` labels it — by **how many other
 /// acceptors answered**, not by which phase the attempt ended in (the review of #579: since 2.30.0 every
 /// attempt starts with a prepare phase, so a partition ends there too). `others` is the count for a
-/// `Vote` attempt; a `Prepare` attempt carries its own.
+/// voting attempt; a prepare attempt carries its own.
 ///
-/// `no_voters` — nobody else answered: a partition, or every acceptor older than 2.30.0 (they ignore
-/// `Prepare`). `promise_short` — some promised, too few. `quorum_short` — some voted, too few.
+/// `no_voters` — nobody else answered: a partition. `promise_short` — some promised, too few. `quorum_short` — some voted, too few.
 /// `contended` — another proposer is ahead. `blocked` — the slot's top acceptance is known only by digest.
 #[cfg(any(feature = "metrics", test))]
 fn timeout_reason(last: LastAttempt, others: usize) -> &'static str {
@@ -4722,7 +4614,7 @@ enum BallotOutcome {
     Committed(Proposed),
     /// A refusal arrived with a strictly higher seen_ballot. Caller must
     /// re-issue at `>= seen_ballot + 1` to win on the next attempt — and, if the refusal was a
-    /// [`Promise`](ConsensusMsg::Promise) reporting an accepted value, must **adopt that value**
+    /// [`PromiseTerm`](ConsensusMsg::PromiseTerm) reporting an accepted value, must **adopt that value**
     /// rather than retry with its own. Carries the highest `(accepted_ballot, accepted_value)`
     /// this attempt learned of, or `None` when nothing was reported.
     NackHigher(u64, Option<(u64, Bytes, bool)>),
@@ -4740,18 +4632,14 @@ pub(crate) fn encode_consensus_msg(msg: &ConsensusMsg) -> Bytes {
 }
 
 pub(crate) fn decode_consensus_msg(bytes: &Bytes) -> Option<ConsensusMsg> {
-    match mycelium_core::serde_fixint::from_slice(bytes).ok()? {
-        // The number of a message this release no longer has: no message, as an unknown number is.
-        ConsensusMsg::Retired4 => None,
-        msg => Some(msg),
-    }
+    mycelium_core::serde_fixint::from_slice(bytes).ok()
 }
 
 /// Binds a signed consensus message's claimed authority to the verified signer: a node may only
 /// PROPOSE and VOTE **as itself**. A signature proves who produced the bytes, not that the identity
 /// named *inside* the message is that node — so without this check one node holding one valid key
 /// could sign N votes each naming a different `voter` and forge a quorum (audit 2026-07-15 pass 2).
-/// `Commit`/`Nack` carry no per-node authority field and are not bound here: a fully Byzantine-safe
+/// `CommitTerm`, `PromiseTerm` and `Nack` carry no per-node authority field and are not bound here: a fully Byzantine-safe
 /// commit needs a quorum certificate, which is out of scope — Mycelium is CFT, not BFT. This closes
 /// the vote/propose *impersonation* vector, not all insider misbehaviour.
 ///
@@ -4770,12 +4658,7 @@ pub(crate) fn decode_consensus_msg(bytes: &Bytes) -> Option<ConsensusMsg> {
 #[cfg(any(feature = "tls", test))]
 fn signer_authorized(msg: &ConsensusMsg, signer: &NodeId) -> bool {
     match msg {
-        ConsensusMsg::Vote { voter, .. }             => voter == signer,
-        ConsensusMsg::Retired4                       => false,
         ConsensusMsg::VoteForValue { voter, .. }     => voter == signer,
-        ConsensusMsg::Propose { proposer, .. }       => proposer == signer,
-        ConsensusMsg::Prepare { proposer, .. }       => proposer == signer,
-        ConsensusMsg::PrepareAck { voter, .. }       => voter == signer,
         ConsensusMsg::PrepareTerm { proposer, .. }   => proposer == signer,
         ConsensusMsg::PrepareAckTerm { voter, .. }   => voter == signer,
         ConsensusMsg::ProposeTerm { proposer, .. }   => proposer == signer,
@@ -4788,8 +4671,7 @@ fn signer_authorized(msg: &ConsensusMsg, signer: &NodeId) -> bool {
         ConsensusMsg::CarryManifestPage { voter, .. } => voter == signer,
         ConsensusMsg::CarryPrepareTagged { proposer, .. } => proposer == signer,
         ConsensusMsg::PrepareAckTagged { voter, .. } => voter == signer,
-        ConsensusMsg::Commit { .. } | ConsensusMsg::Nack { .. } | ConsensusMsg::Promise { .. }
-        | ConsensusMsg::PromiseTerm { .. } | ConsensusMsg::CommitTerm { .. } => true,
+        ConsensusMsg::Nack { .. } | ConsensusMsg::PromiseTerm { .. } | ConsensusMsg::CommitTerm { .. } => true,
     }
 }
 
@@ -5042,7 +4924,7 @@ pub(crate) fn decode_acceptor(bytes: &[u8]) -> Option<AcceptorSlot> {
 /// same ballot.
 ///
 /// Recovered entries are [`Accepted::DigestOnly`]: enough to **refuse** a conflicting vote, which
-/// is the safety property, and not enough to report a value in a `Promise`, which is only a
+/// is the safety property, and not enough to report a value in a promise, which is only a
 /// liveness aid. Malformed records are skipped rather than guessed at.
 #[cfg(feature = "consensus")]
 pub(crate) fn prewarm_accepted(
@@ -5319,7 +5201,7 @@ pub(crate) fn choose_after_prepare(current: &Bytes, reports: &[AcceptReport]) ->
 
 /// What this node accepted at a ballot.
 ///
-/// Two shapes, because two requirements pull apart. `Promise` must report the **value** so a
+/// Two shapes, because two requirements pull apart. A promise must report the **value** so a
 /// proposer at a higher ballot can adopt it, which needs the bytes. Surviving a restart needs a
 /// record small enough to write on the voting path, which wants a digest. So the live entry keeps
 /// the value, and the durable record keeps the digest — and a node that has restarted holds
@@ -5328,7 +5210,7 @@ pub(crate) fn choose_after_prepare(current: &Bytes, reports: &[AcceptReport]) ->
 #[cfg(feature = "consensus")]
 #[derive(Clone, Debug)]
 pub(crate) enum Accepted {
-    /// Accepted in this process: the value is known and can be reported in a `Promise`.
+    /// Accepted in this process: the value is known and can be reported in a promise.
     Full(Bytes),
     /// Recovered from the durable record after a restart: the digest is known, the value is not.
     DigestOnly([u8; 32]),
@@ -5347,14 +5229,6 @@ impl Accepted {
             Accepted::DigestOnly(d) => *d,
         }
     }
-    /// The value for an **older** proposer: a legacy acceptance's value, never an envelope's.
-    pub(crate) fn legacy_value(&self) -> Option<Bytes> {
-        match self {
-            Accepted::Full(v) => Some(v.clone()),
-            Accepted::Envelope(_) | Accepted::DigestOnly(_) => None,
-        }
-    }
-
     /// The value, when this node still has it. `None` after a restart.
     pub(crate) fn value(&self) -> Option<Bytes> {
         match self {
@@ -5367,7 +5241,7 @@ impl Accepted {
 /// **Claim this node's single vote at `ballot` for `value`, or refuse.**
 ///
 /// The one place both of this node's roles pass through. A node is an acceptor when it answers
-/// someone else's `Propose`, and *also* an acceptor when it proposes — proposing a value **is**
+/// someone else's proposal, and *also* an acceptor when it proposes — proposing a value **is**
 /// accepting it — so both must consult and update the same memory, or the node equivocates with
 /// itself: accept `v_X` at ballot 1 as a voter, self-vote `v_Y` at ballot 1 as a proposer, and two
 /// proposers can each reach quorum with a different value at one ballot.
@@ -5378,7 +5252,7 @@ impl Accepted {
 ///
 /// Since 2.30.0 the claim also honours the **promise**: a ballot below the one promised is refused,
 /// and at the promised ballot only the proposer it was promised to may claim — see
-/// [`ConsensusMsg::Prepare`]. A ballot at or below `floor`, the slot's decided ballot, is refused.
+/// [`ConsensusMsg::PrepareTerm`]. A ballot at or below `floor`, the slot's decided ballot, is refused.
 ///
 /// The memory is **not erased on commit**. It used to be, to bound the record prefix, and that
 /// dropped promises: a delayed lower-ballot proposal reached acceptors that had forgotten what they
@@ -5397,14 +5271,6 @@ pub(crate) fn claim_vote(
     floor:    u64,
 ) -> bool {
     claim(memory, slot, ballot, Accepted::Full(value.clone()), proposer, floor, MadeIn::Unknown)
-}
-
-/// [`claim_vote`], recording where the acceptance is made ([`ConsensusEngine::made_in`]).
-#[cfg(feature = "consensus")]
-pub(crate) fn claim_vote_in(
-    memory: &AcceptorMemory, slot: &Arc<str>, ballot: u64, value: &Bytes, proposer: u64, floor: u64, made_in: MadeIn,
-) -> bool {
-    claim(memory, slot, ballot, Accepted::Full(value.clone()), proposer, floor, made_in)
 }
 
 /// [`claim_vote`] for a decision envelope (row A): the same rule, recorded as
@@ -5507,53 +5373,24 @@ pub(crate) fn decode_ballot(bytes: &Bytes) -> u64 {
     }
 }
 
-/// Wrapper used when `tls` is enabled: the raw `ConsensusMsg` bytes plus an
-/// Ed25519 signature over them, so forged ballots can be detected and dropped.
-/// Encoded/decoded with the same `bincode_cfg()` as `ConsensusMsg` itself.
+/// Wrapper used when `tls` is enabled: the raw `ConsensusMsg` bytes, the node that signed them, and its signature in the
+/// signing envelope (`docs/reference/signatures.md`), of the domain `consensus/message` in the signer's fleet.
+/// Encoded with `serde_fixint`, as `ConsensusMsg` itself is.
 ///
 /// The TLS transport already prevents unauthenticated TCP connections; this adds a second layer that
-/// authenticates the *origin* of each consensus message and binds a `Vote`/`Propose` to the signer's
-/// identity (`signer_authorized`) — so a node cannot impersonate another when voting, and a relayed
-/// or replayed ballot with a bad/unknown signature is dropped. It is **not** full Byzantine
-/// tolerance: it does not require a quorum certificate on `Commit`, so a compromised insider can
-/// still emit other malformed protocol messages. Mycelium is CFT, not BFT (`framing.rs` signing
-/// doc); this raises the bar against impersonation, it does not make consensus BFT.
+/// authenticates the *origin* of each consensus message and binds a vote or a proposal to the signer's
+/// identity (`signer_authorized`) — so a node cannot impersonate another when voting, and a ballot with a bad or
+/// unknown signature, or one made in another fleet, is dropped. It is **not** full Byzantine
+/// tolerance: it does not require a quorum certificate on a commit, so a compromised insider can
+/// still emit other malformed protocol messages. Mycelium is CFT, not BFT; this raises the bar against impersonation, it
+/// does not make consensus BFT. **Nor does it stop a replay inside the fleet:** the signed bytes name no scope and no
+/// time, so a member can send a genuine message again, or at another scope.
 #[cfg(feature = "tls")]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SignedConsensusMsg {
     pub msg_bytes: Bytes,
     pub signer:    NodeId,
-    pub signature: Vec<u8>,
-}
-
-/// The domain tag a consensus message is signed under.
-#[cfg(feature = "tls")]
-pub(crate) const CONSENSUS_MSG_DOMAIN: &[u8] = b"mycelium.consensus/msg/1";
-
-/// The message a node signs for a consensus payload: `mycelium.consensus/msg/1 ‖ len(u32 LE) ‖
-/// bytes`. The payload used to be signed bare, and a `PrepareAck` or `Promise` carries a
-/// proposer-chosen value back, so a signed answer was a signature over bytes another node shaped —
-/// which the identity proof, also bare over `32 × N` bytes, accepted as a proof of whatever keys
-/// those bytes held. The identity proof now requires its own tag (`helpers::identity_proof_message`),
-/// which closes that on its own; this tag is defence in depth, so no consensus signature verifies
-/// as anything but a consensus signature. The frame is unchanged: `msg_bytes` carries the payload
-/// bare, only the signed message gains the prefix.
-#[cfg(feature = "tls")]
-pub(crate) fn consensus_signing_message(bytes: &[u8]) -> Vec<u8> {
-    let mut out = CONSENSUS_MSG_DOMAIN.to_vec();
-    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(bytes);
-    out
-}
-
-/// Verifies `sig` over [`consensus_signing_message`] of `msg_bytes` against any key in `keys`. The
-/// bare form — a signature over `msg_bytes` themselves, a 2.31 node's — was accepted for one release
-/// (2.32.0) and is refused since (post-360 plan row F, `docs/guide/deprecations.md` §23/§35). `false`
-/// when nothing verifies, or when there is no key to verify against.
-#[cfg(feature = "tls")]
-pub(crate) fn verify_consensus_signature(keys: &[[u8; 32]], msg_bytes: &[u8], sig: &[u8]) -> bool {
-    let tagged = consensus_signing_message(msg_bytes);
-    keys.iter().any(|k| crate::tls::verify_bytes(k, &tagged, sig))
+    pub signature: mycelium_core::sig::Signature,
 }
 
 /// Answers this node's acceptor **withheld** because its record did not reach the WAL — a prepare
@@ -5746,7 +5583,7 @@ async fn test_hold_proposal(node: &NodeId, slot: &str) {
     }
 }
 
-/// Answers a [`Prepare`](ConsensusMsg::Prepare): promise and report, or refuse and say what was
+/// Answers a phase 1 ([`PrepareTerm`](ConsensusMsg::PrepareTerm) and its electorate forms): promise and report, or refuse and say what was
 /// promised. The promise is **on stable storage before the answer leaves** — applied to the store,
 /// then handed to the WAL and fsynced (`persist_acceptor`), the same rung a vote's record and a
 /// commit reach — because a proposer chooses its value on the strength of it, and a restart must
@@ -5755,7 +5592,7 @@ async fn test_hold_proposal(node: &NodeId, slot: &str) {
 /// the withheld answer is counted (`acceptor_answers_unrecorded`).
 #[cfg(feature = "consensus")]
 async fn answer_prepare(
-    ctx: &ConsensusEngine, slot: Arc<str>, ballot: u64, proposer: NodeId, term: bool, gate: Option<Gate>, tagged: bool,
+    ctx: &ConsensusEngine, slot: Arc<str>, ballot: u64, proposer: NodeId, gate: Option<Gate>, tagged: bool,
 ) {
     // A slot whose forgotten promise was detected is not answered until the next start (`acceptor_guard`).
     if crate::agent::acceptor_guard::withheld(&ctx.task_ctx, &slot) { return; }
@@ -5791,21 +5628,12 @@ async fn answer_prepare(
                     accepted: acc.and_then(|(_, a)| a.value()),
                     committed_digest, made_in,
                 }
-            } else if term {
+            } else {
                 ConsensusMsg::PrepareAckTerm {
                     slot: Arc::clone(&slot), ballot, voter: ctx.task_ctx.node_id.clone(),
                     accepted_ballot, accepted_digest,
                     accepted_is_envelope: matches!(acc, Some((_, Accepted::Envelope(_)))),
                     accepted: acc.and_then(|(_, a)| a.value()),
-                    committed_digest,
-                }
-            } else {
-                // An older proposer: an envelope acceptance is reported **by digest only**, so it is
-                // blocked rather than committing envelope bytes as a value (design §7).
-                ConsensusMsg::PrepareAck {
-                    slot: Arc::clone(&slot), ballot, voter: ctx.task_ctx.node_id.clone(),
-                    accepted_ballot, accepted_digest,
-                    accepted_value: acc.and_then(|(_, a)| a.legacy_value()),
                     committed_digest,
                 }
             };
@@ -5816,32 +5644,22 @@ async fn answer_prepare(
             );
         }
         PrepareOutcome::Refused { promised, accepted } => {
-            emit_refusal(ctx, &slot, promised, accepted, proposer, term, false);
+            emit_refusal(ctx, &slot, promised, accepted, proposer, false);
         }
     }
 }
 
-/// A refusal reporting what this acceptor holds: `PromiseTerm` (flagged) to an upgraded proposer,
-/// the legacy `Promise` (an envelope withheld) to an older one — and, refusing a *proposal*, the
-/// legacy `Nack` too, for a proposer that predates `Promise` (a prepare's refusal never had one).
+/// A refusal reporting what this acceptor holds, as a [`PromiseTerm`](ConsensusMsg::PromiseTerm) — and, refusing a
+/// *proposal*, a [`Nack`](ConsensusMsg::Nack) beside it.
 #[cfg(feature = "consensus")]
-#[allow(clippy::too_many_arguments)]
 fn emit_refusal(
-    ctx: &ConsensusEngine, slot: &Arc<str>, seen: u64, held: Option<(u64, Accepted)>,
-    proposer: NodeId, term: bool, with_nack: bool,
+    ctx: &ConsensusEngine, slot: &Arc<str>, seen: u64, held: Option<(u64, Accepted)>, proposer: NodeId, with_nack: bool,
 ) {
-    let accepted_ballot = held.as_ref().map(|(b, _)| *b).unwrap_or(0);
-    let refusal = if term {
-        ConsensusMsg::PromiseTerm {
-            slot: Arc::clone(slot), seen_ballot: seen, accepted_ballot,
-            accepted_is_envelope: matches!(held, Some((_, Accepted::Envelope(_)))),
-            accepted: held.and_then(|(_, a)| a.value()),
-        }
-    } else {
-        ConsensusMsg::Promise {
-            slot: Arc::clone(slot), seen_ballot: seen, accepted_ballot,
-            accepted_value: held.and_then(|(_, a)| a.legacy_value()),
-        }
+    let refusal = ConsensusMsg::PromiseTerm {
+        slot: Arc::clone(slot), seen_ballot: seen,
+        accepted_ballot: held.as_ref().map(|(b, _)| *b).unwrap_or(0),
+        accepted_is_envelope: matches!(held, Some((_, Accepted::Envelope(_)))),
+        accepted: held.and_then(|(_, a)| a.value()),
     };
     ctx.emit(
         Arc::from(consensus_kind::NACK),
@@ -6002,42 +5820,33 @@ pub(crate) async fn run_consensus_listener(
                 }
                 consecutive_abstains = 0;
 
-                // `term`: the request came from an upgraded proposer (row A) — the value is a decision
-                // envelope, and every answer is the flagged form.
                 // P2: a proposal is answered only for this node's own electorate (`electorate_admits`) — a message
                 // without one on an electorate group, or one naming another, is refused by name.
-                let (slot, ballot, value, proposer, term, gate) = match ctx.decode_verify(&sig) {
-                    Some(ConsensusMsg::Prepare { slot, ballot, proposer }) => {
-                        match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, false, gate, false).await },
-                            Err(own) => refuse_stale(&ctx, slot, proposer, own),
-                        }
-                        continue;
-                    }
+                let (slot, ballot, value, proposer, gate) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::PrepareTerm { slot, ballot, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::PrepareIn { slot, ballot, proposer, epoch, electorate }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepare { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepareTagged { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, true).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, gate, true).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
@@ -6046,19 +5855,13 @@ pub(crate) async fn run_consensus_listener(
                         answer_manifest(&ctx, group, successor, proposer, after, nonce).await;
                         continue;
                     }
-                    Some(ConsensusMsg::Propose { slot, ballot, value, proposer }) => {
-                        match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, Some((&value, false)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, value, proposer, false, gate) }
-                            Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
-                        }
-                    }
                     Some(ConsensusMsg::ProposeTerm { slot, ballot, envelope, proposer }) => {
                         // An envelope for another slot is not a proposal for this one.
                         if crate::consensus_life::Envelope::decode(&envelope).is_none_or(|e| *e.slot != *slot) {
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, Some((&envelope, true)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -6067,7 +5870,7 @@ pub(crate) async fn run_consensus_listener(
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, Some((&envelope, true)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -6076,7 +5879,7 @@ pub(crate) async fn run_consensus_listener(
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, Some((&envelope, true)), Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -6094,17 +5897,13 @@ pub(crate) async fn run_consensus_listener(
                 // memory, so this node's proposer role cannot cast a second, conflicting vote.
                 // A live commit of a different value refuses the proposal outright: the slot is
                 // decided, whatever ballot the proposal carries.
-                let proposed_raw = if term { raw_of(&value) } else { Some(value.clone()) };
+                let proposed_raw = raw_of(&value);
                 let decided_otherwise = ctx.live_digest(&slot).is_some_and(|d| Some(d) != proposed_raw.as_ref().map(value_digest));
                 let floor = ctx.floor(&slot);
                 // Through the electorate's gate, in the same `compute` as the claim (P2 round 2, finding 1).
                 let gated = if decided_otherwise { Some(false) } else {
                     let made_in = ctx.made_in(gate.as_ref());
-                    ctx.claim_gated(gate.as_ref(), || if term {
-                        claim_envelope_in(&accepted, &slot, ballot, &value, proposer.id_hash(), floor, made_in)
-                    } else {
-                        claim_vote_in(&accepted, &slot, ballot, &value, proposer.id_hash(), floor, made_in)
-                    })
+                    ctx.claim_gated(gate.as_ref(), || claim_envelope_in(&accepted, &slot, ballot, &value, proposer.id_hash(), floor, made_in))
                 };
                 if gated.is_none() && let Some(g) = &gate {
                     let digest = crate::agent::electorate::cached(&ctx.task_ctx, &g.group).map_or([0; 32], |d| d.digest());
@@ -6114,13 +5913,13 @@ pub(crate) async fn run_consensus_listener(
                 let claimed = gated == Some(true);
                 if !claimed {
                     // Report what we hold, so the proposer can **adopt** it at a higher ballot
-                    // rather than overwrite it. A bare `Nack` says only "I have seen a ballot",
+                    // rather than overwrite it. A `Nack` says only "I have seen a ballot",
                     // which leaves the proposer free to retry with its own value and replace a
                     // value a quorum already accepted.
                     // `None` after a restart: the durable record carries the digest, not the value,
                     // so this node can refuse a conflicting vote but cannot help the proposer adopt.
                     let state = accepted.pin().get(&slot).cloned().unwrap_or_default();
-                    emit_refusal(&ctx, &slot, state.promised.max(floor), state.accepted, proposer, term, true);
+                    emit_refusal(&ctx, &slot, state.promised.max(floor), state.accepted, proposer, true);
                 } else {
                     // **Durable before the vote leaves.** A vote that reaches a proposer while this
                     // node's acceptance is unrecorded is exactly the memory a restart would lose —
@@ -6162,18 +5961,7 @@ pub(crate) async fn run_consensus_listener(
             Some(sig) = rx_commit.recv() => {
                 let commit_payload = sig.payload.clone();
                 let commit_sender = sig.sender.id_hash();
-                let (slot, ballot, envelope) = match ctx.decode_verify(&sig) {
-                    Some(ConsensusMsg::CommitTerm { slot, ballot, envelope }) => (slot, ballot, envelope),
-                    // An upgraded learner **ignores the legacy COMMIT** except as tripwire evidence
-                    // (design §3, review finding 2): it never writes `committed` or `decided` from it,
-                    // so a legacy COMMIT applied first, or a forged one, cannot bring `decided`-driven
-                    // liveness back. Decisions by older proposers reach it through their own keys.
-                    Some(ConsensusMsg::Commit { slot, ballot, .. }) => {
-                        ctx.note_verified_ballot(&slot, ballot);
-                        continue;
-                    }
-                    _ => continue,
-                };
+                let Some(ConsensusMsg::CommitTerm { slot, ballot, envelope }) = ctx.decode_verify(&sig) else { continue };
                 let Some(env) = crate::consensus_life::Envelope::decode(&envelope) else { continue };
                 if *env.slot != *slot { continue; }
                 // A record ballot far above every ballot this node observed is counted (detection,
@@ -6325,7 +6113,7 @@ mod topology_tests {
     fn distinct_domains_ignores_unknown_locality() {
         let mut voters: AHashMap<NodeId, Option<LocalityPath>> = AHashMap::new();
         voters.insert(nid(1), Some(loc(&["eu"])));
-        voters.insert(nid(2), None); // legacy Vote, no locality
+        voters.insert(nid(2), None); // no locality
         voters.insert(nid(3), Some(loc(&["us"])));
         assert_eq!(distinct_domains_at_depth(&voters, 0), 2);
     }
@@ -6391,7 +6179,7 @@ mod topology_tests {
         policy.enforcement = TopologyEnforcement::Hard;
         let (passes, distinct) = evaluate_topology_gate(&voters, &policy);
         assert!(!passes);
-        assert_eq!(distinct, 1, "only the EU voter contributes diversity; the two legacy votes do not");
+        assert_eq!(distinct, 1, "only the EU voter contributes diversity; the two votes without a locality do not");
     }
 }
 
@@ -6595,7 +6383,7 @@ mod consensus_msg_auth_tests {
     /// **A vote for A cannot authorise B** — the single-decree safety property, as a decision over
     /// the exact predicate the collector uses.
     ///
-    /// The defect this pins: `Vote` (and the `VoteWithLocality` removed in 3.0.0) name a `(slot, ballot)` and a voter and
+    /// The defect this pins: a vote used to name a `(slot, ballot)` and a voter and
     /// nothing else, and the collector matched on `(slot, ballot)` alone before committing **its
     /// own** value. Ballots come from a shared KV key (`read_ballot + 1`), so two concurrent
     /// proposers pick the same ballot **by construction**; votes go to the group scope, so both
@@ -6631,34 +6419,80 @@ mod consensus_msg_auth_tests {
             "a vote for A must NOT contribute to B's quorum, even at the same slot and ballot",
         );
 
-        // The unbound form carries no value, so it can never satisfy the predicate — which is the
-        // mechanism by which a proposer refuses to count evidence it cannot bind.
-        let unbound = ConsensusMsg::Vote { slot, ballot: 1, voter };
-        assert!(!counts_for(&unbound, &v_a), "an unbound vote is not evidence for any value");
     }
 
-    /// **Each message keeps its place on the wire, and the retired vote's place stays empty** (3.0.0). A message's first
-    /// four bytes are its variant's index, so removing a variant would hand its number to the next one: bytes that meant
-    /// an unbound vote would read as a bound one. The numbers of the variants after the retired one are pinned, and a
-    /// payload carrying the retired number — the shape a 2.x node sent — decodes to nothing. Seen failing first
-    /// (2026-12-25) with the unbound vote still read: `Some(VoteWithLocality { .. })`.
+    /// **The bytes of every consensus message**, and of the envelope they are signed in, as `tests/fixtures/wire/13.txt`
+    /// pins them; each is written so and read back as the same message.
     #[test]
-    fn the_retired_votes_number_is_not_reused_and_decodes_to_nothing() {
-        let index = |m: &ConsensusMsg| u32::from_le_bytes(encode_consensus_msg(m)[..4].try_into().unwrap());
-        let (slot, v): (Arc<str>, Bytes) = (Arc::from("s"), Bytes::from_static(b"v"));
-        assert_eq!(index(&ConsensusMsg::Propose { slot: Arc::clone(&slot), ballot: 1, value: v.clone(), proposer: id(1) }), 0);
-        assert_eq!(index(&ConsensusMsg::Vote { slot: Arc::clone(&slot), ballot: 1, voter: id(1) }), 1);
-        assert_eq!(index(&ConsensusMsg::Commit { slot: Arc::clone(&slot), ballot: 1, value: v.clone() }), 2);
-        assert_eq!(index(&ConsensusMsg::Nack { slot: Arc::clone(&slot), seen_ballot: 1 }), 3);
-        assert_eq!(index(&ConsensusMsg::VoteForValue {
-            slot: Arc::clone(&slot), ballot: 1, voter: id(1), value_digest: value_digest(&v), locality: None }), 5);
-        assert_eq!(index(&ConsensusMsg::Promise {
-            slot: Arc::clone(&slot), seen_ballot: 1, accepted_ballot: 0, accepted_value: None }), 6);
-        assert_eq!(index(&ConsensusMsg::Prepare { slot: Arc::clone(&slot), ballot: 1, proposer: id(1) }), 7);
+    fn every_consensus_message_is_the_pinned_bytes() {
+        use ConsensusMsg as M;
+        let (slot, old, new) = (|| Arc::<str>::from("lock/x"), || Arc::<str>::from("old"), || Arc::<str>::from("new"));
+        let (voter, proposer) = (NodeId::new("127.0.0.1", 9001).unwrap(), NodeId::new("127.0.0.1", 9002).unwrap());
+        let (d1, d2, d3) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+        let decision = |term| {
+            let e = crate::consensus_life::Envelope::new("lock/x", Bytes::from_static(b"a value"), term, 3, proposer.clone(), 70);
+            assert_eq!(crate::consensus_life::Envelope::decode(&e.encode()).as_ref(), Some(&e));
+            e.encode()
+        };
+        let v = decision(crate::consensus_life::Term::Lease { ms: 30_000, expires_at_ms: 1_800_000_030_000 });
+        let permanent = decision(crate::consensus_life::Term::Permanent);
+        let tagged = |accepted_ballot, accepted_digest, accepted_is_envelope, made_in| M::PrepareAckTagged {
+            slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot, accepted_digest, accepted: None,
+            accepted_is_envelope, committed_digest: None, made_in,
+        };
+        let entry = ManifestEntry {
+            slot: slot(), tagged: false, promised: 6, promised_to: Some(77), accepted_ballot: 5, accepted_digest: Some(d1),
+            accepted_value: Some(v.clone()), accepted_is_envelope: true,
+        };
+        let sent = [
+            M::Nack { slot: slot(), seen_ballot: 9 },
+            M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1,
+                locality: Some(LocalityPath { segments: vec![Arc::from("eu"), Arc::from("eu-1")] }) },
+            M::VoteForValue { slot: slot(), ballot: 5, voter: voter.clone(), value_digest: d1, locality: None },
+            M::PrepareTerm { slot: slot(), ballot: 5, proposer: proposer.clone() },
+            M::PrepareAckTerm { slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot: 4, accepted_digest: Some(d1),
+                accepted: Some(v.clone()), accepted_is_envelope: true, committed_digest: Some(d2) },
+            M::ProposeTerm { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone() },
+            M::PromiseTerm { slot: slot(), seen_ballot: 9, accepted_ballot: 4, accepted: Some(v.clone()), accepted_is_envelope: false },
+            M::CommitTerm { slot: slot(), ballot: 5, envelope: v.clone() },
+            M::CommitTerm { slot: slot(), ballot: 5, envelope: permanent },
+            M::PrepareIn { slot: slot(), ballot: 5, proposer: proposer.clone(), epoch: 4, electorate: d3 },
+            M::ProposeIn { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone(), epoch: 4, electorate: d3 },
+            M::StaleElectorate { slot: slot(), voter: voter.clone(), epoch: 4, electorate: d3 },
+            M::CarryManifestRequest { group: old(), successor: new(), proposer: proposer.clone(), after: Some(slot()), nonce: 8 },
+            M::CarryPrepare { slot: slot(), ballot: 5, proposer: proposer.clone(), epoch: 4, electorate: d3, predecessor: old() },
+            M::CarryPropose { slot: slot(), ballot: 5, envelope: v, proposer: proposer.clone(), epoch: 4, electorate: d3, predecessor: old() },
+            M::CarryManifestPage { group: old(), successor: new(), voter: voter.clone(), after: None, nonce: 8, entries: vec![entry], done: true },
+            M::CarryPrepareTagged { slot: slot(), ballot: 5, proposer, epoch: 4, electorate: d3, predecessor: old() },
+            tagged(4, Some(d1), true, MadeIn::Group(old())),
+            tagged(4, Some(d1), true, MadeIn::NoGroup),
+            tagged(0, None, false, MadeIn::Unknown),
+        ];
+        let pinned = mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "consensus/");
+        assert_eq!(sent.len(), pinned.len());
+        // Every number is used from 0 on, so a variant left out above shows here once it is not the last…
+        let mut numbers = std::collections::BTreeSet::new();
+        for (msg, (name, bytes)) in sent.iter().zip(&pinned) {
+            let written = encode_consensus_msg(msg);
+            assert_eq!(&written[..], &bytes[..], "{name}: {msg:?}");
+            assert_eq!(format!("{:?}", decode_consensus_msg(&written)), format!("{:?}", Some(msg)), "{name}");
+            numbers.insert(u32::from_le_bytes(written[..4].try_into().unwrap()));
+        }
+        assert!(numbers.iter().copied().eq(0..16), "{numbers:?}");
+        // …and the last one here: no message has the next number.
+        let next = Bytes::from([&16u32.to_le_bytes()[..], &[0; 200]].concat());
+        let why = mycelium_core::serde_fixint::from_slice::<ConsensusMsg>(&next).unwrap_err().to_string();
+        assert!(why.contains("16"), "a message of number 16 is not pinned: {why}");
 
-        // `VoteWithLocality { slot, ballot, voter, locality: None }` as 2.x encoded it.
-        let old = Bytes::from(mycelium_core::serde_fixint::to_vec(&(4u32, slot, 1u64, id(1), None::<LocalityPath>)).unwrap());
-        assert!(decode_consensus_msg(&old).is_none(), "the retired vote decoded: {:?}", decode_consensus_msg(&old));
+        #[cfg(feature = "tls")]
+        {
+            let signature = mycelium_core::sig::forge::carry(mycelium_core::sig::Suite::Ed25519, [0xaa; 8], &[0xbb; 64]);
+            let signed = SignedConsensusMsg { msg_bytes: encode_consensus_msg(&sent[0]), signer: voter, signature };
+            let written = mycelium_core::serde_fixint::to_vec(&signed).unwrap();
+            assert_eq!(vec![(String::new(), written.clone())], mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "consensus-signed"));
+            let read: SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(&written).unwrap();
+            assert_eq!((read.msg_bytes, read.signer, read.signature.to_bytes()), (signed.msg_bytes, signed.signer, signed.signature.to_bytes()));
+        }
     }
 
     /// **A node casts at most one vote per ballot, whichever role it is playing.**
@@ -6793,7 +6627,7 @@ mod consensus_msg_auth_tests {
         let full = Accepted::Full(Bytes::from_static(b"v"));
         let recovered = Accepted::DigestOnly(value_digest(&Bytes::from_static(b"v")));
         assert_eq!(full.digest(), recovered.digest(), "both answer the equality question");
-        assert!(full.value().is_some(), "a live acceptance can be reported in a Promise");
+        assert!(full.value().is_some(), "a live acceptance can be reported in a promise");
         assert!(recovered.value().is_none(), "a recovered one cannot, and must not invent it");
     }
 
@@ -6845,18 +6679,18 @@ mod consensus_msg_auth_tests {
         // A vote naming `b` as voter is authorised ONLY when signed by `b` — an impersonated vote
         // (signed by `a`, claiming voter `b`) is rejected, which is what killed the forged-quorum
         // vector (one key signing N distinct voters).
-        let vote = ConsensusMsg::Vote { slot: "s".into(), ballot: 1, voter: b.clone() };
+        let vote = ConsensusMsg::VoteForValue {
+            slot: "s".into(), ballot: 1, voter: b.clone(), value_digest: [0; 32], locality: None,
+        };
         assert!(signer_authorized(&vote, &b), "a node may vote as itself");
         assert!(!signer_authorized(&vote, &a), "a node may NOT vote as another identity");
 
-        assert!(!signer_authorized(&ConsensusMsg::Retired4, &a), "a retired message authorises nothing");
-
-        let prop = ConsensusMsg::Propose { slot: "s".into(), ballot: 1, value: Bytes::from_static(b"v"), proposer: b.clone() };
+        let prop = ConsensusMsg::ProposeTerm { slot: "s".into(), ballot: 1, envelope: Bytes::from_static(b"v"), proposer: b.clone() };
         assert!(signer_authorized(&prop, &b));
         assert!(!signer_authorized(&prop, &a), "a node may not propose as another identity");
 
-        // Commit/Nack carry no per-node authority field (not bound here — CFT, not BFT).
-        let commit = ConsensusMsg::Commit { slot: "s".into(), ballot: 1, value: Bytes::from_static(b"v") };
+        // CommitTerm/Nack carry no per-node authority field (not bound here — CFT, not BFT).
+        let commit = ConsensusMsg::CommitTerm { slot: "s".into(), ballot: 1, envelope: Bytes::from_static(b"v") };
         assert!(signer_authorized(&commit, &a));
         assert!(signer_authorized(&ConsensusMsg::Nack { slot: "s".into(), seen_ballot: 1 }, &a));
     }
@@ -7105,7 +6939,7 @@ mod consensus_msg_auth_tests {
         let big = Bytes::from(vec![7u8; ACCEPTOR_RECORD_VALUE_CAP + 1]);
         let old = MadeIn::Group(Arc::from("old"));
         let live: AcceptorMemory = papaya::HashMap::new();
-        assert!(claim_vote_in(&live, &slot, 4, &big, 1, 0, old.clone()));
+        assert!(claim(&live, &slot, 4, Accepted::Full(big), 1, 0, old.clone()));
         let held = live.pin().get(&slot).cloned().unwrap();
         let back = decode_acceptor(&encode_acceptor(&held)).expect("record");
         assert!(matches!(back.accepted, Some((4, Accepted::DigestOnly(_)))) && back.made_in == old);
@@ -7162,7 +6996,7 @@ mod consensus_msg_auth_tests {
         // No report: nothing to hear. A length mismatch (never built by the engine) hears everything.
         assert!(carry_hears(Vec::new(), &[], "new", &lineage).is_empty());
         assert_eq!(carry_hears(vec![report(1, &v1)], &[], "new", &lineage).len(), 1);
-        // The tagged messages round-trip, and are appended after every earlier variant.
+        // The tagged answer round-trips.
         let ack = ConsensusMsg::PrepareAckTagged {
             slot: Arc::from("work/x"), ballot: 3, voter: NodeId::new("127.0.0.1", 1).unwrap(), accepted_ballot: 1,
             accepted_digest: Some(value_digest(&v1)), accepted: Some(v1.clone()), accepted_is_envelope: true,
@@ -7172,16 +7006,6 @@ mod consensus_msg_auth_tests {
             Some(ConsensusMsg::PrepareAckTagged { ballot: 3, accepted_ballot: 1, made_in, .. }) => assert_eq!(made_in, old),
             other => panic!("{other:?}"),
         }
-        let page = ConsensusMsg::CarryManifestPage {
-            group: Arc::from("old"), successor: Arc::from("new"), voter: NodeId::new("127.0.0.1", 1).unwrap(), after: None,
-            nonce: 0, entries: Vec::new(), done: true,
-        };
-        let prepare = ConsensusMsg::CarryPrepareTagged {
-            slot: Arc::from("work/x"), ballot: 3, proposer: NodeId::new("127.0.0.1", 1).unwrap(), epoch: 1, electorate: [0; 32],
-            predecessor: Arc::from("old"),
-        };
-        let index = |m: &ConsensusMsg| u32::from_le_bytes(encode_consensus_msg(m)[..4].try_into().unwrap());
-        assert_eq!((index(&prepare), index(&ack)), (index(&page) + 1, index(&page) + 2), "appended last: an older node cannot decode them");
     }
 
     /// **The phase-1 rule**: the highest acceptance among the promisers decides; a value whose
@@ -7353,12 +7177,11 @@ mod consensus_msg_auth_tests {
     }
 
     /// **A promise shortfall is not counted as a partition** (doc-coverage run 22, code gap 3). A
-    /// proposer whose prepare phase never gathers a quorum — mid-upgrade, acceptors older than 2.30.0
-    /// ignore `Prepare` — retries before any vote is asked for, so it used to time out as `no_voters`,
+    /// proposer whose prepare phase never gathers a quorum retries before any vote is asked for, so it used to time out as `no_voters`,
     /// which the runbook reads as a partition.
     #[test]
     fn a_promise_shortfall_has_its_own_timeout_reason() {
-        // Nobody else answered the prepare: a partition (or acceptors that ignore `Prepare`).
+        // Nobody else answered the prepare: a partition.
         assert_eq!(timeout_reason(LastAttempt::Prepare { others: 0 }, 0), "no_voters");
         // Some promised, too few.
         assert_eq!(timeout_reason(LastAttempt::Prepare { others: 1 }, 0), "promise_short");
@@ -7389,12 +7212,12 @@ mod consensus_msg_auth_tests {
     fn prepare_messages_are_bound_to_their_signer() {
         let a = id(1);
         let b = id(2);
-        let prep = ConsensusMsg::Prepare { slot: "s".into(), ballot: 1, proposer: b.clone() };
+        let prep = ConsensusMsg::PrepareTerm { slot: "s".into(), ballot: 1, proposer: b.clone() };
         assert!(signer_authorized(&prep, &b));
         assert!(!signer_authorized(&prep, &a), "a node may not prepare as another identity");
-        let ack = ConsensusMsg::PrepareAck {
+        let ack = ConsensusMsg::PrepareAckTerm {
             slot: "s".into(), ballot: 1, voter: b.clone(), accepted_ballot: 0,
-            accepted_digest: None, accepted_value: None, committed_digest: None,
+            accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None,
         };
         assert!(signer_authorized(&ack, &b));
         assert!(!signer_authorized(&ack, &a), "one key must not promise for another node");

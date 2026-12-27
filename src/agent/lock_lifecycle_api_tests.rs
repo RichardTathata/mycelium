@@ -331,26 +331,6 @@ fn row24_collection_never_drops_a_permanent_marker() {
     assert!(matches!(life::read_slot(&kv, "s", 0), SlotView::Unknown));
 }
 
-/// Row 25 (review finding 2): an upgraded learner ignores the legacy COMMIT — it writes neither
-/// `committed` nor `decided` from it, and a released decision stays released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn row25_the_legacy_commit_writes_nothing() {
-    let (a, _l) = solo().await;
-    let legacy = ConsensusMsg::Commit { slot: Arc::from("r25"), ballot: 4, value: Bytes::from_static(b"x") };
-    deliver(&a, &legacy, "probe/r25").await;
-    assert!(a.task_ctx.kv_state.store.pin().get("consensus/committed/r25").is_none(), "committed was written");
-    assert_eq!(decided(&a, "r25"), 0, "decided was raised");
-    let g = a.consensus().distributed_lock("r25", Duration::from_secs(60)).await.expect("acquire");
-    let held = a.consensus().consensus_get("lock/r25").expect("held");
-    let ballot = decided(&a, "lock/r25");
-    g.release();
-    let late = ConsensusMsg::Commit { slot: Arc::from("lock/r25"), ballot: ballot + 1, value: held };
-    deliver(&a, &late, "probe/r25b").await;
-    assert_eq!(a.consensus().consensus_get("lock/r25"), None, "a legacy COMMIT revived a released lock");
-    assert_eq!(decided(&a, "lock/r25"), ballot, "a legacy COMMIT raised the floor");
-    a.shutdown().await;
-}
-
 /// Row 28 (review finding 8): a slot named `lock/a/<16 hex>` cannot inject a top record into `lock/a`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn row28_a_nested_slot_name_cannot_inject_a_record() {

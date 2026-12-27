@@ -70,7 +70,7 @@ fn of_slot(slot: &str, kinds: &'static [&'static str]) -> impl Fn(&FrameView<'_>
             || (kinds.contains(&"marker") && key.starts_with(format!("{life}end/").as_str())),
         FrameView::Signal { kind, payload, .. } if *kind == crate::consensus::consensus_kind::COMMIT && kinds.contains(&"commit") =>
             matches!(decode_consensus_msg(&Bytes::copy_from_slice(payload)),
-                Some(ConsensusMsg::Commit { slot: s, .. } | ConsensusMsg::CommitTerm { slot: s, .. }) if *s == *slot),
+                Some(ConsensusMsg::CommitTerm { slot: s, .. }) if *s == *slot),
         _ => false,
     }
 }

@@ -58,9 +58,9 @@ Feature choice on the full crate:
   the scoped event mesh but *not* RPC, consensus, capabilities, or the gateway.
 
 **SemVer / wire:** the crate follows SemVer; the gossip **wire format** is versioned
-separately (`WIRE_VERSION`, currently 12) with a one-step rolling-upgrade window
-(`PREV_WIRE_VERSION`). Nodes one wire-step apart interoperate; two apart do not — see
-[13-cluster-topology.md](13-cluster-topology.md). Never enable the `fuzz-internals` feature
+separately (`WIRE_VERSION`, currently 13). A node speaks one version and refuses every other, so nodes built from
+releases of different wire versions form no fleet together — see
+[deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades). Never enable the `fuzz-internals` feature
 in application code — it is explicitly **not** part of the stable API.
 
 ## 2. The composability contract — public API only

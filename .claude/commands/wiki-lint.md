@@ -117,7 +117,7 @@ For every wiki claim that cites code, confirm the code still says it.
   public or closed status as the router declares it (`src/agent/http/mod.rs`, `src/agent/http/authz.rs`), not only
   that the route exists. A brace list of routes is a set: diff it against every router route with that prefix,
   and a companion prefix against that companion's router.
-- **Cited constants and flags** on wiki pages (`MAX_KV_WRITE_BYTES`, `WIRE_VERSION` / `PREV_WIRE_VERSION`,
+- **Cited constants and flags** on wiki pages (`MAX_KV_WRITE_BYTES`, `WIRE_VERSION`,
   defaults): read the cited file and confirm the value.
 - **Gate descriptions.** Diff [`dev/testing/testing.md`](../../docs/wiki/dev/testing/testing.md)'s gate block
   against the Makefile's `check` target, the workflows' `run:` steps and CLAUDE.md's gate block. Every gate, suite

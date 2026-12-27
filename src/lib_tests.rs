@@ -179,6 +179,8 @@ fn spawn_handler_on(
     });
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
+        #[cfg(feature = "tls")]
+        sig_keys: Default::default(),
         node_id: node_id.clone(),
         seen,
         // The node's own drift bound, as `GossipAgent::new` builds it (the default is `Hlc::new()`'s).
@@ -4935,12 +4937,11 @@ async fn an_unsigned_data_frame_is_refused() {
     poll_until(|| s.pin().get("unconditional/probe").is_some(), 500).await;
     assert!(store.pin().get("unconditional/k").is_none(), "an unsigned write is refused by a TLS node");
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 1, "and the refusal is counted");
-    assert_eq!(bounds.kv_unsigned_accepted.load(Ordering::Relaxed), 0, "the window's counter no longer rises");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A node with no TLS identity signs nothing and refuses nothing: the plaintext posture is unchanged by
-/// row F2 — an unsigned frame is applied, and neither window counter moves.
+/// row F2 — an unsigned frame is applied, and not counted as refused.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_node_without_tls_still_applies_an_unsigned_frame() {
@@ -4956,7 +4957,6 @@ async fn a_node_without_tls_still_applies_an_unsigned_frame() {
     poll_until(|| s.pin().get("plaintext/k").is_some(), 500).await;
     assert!(store.pin().get("plaintext/k").is_some(), "a plaintext node applies an unsigned frame");
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 0);
-    assert_eq!(bounds.kv_unsigned_accepted.load(Ordering::Relaxed), 0);
 }
 
 /// **A `SignedData` frame's signer must be its sender** (#611's review, finding 1). The arm verified
@@ -5004,9 +5004,8 @@ async fn a_signed_frame_whose_signer_is_not_its_sender_is_refused() {
     assert_eq!(bounds.kv_signer_mismatch.load(Ordering::Relaxed), 2, "each refusal is counted");
 }
 
-/// **A bare (pre-2.33) KV signature is refused** (post-360 plan row F2). Row F accepted the bare 2.32
-/// form for one release and counted it (`kv_untagged_signatures`); that counter no longer rises.
-/// Seen failing first on 4251d50a: the barely signed key was applied and counted as accepted.
+/// **A KV signature over the bare bytes, without their tag, is refused** (post-360 plan row F2).
+/// Seen failing first on 4251d50a: the barely signed key was applied.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_bare_2_32_kv_signature_is_refused() {
@@ -5017,7 +5016,6 @@ async fn a_bare_2_32_kv_signature_is_refused() {
     let peer = NodeId::new("127.0.0.1", 7331).unwrap();
     let sk = SigningKey::from_bytes(&[76u8; 32]);
     let opts = HandlerOpts { peer_keys: vec![(peer.clone(), vec![sk.verifying_key().to_bytes()])], ..Default::default() };
-    let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
     let mut u = data_update("bare/k", b"v", 7331, false);
@@ -5031,9 +5029,7 @@ async fn a_bare_2_32_kv_signature_is_refused() {
     send_wire(&mut writer, &signed_data_over(probe, peer.id_hash(), &sk, &crate::framing::kv_signing_message(&probe_canonical))).await;
     let s = Arc::clone(&store);
     poll_until(|| s.pin().get("bare/probe").is_some(), 500).await;
-    assert!(store.pin().get("bare/k").is_none(), "a bare 2.32 signature is refused");
-    assert_eq!(bounds.kv_untagged_signatures.load(Ordering::Relaxed), 0, "the window's counter no longer rises");
-    assert_eq!(bounds.kv_untagged_refused.load(Ordering::Relaxed), 1, "the refusal is counted, so an operator can find the 2.32 peer");
+    assert!(store.pin().get("bare/k").is_none(), "a signature over the bare bytes is refused");
 }
 
 /// Two TLS nodes (both refusing unsigned frames — since row F2, every TLS node), with anti-entropy a minute away, peered and holding
@@ -5095,7 +5091,6 @@ async fn quorum_evidence_reaches_a_peer_that_requires_signed_frames() {
     assert!(arrived, "and A received it by gossip: the evidence write is signed");
     assert_eq!(a.task_ctx.transport_bounds.kv_unsigned_refused.load(Ordering::Relaxed), 0,
                "a fully upgraded fleet sends no unsigned frame under signal traffic of a subscribed kind");
-    assert_eq!(a.task_ctx.transport_bounds.kv_unsigned_accepted.load(Ordering::Relaxed), 0);
     a.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -5362,12 +5357,11 @@ async fn a_captured_envelope_is_refused_at_another_provider_and_stripped() {
     assert_eq!(without_id, 1, "and is counted");
 }
 
-/// **The row F and F2 counters are on `GET /stats`, per node** (#611's review, finding 8; row F2 adds
-/// `kv_untagged_signatures_refused`, and the two window counters stay, at zero). The counters
+/// **The counters of refused KV frames are on `GET /stats`, per node** (#611's review, finding 8). The counters
 /// moved from process-global statics to the node's `TransportBounds`, so each node reports its own.
 #[cfg(all(feature = "tls", feature = "gateway"))]
 #[tokio::test]
-async fn the_row_f_window_counters_are_on_gateway_stats() {
+async fn the_refused_kv_frame_counters_are_on_gateway_stats() {
     use crate::config::TlsConfig;
     let (port, http_port) = (alloc_port(), alloc_port());
     let cert_dir = std::env::temp_dir().join(format!("myc-f-stats-{port}"));
@@ -5383,10 +5377,7 @@ async fn the_row_f_window_counters_are_on_gateway_stats() {
     let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     a.start().await.unwrap();
     let b = &a.task_ctx.transport_bounds;
-    b.kv_untagged_signatures.store(3, Ordering::Relaxed);
-    b.kv_unsigned_accepted.store(5, Ordering::Relaxed);
     b.kv_unsigned_refused.store(7, Ordering::Relaxed);
-    b.kv_untagged_refused.store(19, Ordering::Relaxed);
     b.kv_signer_mismatch.store(11, Ordering::Relaxed);
     b.kv_identity_exempt.store(13, Ordering::Relaxed);
     b.kv_identity_stale_refused.store(17, Ordering::Relaxed);
@@ -5397,15 +5388,14 @@ async fn the_row_f_window_counters_are_on_gateway_stats() {
             && r.status().is_success() { stats = r.json().await.unwrap(); break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(stats["kv_untagged_signatures"], 3, "{stats}");
-    assert_eq!(stats["kv_unsigned_frames_accepted"], 5);
-    assert_eq!(stats["kv_unsigned_frames_refused"], 7);
-    assert_eq!(stats["kv_untagged_signatures_refused"], 19, "row F2's refusal of a bare signature, per node");
+    assert_eq!(stats["kv_unsigned_frames_refused"], 7, "{stats}");
     assert_eq!(stats["kv_signer_mismatch"], 11);
     assert_eq!(stats["kv_identity_exempt_frames"], 13);
     assert_eq!(stats["kv_identity_stale_refused"], 17);
-    assert!(stats.get("identity_untagged_proofs").is_none() && stats.get("consensus_untagged_signatures").is_none(),
-            "the §23 counters went with the window they counted");
+    for gone in ["identity_untagged_proofs", "consensus_untagged_signatures", "kv_untagged_signatures", "kv_unsigned_frames_accepted",
+                 "kv_untagged_signatures_refused"] {
+        assert!(stats.get(gone).is_none(), "{gone} counted a form no peer sends");
+    }
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
@@ -5603,19 +5593,8 @@ async fn test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one() {
 // ── #960: every relay's hop budget is clamped to this node's `default_ttl` ──────
 //
 // The relays a received frame takes out of the read loop (`handle_connection`): the `Signal` arm, the `Data` arm's
-// zero-copy forward (`test_inbound_ttl_clamped_to_max` above) and its previous-version re-encode, and the `SignedData`
+// zero-copy forward (`test_inbound_ttl_clamped_to_max` above), and the `SignedData`
 // arm. The gossip shard forwards the encoded bytes it is handed and never reads a TTL.
-
-/// Writes `msg` as a frame stamped with the previous wire version (v11), as a peer still on it sends — the
-/// reader takes the `FrameVersion::Previous` path. v11's `Data` and `Signal` layouts are v12's.
-async fn send_wire_v11(writer: &mut TcpStream, msg: &WireMessage) {
-    use tokio::io::AsyncWriteExt;
-    let data = wire_to_bytes(msg);
-    let mut header = ((data.len() + 1) as u32).to_be_bytes().to_vec();
-    header.push(crate::framing::PREV_WIRE_VERSION);
-    writer.write_all(&header).await.unwrap();
-    writer.write_all(&data).await.unwrap();
-}
 
 /// A `Signal` frame of kind `ttl960`, from a peer this test makes up.
 fn ttl960_signal(ttl: u8, nonce: u64, scope: SignalScope) -> WireMessage {
@@ -5649,11 +5628,11 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
     out
 }
 
-/// **A received signal is relayed with its hop budget clamped to this node's `default_ttl`, at every scope and from
-/// either wire version, and each clamp is counted** (#960). The node's `default_ttl` is 5; signals arrive asking for
+/// **A received signal is relayed with its hop budget clamped to this node's `default_ttl`, at every scope, and
+/// each clamp is counted** (#960). The node's `default_ttl` is 5; signals arrive asking for
 /// 255 hops — Cluster, Group (a group this node is not in: relayed, not admitted) and Individual (addressed to another
-/// node), and one Cluster signal on a v11 frame. Each is relayed at 4 with its scope's hint — the clamp limits reach,
-/// it filters no scope — and `signal_ttl_clamped` reads 4. Seen failing first on main: relayed at 254, counted 0.
+/// node). Each is relayed at 4 with its scope's hint — the clamp limits reach,
+/// it filters no scope — and `signal_ttl_clamped` reads 3. Seen failing first on main: relayed at 254, counted 0.
 #[tokio::test]
 async fn a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl() {
     let (mut writer, reader) = loopback_pair().await;
@@ -5668,7 +5647,6 @@ async fn a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default
     send_wire(&mut writer, &ttl960_signal(255, 96_001, SignalScope::Cluster)).await;
     send_wire(&mut writer, &ttl960_signal(255, 96_002, SignalScope::Group(Arc::from("not-joined")))).await;
     send_wire(&mut writer, &ttl960_signal(255, 96_003, SignalScope::Individual(target.clone()))).await;
-    send_wire_v11(&mut writer, &ttl960_signal(255, 96_004, SignalScope::Cluster)).await;
     ttl960_fence(&mut writer, &store, 96_099).await;
 
     let relayed = ttl960_relayed(&mut rx);
@@ -5676,9 +5654,8 @@ async fn a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default
         (96_001, 4, "all".to_string()),
         (96_002, 4, "group:not-joined".to_string()),
         (96_003, 4, format!("individual:{target}")),
-        (96_004, 4, "all".to_string()),
     ], "every scope relayed, each at this node's default_ttl - 1");
-    assert_eq!(bounds.signal_ttl_clamped(), 4, "each clamp counted");
+    assert_eq!(bounds.signal_ttl_clamped(), 3, "each clamp counted");
 }
 
 /// **In a fleet that shares one `default_ttl`, a relay is unchanged and nothing is counted** (#960's invariant check).
@@ -5784,31 +5761,6 @@ async fn a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped(
 
     assert_eq!(delivered.try_recv().map(|s| s.nonce).ok(), Some(96_061), "delivered here");
     assert_eq!(bounds.signal_ttl_clamped(), 0, "a frame that ends here limits no reach: not a clamp");
-}
-
-/// **A previous-version `Data` write is re-encoded for its forward with its TTL clamped** (#960's enumeration: the
-/// `Data` arm's second relay, beside the zero-copy forward `test_inbound_ttl_clamped_to_max` pins). The write arrives
-/// on a v11 frame asking for 255 hops at a node whose `default_ttl` is 5, and is forwarded at 4. It clamped before
-/// #960; seen failing first with the clamp taken out of that branch (`update.ttl` for `fwd_ttl`): forwarded at 254.
-#[tokio::test]
-async fn a_previous_version_write_is_forwarded_with_its_ttl_clamped() {
-    let (mut writer, reader) = loopback_pair().await;
-    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
-    let (tx, mut rx) = mpsc::channel(64);
-    let _ = spawn_handler(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
-                          Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5);
-
-    let mut update = data_update("ttl960/v11", b"v", 96_031, false);
-    update.ttl = 255;
-    send_wire_v11(&mut writer, &WireMessage::Data(update)).await;
-    let s = Arc::clone(&store);
-    poll_until(|| s.pin().contains_key("ttl960/v11"), 5_000).await;
-
-    let (frame, _, _) = rx.try_recv().expect("forwarded once");
-    match decode_wire(&frame).unwrap() {
-        WireMessage::Data(u) => assert_eq!((&*u.key, u.ttl), ("ttl960/v11", 4), "clamped to default_ttl - 1"),
-        other => panic!("forwarded as {other:?}"),
-    }
 }
 
 /// **A `SignedData` write is forwarded with its TTL clamped and its signature intact** (#960's enumeration: the third
@@ -5965,6 +5917,8 @@ async fn test_subscribe_notified_via_gossip() {
         });
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
+            #[cfg(feature = "tls")]
+            sig_keys: Default::default(),
             node_id: node_id.clone(),
             seen: Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)),
             hlc: Arc::new(crate::hlc::Hlc::new()),
@@ -16411,8 +16365,8 @@ mod identity_proof_default {
     /// **A signature a node makes for any other purpose must never be an identity proof.**
     ///
     /// The proof was a bare signature over the key history, and a history is `32 × N` bytes and
-    /// nothing more. Consensus signed its serialized `ConsensusMsg` bare too, and a `PrepareAck`
-    /// carries the **proposer's** bytes back (`accepted_value`). So a member A proposes a value
+    /// nothing more. Consensus signed its serialized `ConsensusMsg` bare too, and a promise
+    /// carries the **proposer's** bytes back (`accepted`). So a member A proposes a value
     /// that embeds A's own key at a 32-byte boundary, V accepts it, A prepares a higher ballot, V
     /// answers with the value — signed as V — and A publishes V's signed answer as
     /// `sys/identity-signed/V`: a sealed record whose "history" is the answer and whose proof is
@@ -16436,10 +16390,10 @@ mod identity_proof_default {
         let a_vk = SigningKey::from_bytes(&[61u8; 32]).verifying_key().to_bytes();
 
         // V's answer to A's prepare, carrying the value A proposed. The value is A's to choose.
-        let ack = |value: Vec<u8>| ConsensusMsg::PrepareAck {
+        let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted_value: Some(Bytes::from(value)), committed_digest: None,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -16522,29 +16476,6 @@ mod identity_proof_default {
         validate_and_merge_identity(&pk, &anchor, &counter, &victim, &history, &[v_vk, a_vk], Some(&bare), false);
         assert!(pk.pin().get(&victim).is_none_or(|v| !v.contains(&a_vk)), "A's key does not enter V's set");
         assert_eq!(counter.load(Ordering::SeqCst), 1, "and the refusal is flagged");
-    }
-
-    /// **The consensus side: the bare form no longer verifies** (post-360 plan row F closes the
-    /// 2.32.0 window, `deprecations.md` §23/§35). A payload is signed under its own tag; a bare
-    /// signature — a 2.31 node's — was accepted for one release and counted; a signature under the
-    /// identity tag, or any other, never was. Seen failing first (in the 2.32 API's form,
-    /// `== None`): the bare signature still verified as `Some(Untagged)`.
-    #[cfg(feature = "consensus")]
-    #[test]
-    fn a_consensus_signature_verifies_only_in_the_tagged_form() {
-        use crate::consensus::{consensus_signing_message, verify_consensus_signature};
-        let sk = SigningKey::from_bytes(&[63u8; 32]);
-        let vk = sk.verifying_key().to_bytes();
-        let other = SigningKey::from_bytes(&[64u8; 32]).verifying_key().to_bytes();
-        let payload = b"a serialized ConsensusMsg";
-        let tagged = sk.sign(&consensus_signing_message(payload)).to_bytes();
-        let bare = sk.sign(payload).to_bytes();
-        let as_identity = sk.sign(&identity_proof_message(payload)).to_bytes();
-        assert!(verify_consensus_signature(&[other, vk], payload, &tagged));
-        assert!(!verify_consensus_signature(&[vk], payload, &bare), "2.31's bare form: the window is closed");
-        assert!(!verify_consensus_signature(&[vk], payload, &as_identity), "a signature under another tag is not a consensus signature");
-        assert!(!verify_consensus_signature(&[other], payload, &tagged));
-        assert!(!verify_consensus_signature(&[], payload, &tagged), "no key, no verification");
     }
 }
 
@@ -17451,60 +17382,60 @@ async fn a_non_member_cannot_propose_to_a_group_on_either_surface() {
     b.shutdown().await;
 }
 
-/// **An acceptor answers only a tagged request, and answers it tagged** (post-360 plan row F
-/// closes the 2.32.0 window, `deprecations.md` §23/§35). Under the window a bare-signed `Prepare` —
-/// a 2.31 proposer's — got a bare answer (the adversarial review of #585, F1); now a bare request does
-/// not verify and is not answered. Driven through the running listener, the way a frame from the
-/// network arrives. Seen failing first: the bare prepare was answered.
+/// **An acceptor answers only a request signed as a consensus message, and answers it so.** The request is signed five ways
+/// by the proposer's own key and handed to the running listener, as a frame from the network arrives: over the bare bytes,
+/// under 2.x's tag, as another kind of record, for another fleet, and as it should be. Only the last is answered.
 #[cfg(all(feature = "tls", feature = "consensus"))]
 #[tokio::test]
-async fn an_acceptor_answers_only_a_tagged_request() {
-    use crate::config::TlsConfig;
-    use crate::consensus::{
-        consensus_kind, consensus_signing_message, encode_consensus_msg, verify_consensus_signature,
-        ConsensusMsg, SignedConsensusMsg,
-    };
+async fn an_acceptor_answers_only_a_request_signed_as_a_consensus_message_of_its_fleet() {
+    use crate::consensus::{consensus_kind, encode_consensus_msg, ConsensusMsg, SignedConsensusMsg};
+    use crate::sig::{self, domain, forge, FleetId, Suite};
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let cert_dir = std::env::temp_dir().join(format!("myc-reply-form-{port}"));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.tls = Some({
-        let mut tls = TlsConfig::default();
-        tls.auto_cert_dir = cert_dir.clone();
-        tls
-    });
+    let mut tls = crate::config::TlsConfig::default();
+    tls.auto_cert_dir = cert_dir.clone();
+    cfg.tls = Some(tls);
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
     let _listener = a.consensus().start_consensus_listener(ConsensusConfig::default());
     let tls = Arc::clone(a.task_ctx.tls.get().expect("tls identity"));
-    let my_key = tls.verifying_key_bytes();
+    let (raw_key, fleet) = (tls.signing_key(), tls.fleet());
+    let key = sig::SecretKey::ed25519(&raw_key);
+    let other = FleetId::from_bytes([9; 32]).unwrap();
     let mut acks = a.task_ctx.signal_handlers.register_with_capacity(Arc::from(consensus_kind::VOTE), 8);
 
-    // A prepare as a proposer of each era signs it, addressed to this node as the acceptor.
-    let send = |ballot: u64, tagged: bool| {
-        let bytes = encode_consensus_msg(&ConsensusMsg::Prepare { slot: Arc::from("reply-form"), ballot, proposer: id.clone() });
-        let message = if tagged { consensus_signing_message(&bytes) } else { bytes.to_vec() };
-        let signed = SignedConsensusMsg {
-            msg_bytes: bytes,
-            signer: id.clone(),
-            signature: crate::tls::sign_bytes(&tls.signing_key(), &message).to_vec(),
-        };
+    type Sign<'a> = Box<dyn Fn(&[u8]) -> sig::Signature + 'a>;
+    let hint: [u8; 8] = key.public().id().as_bytes()[..8].try_into().unwrap();
+    let by_hand = |msg: &[u8]| forge::carry(Suite::Ed25519, hint, &crate::tls::sign_bytes(&raw_key, msg));
+    let cases: [(&str, Sign); 5] = [
+        ("bare", Box::new(|b| by_hand(b))),
+        ("2.x's tag", Box::new(|b| by_hand(&[b"mycelium.consensus/msg/1".as_slice(), &(b.len() as u32).to_le_bytes(), b].concat()))),
+        ("a role claim", Box::new(|b| sig::sign(&domain::IDENTITY_ROLE, fleet, &key, b).unwrap())),
+        ("another fleet", Box::new(|b| sig::sign(&domain::CONSENSUS_MESSAGE, other, &key, b).unwrap())),
+        ("as it should be", Box::new(|b| sig::sign(&domain::CONSENSUS_MESSAGE, fleet, &key, b).unwrap())),
+    ];
+    for (n, (_, sign)) in cases.iter().enumerate() {
+        let bytes = encode_consensus_msg(&ConsensusMsg::PrepareTerm { slot: Arc::from("reply-form"), ballot: n as u64 + 1, proposer: id.clone() });
+        let signed = SignedConsensusMsg { signature: sign(&bytes), msg_bytes: bytes, signer: id.clone() };
         mycelium_core::ops::emit_signal(
             &a.task_ctx, Arc::from(consensus_kind::PROPOSE), SignalScope::Individual(id.clone()),
             Bytes::from(mycelium_core::serde_fixint::to_vec(&signed).unwrap()),
         );
-    };
-
-    send(3, false);
-    assert!(tokio::time::timeout(Duration::from_secs(2), acks.recv()).await.is_err(),
-            "a bare (2.31) prepare is not answered: the window is closed");
-
-    send(4, true);
-    let ack = tokio::time::timeout(Duration::from_secs(5), acks.recv()).await.expect("answered").expect("open");
+    }
+    // The listener takes them in order: the first answer is to the first request it accepted.
+    let ack = tokio::time::timeout(Duration::from_secs(10), acks.recv()).await.expect("answered").expect("open");
     let signed: SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(&ack.payload).expect("a signed answer");
-    assert!(verify_consensus_signature(&[my_key], &signed.msg_bytes, &signed.signature), "a tagged request is answered tagged");
+    match crate::consensus::decode_consensus_msg(&signed.msg_bytes) {
+        Some(ConsensusMsg::PrepareAckTerm { ballot, .. }) => assert_eq!(cases[ballot as usize - 1].0, "as it should be"),
+        other => panic!("not a promise: {other:?}"),
+    }
+    let keys = [key.public().clone()];
+    assert!(sig::verify(&domain::CONSENSUS_MESSAGE, fleet, &keys, &signed.msg_bytes, &signed.signature).is_ok(), "and is signed the same way");
+    assert_eq!(a.task_ctx.consensus_refused.unverified.load(std::sync::atomic::Ordering::Relaxed), 4, "the others are counted");
 
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -17533,7 +17464,7 @@ async fn an_unrecorded_promise_is_counted_as_well_as_withheld() {
     a.task_ctx.wal.get().expect("persistence configured").shutdown().await;
 
     let before = acceptor_answers_unrecorded();
-    let bytes = encode_consensus_msg(&ConsensusMsg::Prepare { slot: Arc::from("unrecorded"), ballot: 1, proposer: id.clone() });
+    let bytes = encode_consensus_msg(&ConsensusMsg::PrepareTerm { slot: Arc::from("unrecorded"), ballot: 1, proposer: id.clone() });
     mycelium_core::ops::emit_signal(&a.task_ctx, Arc::from(consensus_kind::PROPOSE), SignalScope::Individual(id.clone()), bytes);
     assert!(
         tokio::time::timeout(Duration::from_millis(500), acks.recv()).await.is_err(),
@@ -17576,17 +17507,17 @@ async fn a_forged_decided_floor_is_counted_and_still_obeyed() {
     let _ = a.kv().set(format!("consensus/decided/{slot}"), Bytes::copy_from_slice(&u64::MAX.to_le_bytes()));
 
     for (s, ballot) in [("plausible", 4u64), (&*slot, 1), (&*slot, 2)] {
-        let bytes = encode_consensus_msg(&ConsensusMsg::Prepare { slot: Arc::from(s), ballot, proposer: id.clone() });
+        let bytes = encode_consensus_msg(&ConsensusMsg::PrepareTerm { slot: Arc::from(s), ballot, proposer: id.clone() });
         mycelium_core::ops::emit_signal(&a.task_ctx, Arc::from(consensus_kind::PROPOSE), SignalScope::Individual(id.clone()), bytes);
     }
     // The plausible slot's prepare is promised (above its floor of 3).
     let ack = tokio::time::timeout(Duration::from_secs(5), acks.recv()).await.expect("answered").expect("open");
-    assert!(matches!(decode_consensus_msg(&ack.payload), Some(ConsensusMsg::PrepareAck { ballot: 4, .. })));
+    assert!(matches!(decode_consensus_msg(&ack.payload), Some(ConsensusMsg::PrepareAckTerm { ballot: 4, .. })));
     // The forged slot's two prepares are refused, as before: a NACK naming the floor, nothing promised.
     for _ in 0..2 {
         let nack = tokio::time::timeout(Duration::from_secs(5), nacks.recv()).await.expect("refused").expect("open");
         match decode_consensus_msg(&nack.payload) {
-            Some(ConsensusMsg::Promise { slot: s, seen_ballot, .. }) => {
+            Some(ConsensusMsg::PromiseTerm { slot: s, seen_ballot, .. }) => {
                 assert_eq!(&*s, "forged");
                 assert_eq!(seen_ballot, u64::MAX, "the refusal names the floor");
             }
@@ -21254,8 +21185,8 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
         while !halt.load(std::sync::atomic::Ordering::Relaxed) {
             for ballot in 1..=8u64 {
                 for msg in [
-                    ConsensusMsg::PrepareAck { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted_value: None, committed_digest: None },
+                    ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
                         value_digest: value_digest(&v), locality: None },
                 ] {
@@ -23334,7 +23265,7 @@ fn arrange_order(n1: &GossipAgent, n3: &GossipAgent, slot: &str, order: Order) -
             n3.task_ctx.kv_state.frame_filter.pin().insert(9, Arc::new(move |v: &FrameView<'_>| match v {
                 FrameView::Signal { kind, sender, payload } if *sender == h1 && *kind == consensus_kind::VOTE && names_contended_slot(payload) =>
                     matches!(decode_consensus_msg(&Bytes::copy_from_slice(payload)),
-                        Some(ConsensusMsg::VoteForValue { .. } | ConsensusMsg::Vote { .. })),
+                        Some(ConsensusMsg::VoteForValue { .. })),
                 _ => false,
             }));
             None

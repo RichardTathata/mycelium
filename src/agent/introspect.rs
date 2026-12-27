@@ -238,6 +238,7 @@ impl GossipAgent {
             removed_member_frames_refused: self.task_ctx.transport_bounds.removed_member_frames_refused(),
             mesh_handshakes_refused: self.task_ctx.key_standing.handshakes_refused(),
             sessions_closed_by_removal: self.task_ctx.transport_bounds.sessions_closed_by_removal(),
+            wire_version_refused: self.task_ctx.transport_bounds.wire_version_refused(),
             identity_anchor_conflicts:
                 self.task_ctx.identity_anchor_conflicts.load(Ordering::Relaxed),
             cap_authz_violations: self.task_ctx.cap_authz_violations.load(Ordering::Relaxed),

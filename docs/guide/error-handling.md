@@ -34,7 +34,7 @@ pub enum GossipError {
     FieldConflict { field_a: &'static str, field_b: &'static str, reason: String }, // e.g. http_port == bind_port
     NodeIdMismatch { node_id: String, bind_addr: String },  // node_id doesn't encode the bind address
     FrameTooLarge { size: usize, limit: usize },            // a frame exceeds MAX_FRAME_BYTES
-    UnsupportedWireVersion { received: u8, current: u8, prev: u8, hint: &'static str }, // peer wire skew
+    UnsupportedWireVersion { received: u8, current: u8, hint: &'static str }, // a peer of another wire version
     AlreadyRunning,                                          // start() called twice
     Shutdown,                                                // start() after shutdown (create a new agent)
     Io(std::io::Error),                                      // listener bind, TLS cert setup
@@ -46,7 +46,7 @@ pub enum GossipError {
 **When you see it:** mostly startup (`new` + `apply_env_overrides` + `start`) and
 config loading (`GossipConfig::load_from_file`). Two are not startup-only:
 `FrameTooLarge` guards the wire path and `UnsupportedWireVersion` is raised when a peer
-speaks an out-of-range wire version.
+speaks another wire version than this node's.
 
 **Start refusals.** `start()` refuses rather than run degraded, each as `InvalidField` naming the
 setting — the full list, by `field`:
@@ -77,8 +77,8 @@ setting — the full list, by `field`:
   without tearing down the connection, and anti-entropy *skips* an oversized entry rather than
   stalling — so this rarely reaches a caller, but it is the error to expect if you hand a single
   value larger than the budget to a write.
-- `UnsupportedWireVersion` — the peer is on a different wire version (see the wire-version policy
-  atop `framing.rs`); upgrade the lagging node.
+- `UnsupportedWireVersion` — the peer is on another wire version, and its connection is closed; `hint` says which side to upgrade
+  ([deployment § Rolling upgrades](../operations/deployment.md#rolling-upgrades)).
 - `AlreadyRunning` — the agent is running, or another `start()` is starting it: a started agent is started once. A `start()` that was **refused**
   (any other error) leaves the agent as it was before the call, so the same instance can be started again once the
   cause is fixed.
