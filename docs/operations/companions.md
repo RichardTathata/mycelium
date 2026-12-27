@@ -453,14 +453,15 @@ an absent section.
 - **Keep three records over a restart: the `Announcement`, the `Close` and the `Award`.** Every offer, close, award, report and assessment answers one
   announcement, by the digest of its terms, criteria, deadline and time. A declarer that restarts and announces with a new deadline has
   made another announcement, and its offers must be made again. Put the kept one back with `announce_again`, which writes nothing if it still
-  stands, or announce the very same words. Put the close back with `reassert_close` and the award with `award_again`.
+  stands, or announce the very same words. After an award, a new deadline is a second job. Put the close back with `reassert_close` and the award with `award_again`.
 - **On the plain path a restarted declarer that did not keep its award can give the work twice.** A member writes over
   `cn/{requirement}/award` and deletes the winner's offer; the offers left name another. A declarer that holds its award refuses to
-  choose again. Where work must not be done twice, use `commit_award_linearizable_verified`, whose slot is decided once.
+  choose again; hold it in one `ContractNet`, cloned where you need more. Where work must not be done twice, use `commit_award_linearizable_verified`, whose slot is decided once.
 - **A name is used once, and has no `/`.** Announcing other terms after an award gives a second job. A record in the consensus slot that
   the declarer did not sign spends the name: `UnprovenAwardHolds`, or `AwardNotWritten` on the plain path.
 - **When a declarer changes its key**, give the replaced key beside the new one in the directory, and what it signed still counts. If the
-  key was stolen, leave it out; the declarer signs its announcement, close and award again (`signed`) and puts them back.
+  key was stolen, or may have leaked, leave it out; the declarer signs its announcement, close and award again (`signed`) and puts them
+  back. It does not announce them anew. A replaced key keeps its full power, for new records too, until you take it out.
 - **`HeadDiffers` means somebody else's text stands at `cn/{requirement}`**, or none does. Any member can write that key. The declarer
   runs `announce_again` with what it kept; nothing signed is lost, and this hides no award. An award that is gone is another matter:
   its own key was written over, and `award_again` puts it back. If either returns, look for the writer.

@@ -126,12 +126,17 @@ and the drivers are asked again. That holds on the unchecked path too.
 
 **What the hub keeps over a restart** is the `Announcement` that `announce_signed` returned, the `Close`, and the `Award` that
 `commit_award` returned. `announce_again`, `reassert_close` and `award_again` put them back, and decide nothing new. A hub that announces the very same words gets
-the standing announcement back, with its offers. A deadline worked out anew from the clock is not the same words.
+the standing announcement back, with its offers. A deadline worked out anew from the clock is not the same words; after an award, that is a
+second job. Before it announces something else under the name, a hub that restarted puts its last announcement back, so that the new one is
+dated after it.
 
 **A caller holds its announcement.** The head `cn/{requirement}` is one key that any member can overwrite. So the checked readers
 take the announcement you hold, and nothing written there hides an award. Where the present matters, in
 `offer_signed` and `close`, the answer is `HeadDiffers`: the head differs from the one you hold. `announcement_since` then
 gives you the declarer's later announcement if there is one, and refuses an older one put back.
+
+**One handle for a declarer.** What a hub decided is held by its `ContractNet` and the clones of it. A second `ContractNet::new` for the same
+name knows nothing of it, as after a restart.
 
 **An award can be hidden, too.** On the plain path it lies at one key, `cn/{requirement}/award`, that any member can write over. A
 member that also deletes the winner's offer leaves offers that name another driver. The hub does not choose again: it answers `AlreadyAwarded`
@@ -143,6 +148,8 @@ spend the name.
 **When the hub's key changes.** The directory you pass may give several keys for one name. Give a key that was merely replaced beside the
 new one, and what it signed still counts. Leave out one that was stolen: nothing it signed counts, and the hub signs the same announcement,
 close and award again under the new key and puts them back. Every offer still answers, because a record is named without its signature.
+Announcing the same words under the new key is not that: it makes another announcement. A replaced key keeps its full power while your
+directory gives it, for new records too, so leave out one that may have leaked.
 
 **What a verifying signature buys, precisely.** It proves the holder of that key made the record, as that kind of record, here.
 Whether the key belongs to the participant it names is the identity layer's question: for a member, the
