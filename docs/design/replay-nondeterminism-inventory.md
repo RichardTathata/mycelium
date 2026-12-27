@@ -587,6 +587,11 @@ round, both clocks) with its two `before_833_*` plants, `a_bound_replays_over_wo
 `bounds_of_one_site_that_wait_at_once_replay_their_own_outcomes`, `the_first_of_two_bounds_replays_in_order` and the three that
 diverge by name; on a node by `a_recorded_answer_to_a_cancel_replays` and `a_recorded_forward_that_nobody_answers_replays`.
 
+**A loop that must stop at a bound** (`within`): a log group's consumer (`clog/term`, `clog/lease`, `clog/renew`) queues nothing once its lease
+has ended, though an entry is ready. In a replay the other side is polled until the bound's place has come, so its recorded waits and
+readings replay; every wait of that loop is recorded for this (`clog/idle`, `clog/converge`, `clog/stand-by`). Pinned by
+`a_loop_within_its_bounds_stops_at_the_first_and_replays` and `a_recorded_log_group_consumer_replays`.
+
 **Limits.** `n` is the order in which one site's bounds were made: two of one site made in the other order in the replay take each
 other's outcomes, **and nothing says so**. A replay that takes a bound's running out does not poll the other side, so a `Deadline` or a
 recorded reading inside that side, or a recorded reading in the loop round it, diverges though nothing departed.

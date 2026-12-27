@@ -51,7 +51,7 @@
 3 src/agent/http/listener.rs
 1 src/agent/http/mesh.rs
 2 src/agent/http/mod.rs
-7 src/agent/http/overlay.rs
+2 src/agent/http/overlay.rs
 21 src/agent/journal.rs
 6 src/agent/lifecycle.rs
 3 src/agent/lock_service.rs

@@ -1290,10 +1290,16 @@ pub struct Deadline {
 
 /// A [`Deadline`] `ms` from now. `stream` names the site.
 pub fn deadline_ms(stream: impl Into<String>, ms: u64) -> Deadline {
+    deadline_ms_from(stream, std::time::Instant::now(), ms)
+}
+
+/// A [`Deadline`] `ms` from `from`: for a length computed from a clock reading, the instant before that reading, so that a thread
+/// held between the two shortens the wait and does not lengthen it.
+pub fn deadline_ms_from(stream: impl Into<String>, from: std::time::Instant, ms: u64) -> Deadline {
     #[cfg(not(feature = "sim"))]
     let _ = stream;
     Deadline {
-        due: tokio::time::Instant::now() + std::time::Duration::from_millis(ms),
+        due: tokio::time::Instant::now() + std::time::Duration::from_millis(ms).saturating_sub(from.elapsed()),
         passed: false,
         #[cfg(feature = "sim")]
         stream: installed::numbered(stream.into()),
@@ -1365,6 +1371,45 @@ pub async fn first_of<T>(bounds: &mut [&mut Deadline], other: impl std::future::
             }
             First::Ran(i)
         }
+    }
+}
+
+/// Wait for `other` **while none of the bounds is due**: a bound that is due comes before an `other` that is ready, and of several the
+/// first in the list. For a loop that must do nothing more once a bound has passed.
+///
+/// `other` is polled in a replay too, until the bound's place in the trace has come. So its recorded waits and readings replay, and
+/// the loop round it may make its own. That holds for an `other` whose every wait is recorded: one that the replay's clock brings sooner
+/// than the recording's did ends the wait here with another outcome, where [`first_of`] would not.
+pub async fn within<T>(bounds: &mut [&mut Deadline], other: impl std::future::Future<Output = T>) -> First<T> {
+    #[cfg(feature = "sim")]
+    if installed::mode() == Some(mycelium_sim::Mode::Replay) {
+        let recorded = bounds.iter().enumerate().filter(|(_, b)| !b.passed)
+            .filter_map(|(i, b)| installed::own_timer_at(&b.stream).map(|at| (at, i))).min();
+        let Some((_, i)) = recorded else { return First::Other(other.await) };
+        let b = &mut *bounds[i];
+        let turn = async {
+            tokio::time::sleep_until(b.due).await;
+            wait_turn("sleep", &b.stream, b.ms).await;
+        };
+        return tokio::select! { biased;
+            _ = turn => { b.passed = true; First::Ran(i) }
+            v = other => First::Other(v),
+        };
+    }
+    let Some(due) = bounds.iter().filter(|b| !b.passed).map(|b| b.due).min() else { return First::Other(other.await) };
+    let ran = async { if tokio::time::Instant::now() < due { tokio::time::sleep_until(due).await } };
+    tokio::select! { biased;
+        _ = ran => {
+            let now = tokio::time::Instant::now().max(due);
+            let i = bounds.iter().position(|b| !b.passed && b.due <= now).expect("one is due");
+            bounds[i].passed = true;
+            #[cfg(feature = "sim")]
+            if installed::mode() == Some(mycelium_sim::Mode::Record) {
+                installed::timer_record("sleep", &bounds[i].stream, bounds[i].ms);
+            }
+            First::Ran(i)
+        }
+        v = other => First::Other(v),
     }
 }
 
@@ -2662,6 +2707,29 @@ mod tests {
             assert_eq!(recorded, [super::First::Ran(0), super::First::Ran(1)]);
             assert_eq!(replayed, recorded, "paused {paused}");
         }
+    }
+
+    /// **`within` stops at a bound that is due, though the other side is ready**, and replays a loop of recorded waits and readings
+    /// that a bound ends.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_loop_within_its_bounds_stops_at_the_first_and_replays() {
+        let mut late = deadline_ms("b", 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(within(&mut [&mut late], async {}).await, super::First::Ran(0), "a ready side was taken past the bound");
+        let (recorded, replayed) = twice(true, |_| async {
+            let (mut end, mut again) = (deadline_ms("end", 95), deadline_ms("again", 40));
+            let (mut passes, mut agains) = (0, 0);
+            loop {
+                let _ = wall_now_ms();
+                match within(&mut [&mut end, &mut again], sleep_ms("idle", 15)).await {
+                    super::First::Ran(0) => return (passes, agains),
+                    super::First::Ran(_) => { agains += 1; again = deadline_ms("again", 40); }
+                    super::First::Other(()) => passes += 1,
+                }
+            }
+        }).await;
+        assert!(recorded.0 >= 2 && recorded.1 >= 1, "the case is not the one meant: {recorded:?}");
+        assert_eq!(replayed, recorded);
     }
 
     /// Replay `text` with a bound of 30 ms over work that never ends.

@@ -27,7 +27,7 @@ WAIT = re.compile(r"\bsleep_ms\(|\.unless\(")
 TICK = re.compile(r"\.tick\(\)|\.step\(\)")
 TICKER = re.compile(r"\binterval_ms\(|\bsleep_grid_ms\(")  # a recorded one; tokio's own interval is in no recording
 BOUND = re.compile(r"let\s+(?:mut\s+)?(\w+)\s*=\s*(?:Box::pin\()?(?:\w+::)*sleep_ms\(")
-STOP = re.compile(r"shutdown|\bsrx\b|stop_rx")
+STOP = re.compile(r"shutdown|\bsrx\b|stop_rx|\bleaving\(\)")
 
 
 def blank(text):

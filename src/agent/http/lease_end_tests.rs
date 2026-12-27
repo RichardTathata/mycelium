@@ -273,3 +273,45 @@ async fn a_consumer_counts_before_its_tasks_first_turn() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// **A recorded consumer replays**: its claim, the entries it queues, its renewals and what it waits for between them. Seen failing first:
+/// the wait for the end of its lease was as long as the machine's clock left it, and the renewal's time was not recorded.
+#[cfg(feature = "sim")]
+#[test]
+fn a_recorded_log_group_consumer_replays() {
+    use mycelium_core::sim_seam::{install, pause_clock_for_replay, resume_clock_after_replay, sleep_ms, take, SimContext};
+    use mycelium_sim::{Kernel, Mode, Sources};
+    // A node whole on this thread: its claim is decided by its own vote.
+    fn run(kernel: Kernel, port: u16) -> (Vec<u64>, Kernel) {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let replaying = kernel.mode() == Mode::Replay;
+            install(SimContext { kernel, sources: Sources::seeded(5, 1_700_000_000_000), node: "n".into(), offsets: Default::default() });
+            if replaying { pause_clock_for_replay(); }
+            let mut cfg = crate::GossipConfig::default();
+            cfg.bind_port = port;
+            let a = GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg);
+            a.start().await.unwrap();
+            let _l = a.consensus().start_consensus_listener(ConsensusConfig::default());
+            put_log(&a, "rec.s", 0x100, "10.0.0.1:1", "x");
+            let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let (mut rx, _task) = super::log_group_task(Arc::clone(&a.task_ctx), "rec.s".into(), "g".into(), "c:1".into(), active, 8, Duration::from_secs(3));
+            sleep_ms("test/settle", 2_600).await;
+            put_log(&a, "rec.s", 0x200, "10.0.0.1:1", "x");
+            sleep_ms("test/settle", 2_500).await;
+            // Cut here, with no shutdown: the last recorded choice is the wait above.
+            let kernel = take().expect("installed").kernel;
+            if replaying { resume_clock_after_replay(); }
+            let mut got = Vec::new();
+            while let Ok((_, row)) = rx.try_recv() { got.push(row.hlc); }
+            (got, kernel)
+        })
+    }
+    let port = crate::test_util::alloc_port();
+    let (recorded, kernel) = run(Kernel::recording(), port);
+    let trace = kernel.trace().clone();
+    let renewals = trace.entries().iter().filter(|c| c.stream.starts_with("clog/renew#")).count();
+    assert!(recorded == [0x100, 0x200] && renewals >= 2, "the case is not the one meant: {recorded:x?}, {renewals} renewals:\n{}", trace.to_text());
+    let (replayed, kernel) = run(Kernel::replaying(trace.clone()), port);
+    assert_eq!(replayed, recorded);
+    assert!(kernel.is_exhausted(), "the replay stopped at {} of {}", kernel.position(), trace.len());
+}
