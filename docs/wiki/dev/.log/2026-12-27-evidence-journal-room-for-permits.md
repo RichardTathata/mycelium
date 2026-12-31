@@ -14,5 +14,5 @@
 - **A wait that is over is not a record that has left the queue.** Giving a place back when the wait ran out let 32 more in every
   time, until the queue was full on a disk that stood still. The place goes back when the writer answers or drops the record.
 - A test that reads a refusal's record waits for it.
-- The limit for each presenter is the second half.
+- The limit for each presenter: `2026-12-27-refusals-by-presenter.md`.
 - Pages: `docs/features/evidence-journal.md`, `docs/operations/audit.md`, `docs/operations/metrics.md`, `docs/guide/deprecations.md` §254.

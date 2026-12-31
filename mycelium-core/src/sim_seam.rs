@@ -1195,6 +1195,8 @@ impl SleepGrid {
 
 /// Where a shutdown begins, before its first recorded choice.
 pub const FENCE_BEGIN: &str = "shutdown/begin";
+/// Where a shutdown goes on after it waited for claims to be given back; recorded only by one that waited.
+pub const FENCE_GIVEN_BACK: &str = "shutdown/given-back";
 /// Where a shutdown stops the loops: the signal is sent right after, with no await between.
 pub const FENCE_STOP: &str = "shutdown/stop";
 

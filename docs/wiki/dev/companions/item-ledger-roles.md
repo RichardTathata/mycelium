@@ -36,14 +36,36 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   fills never serves by itself. So a node that lost nothing and holds something does not follow it: it would wait for ever, as
   both did in the first version. The damaged one follows it, brings what it has left, and is whole again once it holds all that
   the one holds which serves. Order: whole with items, damaged, empty.
-- **What is lost then.** If the one that takes over knew the other to the last (`Claim::knows`), nothing. If it was behind, or has
-  restarted and cannot know, it takes in the salvage first, up to the fill limit. It still lacks what the other accepted after
-  the last change that got here, and lost with the file: items that callers were told are accepted, and completions, so some
-  items may be offered again. `Status::lost_at` and `Warning::Lost` name that node.
-  "To the last" is as far as this node saw: what the other took in while it was out of sight, on the far side of a cut, nobody
-  here can know, and then no loss is named.
+- **What is lost then.** It takes in the salvage first, up to the fill limit. It still lacks what the other accepted after the last
+  change that got here, and lost with the file: items that callers were told are accepted, and completions, so some items may be
+  offered again. Whether there was any, nobody can say, so `Status::lost_at` and `Warning::Lost` name every damaged node that may
+  have served. One that was a mirror of this node, and had given it all it had, is not named: what it lost is here. Unless it served
+  since, on the far side of a cut: this node cannot know that, and says nothing.
 - **Nobody copies from a damaged store that fills.** An empty node would hold the salvage, look whole, serve, and hide the loss.
   Where only empty or damaged nodes are left, the operator names the file. The others then follow that one.
+- **A node that comes back makes one pass before it opens**, whatever its log holds, if a node is in sight that may know more: a
+  mirror, one that reads its log, or one that stands for the role with a history. A log is some seconds old by then, and what was
+  finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
+  their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
+- **The wait has two limits.** Ten looks in which nothing new came: what a mirror takes, or that it is slow to take it, is no
+  progress, as this node is as ready without. And for a node with a history 30 looks in all, though it is still given something:
+  it can serve, and the rest comes while it does. Then it opens, and names who is missing. In 3,000
+  simulated runs a store opened so beside a mirror it had heard of in 3 without damage, and in 2 of these handed items out twice;
+  with damaged logs in 18 and 6. A mirror whose answers take almost a look can hold it up for as long as the second limit, 33 looks
+  in one case. A node with a history does not
+  wait for a mirror that says it is empty. An empty one does: that mirror may have been given something since.
+- **One whose log refuses leaves the role to another.** Beside a node that lost nothing, holds something and can take in work, it
+  says so at once and is a mirror. Beside none it serves what it has, but **only after it has waited to its limit** for those in
+  sight that may know more. An empty one whose log refuses leaves the role to whoever holds something, also if that one's log
+  refuses too: it can keep nothing of what it is given.
+- **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
+  the present one holds. It is forgotten after 12 looks of silence, as a node without a log whose clock was set back draws a lower
+  term for its present life.
+- **What that pass costs.** Each question covers up to 4,096 entries and waits for the answer to the one before. Stores in step with
+  100,000 items take 25 round trips, 4.7 MB and about 10 ms of computing: some 25 ms at 1 ms a round trip, and **1.3 s at 50 ms, plus
+  the time to carry the bytes, at every restart**; ten times that with a million items. Nobody serves meanwhile. Questions of one pass
+  cannot be under way together today: an answer may cover less than was asked, and the next question starts where it ended. That is
+  a matter of the pass (`page.rs`), not of what carries its messages.
 - **A mirror that has not taken in its primary fills before it serves.** New work reaches it before its first pass is over, so
   it can look up to date and still hold an item that was completed while it was away. It waits for that primary to come back
   and names it. After the fill limit it serves, still naming it, and then such an item can be offered again. The cost is a
@@ -59,8 +81,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   that stopped says nothing more, so a clean stop is taken over as fast as before. A mirror asks its primary before it takes
   the role from one that is out of sight.
 - **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases, since another
-  than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so each leased item
-  goes along, in as many messages as it takes, each sent until it is answered, three times at most.
+  than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so the items that it
+  has not been sent go along; of the others only the lease goes. One message at a time to each, three times at most; one whose log
+  refuses is told again at the next look.
 - **A lease is in memory, and may be lost.** Then an item is handed out again while its first worker still has it. It happens when
   the one that takes over restarted after it was told, or when no message got through to it. It ends once the former primary
   has made its first pass as a mirror. "No second grant" holds at rest.
@@ -76,7 +99,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 
 `world` runs two or three machines through messages that are late, doubled or lost, logs that refuse, hangs and crashes, and
 after each event asks the model to reach the same state in at most 8 of its own steps. **It does not see rules about time:** in
-the model any limit may run out at any moment. Those are tested one by one in `role/tests.rs`. Leases, and what a pass
+the model any limit may run out at any moment. Those are tested one by one in `role/tests.rs`. So it
+cannot see a limit that never comes, by which a primary filled for ever: `the_limit_holds_for_the_last_question_too` holds that,
+and `what_a_mirror_takes_does_not_keep_the_doors_shut` and `a_store_with_a_history_opens_after_the_total_limit` the two limits. Leases, and what a pass
 promises, are checked in the harness itself.
 
 A write is applied and told to the machine in one step, at any later time: that is what a driver does, and what let the tie see

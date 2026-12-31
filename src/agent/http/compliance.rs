@@ -113,7 +113,13 @@ fn audit_answer(tc: &TaskCtx, q: &AuditQuery) -> Response {
             "records":      shown,
         }));
     }
-    Json(json!({ "streams": streams })).into_response()
+    // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
+    let left_out = tc.refusal_rate.left_out();
+    // 64 of each point, so that the names one gateway sends to a provider push nobody else off the list.
+    let presenters = left_out.len();
+    let mut of_point = std::collections::BTreeMap::<String, usize>::new();
+    let shown: Vec<_> = left_out.into_iter().filter(|p| { let n = of_point.entry(p.point.clone()).or_default(); *n += 1; *n <= 64 }).collect();
+    Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
 }
 
 #[cfg(feature = "compliance")]

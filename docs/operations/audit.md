@@ -549,15 +549,17 @@ What an operator has to get right:
   evidence says it was produced under a profile that does not gate: weaker, and **legible as weaker**.
 - **Records can be missing, and neither a cursor nor a `seq` shows it.** Read beside an export, all from the node's start:
   - `/stats` `evidence_refusals_not_recorded` (`mycelium_evidence_refusals_not_recorded_total{reason}`): refusals answered
-    while 32 others waited for the disk. The journal and the chain hold nothing of them. Somebody who is refused, or permitted, often
-    enough can bring this about on purpose.
+    after their presenter had more than 600 refused in that minute (`rate`), or while 32 others waited for the disk (`queue_room`).
+    The journal and the chain hold nothing of them. Somebody who is refused, or permitted, often enough can bring this about on purpose. **Whose they
+    were** is in `GET /gateway/audit`, `refusals_not_recorded`: the 64 presenters with the most at the gateway's doors and the 64 at the provider's, each with its counts; and in the
+    journal, as a line in `checked` of the presenter's next record.
   - The chain's references (`ae:…`) whose `evidence` is not `on_disk`: `unknown` where the disk did not answer in time (also
     `/stats` `evidence_append_timeouts`), `not_established` where a write failed. The decision was made and its record may
     not exist: a refusal's under either profile, and under `Lenient` a permit's too.
   - The log: a `warn` `AE: …` for each record that could not be established.
 
   One gap shows nowhere: up to 32 refusals answered just before a crash, or before a shutdown that ran out of time, whose records had
-  not reached the disk.
+  not reached the disk. While that disk does not answer, a stop takes its full bound (5 s by default).
   Under `Strict` no action was dispatched without its record on disk.
 - **A cursor makes a re-read safe.** Exporters read the journal through a
   durable cursor. A re-read after a lost cursor re-sends the same record ids with byte-identical

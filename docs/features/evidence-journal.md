@@ -72,20 +72,38 @@ gateway call. Reading one record back by its hash is
   counted (`/stats` `evidence_refusals_not_recorded`; `mycelium_evidence_refusals_not_recorded_total{reason}`) and warned of
   once a minute. So few, because a permit's record is written after those ahead of it, each with a sync of its own, and has to be on disk
   within [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms).
-- **So refusals can be hidden, on purpose.** Whoever is refused often enough keeps the 32 places taken, and refusals that come then,
-  his own or another caller's, leave no record. Whoever is **permitted** often enough can do it too, for less: his records are written
-  between the refusals', so their places come free more slowly (32 of 100 refusals were recorded beside 600 such callers, 12 beside
-  1,100). **Nothing limits that yet for each caller**; the counter shows that it happens, not
-  who did it (#1079).
+- **A presenter's refusals are recorded up to a budget**, 600 in a minute at a gateway, all its doors together
+  ([`evidence_refusals_per_minute`](../reference/configuration.md#evidence_refusals_per_minute); `0` for no bound). The presenter
+  is who sent the request: the caller, or the bearer that relayed a signed decision, never the decider it names. Callers without
+  an identity are one presenter. The first refusal past the budget is recorded with a line that says so; the others in
+  that minute are answered and counted by presenter, and the presenter's next record says how many were left out. So a caller
+  that floods its own refusals out of the record is named in it. A permit and an execution are always recorded.
+- **Who was left out:** `GossipAgent::evidence_refusals_not_recorded`, and `refusals_not_recorded` in `GET /gateway/audit` (scope
+  `audit:read`), name each presenter with its counts, by why, for a day after its last one, **or until the node restarts: the counts are in
+  memory**. `/stats` has the totals and no names. At `point` `provider` the name is what the gateway that sent the call says, and any
+  member can be one.
+- **The table is bounded:** 4,096 presenters have a budget of their own. Those past them share one, so a flood of new names can use it
+  up for other new names, never for a presenter that has a place, which it keeps for a minute after its first refusal in it, or a day where
+  refusals were left out. A caller that comes back after its minute can find the places taken.
+- **A provider's refusals are under no budget:** the caller's name comes there from the gateway that sent the call, and one gateway
+  could spend another's. They count for the 32 places, and in a table of their own, so the names one gateway makes up take no place from the
+  callers of another.
+- **What a budget does not hold back:** many presenters together, 4,096 of them with 601 records a minute each; and a rule that counts
+  an actor's refusals counts recorded ones, so for a caller in the shared budget it may never reach even a low threshold.
+- **Refusals can still be hidden on purpose, for a short time.** A presenter within its budget, many of them, or a gateway that sends
+  a provider what it will refuse, can keep the 32 places taken for as long as the disk needs to write them, and refusals that come then,
+  another caller's too, leave no record. Whoever is **permitted** often enough can do it as well: his records are written between
+  the refusals', so their places come free more slowly (32 of 100 refusals were recorded beside 600 such callers, 12 beside 1,100,
+  on a disk of 5 ms a sync),
+  and no budget is on permits. The counts say whose were left out, and the journal whose took the places.
 - **A refusal just answered can be missing after a crash**, or after a shutdown that ran out of time: up to 32, whose records had not
   reached the disk. Nothing shows it. A permit is never missing so: its action waits for the record.
+- **While the evidence disk does not answer, a stop takes its full bound** (5 s by default): it waits for the refusals whose records are
+  still to be written.
 - **A flood of permits still stops permits**, and so does a flood at a door under the `observe` profile, which lets run what it
   records as refused: both kinds of record are waited for, and take their places like any permit.
-- **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. While the disk keeps up, every
-  decision an enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
-  the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the
-  evaluator ([grants](grants.md)) — each fsynced, and under `compliance` each chained by a gossiped reference. A record
-  names its subject, so a flood is attributable; it is not throttled (#1079).
+- **Not bounded:** the size of the journal. Permits and executions are always recorded, a provider's refusals as fast as its disk
+  takes them, and the journal is never rewritten.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the journal on its own;
   its authority rows rest on it.
 
