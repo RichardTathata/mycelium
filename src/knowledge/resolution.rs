@@ -497,7 +497,8 @@ fn authenticity_exclusion<M: MemberKeySource>(
     }
 }
 
-/// The rule behind [`Exclusion::WithdrawnUnderStolenKey`], all of it.
+/// The rule behind [`Exclusion::WithdrawnUnderStolenKey`], all of it. The default takes nothing out.
+#[derive(Default)]
 struct WithdrawnUnderStolenKeys {
     /// The withdrawing record, by the record withdrawn.
     by: BTreeMap<RecordId, (RecordId, LinkKind)>,
@@ -642,6 +643,19 @@ fn evaluate<M: MemberKeySource>(
     now_ms: u64,
     keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>,
 ) -> Classification {
+    evaluate_without(store, release, provider, policy, now_ms, keys, &WithdrawnUnderStolenKeys::read(store, keys))
+}
+
+/// [`evaluate`], less the support that is `doubtful`: see [`Exclusion::WithdrawnUnderStolenKey`]. It only makes this reader more careful.
+fn evaluate_without<M: MemberKeySource>(
+    store: &KnowledgeStore,
+    release: &ReleaseId,
+    provider: &IssuerId,
+    policy: &ReaderPolicy,
+    now_ms: u64,
+    keys: Option<(Option<sig::FleetId>, &M, &TrustedExternalIssuers)>,
+    doubtful: &WithdrawnUnderStolenKeys,
+) -> Classification {
     let subject = release.subject();
 
     // Only records the reader accepts as authentic and currently authorised may withdraw or replace
@@ -649,8 +663,6 @@ fn evaluate<M: MemberKeySource>(
     // suppression is an attack too, not only over-assertion.
     let authentic = |r: &KnowledgeRecord| authenticity_exclusion(store, r, policy, keys).is_none();
     let index = DependencyIndex::build_filtered(store, authentic);
-    // One exception, and only where it makes this reader more careful: see `Exclusion::WithdrawnUnderStolenKey`.
-    let doubtful = WithdrawnUnderStolenKeys::read(store, keys);
     let mut superseded: BTreeMap<RecordId, RecordId> = BTreeMap::new();
     for r in store.records().filter(|r| authentic(r)) {
         for link in r.links() {
@@ -1133,6 +1145,90 @@ mod tests {
             store.put_signed(again, Some(FLEET), &rotated, &TrustedExternalIssuers::new()).unwrap();
             let c = w.read(&store, &rotated, &provider);
             assert_eq!(c.excluded.iter().map(|e| e.why.clone()).collect::<Vec<_>>(), [Exclusion::Retracted { by: IssuerId::for_node(&w.a) }]);
+        }
+
+        /// **Nothing is ever accepted only because of the rule**, over random stores: records of a member under four keys, and of three outside
+        /// issuers, that support, challenge, rest on, withdraw and replace one another, taken in at different times and read after the
+        /// second key was called stolen, each with the rule and without it. And every challenge stays as it was.
+        #[test]
+        fn withdrawals_under_a_stolen_key_only_make_a_reader_more_careful() {
+            let mut rng = fastrand::Rng::with_seed(7);
+            let me = node(7201);
+            let keys = [1u8, 2, 3, 4].map(keypair);
+            let labs = [20u8, 21, 22].map(|n| (issuer(&format!("lab-{n}")), keypair(n)));
+            let mut external = TrustedExternalIssuers::new();
+            for (lab, (_, pk)) in &labs {
+                external.trust(lab.clone(), *pk).unwrap();
+            }
+            // The member's keys: the first; the second; the third, the second called stolen; the fourth.
+            let at_stage = |stage: usize| {
+                let retained = keys[..=stage].iter().rev().map(|(_, pk)| *pk).collect();
+                let mut v = view(&me, retained, if stage >= 2 { vec![keys[1].1] } else { vec![] });
+                let retired = &mut v.get_mut(&me).unwrap().retired;
+                if stage >= 1 {
+                    retired.insert(keys[0].1, 2_000);
+                }
+                if stage >= 3 {
+                    retired.insert(keys[2].1, 6_000);
+                }
+                v
+            };
+            let (mut taken_out, mut turned) = (0, 0);
+            let stages = [0, 1, 2, 3].map(at_stage);
+            for _ in 0..400 {
+                let mut store = KnowledgeStore::new();
+                let mut ids: Vec<RecordId> = Vec::new();
+                for i in 0..rng.usize(4..12) {
+                    // Mostly under the key of the day, and mostly on the day that matters: the second key's.
+                    let taken_in_at = [0, 1, 1, 1, 2, 3][rng.usize(0..6)];
+                    let key = if rng.u8(0..4) == 0 { rng.usize(0..4) } else { taken_in_at };
+                    let (who, sk, fleet) = if rng.u8(0..5) == 0 {
+                        let (lab, (sk, _)) = &labs[rng.usize(0..3)];
+                        (lab.clone(), sk, None)
+                    } else {
+                        (IssuerId::for_node(&me), &keys[key].0, Some(FLEET))
+                    };
+                    let mut links = Vec::new();
+                    if rng.bool() {
+                        let kind = if rng.u8(0..3) == 0 { LinkKind::Challenges } else { LinkKind::Supports };
+                        links.push(Link { kind, target: target_id(&issuer("provider")) });
+                    }
+                    for _ in 0..if ids.is_empty() { 0 } else { rng.usize(0..3) } {
+                        let target = ids[rng.usize(0..ids.len())].clone();
+                        let kind = [LinkKind::DerivedFrom, LinkKind::Retracts, LinkKind::Retracts, LinkKind::Supersedes][rng.usize(0..4)];
+                        if kind == LinkKind::DerivedFrom || target.issuer == who {
+                            links.push(Link { kind, target });
+                        }
+                    }
+                    let kind = if rng.bool() { RecordKind::Assessment } else { RecordKind::Claim };
+                    let at_ms = [1_000, 1_900, 3_000, 4_500, 7_000][rng.usize(0..5)] + i as u64;
+                    let Ok(record) = KnowledgeRecord::new(who, kind, at_ms, release().subject(), vec![i as u8], links) else { continue };
+                    let id = record.id().clone();
+                    let signed = SignedRecord::sign(record, &sig::SecretKey::ed25519(sk), fleet).unwrap();
+                    if store.put_signed(signed, Some(FLEET), &stages[taken_in_at], &external).is_ok() {
+                        ids.push(id);
+                    }
+                }
+                let view = Some((Some(FLEET), &stages[rng.usize(2..4)], &external));
+                let doubtful = WithdrawnUnderStolenKeys::read(&store, view);
+                if doubtful.by.is_empty() {
+                    continue; // The rule has nothing to say here.
+                }
+                for (provider, need) in [(issuer("provider"), 1), (issuer("provider"), 2), (IssuerId::for_node(&me), 1)] {
+                    let policy = ReaderPolicy { unchecked: UncheckedRule::Exclude, min_supporting: need, min_independent: need, ..Default::default() };
+                    let with = evaluate(&store, &release(), &provider, &policy, 9_000, view);
+                    let without = evaluate_without(&store, &release(), &provider, &policy, 9_000, view, &WithdrawnUnderStolenKeys::default());
+                    assert!(!with.verdict.is_accepted() || without.verdict.is_accepted(), "accepted only because of the rule: {with:?}, without it {without:?}");
+                    let ours = |e: &&Excluded| matches!(e.why, Exclusion::WithdrawnUnderStolenKey { .. });
+                    for e in with.excluded.iter().filter(ours) {
+                        let record = store.get(&e.record).unwrap();
+                        assert!(!record.links().iter().any(|l| l.kind == LinkKind::Challenges), "a challenge taken out: {with:?}");
+                        taken_out += 1;
+                    }
+                    turned += u32::from(with.verdict != without.verdict);
+                }
+            }
+            assert!(taken_out > 10 && turned > 10, "the premise: the rule is in play: {taken_out} taken out, {turned} verdicts turned");
         }
 
         /// Whoever holds a replaced key can still sign with an earlier date, and lifts nothing so: under such a key a lift must be dated no earlier

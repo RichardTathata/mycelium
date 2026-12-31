@@ -146,12 +146,15 @@ async fn the_journal_refuses_what_it_cannot_read_and_does_not_grow_for_ever() {
         let journal = reopen(&file).await;
         journal.append(b"no head".to_vec()).await.unwrap();
     }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let refused = loop {
         match OwnHeads::default().all(Some(file.clone())).await {
             Err(SignAsMemberError::NotKept(e)) if e.contains("entry 2") => break e,
-            Err(_) => tokio::time::sleep(Duration::from_millis(5)).await, // the last owner's lock is still going
+            // The last owner's lock may still be going.
+            Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
             Ok(heads) => panic!("read as {heads:?}"),
         }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     };
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!((long, short), (SPARE + 3, 2));

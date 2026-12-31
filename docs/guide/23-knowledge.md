@@ -229,7 +229,9 @@ So an honest node signs again, under its new key, what should still count:
    digest.
 
 **What readers do until then.** Support you had withdrawn stays out at a reader that held the withdrawal before it learned of the theft, with
-the reason `WithdrawnUnderStolenKey`: the withdrawal may be yours or the thief's, and the reader takes the more careful reading. So a
+the reason `WithdrawnUnderStolenKey`: the withdrawal may be yours or the thief's, and the reader takes the more careful reading. A thief can
+withdraw good support of yours this way before the theft is known: `WithdrawnUnderStolenKey { by }` names its record, and you lift it, or
+publish the support anew in a new record. By the same reading a
 challenge, or a provider's word against its own release, counts again, whoever withdrew it. A withdrawal that arrives after the theft is
 known does nothing. Two readers can therefore differ, by what each held before. To lift one the thief made, withdraw it: a record of
 yours with a `Retracts` link to the thief's. Signing the withdrawn record again does not lift it. A lift lasts over your next planned
