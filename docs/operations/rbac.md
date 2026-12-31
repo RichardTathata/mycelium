@@ -297,7 +297,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
   `409 already_answered`, `409 not_a_member` (an agent on no member node this gateway knows), `410 expired`.
 - **Signed decisions.** A supervisor with a client certificate signs its answer (`"signed": {...}`, the SDKs'
   `signer=`), and the node records the signer as the actor; a client carrying it needs only `grant:relay`. The
-  refusals, in the order checked: `403 not_the_decider`, `403 decision_retargeted`, `409 not_addressed_here`,
+  refusals, in the order checked: `403 decision_wrong_fleet`, `403 not_the_decider`, `403 decision_retargeted`, `409 not_addressed_here`,
   `403 stale`, `403 decider_lacks_scope`. **An unsigned decision is refused `403 decision_unsigned`, whichever scope
   the bearer holds** ([upgrade note](../guide/deprecations.md#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)): issue every
   supervisor a certificate (`mycelium tls issue --client`), and publish it, before the upgrade.

@@ -166,6 +166,21 @@ async fn a_node_that_was_away_learns_and_puts_nothing_old_over_the_new() {
     assert!(learnt, "of the removal made while it was away, and of the new key's");
 }
 
+/// **A removal takes every key of the member that this node knows, wherever it knows it from**: one it was seen to use, one behind a
+/// certificate, one that a fold counted, and those the removal names. A key left out would let it come back under its old name.
+#[test]
+fn a_removal_takes_every_key_this_node_knows_of_the_member() {
+    let ctx = crate::agent::bare_task_ctx_for_tests();
+    let gone: NodeId = "10.0.0.9:7000".parse().unwrap();
+    let set = |k: u8| std::collections::HashSet::from([[k; 32]]);
+    ctx.peer_keys.pin().insert(gone.clone(), std::iter::once([1; 32]).collect());
+    ctx.peer_anchor_keys.pin().insert(gone.clone(), set(2));
+    ctx.key_standing.set(&gone, mycelium_core::removal::NodeStanding { anchored: Some(set(3)), ended: Default::default() });
+    standing::remove_member(&ctx, &gone, &[[4; 32]], "sold");
+    let left: Vec<u8> = (1..=4).filter(|k| !ctx.removed.is_key_removed(&[*k; 32])).collect();
+    assert!(ctx.removed.nodes() == [gone] && left.is_empty(), "LEFT: keys {left:?}");
+}
+
 /// **Junk hides no removal, and each value is checked once.** Records in the right form that no listed key signed, for hundreds of
 /// names, one genuine among them, and forty copies of that under names that are not its own: a copy costs no signature at all, or
 /// each would be checked at every pass, for good.

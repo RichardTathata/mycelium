@@ -819,6 +819,14 @@ pub(super) fn log_consumer(ctx: &TaskCtx) -> Bytes {
 struct LogClaim { ctx: Arc<TaskCtx>, slot: String, consumer: Bytes }
 
 #[cfg(feature = "consensus")]
+impl LogClaim {
+    fn new(ctx: &Arc<TaskCtx>, slot: String, consumer: Bytes) -> Self {
+        ctx.soft_state_gate.claimed();
+        Self { ctx: Arc::clone(ctx), slot, consumer }
+    }
+}
+
+#[cfg(feature = "consensus")]
 impl Drop for LogClaim {
     fn drop(&mut self) {
         if let crate::consensus_life::SlotView::Top(top) =
@@ -826,20 +834,40 @@ impl Drop for LogClaim {
             && !top.ended && top.value.as_ref() == Some(&self.consumer) {
                 crate::consensus::release_envelope_try(&self.ctx, &self.slot, &top.env);
         }
+        self.ctx.soft_state_gate.given_back();
     }
 }
 
-/// Releases the claims of this node's consumers, for a shutdown: before its flush, so that the release reaches the others and a
-/// consumer at another node need not wait for the lease to run out. Each stream ends with its claim. Called with the soft-state gate
-/// closed, which stops this node's other consumers from taking the claim up again; a claim under way at that moment can still win.
+/// How long a claim that is being decided when this node leaves may take: it is released then, and one that was given up could still
+/// be carried through by another node's proposer, and stand for a lease with nobody behind it.
 #[cfg(feature = "consensus")]
-pub(crate) fn release_log_claims(ctx: &Arc<TaskCtx>) {
+const LEAVE_CLAIM_MS: u64 = 1_000;
+
+/// This node's consumers give their claims back, for a shutdown: before its flush, so that the release reaches the others and a
+/// consumer at another node need not wait for the lease to run out. Called with the soft-state gate closed, which ends every consumer
+/// here, each with its stream; a claim or a renewal under way is decided first, or given up after [`LEAVE_CLAIM_MS`], so that none
+/// commits after the release. At once on a node without a consumer.
+#[cfg(feature = "consensus")]
+pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>) {
+    use mycelium_core::sim_seam::{deadline_ms, fence, FENCE_GIVEN_BACK};
+    if !ctx.soft_state_gate.has_claims() { return; }
+    if deadline_ms("clog/given-back", LEAVE_CLAIM_MS + 500).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
+        tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
+    }
+    fence(FENCE_GIVEN_BACK).await;
+    release_log_claims(ctx);
+}
+
+/// Releases what is still decided for a consumer of this node: one consumer's proposal can carry another's value through after that
+/// other has ended, and then nobody else gives it back.
+#[cfg(feature = "consensus")]
+fn release_log_claims(ctx: &Arc<TaskCtx>) {
     let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
     let mut claims: Vec<_> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")).into_iter()
         .filter(|(key, value)| key.ends_with("/claim") && value.starts_with(own.as_bytes())).collect();
     claims.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     for (key, consumer) in claims {
-        drop(LogClaim { ctx: Arc::clone(ctx), slot: key[kept.len()..].to_string(), consumer });
+        drop(LogClaim::new(ctx, key[kept.len()..].to_string(), consumer));
     }
 }
 
@@ -869,7 +897,7 @@ pub(super) fn log_group_task(
         let claim_slot = format!("clog/{stream_name}/{group_name}/claim");
         // One claim value for the consumer's life (`log_consumer`, no expiry inside it), so a re-propose is the
         // "same value" the lease path re-endorses; the lease governs expiry + failover.
-        let _claim = LogClaim { ctx: Arc::clone(&task_ctx), slot: claim_slot.clone(), consumer: holder.clone() };
+        let _claim = LogClaim::new(&task_ctx, claim_slot.clone(), holder.clone());
         let lease_secs = lease.as_secs().max(1);
         // When this consumer must stop: the end of the lease that was decided, whatever a renewal in flight will come to
         // (#1201). A claim won again after that is a new one, and another consumer may have moved the group's position.
@@ -895,22 +923,38 @@ pub(super) fn log_group_task(
         // let it converge, then read the authoritative committed holder. Exactly one wins; losers
         // stand by WITHOUT releasing (their losing commit is LWW-overwritten by the winner's —
         // tombstoning would clear the winner's claim). The lease gives failover if the holder dies.
-        // This node has begun its shutdown and releases its claims (`release_log_claims`): none is taken or renewed after that. The
-        // shutdown signal comes later, after the flush.
+        // This node has begun its shutdown, which waits until its consumers have given their claims back (`leave_log_groups`): none is
+        // taken or renewed after that. The shutdown signal comes later, after the flush.
         let leaving = || task_ctx.soft_state_gate.is_closed();
+        // A claim or a renewal, which has a little time to be decided once the node leaves.
+        let propose = || async {
+            tokio::select! { biased;
+                decided = overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()) => Some(decided),
+                _ = async {
+                    task_ctx.soft_state_gate.leaving().await;
+                    mycelium_core::sim_seam::sleep_ms("clog/leave", LEAVE_CLAIM_MS).await;
+                } => None,
+            }
+        };
         let (mut token, mut until) = loop {
             if tx.is_closed() || *shutdown.borrow() || leaving() { return; }
             let began = mycelium_core::sim_seam::mono_instant();
             let won = matches!(
-                crate::consensus::outcome(overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()).await),
-                crate::consensus::ConsensusResult::Committed { .. },
+                propose().await.map(crate::consensus::outcome),
+                Some(crate::consensus::ConsensusResult::Committed { .. }),
             );
             if won {
-                tokio::time::sleep(Duration::from_millis(1000)).await; // let the winning commit converge
+                tokio::select! { biased;
+                    _ = task_ctx.soft_state_gate.leaving() => return,
+                    _ = tokio::time::sleep(Duration::from_millis(1000)) => {} // let the winning commit converge
+                }
                 if let Some(claim) = claimed_until(began) { break claim; }
             }
             // Lost the race, or a live lease is held elsewhere — stand by; retry after it may lapse.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::select! { biased;
+                _ = task_ctx.soft_state_gate.leaving() => return,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
         };
 
         // Resume from the group's recorded position (LWW read; the sole holder is the only writer),
@@ -941,8 +985,9 @@ pub(super) fn log_group_task(
             if last_renew.elapsed() >= renew_every {
                 let began = mycelium_core::sim_seam::mono_instant();
                 let still = tokio::select! { biased;
+                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
                     _ = &mut lapsed => None,
-                    _ = overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()) => claimed_until(began),
+                    _ = propose() => claimed_until(began),
                 };
                 last_renew = std::time::Instant::now();
                 let Some((renewed, end)) = still else {
@@ -965,11 +1010,12 @@ pub(super) fn log_group_task(
                     "value_b64": base64::engine::general_purpose::STANDARD.encode(&row.value),
                 });
                 tokio::select! { biased;
-                    _ = &mut lapsed => {
+                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
+                    _ = async { tokio::select! { _ = &mut lapsed => {} _ = task_ctx.soft_state_gate.leaving() => {} } } => {
                         active.store(false, std::sync::atomic::Ordering::Release);
                         return;
                     }
-                    sent = crate::agent::capability_ops::send_unless_shutdown(&tx, (data, row), &mut shutdown) => if !sent { return; },
+                    sent = tx.send((data, row)) => if sent.is_err() { return; },
                 }
             } else {
                 // Idle: the drain loop otherwise only notices a disconnected client via a failed

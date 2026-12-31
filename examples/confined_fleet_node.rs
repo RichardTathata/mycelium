@@ -37,7 +37,7 @@ use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use mycelium::capability::Capability;
 use mycelium::config::{GatewayNamedToken, TlsConfig};
 use mycelium::knowledge::issuer::TrustedExternalIssuers;
@@ -46,7 +46,7 @@ use mycelium::mandate::authority::{
     drain_report, ClockModel, Continuation, DrainBound, ExecutionGate, FreshnessPolicy, ResourceTier,
     RevocationCheckpoint, SignedRevocationCheckpoint, StopContract,
 };
-use mycelium::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
+use mycelium::mandate::grant::{prove_possession, EntitlementTable, GrantVerifier, SignedMandateGrant};
 use mycelium::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use mycelium::sig::{FleetId, SecretKey};
 use mycelium::{
@@ -410,11 +410,10 @@ fn read_grant() -> SignedMandateGrant {
 }
 
 fn presented(grant: &SignedMandateGrant, holder: &SigningKey, op: &str, resource: &str, args: &serde_json::Value) -> serde_json::Value {
-    let proof = holder.sign(&possession_message(&grant.mandate, &possession_request(op, resource, &arguments_digest(args))));
-    serde_json::to_value(PresentedMandate {
-        grant: grant.clone(),
-        possession: base64::engine::general_purpose::STANDARD.encode(proof.to_bytes()),
-    })
+    // The fleet the holder signs for, as whoever gave it its key said: `FLEET_ID`. It asks no gateway for it.
+    let fleet = env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id");
+    let proof = prove_possession(&grant.mandate, &possession_request(op, resource, &arguments_digest(args)), &SecretKey::ed25519(holder), fleet).expect("an Ed25519 key signs");
+    serde_json::to_value(PresentedMandate::new(grant.clone(), &proof))
     .unwrap()
 }
 

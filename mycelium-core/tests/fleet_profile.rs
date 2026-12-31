@@ -313,7 +313,7 @@ fn a_node_that_signs_for_itself_keeps_its_keys_first_issue() {
     let first = read(&start(&over(&dir), &id()).unwrap());
     std::thread::sleep(std::time::Duration::from_millis(5));
     let second = read(&start(&over(&dir), &id()).unwrap());
-    assert!(second.0 == first.0 && second.1 > first.1, "{first:?} then {second:?}");
+    assert_eq!(second, first, "a start keeps the certificate it has, and so its key's first issue");
     let rotated = tls::generate_rotation(&over(&dir), &id(), Arc::new(RemovedSet::default()), Default::default()).unwrap();
     let rotated = tls::NodeRecord::parse(&rotated.node_record).unwrap().first_issued_ms;
     assert!(rotated > first.0);

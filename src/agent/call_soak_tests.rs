@@ -43,7 +43,7 @@ use super::gateway_caller::{frame_minting, gateway_rpc_call_with_mandate, node_p
 use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
 use crate::knowledge::issuer::{MemberKeys, TrustedExternalIssuers};
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
-use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, CALL_TERM_MAX_BYTES};
+use crate::mandate::grant::{EntitlementTable, GrantVerifier, CALL_TERM_MAX_BYTES};
 use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
 use crate::{CancelClass, GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
 use bytes::Bytes;
@@ -361,11 +361,11 @@ fn grant_for(g: &Node, p: &Node, resource: &str, arguments: &serde_json::Value, 
         valid_from_ms: g.now(),
         valid_until_ms: until_ms,
     };
-    let proof = mycelium_core::tls::sign_bytes(&key, &possession_message(&m, &possession_request(SKILL, resource, &digest)));
+    let proof = crate::mandate::test_sign::possession(&key, &m, &possession_request(SKILL, resource, &digest), g.fleet());
     let first = call_mint::checkpoint((&key, g.fleet()), &g.principal(), &m.scope, 1, g.now(), &[]);
     let _ = p.authority.offer_checkpoint(&first, p.now(), p.a.fleet_id(), &super::gateway_member_keys(p.ctx()));
     let grant = crate::mandate::test_sign::grant(&key, m, g.fleet());
-    serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
+    serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap()
 }
 
 /// The process's resident set, in KiB, as `ps` reports it. Both nodes are in this process.
@@ -983,12 +983,12 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
         valid_until_ms: now + 300_000,
     };
     let client_key = ed25519_dalek::SigningKey::from_bytes(&[73u8; 32]);
-    let proof = mycelium_core::tls::sign_bytes(&client_key, &possession_message(&m, &possession_request("tools/call", &resource, &digest)));
+    let proof = crate::mandate::test_sign::possession(&client_key, &m, &possession_request("tools/call", &resource, &digest), n.fleet());
     let grant = crate::mandate::test_sign::grant(&n.key(), m, n.fleet());
     let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
-    let slot1 = serde_json::to_value(PresentedMandate { grant, possession: b64(&proof) }).unwrap();
+    let slot1 = serde_json::to_value(PresentedMandate::new(grant, &proof)).unwrap();
     let client = (
-        super::client_sig::ClientSignature { k: b64(&client_key.verifying_key().to_bytes()), sig: b64(&[0u8; 64]) },
+        super::client_sig::ClientSignature { f: n.fleet().to_string(), k: b64(&client_key.verifying_key().to_bytes()), sig: b64(&[0u8; 73]) },
         super::client_sig::ClientNonce { t: now, i: "0123456789abcdef".into(), c: u64::from(u32::MAX) },
     );
     let scopes = vec!["mcp:invoke".to_string()];
@@ -1057,10 +1057,10 @@ async fn the_call_mandates_costs_are_measured_on_the_shipped_code() {
                 valid_from_ms: now,
                 valid_until_ms: now + 5_000,
             };
-            let proof = mycelium_core::tls::sign_bytes(&key, &possession_message(&m, &possession_request("tools/call", &resource, &digest)));
+            let proof = crate::mandate::test_sign::possession(&key, &m, &possession_request("tools/call", &resource, &digest), n.fleet());
             let _ = authority.offer_checkpoint(&call_mint::checkpoint((&key, n.fleet()), &gateway, &m.scope, 1, now, &[]), now, Some(n.fleet()), &members);
             let grant = crate::mandate::test_sign::grant(&key, m, n.fleet());
-            let presented = PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) };
+            let presented = PresentedMandate::new(grant, &proof);
             let t = Instant::now();
             let a = authority.assess_call(&gateway, "tools/call", &resource, &args, &cm, now + 1, Some(n.fleet()), &members, |_| None);
             call_us.push(us(t.elapsed()));

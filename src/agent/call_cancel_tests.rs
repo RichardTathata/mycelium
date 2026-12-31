@@ -130,6 +130,95 @@ async fn cancel_call_returns_the_providers_receipt_and_counts_it() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// Run what `work` makes under `kernel`, at the wall time `now`, on a thread and a runtime of its own: a kernel belongs to its thread,
+/// and on a test's own every task of the test, and of a node started there, would record into it.
+#[cfg(feature = "sim")]
+async fn under<T: Send + 'static, F: std::future::Future<Output = T>>(
+    kernel: mycelium_sim::Kernel, now: u64, work: impl FnOnce() -> F + Send + 'static,
+) -> (T, mycelium_sim::Kernel) {
+    use mycelium_core::sim_seam::{install, pause_clock_for_replay, resume_clock_after_replay, take, SimContext};
+    tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let replaying = kernel.mode() == mycelium_sim::Mode::Replay;
+            install(SimContext { kernel, sources: mycelium_sim::Sources::seeded(9, now), node: "n".into(), offsets: Default::default() });
+            if replaying { pause_clock_for_replay(); }
+            let out = work().await;
+            if replaying { resume_clock_after_replay(); }
+            (out, take().expect("installed").kernel)
+        })
+    }).await.unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+/// **A recording of a provider answering a cancel replays** (#833): it stops the call, waits for the work to end, and says
+/// `stopped`; then the same for a second call, from the first one's recording. The work's end wins the wait, so the recording holds
+/// no wait. Seen failing first, as `replay diverged` at `authority/cancel-confirm`.
+#[cfg(feature = "sim")]
+#[tokio::test]
+async fn a_recorded_answer_to_a_cancel_replays() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let by = crate::mandate::PrincipalId::new(super::gateway_caller::node_principal(g.a.node_id())).expect("a principal");
+    let mut recorded = None;
+    for run in 1..=2 {
+        let g2 = Arc::clone(&g);
+        let answered = tokio::spawn(async move { g2.client_call("slow").await });
+        p.running(1).await;
+        p.began(run).await;
+        // The newest: the first call's term is still listed in the second run. A term is `c` and a number.
+        let term = g.ctx().call_issuer.issued_terms().into_iter().max_by_key(|t| (t.len(), t.clone())).expect("minted");
+        let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+        let kernel = recorded.clone().map_or_else(mycelium_sim::Kernel::recording, mycelium_sim::Kernel::replaying);
+        let (ctx, by) = (Arc::clone(p.ctx()), by.clone());
+        let (said, kernel) = under(kernel, g.now(), move || async move { call_cancel::answer(&ctx, &by, &revoking, true).await }).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&said).unwrap()["class"], "stopped", "run {run}");
+        let trace = kernel.trace().clone();
+        if run == 1 {
+            assert!(!trace.entries().is_empty() && !trace.to_text().contains("cancel-confirm"), "the work's end did not win the wait:\n{}", trace.to_text());
+            recorded = Some(trace);
+        } else {
+            assert!(kernel.is_exhausted(), "the replay stopped at {} of {}", kernel.position(), trace.entries().len());
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call was stopped");
+    }
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A recording of a cancel-forward that nobody answers replays** (#833): it sends again on its back-off, answers its caller when
+/// the receipt is due, and stops at the end of the call's window, in the recorded order. Seen failing first, as `replay diverged` at
+/// `authority/cancel-forward-retry`: the wait's length was what was left on the machine's clock.
+#[cfg(feature = "sim")]
+#[tokio::test]
+async fn a_recorded_forward_that_nobody_answers_replays() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let me = g.a.node_id().to_string();
+    // An hour ahead of the node's own clock, which goes on in both runs: a decision reads the later of the two.
+    let now = g.now() + 3_600_000;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), "c7", 2, now, true);
+    let mut recorded = None;
+    for run in 1..=2 {
+        call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(me.clone(), Arc::new(std::sync::atomic::AtomicU32::new(16)));
+        let kernel = recorded.clone().map_or_else(mycelium_sim::Kernel::recording, mycelium_sim::Kernel::replaying);
+        let (ctx, target, revoking) = (Arc::clone(g.ctx()), p.a.node_id().clone(), revoking.clone());
+        let (said, kernel) = under(kernel, now, move || async move {
+            let mut said = None;
+            call_cancel::forward_once(&ctx, "c7", target, &revoking, now + 2_000, false, |class| said = Some(class)).await;
+            said
+        }).await;
+        assert_eq!(said, Some(CancelClass::DeliveryUnknown), "run {run}");
+        let trace = kernel.trace().clone();
+        let retries = trace.to_text().matches("\tauthority/cancel-forward-retry#").count();
+        assert_eq!(retries, 3, "0.5 s, 1.5 s and 3.5 s after the first, the last past the window:\n{}", trace.to_text());
+        if run == 2 { assert!(kernel.is_exhausted(), "the replay stopped at {} of {}", kernel.position(), trace.entries().len()); }
+        recorded = Some(trace);
+    }
+    call_cancel::test_hooks::DROP_FIRST_SENDS.pin().remove(&me);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
 /// **A cancel-forward from a node other than the term's issuing gateway is refused `cancel_not_from_issuer`, and the
 /// call keeps running** (exit 7). `p` itself relays the gateway's genuine, gateway-signed revoking checkpoint to
 /// itself: refused by name, counted, nothing held — and the call still runs. Then the gateway's own forward stops it.
@@ -3275,4 +3364,38 @@ async fn a_cancel_refused_unread_and_sent_again_keeps_its_first_answer() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ended && answer.get("result").is_some(), "setup: {answer}");
     assert_eq!(receipt.map(|r| r.class).ok(), Some(CancelClass::NotRunning));
+}
+
+/// **A receipt that is due is given before one more attempt is sent.** The provider refuses every attempt `unknown_signer`, and the
+/// gateway's thread is held past both the next attempt and the receipt: the receipt names the refusal. Seen failing first: the attempt
+/// went out, had no answer yet, and the receipt said `delivery_unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_held_past_both_bounds_keeps_the_refusals_reason() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    let now = g.now();
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), "c7", 2, now, true);
+    let (ctx, target) = (Arc::clone(g.ctx()), p.a.node_id().clone());
+    let said = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            // Attempts leave after 0, 0.1, 0.3, 0.7 and 1.5 s, the next after 3.1; the receipt is due after 5.
+            let held = async {
+                tokio::time::sleep(Duration::from_millis(2_300)).await;
+                std::thread::sleep(Duration::from_secs(3));
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                class = rx => class.expect("settled"),
+                _ = call_cancel::forward_once(&ctx, "c7", target, &revoking, now + 60_000, false, |class| { let _ = tx.send(class); }) => panic!("the forward ended first"),
+                _ = held => unreachable!(),
+            }
+        })
+    }).await.unwrap();
+    hook.pin().remove(&key);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(said, CancelClass::Refused("unknown_signer".into()));
 }

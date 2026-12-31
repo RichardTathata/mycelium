@@ -352,7 +352,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // Of the two, those the disk does not explain: the process had no thread or CPU for the journal.
         body["evidence_waits_not_the_disk"] = json!(journal.map_or(0, |j| j.waits_not_the_disk()));
         // #1079: refusals answered and not recorded, by why. What a gap in the refusals is seen by.
-        body["evidence_refusals_not_recorded"] = json!({ "queue_room": journal.map_or(0, |j| j.refusals_without_room()) });
+        body["evidence_refusals_not_recorded"] = json!({
+            "queue_room": journal.map_or(0, |j| j.refusals_without_room()),
+            "rate": ctx.agent_ctx.refusal_rate.past_budget(),
+        });
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.
@@ -677,14 +680,15 @@ pub(super) struct RevokedQuery {
 #[cfg(feature = "tls")]
 pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<RevokedQuery>) -> Response {
     use base64::Engine as _;
-    let nodes = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
-        Some(Ok(n)) => vec![n],
+    use crate::agent::revocation::{all_counted_revocations, counted_revocations};
+    let counted = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Ok(n)) => { let of = counted_revocations(&ctx.agent_ctx, &n); vec![(n, of)] }
         Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
-        None => crate::agent::revocation::revocation_nodes(&ctx.agent_ctx),
+        None => all_counted_revocations(&ctx.agent_ctx),
     };
     let hex = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut out = Vec::new();
-    for signed in nodes.iter().flat_map(|n| crate::agent::revocation::counted_revocations(&ctx.agent_ctx, n)) {
+    for signed in counted.iter().flat_map(|(_, of)| of) {
         let r = &signed.revocation;
         let mut entry = json!({
             "node": r.node_id.to_string(),
@@ -701,7 +705,7 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
         }
         out.push(entry);
     }
-    for signed in nodes.iter().flat_map(|n| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
+    for signed in counted.iter().flat_map(|(n, _)| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
         let mut entry = ca_revocation_json(&signed);
         if q.records {
             entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));

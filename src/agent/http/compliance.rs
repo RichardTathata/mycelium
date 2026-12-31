@@ -91,7 +91,13 @@ pub(super) async fn gw_audit(
             "records":      shown,
         }));
     }
-    Json(json!({ "streams": streams })).into_response()
+    // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
+    let left_out = tc.refusal_rate.left_out();
+    // 64 of each point, so that the names one gateway sends to a provider push nobody else off the list.
+    let presenters = left_out.len();
+    let mut of_point = std::collections::BTreeMap::<String, usize>::new();
+    let shown: Vec<_> = left_out.into_iter().filter(|p| { let n = of_point.entry(p.point.clone()).or_default(); *n += 1; *n <= 64 }).collect();
+    Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log
@@ -271,9 +277,7 @@ pub(super) async fn gw_transparency(
     }
 
     // Head mode: every node's revocation-log root + count.
-    let nodes = super::revocation::revocation_nodes(tc);
-    let heads: Vec<_> = nodes.iter().map(|node| {
-        let (root, count) = super::transparency::revocation_head(tc, node);
+    let heads: Vec<_> = super::transparency::revocation_heads(tc).into_iter().map(|(node, root, count)| {
         json!({ "node": node.to_string(), "root": hex32(&root), "count": count })
     }).collect();
     Json(json!({ "nodes": heads })).into_response()

@@ -18,9 +18,10 @@ use super::revocation::hex32;
 use super::TaskCtx;
 use crate::error::GossipError;
 use super::record_memory::{Pass, RecordMemory};
+use super::revocation::Rows;
 use crate::node_id::NodeId;
 use mycelium_core::removal::{KeyEnd, RevocationKind};
-use mycelium_core::tls::ca_revocation::{SignedCaRevocation, CA_REVOCATION_PREFIX};
+use mycelium_core::tls::ca_revocation::SignedCaRevocation;
 use mycelium_core::tls::{sha256, NodeTls};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,10 +119,10 @@ impl CaEnded {
 
 /// Count the store's records for `node` that a CA this node trusts signed; how the CA ended the node's keys. `ahead`: what
 /// [`check_ahead`] found.
-pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Refused) -> Ends {
+pub(super) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows, ahead: &Refused) -> Ends {
     let ledger = &ctx.identity_ledger;
     let pass = ledger.ca_ended.refused.pass(node);
-    let (learnt, waiting) = look(ctx, tls, node, &pass, ahead, FRESH_PER_PASS);
+    let (learnt, waiting) = look(ctx, tls, node, rows, &pass, ahead, FRESH_PER_PASS);
     learnt.into_iter().for_each(|(digest, under)| pass.learn(digest, under));
     pass.finish();
     if waiting > 0 {
@@ -133,25 +134,25 @@ pub(crate) fn take_up(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, ahead: &Refus
 
 /// Where a large pile is known for `node`, check the next [`slice`] of it, holding no lock. The fold under the lock keeps what it
 /// says: kept here, a connection's fold that ends meanwhile would write over it.
-pub(crate) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId) -> Refused {
+pub(super) fn check_ahead(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows) -> Refused {
     let refused = &ctx.identity_ledger.ca_ended.refused;
     match slice(refused.held(node)) {
         0 => Refused::new(),
-        most => look(ctx, tls, node, &refused.pass(node), &Refused::new(), most).0,
+        most => look(ctx, tls, node, rows, &refused.pass(node), &Refused::new(), most).0,
     }
 }
 
-/// Count the genuine records in the store and say which of the others `pass` does not know, with at most `most` signatures; and how
+/// Count the genuine records in `rows`, the store's for `node`, and say which of the others `pass` does not know, with at most `most` signatures; and how
 /// many are left. A value that is no such record, or lies at another path than its own, costs a parse and no signature.
-fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, pass: &Pass<'_, [u8; 32]>, ahead: &Refused, most: usize) -> (Refused, u64) {
+fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, rows: &Rows, pass: &Pass<'_, [u8; 32]>, ahead: &Refused, most: usize) -> (Refused, u64) {
     let (held, under) = (&ctx.identity_ledger.ca_ended, tls.ca_keys());
     let counted: HashSet<String> = held.records(node).iter().map(SignedCaRevocation::path).collect();
     let (mut learnt, mut fresh, mut waiting) = (Refused::new(), 0usize, 0u64);
-    for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CA_REVOCATION_PREFIX}{node}/")) {
-        if counted.contains(&*path) {
+    for (path, bytes) in rows {
+        if counted.contains(&**path) {
             continue;
         }
-        let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
+        let digest = sha256(&[path.as_bytes(), &[0], bytes].concat());
         if pass.look(&digest) == Some(under) {
             continue;
         }
@@ -159,7 +160,7 @@ fn look(ctx: &TaskCtx, tls: &NodeTls, node: &NodeId, pass: &Pass<'_, [u8; 32]>, 
             learnt.insert(digest, under);
             continue;
         }
-        let read = SignedCaRevocation::decode(&bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == *path);
+        let read = SignedCaRevocation::decode(bytes).ok().filter(|r| r.revocation.node_id == *node && r.path() == **path);
         let (tried, signed) = match &read {
             Some(_) if fresh == most => {
                 waiting += 1;

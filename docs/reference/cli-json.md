@@ -156,7 +156,8 @@ write (on stderr in the text form).
   `client-{issuer}-{name}.json`: its `schema`, `principal` and `fleet_id`). Its `warnings` check the same two directories as `--node`'s.
 - `issue`, `kind: "consent"` (identity-and-lifecycle I7, additive) — `principal` (`consent:{issuer}/{name}`), `issuer`,
   `name`, `grade` with `grade_source: "operator"` (the grade is what the operator was told at enrolment and vouches
-  for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), and no `key`: none is written.
+  for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), `client_file` (the public
+  `consent-{issuer}-{name}.json` that names the principal and the fleet, to send with the certificate), and no `key`: none is written.
   Golden `tests/fixtures/cli/tls-issue-consent.json`. Not issued by a shipped binary while the grade extension's OID is
   provisional ([consent certificates](../features/consent-certificates.md)).
 - `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,

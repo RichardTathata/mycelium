@@ -1471,8 +1471,8 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
             let mut m = grant.mandate.clone();
             m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
             let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
-            let proof = mycelium_core::tls::sign_bytes(&key, &crate::mandate::grant::possession_message(&m, &request_bytes));
-            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::test_sign::grant(&key, m, a.fleet_id().unwrap()), possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
+            let proof = crate::mandate::test_sign::possession(&key, &m, &request_bytes, a.fleet_id().unwrap());
+            Some(serde_json::to_value(crate::PresentedMandate::new(crate::mandate::test_sign::grant(&key, m, a.fleet_id().unwrap()), &proof)).unwrap())
         }
         _ => None,
     };

@@ -199,11 +199,13 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     agents_env = ",".join(f"{n}:{tokens[n]}:{public[n]}" for n in names)
     providers = ",".join(f"{skill}@127.0.0.1:{gossip}" for gossip, _, skill in NODES.values())
 
+    # The fleet everything here is signed for, as the holder of its CA names it.
+    fleet_id = (work / "ca" / "fleet-id").read_text()
     log = work / "operator.log"
     procs["operator"] = subprocess.Popen(
         [NODE], stdout=log.open("w"), stderr=subprocess.STDOUT,
         env={**os.environ, "ROLE": "operator", "OPERATOR_PORT": str(OPERATOR_PORT), "AUTHORITY_SEED": authority_seed,
-             "FLEET_ID": (work / "ca" / "fleet-id").read_text(),
+             "FLEET_ID": fleet_id,
              "APPOINT": "courier"},
     )
     wait_for_line(log, "ready", procs["operator"])
@@ -234,7 +236,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     check(courier_grant.status_code == 200 and courier_grant.json()["mandate"]["operations"] == [OP + "depot/dispatch"],
           "authority up; it appointed the courier to dispatch, and nothing else")
     check(grant("planner").status_code == 403, "the authority signs the planner no grant on request (403 not_appointed)")
-    mandates = {"collector": None, "planner": None, "courier": Mandate(grant=courier_grant.json(), key=keys["courier"])}
+    mandates = {"collector": None, "planner": None, "courier": Mandate(grant=courier_grant.json(), key=keys["courier"], fleet_id=fleet_id)}
     hub = f"http://127.0.0.1:{NODES['hub'][1]}"
     depot = f"http://127.0.0.1:{NODES['depot'][1]}"
     kitchen = f"http://127.0.0.1:{NODES['kitchen'][1]}"
@@ -288,7 +290,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
 
     # A grant names its holder, and the gateway establishes it only for that principal — the caller its bearer
     # names. The courier's grant, presented by the planner, establishes nothing (whatever key signs the proof).
-    borrowed = FleetCaller(hub, tokens["planner"], Mandate(grant=mandates["courier"].grant, key=keys["planner"]))
+    borrowed = FleetCaller(hub, tokens["planner"], Mandate(grant=mandates["courier"].grant, key=keys["planner"], fleet_id=fleet_id))
     borrowed.call("depot/dispatch", "van 1: Rye Lane bakery -> Northside shelter")
     errors = json.dumps(borrowed.calls[-1].get("refused", {}).get("data", {}).get("errors", []))
     check("refused" in borrowed.calls[-1] and "holder" in errors,

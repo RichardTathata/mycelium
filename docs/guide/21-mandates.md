@@ -270,7 +270,9 @@ it (C8), and `with_durable_epochs` keeps installed epochs across a restart so a 
 restore revoked authority**.
 
 **Presenting one.** A caller puts a `SignedMandateGrant` plus a possession proof in
-`params._meta.mandate` (`/mcp`) or the A2A message metadata; the SDKs build it: a `ClientSigner` signs the proof
+`params._meta.mandate` (`/mcp`) or the A2A message metadata. The proof is for this call and **for one fleet**. In Rust
+`GossipAgent::prove_possession(&mandate, &possession_request(operation, resource, &arguments_digest(&arguments)))` makes a node's
+and `PresentedMandate::new(grant, &proof)` what it sends. The SDKs build it: a `ClientSigner` signs the proof
 (`prove_possession` / `provePossession`, over `mandate_request_bytes(...)`), passed as `mandate=` to
 `A2aClient.send`, and `McpClient.call_tool(…, grant=…)` / `callTool(…, { grant })` proves and presents a grant the
 client holds. The gateway verifies the grant, checks

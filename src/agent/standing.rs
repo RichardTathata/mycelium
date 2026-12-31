@@ -152,7 +152,7 @@ fn count(ctx: &TaskCtx, record: StandingRecord, durable: bool) -> bool {
 }
 
 /// Cut `node` off: its connections, its frames and every key of it that `named` or this node knows.
-fn remove_member(ctx: &TaskCtx, node: &NodeId, named: &[[u8; 32]], reason: &str) {
+pub(super) fn remove_member(ctx: &TaskCtx, node: &NodeId, named: &[[u8; 32]], reason: &str) {
     // Every key the removal names, and every key this node has seen the member hold, so that no rotation before or after it escapes.
     let mut keys = named.to_vec();
     if let Some(seen) = ctx.peer_keys.pin().get(node) {
@@ -284,6 +284,7 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
         let [removals, policies] = &mut changes;
         loop {
             tokio::select! {
+                biased;
                 _ = shutdown.wait_for(|v| *v) => return,
                 changed = removals.changed() => if changed.is_err() { return },
                 changed = policies.changed() => if changed.is_err() { return },
@@ -295,6 +296,7 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
                 let rest_ms = mycelium_core::sim_seam::mono_since(began).as_millis() as u64;
                 if rest_ms > 0 {
                     tokio::select! {
+                        biased;
                         _ = shutdown.wait_for(|v| *v) => return,
                         _ = mycelium_core::sim_seam::sleep_ms("standing/rest", rest_ms) => {}
                     }

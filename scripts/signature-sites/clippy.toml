@@ -101,10 +101,7 @@ disallowed-methods = [
     # This repository's own functions over raw bytes
     "mycelium_core::tls::sign_bytes",
     "mycelium_core::tls::verify_bytes",
-    "mycelium_core::tls::verify_consent_p256",
-    { path = "mycelium_core::tls::sign_consent_p256_in_test_build", allow-invalid = true },  # behind `provisional-consent-grade`
     { path = "mycelium_core::sig::forge::raw", allow-invalid = true },  # tests' own: behind `test-support`
     { path = "mycelium_core::sig::forge::Forged::sign", allow-invalid = true },
-    "mycelium_core::consent_key::SoftwareConsentKey::sign",
     "mycelium::GossipAgent::sign_with_identity",
 ]

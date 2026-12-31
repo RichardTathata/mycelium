@@ -1,6 +1,6 @@
 1	n1	wall	-	now_ms()	1700000000000
 2	n1	wall	-	now_ms()	1700000000001
-3	n1	input	grant/start-tag	os_random_u64	a224bf851f99e571
+3	n1	input	grant/start-tag	os_random_u64	91c3c0d8d87b42ea
 4	n1	wall	-	now_ms()	1700000000002
 5	n1	wall	-	now_ms()	1700000000003
 6	n1	wall	-	now_ms()	1700000000004
@@ -118,7 +118,7 @@
 118	n1	timer	kv-persist/cap/127.0.0.1:15946/schedule/close.holder	tick(0ms)	0
 119	n1	wall	-	now_ms()	1700000006600
 120	n1	chan	gossip/shard1	try_send	Sent
-121	n1	timer	ae/tally-heartbeat-grace	stop(0ms)	0
+121	n1	timer	shutdown/begin	stop(0ms)	0
 122	n1	wall	-	now_ms()	1700000006601
 123	n1	wall	-	now_ms()	1700000006602
 124	n1	chan	gossip/shard0	try_send	Sent
@@ -133,4 +133,5 @@
 133	n1	wall	-	now_ms()	1700000006606
 134	n1	wall	-	now_ms()	1700000006607
 135	n1	timer	shutdown-flush	sleep(2ms)	2
-136	n1	wall	-	now_ms()	1700000006610
+136	n1	timer	shutdown/stop	stop(0ms)	0
+137	n1	wall	-	now_ms()	1700000006610

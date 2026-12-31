@@ -113,7 +113,7 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     let signed_body = |s: crate::SignedDecision| serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": s});
     let issue = |t: u64| signed_at(&treasurer, &node, &r0, "issue", Some(600), None, t);
 
-    let unnamed = post_decision(http_port, "relay-secret", &r0, signed_body(crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &r0, "issue", Some(600), None, now))).await;
+    let unnamed = post_decision(http_port, "relay-secret", &r0, signed_body(crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &r0, "issue", Some(600), None, now))).await;
     let own_unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let unsigned = http_raw(http_port, "relay-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
@@ -357,7 +357,7 @@ async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     rec["request"] = serde_json::json!(request);
     assert!(a.kv().set(key(FORECASTER, &request), rec.to_string().into_bytes()), "a member's write");
     let node = a.node_id().to_string();
-    let signed = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
+    let signed = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
     let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;

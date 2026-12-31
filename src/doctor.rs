@@ -799,15 +799,17 @@ mod tests {
             assert_eq!(std::fs::read(grants.join(file)).unwrap(), written, "left as it was");
             std::fs::remove_file(grants.join(file)).unwrap();
         }
-        // An entry of a later form: the uses it records count, so the node is not to start without them.
-        let later = ours.replace("\"v\":3", "\"v\":4");
-        assert_ne!(later, ours);
-        std::fs::write(grants.join("uses.journal"), journal(&[ours, &later])).unwrap();
-        let refusal = run(Some(&path)).refusal.expect("the doctor names a later form");
-        assert!(refusal.reason.contains("a later version") && !refusal.reason.contains("Move "), "{refusal:?}");
-        let a = agent();
-        assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal of a later form").to_string());
-        a.shutdown().await;
+        // An entry of a later form, or of a kind this version does not know: the uses it records count, so the node is not to
+        // start without them.
+        for later in [ours.replace("\"v\":3", "\"v\":4"), ours.replace("\"e\":\"used\"", "\"e\":\"lent\"")] {
+            assert_ne!(later, ours);
+            std::fs::write(grants.join("uses.journal"), journal(&[ours, &later])).unwrap();
+            let refusal = run(Some(&path)).refusal.unwrap_or_else(|| panic!("the doctor passes over {later}"));
+            assert!(refusal.reason.contains("a later version") && !refusal.reason.contains("Move "), "{refusal:?}");
+            let a = agent();
+            assert_eq!(refusal.reason, a.start().await.expect_err("STARTED over a journal of a later form").to_string());
+            a.shutdown().await;
+        }
         std::fs::remove_file(grants.join("uses.journal")).unwrap();
         // One that cannot be read: a directory in its place.
         std::fs::create_dir(grants.join("decisions.journal")).unwrap();
