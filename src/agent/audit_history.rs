@@ -302,11 +302,16 @@ impl Signers {
 
 /// The keys of `node`, from every certificate of it this node has, each judged as of its own issue.
 pub(crate) fn signers(ctx: &TaskCtx, node: &NodeId) -> Signers {
+    signers_by(ctx, node, &super::revocation::certificates_of(ctx, node))
+}
+
+/// [`signers`], with the certificates of the node that others offer.
+pub(crate) fn signers_by(ctx: &TaskCtx, node: &NodeId, offered: &[Arc<[u8]>]) -> Signers {
     let Some(tls) = ctx.tls.get() else { return Signers { fleet: no_fleet(), keys: Vec::new(), unchecked: Vec::new(), known: None } };
     let history = &ctx.audit_history;
     let (uri, now) = (mycelium_core::tls::node_uri(node), mycelium_core::sim_seam::wall_now_ms());
     let kept: Vec<Arc<[u8]>> = history.lock().certificates.get(node).into_iter().flatten().map(|(_, r)| Arc::clone(r)).collect();
-    let mut offered = super::revocation::certificates_of(ctx, node);
+    let mut offered = offered.to_vec();
     if node == &ctx.node_id {
         offered.push(tls.node_record().into());
     }
@@ -911,20 +916,16 @@ impl AuditHistory {
 #[cfg(test)]
 pub(crate) fn look(ctx: &TaskCtx) {
     ctx.audit_history.note_sealed(ctx);
-    for node in super::audit::stream_nodes(ctx) {
-        look_at(ctx, &node);
+    for (node, rows) in super::audit::StreamRows::of_all(ctx).into_values() {
+        look_at(ctx, &node, &rows);
     }
 }
 
 /// Of all a look at `node`'s stream is made from: its entries and checkpoints as they lie in the store, its keys and their state, and what is remembered.
-fn print_of(ctx: &TaskCtx, node: &NodeId, signers: &Signers, chains: &[Chain]) -> u64 {
+fn print_of(ctx: &TaskCtx, rows: &super::audit::StreamRows, signers: &Signers, chains: &[Chain]) -> u64 {
     use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
     let mut h = ctx.audit_history.hasher.build_hasher();
-    for prefix in super::audit::prefixes_of(node) {
-        let mut entries = crate::store::scan_kv_prefix(&ctx.kv_state, &prefix);
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        entries.hash(&mut h);
-    }
+    (&rows.records, &rows.checkpoints).hash(&mut h);
     for k in &signers.keys {
         (k.key, k.state as u8, k.first_issued_ms, k.ends_ms, k.end.map(|e| (e.cut_off, e.stolen))).hash(&mut h);
     }
@@ -935,20 +936,20 @@ fn print_of(ctx: &TaskCtx, node: &NodeId, signers: &Signers, chains: &[Chain]) -
 }
 
 /// One look at one stream. A stream in which nothing has changed is not judged again, and in one that has grown only what is new has its signatures checked.
-pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId) {
+pub(crate) fn look_at(ctx: &TaskCtx, node: &NodeId, rows: &super::audit::StreamRows) {
     let history = &ctx.audit_history;
-    let signers = signers(ctx, node);
+    let signers = signers_by(ctx, node, &rows.certificates);
     let (chains, waits) = {
         let inner = history.lock();
         (inner.chains.get(node).cloned().unwrap_or_default(), inner.away.keys().any(|(n, _)| n == node))
     };
-    let print = print_of(ctx, node, &signers, &chains);
+    let print = print_of(ctx, rows, &signers, &chains);
     if !waits && signers.known.as_ref().is_some_and(|k| k.print == print) {
         return;
     }
-    let (records, _) = super::audit::read_stream_checked(ctx, node);
+    let (records, _) = rows.read(node);
     let held: HashSet<[u8; 32]> = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
-    let mut judged = judge_with(node, records, &super::audit::stored_checkpoints(ctx, node), &signers, &chains);
+    let mut judged = judge_with(node, records, &rows.read_checkpoints(node), &signers, &chains);
     if node == &ctx.node_id {
         history.only_what_it_sealed(ctx, &mut judged);
     }
@@ -966,17 +967,18 @@ async fn look_and_write(ctx: &Arc<TaskCtx>, stop: &tokio::sync::watch::Receiver<
     history.note_sealed(ctx);
     history.write().await;
     let at = Arc::clone(ctx);
-    let mut nodes = tokio::task::spawn_blocking(move || super::audit::stream_nodes(&at)).await?;
-    nodes.sort_by_key(|n| *n != ctx.node_id);
+    let mut streams: Vec<_> = tokio::task::spawn_blocking(move || super::audit::StreamRows::of_all(&at)).await?.into_values().collect();
+    streams.sort_by_key(|(n, _)| *n != ctx.node_id);
+    let nodes: Vec<NodeId> = streams.iter().map(|(n, _)| n.clone()).collect();
     let from = mycelium_core::sim_seam::mono_instant();
-    for (i, node) in nodes.iter().enumerate() {
+    for (i, (node, rows)) in streams.into_iter().enumerate() {
         let over = if last { mycelium_core::sim_seam::mono_instant().saturating_duration_since(from) > LAST_LOOK } else { *stop.borrow() };
         if over {
             tracing::info!(left = nodes.len() - i, "audit: the node stops; the streams that are left are looked at after the next start");
             return Ok(());
         }
-        let (at, node) = (Arc::clone(ctx), node.clone());
-        tokio::task::spawn_blocking(move || look_at(&at, &node)).await?;
+        let at = Arc::clone(ctx);
+        tokio::task::spawn_blocking(move || look_at(&at, &node, &rows)).await?;
         history.write().await;
     }
     let here: HashSet<NodeId> = nodes.into_iter().collect();

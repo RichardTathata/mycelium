@@ -1105,6 +1105,11 @@ const HEADER: usize = 28;
 /// one frame and the start of the next form none.
 const MARKER: [u8; 8] = *b"\xffMYCJNL\x01";
 
+/// Whether `file` begins as a journal does.
+pub(crate) fn begins_as_one(file: &[u8]) -> bool {
+    file.starts_with(&MARKER)
+}
+
 /// The record is laid out in hex, twice as long: laid out as it is, it would have put a [`MARKER`] into the frame. It is not refused for that. Certificates are in
 /// these journals, whose owners choose a part of them, and one could keep the revocation of its key out of the journal.
 const IN_HEX: u32 = 1 << 31;

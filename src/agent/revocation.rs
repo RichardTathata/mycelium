@@ -2101,12 +2101,32 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
 /// revocations it counted. For reading history, where a certificate that has ended still says whose key it was.
 #[cfg(feature = "compliance")]
 pub(crate) fn certificates_of(ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
+    certificates_in(ctx, node, &NodeRows::of(ctx, node))
+}
+
+/// What the store holds of every node's certificates and revocations, for a reader of many nodes: a read for one node walks the store too.
+#[cfg(feature = "compliance")]
+pub(crate) struct AllRows(HashMap<NodeId, NodeRows>);
+
+#[cfg(feature = "compliance")]
+impl AllRows {
+    pub(crate) fn of(ctx: &TaskCtx) -> Self {
+        Self(rows_by_node(ctx))
+    }
+
+    /// [`certificates_of`] of a node.
+    pub(crate) fn certificates_of(&self, ctx: &TaskCtx, node: &NodeId) -> Vec<Arc<[u8]>> {
+        certificates_in(ctx, node, self.0.get(node).unwrap_or(&NodeRows::default()))
+    }
+}
+
+fn certificates_in(ctx: &TaskCtx, node: &NodeId, rows: &NodeRows) -> Vec<Arc<[u8]>> {
     let ledger = &ctx.identity_ledger;
-    let mut found: Vec<Arc<[u8]>> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{node}/")).into_iter().map(|(_, der)| der.to_vec().into()).collect();
+    let mut found: Vec<Arc<[u8]>> = rows.certificates.iter().map(|(_, der)| der.to_vec().into()).collect();
     if let Some(kept) = ledger.anchors_seen.pin().get(node) {
         found.extend(kept.values().flat_map(|a| a.certs.iter()).map(|c| Arc::clone(&c.der)));
     }
-    for r in counted_revocations(ctx, node) {
+    for r in counted_in(ctx, node, rows) {
         found.extend([r.revoker_record, r.revoked_record].map(Into::into));
     }
     if node == &ctx.node_id {

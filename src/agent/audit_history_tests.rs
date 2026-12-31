@@ -610,6 +610,7 @@ async fn a_restart_takes_on_nothing_a_replaced_key_signed() {
             let peer_port = crate::test_util::alloc_port();
             let peer = joined(&dir, peer_port, false, port).await;
             let a = joined(&dir, port, persisted, peer_port).await;
+            until("nothing waits", || a.task_ctx.audit_chain.lock().unwrap().waiting.is_none()).await;
             let id = a.node_id().clone();
             seal(&a, "honest/0");
             seal(&a, "honest/1");
@@ -777,6 +778,10 @@ async fn what_waits_for_the_journal_does_not_grow() {
         h.write().await;
         most = most.max(h.lock().unwritten.len());
     }
+    // One that comes while the journal is refusing an older one is not lost for it.
+    fault.store(true, std::sync::atomic::Ordering::SeqCst);
+    look_with(&h, &chain(None, &[(&k, T + 301)]), &keys(), T + 301 * 600_000);
+    tokio::join!(h.write(), async { look_with(&h, &chain(None, &[(&k, T + 302)]), &keys(), T + 302 * 600_000); });
     let newest = h.lock().unwritten.get(&What::Points(node())).cloned();
     let (version, chains) = { let inner = h.lock(); (inner.version, inner.chains[&node()].clone()) };
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -830,7 +835,7 @@ async fn a_look_judges_what_has_changed_alone() {
     let look = || {
         CHECKED.set(0);
         let had = ctx.audit_history.checked.pin().get(&id).cloned();
-        look_at(&ctx, &id);
+        look_at(&ctx, &id, &crate::agent::audit::StreamRows::of(&ctx, &id));
         let has = ctx.audit_history.checked.pin().get(&id).cloned().unwrap();
         (CHECKED.get(), had.is_none_or(|had| !Arc::ptr_eq(&had, &has)))
     };
@@ -878,6 +883,10 @@ async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
 #[ignore = "a measurement, not a check"]
 async fn what_a_look_costs() {
     let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let put_and_judged = |a: &crate::GossipAgent, key: String, value: Vec<u8>| {
+        assert!(a.kv().set(key, value));
+        crate::agent::revocation::refresh_through_for_test(&a.task_ctx);
+    };
     let (streams, each) = (env("LOOK_STREAMS", 100), env("LOOK_RECORDS", 10_000));
     let (dir, port) = fresh("cost");
     let mut cfg = config(&dir, port, true);
@@ -896,8 +905,8 @@ async fn what_a_look_costs() {
             let id = NodeId::new("10.0.0.1", 1_000 + s as u16).unwrap();
             let k = ed25519_dalek::SigningKey::from_bytes(&[s as u8 + 1; 32]);
             if from == 0 {
-                let cert = crate::agent::revocation_tests::record_of(&dir.join("certs"), &id, &k, T - 1_000_000, 2099);
-                put(crate::agent::revocation::cert_record_key(&id, &k.verifying_key().to_bytes()), cert.into());
+                let cert = crate::agent::revocation_tests::record_of(&dir.join("certs"), &id, &k, 1_717_200_000_000, 2099);
+                put_and_judged(&a, crate::agent::revocation::cert_record_key(&id, &k.verifying_key().to_bytes()), cert);
                 ends.push([0; 32]);
             }
             for seq in from..to {
@@ -918,7 +927,7 @@ async fn what_a_look_costs() {
     };
     println!("LOOK held {} B of records", bytes.get());
     time("the first").await;
-    let points = ctx.audit_history.lock().chains.len();
+    let points = ctx.audit_history.lock().chains.values().filter(|c| !c.is_empty()).count();
     assert!(points as u64 >= streams, "{points} streams are remembered");
     time("the second").await;
     time("one with nothing new").await;
@@ -930,7 +939,12 @@ async fn what_a_look_costs() {
     let one = NodeId::new("10.0.0.1", 1_000).unwrap();
     let from = std::time::Instant::now();
     let verified = a.audit_verify(&one).is_ok();
-    println!("LOOK audit_verify of one stream {:?} {verified}", from.elapsed());
+    println!("LOOK audit_verify of one stream {:?}", from.elapsed());
+    assert!(verified);
+    let from = std::time::Instant::now();
+    let all = crate::agent::audit::StreamRows::of_all(&ctx).into_values().filter(|(n, rows)| crate::agent::audit::judge_rows(&ctx, n, rows).verify().is_ok()).count();
+    println!("LOOK every stream judged, as for GET /gateway/audit, {:?}", from.elapsed());
+    assert_eq!(all as u64, streams);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
