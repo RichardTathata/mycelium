@@ -222,7 +222,8 @@ impl<B: Body> Copy<B> {
     /// The write under way was made, or refused by the log.
     pub fn written(&mut self, here: &Here<'_, B>, ok: bool, told: &mut Told, next: &mut u64, out: &mut Vec<Effect<B>>) -> Went {
         match std::mem::replace(&mut self.stage, Stage::Still) {
-            Stage::Writing { .. } if !ok && self.is_worth_another() => Went::Stopped,
+            // A log that goes on refusing does not hold up what this store has to give: another may wait for that to open.
+            Stage::Writing { .. } if !ok && here.log_accepts && self.is_worth_another() => Went::Stopped,
             Stage::Writing { then, send, .. } => {
                 self.took &= ok;
                 self.send(here, then, send, Vec::new(), told, next, out)

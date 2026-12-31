@@ -539,6 +539,8 @@ pub use agent::provider_enforcement::LAPSE_ANSWER_GRACE_MS;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub use agent::call_cancel::{CancelClass, CancelReceipt, CancelRefusal, CANCEL_CONFIRM_WAIT_MS, CANCEL_FORWARD_TIMEOUT_MS, MAX_MCP_CANCEL_ENTRIES};
 #[cfg(all(feature = "gateway", feature = "tls"))]
+pub use agent::refusal_rate::RefusalsNotRecorded;
+#[cfg(all(feature = "gateway", feature = "tls"))]
 pub use agent::evidence_journal::{
     read_evidence_journal, read_evidence_journal_from, Appended, EvidenceCursor, EvidenceJournal,
     EvidenceProfile, JournalEntry, JournalError, JournalPage,

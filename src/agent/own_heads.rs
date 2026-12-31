@@ -21,7 +21,7 @@ pub(super) fn path(base: &Path, node: &NodeId) -> PathBuf {
     base.join(node.to_string()).join("knowledge").join("own-heads.journal")
 }
 
-/// Lock-order row 97: a `tokio` lock because it is held across the append, so that two heads offered at once cannot both continue the
+/// Lock-order row 98: a `tokio` lock because it is held across the append, so that two heads offered at once cannot both continue the
 /// same one.
 #[derive(Default)]
 pub(super) struct OwnHeads(tokio::sync::Mutex<Option<Held>>);
