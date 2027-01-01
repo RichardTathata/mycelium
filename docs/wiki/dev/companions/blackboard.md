@@ -21,7 +21,8 @@ attributes** where the tuple space routes by lane position. WS-G G3, PRs #95–#
 - **An ack shows a claim** (`ClaimId`). The store cannot tell a claimer whose claim lapsed from a reader who never claimed, and refusing both would do the work twice after every
   late ack, and after every death of a primary. So the claim's answer carries what the ack must show. 2.x refused an ack only while nobody had the fact: a reader
   could ack what another had claimed.
-- **No lock but one for the claims' numbers** (`Facts::running`), so that a late release does not free the fact from who has it now.
+- **No lock but one for the claims** (`Facts::claims`): their numbers, so that a late release does not free the fact from who has it now, and the facts posted here that nobody has
+  claimed, whose ack can only be made up. The numbers begin at random: two lives that both began at 1 took each other's claims for their own.
 - **Gates:** `cargo test -p mycelium-blackboard --features gateway` (+ clippy); `microgrid`
   example + CI smoke; cross-node `tests/board_failover.rs`; gateway `POST /gateway/bb/*` +
   `GET /gateway/bb/depth`; py/ts SDKs.

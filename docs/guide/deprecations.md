@@ -13869,7 +13869,8 @@ new ids, so what you keep elsewhere under a 2.x id names nothing any more.
 
 **What you do, for each board:** as for a [tuple space](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181). Stop those who post, claim and ack until
 `depth()` shows `available` 0 and `inflight` 0, stop all nodes, move each log file and its `.lock` aside, and start the 3.0 nodes and clients. Facts that are
-only read, and that nobody will ack: `read` them with 2.x, and `post` them again with 3.0.
+only read, and that nobody will ack: `read` them with 2.x, and `post` them again with 3.0. **A capability policy on `blackboard/{ns}.primary` says nothing in 3.0:** set it again on
+`blackboard/{ns}.store`. Until then each store logs a warning with the policy's name, and every node may serve.
 
 **What changes in code:**
 
@@ -13893,7 +13894,9 @@ only read, and that nobody will ack: `read` them with 2.x, and `post` them again
 - A claim goes with the role when the primary is stopped; before, the fact could be claimed again at once.
 - An ack after the claim's time was up is taken, if nobody else has acked the fact; before, it was refused. Where another holds the fact at that moment both did the
   work: the first ack counts, and the second is answered `NotFound` (HTTP 404). A release by a claim that is over no longer frees the fact from the one who has it now.
-- A `read` whose answer does not fit one message is refused with that reason; before, it timed out.
+- A `read` whose answer does not fit one message is refused (`AnswerTooLarge`, HTTP 413); before, it timed out.
+- A malformed id is a `400`; before, it was a `422`.
+- After the death of a primary two claimers can both be told that their ack is accepted, as its mirror may not have had the first one yet.
 - `shutdown()` syncs the log; before, up to about a second could be lost.
 
 | In 2.x | In 3.0 |

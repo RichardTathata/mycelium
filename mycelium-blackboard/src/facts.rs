@@ -3,9 +3,9 @@
 //! There are no lanes. A claim takes the first fact, in the order of posting, that its predicate matches and that nobody has. Who has which, and
 //! whether a fact is live at all, the [`Store`] says.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -78,15 +78,24 @@ impl Stored for Content {
     }
 }
 
+/// What this node knows of who has which fact.
+#[derive(Default)]
+struct Claims {
+    /// The claims that run, as this node gave them out. One that came from the former primary is not here.
+    running: HashMap<ItemId, u64>,
+    /// Posted here, and claimed by nobody since. Of a fact that is not here, this node cannot say so: it came from the log or from another node.
+    untouched: HashSet<ItemId>,
+}
+
 /// The board's counters, since this node started, and its admission bound.
 pub(crate) struct Facts {
     ns: Arc<str>,
     high_watermark: Option<u64>,
     lease_ms: u64,
-    /// The number that the next claim gets.
-    next_claim: AtomicU32,
-    /// The claims that run, as this node gave them out. One that came from the former primary is not here. **The store's lock is taken under this one.**
-    running: parking_lot::Mutex<HashMap<ItemId, u32>>,
+    /// The number that the next claim gets. It begins at random, so that a claim of another life or another node is not one of this.
+    next_claim: AtomicU64,
+    /// **The store's lock is taken under this one.**
+    claims: parking_lot::Mutex<Claims>,
     posted: AtomicU64,
     claimed: AtomicU64,
     acked: AtomicU64,
@@ -104,7 +113,7 @@ fn at(id: ItemId) -> ItemRef {
 impl Facts {
     pub fn new(ns: Arc<str>, high_watermark: Option<u64>, lease: Duration) -> Facts {
         let zero = || AtomicU64::new(0);
-        Facts { ns, high_watermark, lease_ms: lease.as_millis() as u64, next_claim: AtomicU32::new(1), running: Default::default(), posted: zero(), claimed: zero(), acked: zero(), released: zero(), requeued: zero(), rejected: zero(), dropped: zero() }
+        Facts { ns, high_watermark, lease_ms: lease.as_millis() as u64, next_claim: AtomicU64::new(mycelium::sim_seam::rng_u64_below("blackboard/claims", u64::MAX)), claims: Default::default(), posted: zero(), claimed: zero(), acked: zero(), released: zero(), requeued: zero(), rejected: zero(), dropped: zero() }
     }
 
     /// The bound is the board's own and not a hard one: the check and the post are two steps.
@@ -117,6 +126,11 @@ impl Facts {
             }
         }
         let placed = store.put(content).map_err(missed)?;
+        let mut claims = self.claims.lock();
+        // it may have been claimed already, and that is known by the lease; or even be acked
+        if store.body(placed.at).is_some() {
+            claims.untouched.insert(placed.at.id);
+        }
         self.posted.fetch_add(1, Relaxed);
         Ok(placed.at.id)
     }
@@ -127,40 +141,49 @@ impl Facts {
     }
 
     pub fn claim(&self, store: &Store<Content>, predicate: &Predicate) -> Result<Option<Claimed>, Miss> {
-        let mut running = self.running.lock();
+        let mut claims = self.claims.lock();
         let Some((ticket, content)) = store.lease_first(|c| predicate.matches(&c.attributes), self.lease_ms).map_err(missed)? else { return Ok(None) };
         let fact = content.fact(ticket.at.id);
         let claim = ClaimId { fact: fact.id, number: self.next_claim.fetch_add(1, Relaxed).max(1) };
-        running.insert(fact.id, claim.number);
+        claims.running.insert(fact.id, claim.number);
+        claims.untouched.remove(&fact.id);
         self.claimed.fetch_add(1, Relaxed);
         Ok(Some(Claimed { claim, fact }))
     }
 
     /// Also by a claim whose time was up, and beside another that runs: the work is done, and the first ack counts.
     pub fn ack(&self, store: &Store<Content>, claim: ClaimId) -> Result<(), Miss> {
+        // Nobody has claimed it: the number is made up. Another store may have given it out while both served, and its leases came here.
+        if self.claims.lock().untouched.contains(&claim.fact) && !store.is_out(at(claim.fact)) {
+            return Err(BlackboardError::NotFound.into());
+        }
         store.finish(at(claim.fact)).map_err(missed)?;
-        self.running.lock().remove(&claim.fact);
+        let mut claims = self.claims.lock();
+        claims.running.remove(&claim.fact);
+        claims.untouched.remove(&claim.fact);
         self.acked.fetch_add(1, Relaxed);
         Ok(())
     }
 
     /// Not by a claim whose time was up, where another runs: that one's claimer has the fact.
     pub fn release(&self, store: &Store<Content>, claim: ClaimId) -> Result<(), Miss> {
-        let mut running = self.running.lock();
-        if running.get(&claim.fact).is_some_and(|number| *number != claim.number) {
+        let mut claims = self.claims.lock();
+        if claims.running.get(&claim.fact).is_some_and(|number| *number != claim.number) {
             return Err(BlackboardError::NotFound.into());
         }
         store.give_back(at(claim.fact)).ok_or(BlackboardError::NotFound)?;
-        running.remove(&claim.fact);
+        claims.running.remove(&claim.fact);
+        claims.untouched.remove(&claim.fact);
         self.released.fetch_add(1, Relaxed);
         Ok(())
     }
 
     /// Claims that nobody acked in time. The fact can be claimed again without this; it is for the count and the log.
     pub fn lapse(&self, store: &Store<Content>) -> Vec<ItemId> {
-        let mut running = self.running.lock();
+        let mut claims = self.claims.lock();
         let lapsed: Vec<ItemId> = store.lapsed().iter().map(|t| t.at.id).collect();
-        running.retain(|id, _| store.is_leased(at(*id)));
+        claims.running.retain(|id, _| store.is_leased(at(*id)));
+        lapsed.iter().for_each(|id| _ = claims.untouched.remove(id)); // also where another store gave it out
         self.requeued.fetch_add(lapsed.len() as u64, Relaxed);
         lapsed
     }
@@ -181,10 +204,18 @@ impl Facts {
 }
 
 impl Companion<Content> for Facts {
-    /// Nothing waits here and nothing is queued: a claim reads the store.
-    fn doors(&self, _: &Store<Content>, _: &Doors) {}
+    /// Nothing waits here and nothing is queued: a claim reads the store. Where the role has moved, another may have given out what was posted here.
+    fn doors(&self, _: &Store<Content>, _: &Doors) {
+        self.claims.lock().untouched.clear();
+    }
 
-    fn arrived(&self, _: &Store<Content>, _: Vec<Ticket>, _: Vec<ItemId>) {}
+    fn arrived(&self, _: &Store<Content>, _: Vec<Ticket>, ended: Vec<ItemId>) {
+        let mut claims = self.claims.lock();
+        for id in ended {
+            claims.untouched.remove(&id);
+            claims.running.remove(&id);
+        }
+    }
 
     /// A fact is posted once and never changed, so this takes two boards that gave out one id: a copied virtual machine.
     fn conflicts(&self, conflicts: Vec<Conflict>) {

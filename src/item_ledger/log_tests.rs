@@ -573,8 +573,8 @@ fn what_could_not_be_finished_is_not_handed_out() {
     assert_eq!(store.lease(&tickets[0], 1_000).unwrap(), Offer::Take, "a large item does not fit, and a finish does");
     disk.full(Some(0));
     assert!(store.finish(tickets[0].at).is_err() && store.lease(&tickets[1], 1_000).is_err());
+    assert!(store.lease_first(|_| true, 1_000).is_err());
     let (store, _) = open(&disk.after_a_kill());
-    store.log().unwrap();
     assert_eq!(store.lease(&tickets[1], 1_000).unwrap(), Offer::Take);
 }
 

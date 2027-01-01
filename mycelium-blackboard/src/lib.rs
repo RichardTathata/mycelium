@@ -49,7 +49,7 @@ use mycelium::GossipAgent;
 use mycelium::item_ledger::caller::{At, Caller, GaveUp};
 use mycelium::item_ledger::driver::{DriverConfig, StartError, StoreDriver};
 use mycelium::item_ledger::role::{Doors, Part, Stand};
-use mycelium::item_ledger::{ItemRef, LARGEST_BODY, LogConfig, Store};
+use mycelium::item_ledger::{LARGEST_BODY, LogConfig, Store};
 
 pub use mycelium::item_ledger::role::Status;
 pub use mycelium::item_ledger::{IdParseError, ItemId};
@@ -83,7 +83,7 @@ pub struct Fact {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClaimId {
     pub fact: ItemId,
-    pub(crate) number: u32,
+    pub(crate) number: u64,
 }
 
 impl std::fmt::Display for ClaimId {
@@ -96,8 +96,10 @@ impl std::str::FromStr for ClaimId {
     type Err = IdParseError;
 
     fn from_str(s: &str) -> Result<ClaimId, IdParseError> {
-        let at: ItemRef = s.parse()?;
-        if at.hop == 0 { Err(IdParseError) } else { Ok(ClaimId { fact: at.id, number: at.hop }) }
+        let (fact, digits) = s.split_once('.').ok_or(IdParseError)?;
+        let number: u64 = digits.parse().map_err(|_| IdParseError)?;
+        // one way to write each
+        if number == 0 || digits != number.to_string() { Err(IdParseError) } else { Ok(ClaimId { fact: fact.parse()?, number }) }
     }
 }
 
@@ -225,6 +227,8 @@ pub enum BlackboardError {
     /// The fact does not fit a message, so no mirror could have it. Nothing was posted. `size` is the whole fact as it is sent,
     /// attributes included.
     FactTooLarge { size: usize, limit: usize },
+    /// What a `read` from another node found does not fit one message. Narrow the predicate, or read at the node that serves.
+    AnswerTooLarge { limit: usize },
     /// An attribute's name or value, or their number, past the 16-bit field it is written behind (#1180), in a fact or in a
     /// predicate. Refused at every door, mirror or not.
     AttributesTooLong { what: &'static str, size: usize, limit: usize },
@@ -251,6 +255,7 @@ impl std::fmt::Display for BlackboardError {
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
             BlackboardError::Start(e) => e.fmt(f),
+            BlackboardError::AnswerTooLarge { limit } => write!(f, "the facts that match do not fit one answer of {limit} bytes: narrow the predicate"),
             BlackboardError::FactTooLarge { size, limit } => {
                 write!(f, "a fact of {size} bytes, attributes included, does not fit a message; the limit is {limit}")
             }

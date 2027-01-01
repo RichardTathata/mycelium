@@ -50,7 +50,7 @@ fn err_response(e: &BlackboardError) -> Response {
         }
         BlackboardError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
         BlackboardError::AttributesTooLong { .. } => (StatusCode::BAD_REQUEST, HeaderMap::new()),
-        BlackboardError::FactTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
+        BlackboardError::FactTooLarge { .. } | BlackboardError::AnswerTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         BlackboardError::CalleeRestarted => (StatusCode::GATEWAY_TIMEOUT, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };

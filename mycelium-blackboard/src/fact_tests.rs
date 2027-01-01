@@ -4,6 +4,7 @@
 use crate::facts::{Content, Facts};
 use crate::{BlackboardError, ClaimId, Claimed, ItemId, Miss, Predicate};
 use bytes::Bytes;
+use mycelium::item_ledger::driver::Companion as _;
 use mycelium::item_ledger::{Body, LARGEST_BODY, Store, Stored};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -212,4 +213,38 @@ fn a_facts_id_is_no_claim() {
     for text in [id.to_string(), format!("{id}.0"), format!("{id}."), format!("{id}.01"), format!("{claim}.1")] {
         assert!(text.parse::<ClaimId>().is_err(), "{text}");
     }
+}
+
+/// The same fact at two nodes, or in two lives of one: a claim that one gave is not one of the other's, and its late release frees nothing there.
+#[test]
+fn a_claim_of_another_life_frees_nothing() {
+    let (a, b) = (board(), board());
+    let at = mycelium::item_ledger::ItemRef { id: a.post("4"), hop: 0 };
+    b.store.carry(vec![mycelium::item_ledger::Change::Live { at, body: a.store.body(at).unwrap() }]).unwrap();
+    let (old, now) = (a.claim(&Predicate::new()).unwrap().claim, b.claim(&Predicate::new()).unwrap().claim);
+    assert!(old.fact == now.fact && old != now);
+    assert!(matches!(b.facts.release(&b.store, old), Err(Miss::Error(BlackboardError::NotFound))));
+    assert!(b.claim(&Predicate::new()).is_none(), "it still has it");
+    b.facts.release(&b.store, now).ok().unwrap();
+}
+
+/// Of a fact that was posted here and that nobody has claimed, a claim can only be made up. Of one from elsewhere this node cannot say that.
+#[test]
+fn an_ack_of_what_nobody_claimed_is_refused() {
+    let (b, other) = (board_with(None, Duration::from_millis(30)), board());
+    let made_up = |fact: ItemId| ClaimId { fact, number: 1 };
+    let refused = |at: ItemId| matches!(b.facts.ack(&b.store, made_up(at)), Err(Miss::Error(BlackboardError::NotFound)));
+    let (here, lapsed) = (b.post("1"), b.post("2"));
+    assert!(refused(here) && refused(lapsed));
+    assert_eq!(b.depth(), (2, 0));
+    let late = b.claim(&feeder("2")).unwrap().claim;
+    std::thread::sleep(Duration::from_millis(50));
+    b.facts.lapse(&b.store);
+    b.facts.ack(&b.store, late).ok().unwrap();
+    let at = mycelium::item_ledger::ItemRef { id: other.post("3"), hop: 0 };
+    b.store.carry(vec![mycelium::item_ledger::Change::Live { at, body: other.store.body(at).unwrap() }]).unwrap();
+    b.facts.ack(&b.store, made_up(at.id)).ok().unwrap();
+    // the role has moved, and may have moved back: another may have given it out
+    b.facts.doors(&b.store, &mycelium::item_ledger::role::Doors::Open);
+    b.facts.ack(&b.store, made_up(here)).ok().unwrap();
 }

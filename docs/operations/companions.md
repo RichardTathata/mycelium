@@ -104,7 +104,7 @@ finished.
   consumer throughput and alert on `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
   claimer missed the deadline — that is **not** eviction. A claimer that is late can still ack its fact, if nobody else has.
 - **A claim goes with the role** when the primary is stopped: its claimer acks at the new one. When the primary dies who had claimed what is lost, and the facts can be claimed again.
-- **A `read` has to fit one answer**, about 10 MB, when it is asked from another node. A larger one is refused by name: narrow the predicate.
+- **A `read` has to fit one answer**, about 10 MB, when it is asked from another node. A larger one is refused (HTTP 413): narrow the predicate.
 - **Observe.** `status()` as for the tuple space. `is_primary()` / `is_secondary()`, `depth()` → `{available, inflight}`, also
   `GET /gateway/bb/depth`; `stats()` at the node that serves. There is no overview route: ask each node with a store. Two
   [counters](metrics.md#companion-stores).

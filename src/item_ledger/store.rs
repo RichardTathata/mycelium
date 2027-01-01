@@ -422,7 +422,7 @@ impl<B: Stored> Store<B> {
     pub fn lease_first(&self, pick: impl Fn(&B) -> bool, for_ms: u64) -> Result<Option<(Ticket, B)>, StoreError> {
         let now_ms = now_ms();
         let mut inner = self.inner.lock();
-        inner.open_to_callers()?;
+        self.hands_out(&inner, now_ms)?;
         let free = |t: &Ticket| !inner.leases.runs(t.at, now_ms) && !inner.marked.contains(&t.at.id);
         let first = inner.ledger.live().find(|(t, b)| free(t) && pick(b)).map(|(t, b)| (t, b.clone()));
         if let Some((ticket, _)) = &first {

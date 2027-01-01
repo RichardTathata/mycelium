@@ -24,6 +24,11 @@ const ST_ERR: u8 = 4;
 const ST_MOVED: u8 = 5;
 /// Nothing was done: another change of the fact is being written.
 const ST_BUSY: u8 = 6;
+/// The facts that match do not fit one message.
+const ST_TOO_LARGE: u8 = 7;
+
+/// What an answer may take.
+const LARGEST_ANSWER: usize = mycelium::MAX_FRAME_BYTES - FRAME_HEADROOM;
 
 /// Room kept in a frame for what travels around an answer.
 const FRAME_HEADROOM: usize = 64 * 1024;
@@ -160,8 +165,8 @@ fn put_claim(buf: &mut Vec<u8>, c: ClaimId) {
 }
 fn get_claim(p: &[u8], off: &mut usize) -> Option<ClaimId> {
     let fact = get_id(p, off)?;
-    let number = u32::from_le_bytes(p.get(*off..*off + 4)?.try_into().ok()?);
-    *off += 4;
+    let number = u64::from_le_bytes(p.get(*off..*off + 8)?.try_into().ok()?);
+    *off += 8;
     (number > 0).then_some(ClaimId { fact, number })
 }
 
@@ -185,7 +190,7 @@ pub(crate) fn enc_predicate_req(pred: &Predicate) -> Bytes {
     buf.into()
 }
 pub(crate) fn enc_claim_req(claim: ClaimId) -> Bytes {
-    let mut buf = Vec::with_capacity(20);
+    let mut buf = Vec::with_capacity(24);
     put_claim(&mut buf, claim);
     buf.into()
 }
@@ -204,6 +209,7 @@ fn done<T>(resp: &Bytes, what: &str, read: impl FnOnce(&[u8], &mut usize) -> Opt
         ST_OK => return whole(rest, read).ok_or_else(|| malformed(what).into()),
         ST_MOVED => Miss::Moved(text().parse::<NodeId>().ok()),
         ST_BUSY => Miss::Busy,
+        ST_TOO_LARGE => BlackboardError::AnswerTooLarge { limit: LARGEST_ANSWER }.into(),
         ST_NOT_FOUND => BlackboardError::NotFound.into(),
         ST_BACKPRESSURE => {
             let n = |from: usize| rest.get(from..from + 8).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
@@ -261,11 +267,14 @@ fn with(status: u8, rest: &[u8]) -> Vec<u8> {
 fn facts_resp(facts: &[Fact]) -> Vec<u8> {
     let mut buf = vec![ST_OK];
     buf.extend_from_slice(&(facts.len() as u32).to_le_bytes());
-    facts.iter().for_each(|f| put_fact(&mut buf, f));
-    if buf.len() > mycelium::MAX_FRAME_BYTES - FRAME_HEADROOM {
-        return with(ST_ERR, format!("the {} facts that match do not fit one answer: narrow the predicate", facts.len()).as_bytes());
+    for f in facts {
+        // before it is written: what matches may be far more than one answer holds
+        if buf.len() + f.payload.len() > LARGEST_ANSWER {
+            return vec![ST_TOO_LARGE];
+        }
+        put_fact(&mut buf, f);
     }
-    buf
+    if buf.len() > LARGEST_ANSWER { vec![ST_TOO_LARGE] } else { buf }
 }
 
 fn miss_resp(e: Miss) -> Vec<u8> {
@@ -335,11 +344,14 @@ mod wire_tests {
         let attributes = BTreeMap::from([("kind".to_string(), "surplus".to_string()), (String::new(), String::new())]);
         let facts = vec![Fact { id: id(1), attributes: attributes.clone(), payload: Bytes::from_static(b"3.2 kWh") }, Fact { id: id(2), attributes: BTreeMap::new(), payload: Bytes::new() }];
         let bytes = Bytes::from(facts_resp(&facts));
-        assert_eq!(dec_facts_resp(&bytes).ok(), Some(facts));
+        assert_eq!(dec_facts_resp(&bytes).ok().as_ref(), Some(&facts));
         for cut in 0..bytes.len() {
             assert!(dec_facts_resp(&bytes.slice(..cut)).is_err(), "cut at {cut}");
         }
         assert!(dec_facts_resp(&Bytes::from([&bytes[..], &[0]].concat())).is_err(), "and nothing may be left over");
+        let big = Fact { payload: Bytes::from(vec![0; 6 << 20]), ..facts[0].clone() };
+        let told = Bytes::from(facts_resp(&[big.clone(), big]));
+        assert!(told.len() == 1 && matches!(dec_facts_resp(&told), Err(Miss::Error(BlackboardError::AnswerTooLarge { .. }))));
         for claimed in [None, Some(Claimed { claim: ClaimId { fact: id(1), number: 7 }, fact: Fact { id: id(1), attributes: attributes.clone(), payload: Bytes::from_static(b"x") } })] {
             let bytes = Bytes::from(claim_resp(claimed.as_ref()));
             assert_eq!(dec_claim_resp(&bytes).ok(), Some(claimed));

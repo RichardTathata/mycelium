@@ -24,7 +24,8 @@ This feature is turned on in code, from the `mycelium-blackboard` crate; its `ga
 `/gateway/bb/*` routes, mounted with `with_http_routes`, and `metrics` its series.
 
 - [`Blackboard::new`](../../mycelium-blackboard/src/lib.rs) with a `BoardConfig`: the namespace, the role, and `persist`
-  with a `wal_path`: **a folder of its own**, which is closed to other users. `start_empty` for the first start of a new board among
+  with a `wal_path`: **a folder of its own**, which is closed to other users; one that
+  holds other files and no log is refused. `start_empty` for the first start of a new board among
   nodes that may be slow to answer.
 - [`post`](../../mycelium-blackboard/src/lib.rs), [`read`](../../mycelium-blackboard/src/lib.rs),
   [`claim`](../../mycelium-blackboard/src/lib.rs), [`ack`](../../mycelium-blackboard/src/lib.rs) and
@@ -59,25 +60,29 @@ logs and two primaries are in [`tests/board_stores.rs`](../../mycelium-blackboar
   must be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts.
 - **If two claimed one fact, the first ack counts.** A claimer whose time was up can still ack its fact, also while another has it: both did the work, and the
   second to ack is told `NotFound` (HTTP 404) and has changed nothing. **An ack shows a claim:** `claim` gives a [`ClaimId`](../../mycelium-blackboard/src/lib.rs), the
-  fact's id with a number, and the id that every reader knows is refused. The number tells a claimer, a late one too, from a reader; it is no secret, and one that is made up is
-  not noticed. Who may ack at all is the scope `board:write`, which a reader with `board:read` does not have.
+  fact's id with a number, and the id that every reader knows is refused. The number tells a claimer, a late one too, from a reader; it begins at random in each life of each node. It
+  is no secret: a made-up one is noticed for a fact that was posted at this node and that nobody has claimed (`NotFound`), and otherwise not. A claim that came with the role from another
+  node is released by any number, until the fact is claimed anew. Who may ack at all is the scope `board:write`, which a reader with `board:read` does not have.
 - **An accepted fact is lost only with every store that has it.** `post` answers when the primary holds the fact, and with a log has written it; its mirrors have it a
   moment later, and the disk within about a second. A primary that dies in that moment takes the last changes with it, until it is back with its
   log. So use a mirror, a log, or both.
 - **A primary that is back does not hide what its mirror has.** Before it opens it makes a pass over the mirrors in sight, also when its log was lost, or is older, so
   no acked fact comes back. One whose log was damaged lets a mirror that lost nothing serve, and the status says that its last changes may be lost.
 - **Two primaries become one**, whether a partition made them or a slow start. No fact is lost, and what one of them acked stays acked. Until they
-  meet, a fact can be claimed at both, and after a partition both claimers were told that their ack is accepted: both did the work. Nothing is
+  meet, a fact can be claimed at both, and after a partition, or after the death of a primary whose last acks its mirror did not have, both claimers were told that their ack is accepted: both did the work. Nothing is
   dropped, as a fact is never changed after it was posted. (Two contents under one id, which takes a machine that was copied while it ran, are
   reported as a `Conflict` and counted: `facts_dropped()`, `mycelium_blackboard_conflicts_total`.)
 - **A change of the primary takes about 13 s after a death, and well under a second after a stop**, with `cap_refresh` at 3 s; on a busy machine up to some 20 s. Calls
   wait for the next primary, for ten `cap_refresh`; `depth` does not wait. A call that was under way at the one that died ends in an error: whether it was
   done is not known.
 - **The first start of a board among other nodes waits for them**: an empty primary that was given peers, or that a peer has found, first looks for a
-  store that holds something, for up to 20 s at the defaults where nobody answers. `start_empty` is for a board that you know to be new.
+  store that holds something, for up to 20 s at the defaults where nobody is found, and some 25 s where a peer never answers. `start_empty` is for a board that you know to be new.
 - **A fact that no message could carry is refused** wherever it is posted (`BlackboardError::FactTooLarge`, with the limit, about 10.4 MB with its attributes; HTTP 413).
   An attribute name or value over 65 535 bytes, or more than 65 535 attributes, is refused too, in a predicate as well (`BlackboardError::AttributesTooLong`;
-  HTTP 400). **A `read` has to fit one answer** when it is asked from another node, about 10 MB: a larger one is refused with that reason.
+  HTTP 400). **A `read` has to fit one answer** when it is asked from another node, about 10 MB: a larger one is refused (`BlackboardError::AnswerTooLarge`; HTTP 413).
+- **Who may serve** is the capability policy on `blackboard/{ns}.store` (`set_capability_authz`, in a build with `compliance`): a node without the role is not asked and not followed by
+  others. It can still serve the callers on itself, and logs a warning.
+- **A primary whose log did not take an ack gives out no claim** for 5 s, and none at all while the log refuses every change: the work would be done for nothing.
 - **An id is a string of 32 hexadecimal digits**, in every language, and is not given out twice. A number, as Mycelium 2.x gave, is refused with a 400 that says so.
 - **A log of Mycelium 2.x is refused by name** and left as it is ([upgrade](../guide/deprecations.md#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)).
 - **One store of a board on a node, and one process on a folder.** A second is refused at its start.
