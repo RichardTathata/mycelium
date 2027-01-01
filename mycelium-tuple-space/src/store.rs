@@ -1559,11 +1559,7 @@ impl WalWriter {
         // Ownership first, repair second, writes last — the core journal's order. A second store on
         // this path, in this process or another, is refused with `WouldBlock` naming the file.
         let lock = mycelium::OwnershipLock::acquire(path)?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .create(true)
-            .append(true)
-            .open(path)?;
+        let mut file = mycelium::owner_only::open(OpenOptions::new().read(true).create(true).append(true), path)?;
         let mut data = Vec::new();
         file.seek(SeekFrom::Start(0))?;
         file.read_to_end(&mut data)?;
@@ -1821,7 +1817,7 @@ impl WalWriter {
             name.push(".compact");
             PathBuf::from(name)
         };
-        let mut tmp = File::create(&tmp_path)?;
+        let mut tmp = mycelium::owner_only::create(&tmp_path)?;
         let mut buf = Vec::new();
         buf.extend_from_slice(&wal_header());
         let mut total = 0u64;
@@ -3958,5 +3954,28 @@ mod tests {
         // The keyed take claims exactly its item.
         let (got, _) = store.take_by_key("s", "k1", Duration::from_millis(200)).await.unwrap();
         assert_eq!(got, keyed_id);
+    }
+
+    /// The log, its lock file, the directory it makes and what a compaction puts in the log's place are the node's user's alone to read,
+    /// and so is a log an earlier release left open. Seen failing first: 0644, and 0755 for the directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_log_is_its_users_alone_to_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("wal-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("a.wal");
+        let (w, ..) = WalWriter::open(&path, 100).unwrap();
+        let mut modes = vec![mode(&path), mode(&dir.join("a.wal.lock"))];
+        w.compact().unwrap();
+        modes.push(mode(&path));
+        drop(w);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(WalWriter::open(&path, 100).unwrap());
+        modes.push(mode(&path));
+        let made = mode(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((modes, made), (vec![0o600; 4], 0o700));
     }
 }

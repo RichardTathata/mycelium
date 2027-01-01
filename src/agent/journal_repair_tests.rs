@@ -1333,3 +1333,58 @@ async fn a_journal_is_its_owners_alone_to_read() {
     let _ = std::fs::remove_dir_all(&d);
     assert_eq!(modes, [0o600; 4]);
 }
+
+/// **Everything a node keeps is its user's alone to read**, the log and the snapshot of its KV and the lock files as well as the journals:
+/// what it makes, and what an earlier release left open. Not the directory the operator made for it. Every file there is, by walking
+/// them. Seen failing first: 0644 for the log, the snapshot and each lock file, 0755 for each directory.
+#[cfg(all(unix, feature = "compliance"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everything_a_node_keeps_is_its_users_alone_to_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    fn walk(dir: &std::path::Path, seen: &mut Vec<(PathBuf, u32)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            seen.push((e.path(), e.metadata().unwrap().permissions().mode() & 0o777));
+            if e.path().is_dir() {
+                walk(&e.path(), seen);
+            }
+        }
+    }
+    let set = |path: &std::path::Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    let port = crate::test_util::alloc_port();
+    let d = dir(&format!("owner-{port}"));
+    std::fs::create_dir_all(&d).unwrap();
+    set(&d, 0o755);
+    let mut cfg = crate::GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::PersistenceConfig::new(d.join("state")));
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = d.join("state").join("certs");
+    cfg.tls = Some(tls);
+    let mut found = Vec::new();
+    for _ in 0..2 {
+        let a = crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg.clone());
+        a.start().await.unwrap();
+        assert!(a.kv().set_async("k", bytes::Bytes::from_static(b"v")).await);
+        a.shutdown().await;
+        drop(a);
+        let mut seen = Vec::new();
+        walk(&d.join("state"), &mut seen);
+        found.push((std::fs::metadata(d.join("state")).unwrap().permissions().mode() & 0o777, seen.clone()));
+        // As an earlier release left them.
+        for (path, _) in seen.iter().filter(|(p, _)| p.starts_with(d.join("state").join(format!("127.0.0.1:{port}")))) {
+            set(path, if path.is_dir() { 0o755 } else { 0o644 });
+        }
+    }
+    let above = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(above, 0o755, "the operator's");
+    for (base, seen) in &found {
+        assert_eq!(*base, 0o700);
+        for name in ["wal.bin", "snapshot.bin", "wal.bin.lock"] {
+            assert!(seen.iter().any(|(p, _)| p.ends_with(name)), "{name}: {seen:?}");
+        }
+        // The fleet's certificate is for everybody: a partner is handed it.
+        let open: Vec<_> = seen.iter().filter(|(p, mode)| mode & 0o077 != 0 && p.extension().is_none_or(|e| e != "pem" && e != "crt")).collect();
+        assert!(open.is_empty(), "{open:?}");
+    }
+}

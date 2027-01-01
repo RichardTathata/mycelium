@@ -263,9 +263,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
   was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
   `<base_path>/<node>/` or the evidence journal while the node runs, nor shorten them in place (`copytruncate`), which no node notices.
-- **A node's journals are readable by the node's own user alone** (0600, where the platform has modes), also those an earlier start left readable by
-  everyone: the evidence journal, and those of grants, keys, the audit, mandate epochs, rights, effects and knowledge. ***Check:*** whatever reads the evidence
-  journal from disk, an exporter or a log shipper, has to run as the node's user.
+- **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and the directories it makes
+  0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
+  snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects
+  database; a stem's decision trace. ***Check:*** whatever reads these files, a backup or a log shipper, has to run as the node's user
+  (`deprecations.md` §298).
 - **What a start cuts off the end of a journal is in the audit log**: a record with the target `journal/cut/{journal}`, the place and the length,
   once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start. Two things pass for such a part: acknowledged records at the very end that the disk turned into
   zeros later, and a changed bit in a last group whose record holds 512 zeros of its own.

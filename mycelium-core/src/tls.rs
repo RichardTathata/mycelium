@@ -3812,7 +3812,7 @@ mod imp {
     }
 
     pub(crate) fn take_ca_lock(path: &Path) -> std::io::Result<CaLock> {
-        fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        crate::owner_only::open(fs::OpenOptions::new().write(true).create_new(true), path)?;
         Ok(CaLock(path.to_path_buf()))
     }
 

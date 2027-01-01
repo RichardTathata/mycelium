@@ -181,7 +181,7 @@ impl FsBlobStore {
             ));
         }
         let dir = dir.into();
-        std::fs::create_dir_all(&dir)?;
+        mycelium::owner_only::create_dir_all(&dir)?;
         let mut account = Account::default();
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
@@ -198,6 +198,7 @@ impl FsBlobStore {
                     account.used = account.used.saturating_add(file_cost(m.len()));
                 }
             } else if let Some(id) = BlobId::from_hex(&name) {
+                mycelium::owner_only::close_file(&entry.path());
                 account.used = account.used.saturating_add(file_cost(m.len()));
                 account.held.insert(id, Held { len: file_cost(m.len()), writers: 0, on_disk: true, disk_len: file_cost(m.len()) });
             }
@@ -306,7 +307,7 @@ impl FsBlobStore {
             std::process::id(),
             TMP_SEQ.fetch_add(1, Ordering::Relaxed),
         ));
-        let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
+        let written = mycelium::owner_only::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -854,5 +855,21 @@ mod tests {
         std::fs::write(s.path_of(&id), b"tampered").unwrap();
         assert!(s.get(&id).is_none(), "verify-on-read catches the tamper");
         assert!(s.contains(&id), "contains() is presence-only, unverified");
+    }
+
+    /// A blob is its user's alone to read, and one an earlier release left open is closed when the store is opened. Seen failing first: 0644.
+    #[cfg(unix)]
+    #[test]
+    fn a_blob_is_its_users_alone_to_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("blobs");
+        let id = FsBlobStore::open(&at).unwrap().put(b"said").unwrap();
+        let (blob, made) = (at.join(id.to_hex()), mode(&at));
+        let written = mode(&blob);
+        std::fs::set_permissions(&blob, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = FsBlobStore::open(&at).unwrap();
+        assert_eq!((made, written, mode(&blob)), (0o700, 0o600, 0o600));
     }
 }

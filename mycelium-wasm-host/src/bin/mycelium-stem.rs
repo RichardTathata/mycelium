@@ -324,9 +324,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stem.stop().await;
         if let (Some(dir), Some(sink)) = (&trace_dir, &sink) {
             let dir = std::path::Path::new(dir);
-            std::fs::create_dir_all(dir)?;
-            std::fs::write(dir.join(mycelium::decision::DECISION_ATTACHMENT), sink.to_jsonl())?;
-            std::fs::write(dir.join("decisions.stats.json"), sink.stats_json())?;
+            mycelium::owner_only::create_dir_all(dir)?;
+            mycelium::owner_only::write(&dir.join(mycelium::decision::DECISION_ATTACHMENT), sink.to_jsonl().as_bytes())?;
+            mycelium::owner_only::write(&dir.join("decisions.stats.json"), sink.stats_json().as_bytes())?;
             // The coverage manifest beside it (G8): which rules this stem could have recorded.
             if let Ok(cat) = mycelium::rule::Catalogue::gather(&[mycelium::rules::RULES, mycelium_wasm_host::rules::RULES]) {
                 std::fs::write(dir.join("coverage.json"), mycelium::decision::coverage_manifest(&cat.rules))?;

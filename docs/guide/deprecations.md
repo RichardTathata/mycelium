@@ -234,6 +234,7 @@ the notice.
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13495,3 +13496,28 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 298. What a node keeps on disk is its own user's alone to read (3.0.0)
+
+Files that hold a node's state or its records are 0600, and the directories the node makes are 0700, whatever the umask, where the
+platform has modes. A node used to leave both to the umask, so every user of the machine could read the whole KV, and could hold a lock file
+and keep the node from starting.
+
+| Closed to others | When |
+|---|---|
+| everything under `<base_path>/<node>/`: the KV's log and snapshot, the journals, the lock files | when it is made, and again at each start |
+| the evidence journal; the logs of a tuple space, a blackboard and an item ledger; a CA's issue list | when it is made, and when it is opened |
+| the reasoning blobs | when one is written, and when the store is opened |
+| the decision trace of `mycelium-stem --trace-dir`; the directory of a recorded run | when it is made |
+| the database of `SqliteDestination` | when it makes one; one that is there is the application's |
+
+**Left as they are:** a directory that was there, except those under `<base_path>/<node>/`; and what others are meant to read: certificates, requests
+and revocations, artifacts and their catalogue, a placed or rendered artifact, a wiki's pages, and the files `mycelium init` writes.
+
+**What you do.** Run whatever reads these files as the node's user, or as root. A group or an access list on a file under `<base_path>/<node>/` lasts only until the next start. Run
+the node as the same user each time: one that could read another's files through their group no longer can.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `find <base_path>/<node> -perm +077` prints nothing after the first start (GNU `find`: `-perm /077`).
+- **Code:** `mycelium-core/src/owner_only.rs`, the one place that does it.

@@ -1964,7 +1964,8 @@ mod record {
 
         match take() {
             Some(ctx) => {
-                std::fs::create_dir_all(&dir)?;
+                // It holds what the node held: the bundle's files are behind this directory.
+                mycelium::owner_only::create_dir_all(&dir)?;
                 let coverage = mycelium::rule::Catalogue::gather_partial(&[mycelium::rules::RULES])
                     .map(|(cat, _)| mycelium::decision::coverage_manifest(&cat.rules))
                     .unwrap_or_else(|_| "{}".into());

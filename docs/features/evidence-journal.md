@@ -69,7 +69,8 @@ gateway call. Reading one record back by its hash is
 - **A record counts only in the file a start will read.** Where the journal's file is moved away, or another put in its place, while the node
   runs, the next append is refused and so is every later one until a restart. So do not rotate it under a running node; read it
   with `read_evidence_journal_from`. A copy that shortens the file in place (`copytruncate`) is not noticed.
-- **The file is the node's user's alone** (mode 0600, where the platform has modes; set again at each start), so whatever reads it from disk runs as that user.
+- **The file is the node's user's alone** (mode 0600, where the platform has modes; set again at each start), so whatever reads it from disk runs as that user
+  ([who else can](../guide/deprecations.md#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)).
 - **After a crash the start cuts away what was never finished**, and only that: a frame cut short, or a part of the last write that never reached
   the disk. No decision had been answered on it. The node says so in its audit log, one record with the target `journal/cut/ae/journal`
   that names the place and the length. Any other damage refuses the start, by record and place. The one case it cannot tell from a crash:

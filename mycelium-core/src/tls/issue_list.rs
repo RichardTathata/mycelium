@@ -141,7 +141,7 @@ impl Held {
         if self.busy {
             return Err(std::io::Error::other("another process holds it"));
         }
-        let mut file = private(std::fs::OpenOptions::new().append(true).read(true).create(true)).open(self.path())?;
+        let mut file = crate::owner_only::open(std::fs::OpenOptions::new().append(true).read(true).create(true), &self.path())?;
         let mut held = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut held)?;
         let end = held.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
@@ -166,7 +166,7 @@ impl Held {
 
 /// The lock on `path`, or `None` when another process kept it for all the steps `asks` waits.
 fn lock(path: &Path, asks: Asks) -> std::io::Result<Option<std::fs::File>> {
-    let file = private(std::fs::OpenOptions::new().write(true).create(true).truncate(false)).open(path)?;
+    let file = crate::owner_only::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), path)?;
     for step in 0..=asks.steps() {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
@@ -189,12 +189,6 @@ fn lock(path: &Path, asks: Asks) -> std::io::Result<Option<std::fs::File>> {
 /// Why a list that cannot be read refuses, and what to do.
 pub(crate) fn unreadable(ca_dir: &Path, why: &str) -> String {
     format!("the CA's issue list {:?} is refused: {why}. Put a whole copy back: it says which keys were replaced", ca_dir.join(ISSUE_LIST_FILE))
-}
-
-fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-    options
 }
 
 /// Every key of the list in `ca_dir`; none when there is no list.
