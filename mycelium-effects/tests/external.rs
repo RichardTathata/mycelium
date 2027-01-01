@@ -339,8 +339,8 @@ async fn a_record_found_prepared_is_unknown_and_never_re_sent() {
 }
 
 /// **A found record binds what may be presented under its operation** (#674's review, D2–D3, Q4): other
-/// content is a `Conflict`, another class or scope a `DeclarationMismatch`, at the apply, the retry and the
-/// ledger alike — and nothing with a mismatch reaches the destination. Seen failing first under a plant that
+/// content is a `Conflict`, another class a `DeclarationMismatch`, at the apply, the retry and the
+/// ledger alike, and another destination does not open the ledger — and nothing with a mismatch reaches the destination. Seen failing first under a plant that
 /// skipped the content check.
 #[tokio::test]
 async fn a_found_record_binds_content_class_and_scope() {
@@ -367,11 +367,10 @@ async fn a_found_record_binds_content_class_and_scope() {
     let other = idempotent("pay-51", "52");
     assert!(matches!(r.retry(&other, None).await, Err(ExternalRefusal::Effect(EffectRefusal::Conflict { .. }))));
     assert_eq!(mock.reached(), reached, "a retry with other content never leaves");
-    // Another destination sharing the ledger: its scope is not the record's — refused, not answered from the ledger.
+    // Another destination does not open this one's ledger: with it, every operation of its own would be new.
     let other_dest = Arc::new(HttpDestination::new("invoices", "127.0.0.1", mock.port, "", Duration::from_millis(700)));
     drop(r);
-    let shared_other = Reconciler::open(&shared, other_dest, EgressPolicy::default()).unwrap();
-    assert!(matches!(shared_other.apply(&first, None).await, Err(ExternalRefusal::DeclarationMismatch { what: "dedup scope", .. })));
+    assert!(matches!(Reconciler::open(&shared, other_dest, EgressPolicy::default()), Err(ExternalRefusal::NoHistory(why)) if why.contains("is the ledger of")));
     assert_eq!(mock.reached(), reached);
 }
 
