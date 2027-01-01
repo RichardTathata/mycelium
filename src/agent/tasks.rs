@@ -192,6 +192,8 @@ pub(super) struct GossipShardContext {
     pub(super) self_id:         NodeId,
     /// The names of the peers' processes: a call that leaves by relays carries one.
     pub(super) names:           Arc<mycelium_core::process::Names>,
+    /// Looks for a peer's name once more (`mycelium_core::ops::seek_process`), for the signals held until it is known.
+    pub(super) seek_name:       Arc<dyn Fn(&NodeId) + Send + Sync>,
     pub(super) bootstrap_peers: Arc<[NodeId]>,
     pub(super) peer_writers:    Arc<papaya::HashMap<NodeId, WriterEntry>>,
     pub(super) pinned_peers:    Arc<papaya::HashMap<NodeId, ()>>,
@@ -292,7 +294,7 @@ pub(super) async fn run_gossip_shard(
     ctx:              GossipShardContext,
 ) {
     let GossipShardContext {
-        self_id, names, bootstrap_peers, peer_writers, pinned_peers, electorate_routes, prefix_index, grp_generation,
+        self_id, names, seek_name, bootstrap_peers, peer_writers, pinned_peers, electorate_routes, prefix_index, grp_generation,
         self_locality, peer_localities, backoff, idle_timeout, max_forwarding_peers,
         group_aware_forwarding, epidemic_extra_peers, dropped_frames, unsent,
         individual_flood_fallbacks, shutdown_tx, hot, tls,
@@ -329,6 +331,9 @@ pub(super) async fn run_gossip_shard(
     let mut again: std::collections::VecDeque<ParkedFrame> = std::collections::VecDeque::new();
     let mut peer_list_open = true;
     let mut learned = names.learned();
+    // When the names that held signals wait for are looked for again, in monotonic nanoseconds.
+    let mut seek_at: Option<u64> = None;
+    const SEEK_MS: u64 = mycelium_core::ops::ASK_AGAIN_MS;
     // What a writer that is backing off is handed when relays carry the frame: something to redial for, which changes
     // nothing at a peer that knows this node.
     let redial = mycelium_core::codec::wire_to_bytes(&WireMessage::Ping { sender: self_id.clone(), known_peers: Vec::new() });
@@ -518,15 +523,44 @@ pub(super) async fn run_gossip_shard(
                 && target.id_hash() != $sender_hash
             {
                 if $sender_hash != self_id.id_hash() {
-                    note_individual(IndividualDoor::RelayNoRoute, target);
+                    if individual { note_individual(IndividualDoor::RelayNoRoute, target); }
                 } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), name: $name, since: $since, until: $until }) {
-                    note_individual(IndividualDoor::NoRoute, target);
+                    if individual { note_individual(IndividualDoor::NoRoute, target); }
                 }
             }
         };
     }
 
+    // A held frame whose time has ended, by what it waited for.
+    macro_rules! note_given_up {
+        ($frame:expr) => {{
+            let f: &ParkedFrame = $frame;
+            if let ForwardHint::Individual(target) = &f.hint
+                && !mycelium_core::framing::about_names(&f.data)
+            {
+                let nameless = matches!(f.name, Some(CallName::AsKnown | CallName::IfHeard)) && !targets.is_empty() && names.of(target).is_none();
+                note_individual(if nameless { IndividualDoor::Unnamed } else { IndividualDoor::NoRoute }, target);
+            }
+        }};
+    }
+
     loop {
+        // Here and not in an arm below: new frames come first there, and a steady stream of them must not keep a held one waiting.
+        if parked.first_left_ms().is_some() {
+            if learned.has_changed().unwrap_or(false) {
+                learned.borrow_and_update();
+                again.extend(parked.take_all());
+            }
+            let nameless = if targets.is_empty() { Vec::new() } else { parked.nameless() };
+            if nameless.is_empty() {
+                seek_at = None;
+            } else if seek_at.is_none_or(|at| mycelium_core::sim_seam::mono_now_ns() >= at) {
+                for peer in &nameless { seek_name(peer); }
+                seek_at = Some(mycelium_core::sim_seam::mono_now_ns().saturating_add(SEEK_MS * 1_000_000));
+            }
+        } else {
+            seek_at = None;
+        }
         // A frame to route again, now that the forwarding set has changed, before any new one.
         let retried = again.pop_front();
         tokio::select! { biased;
@@ -551,7 +585,7 @@ pub(super) async fn run_gossip_shard(
                 };
                 // Held too long already, whether its time ended in the wait or just before this change of the set.
                 if frame.since.is_some() && frame.left_ms() == 0 {
-                    if let ForwardHint::Individual(target) = &frame.hint { note_individual(IndividualDoor::NoRoute, target); }
+                    note_given_up!(&frame);
                     continue;
                 }
                 let ParkedFrame { data, sender_hash, hint, name, since, until } = frame;
@@ -571,7 +605,7 @@ pub(super) async fn run_gossip_shard(
                 #[cfg(all(test, feature = "consensus"))]
                 let _done = tally_label.as_ref().map(|(t, l)| send_tally::Done(Arc::clone(t), l.clone()));
 
-                individual = matches!(hint, ForwardHint::Individual(_));
+                individual = matches!(hint, ForwardHint::Individual(_)) && !mycelium_core::framing::about_names(&data);
                 hand_offs = 0;
                 taken.set(0);
 
@@ -628,7 +662,7 @@ pub(super) async fn run_gossip_shard(
                     (Some(name), ForwardHint::Individual(target)) => match name {
                         CallName::Process(p) | CallName::Again(p) => Some(*p),
                         CallName::StraightOnly => None,
-                        CallName::AsKnown => names.of(target),
+                        CallName::AsKnown | CallName::IfHeard => names.of(target),
                     }.map(|p| mycelium_core::framing::signal_for(&data, p)),
                     _ => Some(data.clone()),
                 };
@@ -833,18 +867,18 @@ pub(super) async fn run_gossip_shard(
             },
             // …or for the name of a peer's process…
             Ok(()) = learned.changed(), if parked.first_left_ms().is_some() => again.extend(parked.take_all()),
-            // …or for the first of their times to end.
-            _ = mycelium_core::sim_seam::sleep_ms("gossip/parked", parked.first_left_ms().unwrap_or(0)),
+            // …or for the first of their times to end, or the next look for a name.
+            _ = mycelium_core::sim_seam::sleep_ms("gossip/parked", parked.first_left_ms().unwrap_or(0).min(if seek_at.is_some() { SEEK_MS } else { u64::MAX })),
                 if parked.first_left_ms().is_some() =>
             {
                 for f in parked.take_expired() {
-                    if let ForwardHint::Individual(target) = &f.hint { note_individual(IndividualDoor::NoRoute, target); }
+                    note_given_up!(&f);
                 }
             }
         }
     }
     for f in parked.take_all().iter().chain(&again) {
-        if let ForwardHint::Individual(target) = &f.hint { note_individual(IndividualDoor::NoRoute, target); }
+        note_given_up!(f);
     }
 
     if !*shutdown_rx.borrow() {
@@ -2136,6 +2170,8 @@ mod shard_drop_tests {
         writers:  Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
         fallbacks: Arc<AtomicU64>,
         names:    Arc<mycelium_core::process::Names>,
+        /// How often the shard looked for each peer's name.
+        sought:   Arc<papaya::HashMap<NodeId, u64>>,
         task:     tokio::task::JoinHandle<()>,
         _peers:   watch::Sender<Arc<[NodeId]>>,
     }
@@ -2162,6 +2198,7 @@ mod shard_drop_tests {
         }
         let shutdown = Arc::new(watch::channel(stopped).0);
         let names = Arc::new(mycelium_core::process::Names::default());
+        let sought: Arc<papaya::HashMap<NodeId, u64>> = Arc::default();
         let dropped = Arc::new(AtomicU64::new(0));
         let writers = Arc::new(papaya::HashMap::new());
         let fallbacks = Arc::new(AtomicU64::new(0));
@@ -2169,6 +2206,7 @@ mod shard_drop_tests {
         let ctx = GossipShardContext {
             self_id:         NodeId::new("127.0.0.1", 8).unwrap(),
             names:           Arc::clone(&names),
+            seek_name:       { let sought = Arc::clone(&sought); Arc::new(move |p: &NodeId| { sought.pin().compute(p.clone(), |n| papaya::Operation::<u64, ()>::Insert(n.map_or(0, |(_, n)| *n) + 1)); }) },
             bootstrap_peers: Arc::from(bootstrap),
             peer_writers:    Arc::clone(&writers),
             pinned_peers:    Arc::new(pinned.iter().map(|p| (p.clone(), ())).collect()),
@@ -2200,7 +2238,7 @@ mod shard_drop_tests {
         let (peers, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
         let rx = CountedRx::new(rx, unsent.clone());
         let task = tokio::spawn(run_gossip_shard(0, rx, peer_list_rx, Arc::new(AtomicBool::new(false)), ctx));
-        Shard { txs, unsent, dropped, lost, shutdown, writers, fallbacks, names, task, _peers: peers }
+        Shard { txs, unsent, dropped, lost, shutdown, writers, fallbacks, names, sought, task, _peers: peers }
     }
 
     impl Shard {
@@ -2498,12 +2536,21 @@ mod shard_drop_tests {
         let s = shard_with(vec![relay.clone()], &[], 0, false);
         own(&s, 2, CallName::Process(77));
         own(&s, 3, CallName::StraightOnly);
-        own(&s, 4, CallName::AsKnown);
+        for nonce in [4, 6, 7] { own(&s, nonce, CallName::AsKnown); }
         settled(&s).await;
         assert_eq!((drain(&mut at_relay), drain(&mut at_target)), (vec![(77, 2)], vec![(0, 3)]), "TWICE: a relay got a call with no name");
+        // It goes on looking while it holds the signal, also under a stream of other frames.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while s.sought.pin().get(&target).copied().unwrap_or(0) < 3 {
+            assert!(tokio::time::Instant::now() < deadline, "LOST: nobody asks for the name again");
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(b"busy"), 0, ForwardHint::Group(Arc::from("nobody"))));
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
         s.names.answered(&target, 88, 1);
-        let f = tokio::time::timeout(Duration::from_secs(5), at_relay.recv()).await.expect("LOST: held after the name was learned").unwrap();
-        assert_eq!(to(f), (88, 4));
+        for nonce in [4, 6, 7] {
+            let f = tokio::time::timeout(Duration::from_secs(5), at_relay.recv()).await.expect("LOST: held after the name was learned").unwrap();
+            assert_eq!(to(f), (88, nonce), "the held signals leave in the order they were sent");
+        }
         own(&s, 5, CallName::Process(77));
         settled(&s).await;
         assert_eq!(drain(&mut at_relay), [(77, 5)], "the name it was signed for, not the one learned since");

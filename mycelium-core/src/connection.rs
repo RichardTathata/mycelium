@@ -741,7 +741,7 @@ pub async fn handle_connection(
                 (g, t) => g.min(t),
             };
             if effective > 0 && rate_frame_count > effective {
-                if crate::framing::individual_frame(&recv_buf) {
+                if crate::framing::individual_work(&recv_buf) {
                     task_ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::RateLimited, 1, &peer_addr);
                 }
                 warn!(
@@ -1326,7 +1326,9 @@ pub async fn handle_connection(
                     // design); for an Individual frame addressed to another node this can be its only copy, so a
                     // delivery failure. Either way the count names the node that did not relay.
                     signal_handlers.count_hops_spent();
-                    if let SignalScope::Individual(peer) = &scope {
+                    if let SignalScope::Individual(peer) = &scope
+                        && !crate::process::about_names(kind.as_bytes())
+                    {
                         task_ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::HopsSpent, 1, peer);
                     }
                 }
@@ -1637,7 +1639,7 @@ fn relay_signal(
     gossip_txs: &crate::outbound::GossipTxs, signal_handlers: &crate::signal::SignalHandlers, drops: &crate::bounds::IndividualDrops,
     shard: usize, kind: &str, item: crate::outbound::GossipItem, peer_addr: &impl std::fmt::Display,
 ) {
-    let individual = match &item.2 { ForwardHint::Individual(peer) => Some(peer.clone()), _ => None };
+    let individual = match &item.2 { ForwardHint::Individual(peer) if !crate::process::about_names(kind.as_bytes()) => Some(peer.clone()), _ => None };
     let note = || if let Some(peer) = &individual { drops.note(crate::bounds::IndividualDoor::ShardFull, 1, peer); };
     // Channel-readiness seam (item 6 PR 3): the drop is a kernel decision, so a recorded
     // run replays it instead of needing the timing that caused it.

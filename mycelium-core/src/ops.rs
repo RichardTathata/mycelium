@@ -193,12 +193,12 @@ pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::n
 pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, process: u64, payload: Bytes) -> bool {
     let scope = SignalScope::Individual(target.clone());
     // It named no process, as no node of this version does: no question goes out for it, or a made-up sender would draw one for each frame.
-    if process == 0 { return emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Own(target, CallName::AsKnown, None), 0); }
+    if process == 0 { return emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Own(target, CallName::IfHeard, None), 0); }
     emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process)
 }
 
 /// How often a question is repeated while a call waits for its answer: a question, or its answer, may be lost.
-const ASK_AGAIN_MS: u64 = 250;
+pub const ASK_AGAIN_MS: u64 = 250;
 
 /// The name of `peer`'s process as far as this node knows: what it was told, or the peer's record. Under `[tls]` a record the peer did not sign is
 /// absent, and counted.
@@ -245,6 +245,11 @@ pub fn process_record(ctx: &CoreCtx) -> Bytes {
         return Bytes::from(format!("{record} {}", s.to_base64()));
     }
     Bytes::from(record)
+}
+
+/// Looks for the name of `peer`'s process once more, for a frame that is held until it is known: in its record, and by another question.
+pub fn seek_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) {
+    if known_process(ctx, peer).is_none() { ask_process(ctx, peer); }
 }
 
 /// Asks `peer` which process it is, unless a question to it is open.
@@ -623,6 +628,7 @@ fn note_unqueued(ctx: &CoreCtx, kind: &str, scope: &SignalScope) {
     if let SignalScope::Individual(target) = scope
         && *target != ctx.node_id
         && !ctx.gossip_txs.is_stopping()
+        && !crate::process::about_names(kind.as_bytes())
     {
         ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull, 1, target);
     }

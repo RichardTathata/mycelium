@@ -29,6 +29,12 @@ pub const PROCESS_ASK: &str = "sys.process-ask.v1";
 /// or zeros; then when it started (8 bytes).
 pub const PROCESS_IS: &str = "sys.process-is.v1";
 
+/// Whether `kind` is one of the two above. They carry nobody's work: a lost question is asked again, by a call that waits and by a shard that holds a
+/// signal, so neither is counted among the lost frames to one node.
+pub fn about_names(kind: &[u8]) -> bool {
+    kind == PROCESS_ASK.as_bytes() || kind == PROCESS_IS.as_bytes()
+}
+
 /// How many peers' names are kept. One that is not is read from its record, or asked for.
 const KNOWN_MAX: usize = 16_384;
 

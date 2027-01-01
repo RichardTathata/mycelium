@@ -1623,6 +1623,7 @@ impl GossipAgent {
         let ctx = super::tasks::GossipShardContext {
             self_id:         self.node_id.clone(),
             names:           Arc::clone(&self.task_ctx.names),
+            seek_name:       { let ctx = Arc::clone(&self.task_ctx); Arc::new(move |peer: &crate::node_id::NodeId| mycelium_core::ops::seek_process(&ctx, peer)) },
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peer_writers:    Arc::clone(&self.peer_writers),
             pinned_peers:    Arc::clone(&self.pinned_peers),

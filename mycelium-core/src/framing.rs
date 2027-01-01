@@ -206,14 +206,36 @@ pub fn signal_for(frame: &[u8], to: u64) -> bytes::Bytes {
 /// Whether an encoded frame is an `Individual`-scoped signal, read from its header without decoding it: the variant tag,
 /// `ttl`, `nonce`, the sender's string, then the scope's tag (`codec::put_scope`). `false` for anything else.
 pub(crate) fn individual_frame(frame: &[u8]) -> bool {
+    individual_scope_at(frame).is_some()
+}
+
+/// Whether an encoded frame is a signal to one node whose loss is somebody's.
+pub(crate) fn individual_work(frame: &[u8]) -> bool {
+    individual_frame(frame) && !about_names(frame)
+}
+
+/// Whether an encoded frame is the question for a process's name, or its answer ([`process::about_names`](crate::process::about_names)).
+pub fn about_names(frame: &[u8]) -> bool {
+    let Some(scope_at) = individual_scope_at(frame) else { return false };
+    let string = |at: usize| -> Option<(&[u8], usize)> {
+        let len = usize::try_from(u64::from_le_bytes(frame.get(at..at.checked_add(8)?)?.try_into().ok()?)).ok()?;
+        let end = at.checked_add(8)?.checked_add(len)?;
+        Some((frame.get(at + 8..end)?, end))
+    };
+    // The target, then the kind.
+    string(scope_at + 4).and_then(|(_, next)| string(next)).is_some_and(|(kind, _)| crate::process::about_names(kind))
+}
+
+/// Where the scope of an encoded `Individual` signal stands.
+fn individual_scope_at(frame: &[u8]) -> Option<usize> {
     const SIGNAL_TAG: [u8; 4] = 4u32.to_le_bytes();
     const SENDER_AT: usize = SIGNAL_TO_OFFSET + 8;
     if frame.get(..4) != Some(&SIGNAL_TAG[..]) {
-        return false;
+        return None;
     }
-    let Some(len) = frame.get(SENDER_AT..SENDER_AT + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return false };
-    let Some(scope_at) = usize::try_from(len).ok().and_then(|l| l.checked_add(SENDER_AT + 8)) else { return false };
-    scope_at.checked_add(4).and_then(|end| frame.get(scope_at..end)) == Some(&2u32.to_le_bytes()[..])
+    let len = u64::from_le_bytes(frame.get(SENDER_AT..SENDER_AT + 8)?.try_into().ok()?);
+    let scope_at = usize::try_from(len).ok()?.checked_add(SENDER_AT + 8)?;
+    (frame.get(scope_at..scope_at.checked_add(4)?) == Some(&2u32.to_le_bytes()[..])).then_some(scope_at)
 }
 
 /// A single key-value record carried inside `WireMessage::StateResponse`.
@@ -476,6 +498,8 @@ pub enum CallName {
     StraightOnly,
     /// Nothing is signed, and nobody could wait for a name: the shard takes the one the node knows, and holds the frame while it knows none.
     AsKnown,
+    /// As [`AsKnown`](Self::AsKnown), and nobody asks for the name: the answer to a sender that named no process, or made-up ones would draw questions.
+    IfHeard,
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.

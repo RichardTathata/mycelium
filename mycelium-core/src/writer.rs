@@ -1,4 +1,4 @@
-use crate::framing::{addressed_frame, individual_frame, write_frame, WireMessage};
+use crate::framing::{addressed_frame, individual_work, write_frame, WireMessage};
 use crate::node_id::NodeId;
 use crate::store::store_hash_acc;
 use crate::stream::GossipStream;
@@ -568,12 +568,12 @@ pub async fn run_peer_writer(
     // one failure after another and reaches the peer long after a copy that flooded.
     macro_rules! drop_after_failed_dial {
         ($frame:expr, $held:expr, $behind:expr, $why:expr) => {{
-            note_individual(crate::bounds::IndividualDoor::DialFailed, usize::from(individual_frame(&$frame)));
+            note_individual(crate::bounds::IndividualDoor::DialFailed, usize::from(individual_work(&$frame)));
             let mut behind = 0;
             for _ in 0..$behind {
                 let Some(f) = rx.try_recv_into(&mut $held) else { break };
                 count_never_left(1);
-                behind += usize::from(individual_frame(&f));
+                behind += usize::from(individual_work(&f));
             }
             note_individual(crate::bounds::IndividualDoor::Backoff, behind);
             match dial_report.failed(crate::sim_seam::mono_now_ns(), $held.len()) {
@@ -1034,8 +1034,8 @@ pub async fn run_peer_writer(
         let stall = timing.stall;
         // The batch's `Individual` frames, counted as each is put in the buffer.
         let individual = std::sync::atomic::AtomicUsize::new(0);
-        let tally = |f: &[u8]| if individual_frame(f) { individual.fetch_add(1, Ordering::Relaxed); };
-        let untally = |f: &[u8]| if individual_frame(f) {
+        let tally = |f: &[u8]| if individual_work(f) { individual.fetch_add(1, Ordering::Relaxed); };
+        let untally = |f: &[u8]| if individual_work(f) {
             individual.fetch_sub(1, Ordering::Relaxed);
             note_individual(crate::bounds::IndividualDoor::Oversize, 1);
         };
@@ -1172,7 +1172,7 @@ pub async fn run_peer_writer(
     let mut queued = Vec::new();
     let mut individual = stop.individual;
     while let Some((frame, h)) = rx.recv().await {
-        individual += usize::from(individual_frame(&frame));
+        individual += usize::from(individual_work(&frame));
         queued.push(h);
     }
     note_individual(crate::bounds::IndividualDoor::WriterStopped, individual);
@@ -1214,7 +1214,7 @@ struct Stop {
 impl Stop {
     /// The frame(s) in hand, never written.
     fn never_left(held: crate::outbound::Held, frame: &[u8]) -> Self {
-        Self { never_left: held.len(), individual: usize::from(!held.is_empty() && individual_frame(frame)), _held: Some(held), ..Self::default() }
+        Self { never_left: held.len(), individual: usize::from(!held.is_empty() && individual_work(frame)), _held: Some(held), ..Self::default() }
     }
 
     /// A batch whose write was interrupted: `unknown` of its frames (the rest were oversize, counted already).
@@ -1605,6 +1605,7 @@ async fn tls_connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::framing::individual_frame;
     use std::sync::atomic::AtomicU64;
     use tokio::sync::{mpsc, watch};
 
@@ -3100,5 +3101,10 @@ mod tests {
         let mut long = f.to_vec();
         long[29..37].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(!individual_frame(&long), "a length past the frame");
+        // A question for a name, and its answer, are addressed, and their loss is nobody's.
+        let about = |kind: &str| crate::codec::wire_to_bytes(&WireMessage::Signal {
+            ttl: 3, nonce: 1, from: 1, to: 0, sender: id(1), scope: SignalScope::Individual(id(2)), kind: Arc::from(kind), payload: Bytes::new(), hlc_seq: None });
+        for kind in [crate::process::PROCESS_ASK, crate::process::PROCESS_IS] { assert!(addressed_frame(&about(kind)) && !individual_work(&about(kind)), "{kind}"); }
+        assert!(individual_work(&about("sys.process")) && individual_work(&f) && !individual_work(&long));
     }
 }

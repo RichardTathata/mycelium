@@ -5,7 +5,8 @@
 //! caller's `Ping` or SWIM's word of it arrives, and a node that has just restarted knows nobody. The frame then has no
 //! route and no other copy, and used to be dropped at once. It waits here instead, and is routed again, by the same
 //! rules, when the forwarding set changes. So does a signal for which only relays are left while the name of the peer's process is not known
-//! (`mycelium_core::process`): it is routed again when a name is learned.
+//! (`mycelium_core::process`): it is routed again when a name is learned, and until then the
+//! shard looks for the name four times a second: the one question of its emitter, or the answer, may be lost.
 //!
 //! **A request is held only while its caller waits** ([`ForwardHint::Own`]): sent later, it would run for nobody.
 //!
@@ -66,6 +67,19 @@ impl Parked {
         self.bytes += f.data.len();
         self.frames.push_back(f);
         true
+    }
+
+    /// The nodes whose process's name a frame here waits for, each once.
+    pub(super) fn nameless(&self) -> Vec<crate::node_id::NodeId> {
+        let mut out: Vec<crate::node_id::NodeId> = Vec::new();
+        for f in &self.frames {
+            if let (Some(CallName::AsKnown), ForwardHint::Individual(target)) = (&f.name, &f.hint)
+                && !out.contains(target)
+            {
+                out.push(target.clone());
+            }
+        }
+        out
     }
 
     /// Time left to the frame whose time ends first, or `None` with none held.

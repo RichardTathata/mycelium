@@ -74,7 +74,11 @@ async fn a_call_for_another_process_is_refused_with_this_ones_name() {
 async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
     let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
-    for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| { c.health_check_interval_secs = 60; tune(c) }).await); }
+    for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| {
+        // The first tick of each at its start and the next a minute on: a tick redraws the forwarding set, and the target could stand in it for a moment.
+        (c.health_check_interval_secs, c.health_check_max_jitter_ms) = (60, 50);
+        tune(c)
+    }).await); }
     assert!(until(Duration::from_secs(60), || nodes.iter().all(|a| a.peers().len() == 3)).await, "the fleet never formed");
     let (a, last) = (Arc::clone(&nodes[0]), id(ports[3]));
     let set: Arc<[NodeId]> = vec![id(ports[1]), id(ports[2])].into();
@@ -318,4 +322,76 @@ async fn a_clock_set_back_does_not_bring_the_last_processs_name_back() {
     assert_eq!((first, learned, kept), (Err(RpcError::CalleeRestarted), Some(mine), Some(mine)));
     assert!(next.is_ok(), "LOST: {next:?}");
     assert!(one_way, "LOST for good: signals nobody waits for");
+}
+
+/// What becomes of ten signals nobody waits for, sent to a node whose name is not known, over two relays: when the last came; or, after
+/// fifteen seconds, those that came and the doors that counted the others. `lose`: how many questions are lost on their way, and how many answers;
+/// `record`: the callee's record comes after a second, which had not come before.
+#[cfg(feature = "test-frame-filter")]
+async fn one_way(lose: (usize, usize), record: bool) -> (Option<Duration>, Vec<u8>, u64, String) {
+    use mycelium_core::bounds::IndividualDoor;
+    use mycelium_core::store::FrameView;
+    let (nodes, ports, keeper) = by_relays(|_| {}).await;
+    let (a, c, last) = (&nodes[0], &nodes[3], id(ports[3]));
+    serve(c, &Arc::new(AtomicUsize::new(0)));
+    assert!(until_answered(a, &last).await, "precondition: calls by relays are answered");
+    let left = |n: usize| Arc::new(AtomicUsize::new(n));
+    let take = |left: &AtomicUsize| left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+    let (questions, answers) = (left(lose.0), left(lose.1));
+    c.task_ctx.kv_state.frame_filter.pin().insert(1221, Arc::new(move |v: &FrameView<'_>| matches!(v, FrameView::Signal { kind, .. } if *kind == PROCESS_ASK) && take(&questions)));
+    a.task_ctx.kv_state.frame_filter.pin().insert(1221, Arc::new(move |v: &FrameView<'_>| matches!(v, FrameView::Signal { kind, .. } if *kind == PROCESS_IS) && take(&answers)));
+    // Where no question is to arrive A hears nothing else of the callee either: any signal of its tells the name.
+    // And its record, which it writes again when it finds another or none.
+    let (silent, callee, record_key) = (lose.0 > 100, last.id_hash(), format!("sys/process/{last}"));
+    a.task_ctx.kv_state.frame_filter.pin().insert(1222, Arc::new(move |v: &FrameView<'_>| silent && match v {
+        FrameView::Signal { sender, .. } => *sender == callee,
+        FrameView::Kv { key, .. } => *key == record_key,
+    }));
+    let key = format!("sys/process/{last}");
+    let _ = a.kv().delete(key.clone());
+    a.task_ctx.names.forget(&last);
+    let mut rx = c.mesh().signal_rx("t.one-way");
+    let lost = |d| a.task_ctx.transport_bounds.individual_drops.at(d);
+    let before = lost(IndividualDoor::Unnamed);
+    let t = std::time::Instant::now();
+    for i in 0..10u8 { assert!(a.mesh().emit("t.one-way", SignalScope::Individual(last.clone()), vec![i])); }
+    let mut came = Vec::new();
+    while came.len() < 10 && t.elapsed() < Duration::from_secs(15) {
+        if record && t.elapsed() > Duration::from_secs(1) && a.kv().get(&key).is_none() { let _ = a.kv().set(key.clone(), mycelium_core::ops::process_record(&c.task_ctx)); }
+        if let Ok(Some(s)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await { came.push(s.payload[0]); }
+    }
+    let took = (came.len() == 10).then(|| t.elapsed());
+    let unnamed = lost(IndividualDoor::Unnamed) - before;
+    // What a failure is read from.
+    let n = &a.task_ctx.names;
+    let story = format!("asked {}, knows {:?}; peers {:?}; doors {:?}", n.asked.load(Ordering::Relaxed), n.of(&last), nodes.iter().map(|x| x.peers().len()).collect::<Vec<_>>(),
+        nodes.iter().map(|x| crate::restarted_peer_tests::doors(x)).collect::<Vec<_>>());
+    keeper.abort();
+    for n in &nodes { n.task_ctx.kv_state.frame_filter.pin().remove(&1221); n.task_ctx.kv_state.frame_filter.pin().remove(&1222); }
+    for n in nodes { n.shutdown().await; }
+    (took, came, unnamed, story)
+}
+
+/// **A signal to one node that nobody waits for arrives though the question for the node's name, or its answer, is lost** (#1232's strict run): the node that
+/// holds it asks again, four times a second, and takes the record when that comes first. With no name
+/// to be had they are held ten seconds and then counted, each, as `unnamed`.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_signal_nobody_waits_for_outlives_a_lost_question() {
+    const ALL: usize = 1_000_000;
+    // Each question and each answer comes by two relays.
+    let cases = [("the first question is lost", (2, 0), false), ("the first answer is lost", (0, 2), false), ("the first three of both are lost", (6, 6), false),
+        ("no question arrives and the record comes", (ALL, 0), true), ("nothing ever comes", (ALL, 0), false)];
+    let runs: Vec<_> = cases.map(|(what, lose, record)| (what, tokio::spawn(one_way(lose, record)))).into_iter().collect();
+    let mut wrong = Vec::new();
+    for (what, run) in runs {
+        let (took, came, unnamed, story) = run.await.unwrap();
+        println!("MEASURED {what}: all ten after {took:?}, {} came, counted unnamed {unnamed}", came.len());
+        let mut each = came.clone();
+        each.sort_unstable();
+        let all = each == (0..10).collect::<Vec<u8>>();
+        let right = if what.starts_with("nothing") { came.is_empty() && unnamed == 10 } else { all && took.is_some_and(|t| t < Duration::from_secs(9)) };
+        if !right { wrong.push(format!("{what}: {took:?} {came:?} {unnamed}; {story}")); }
+    }
+    assert!(wrong.is_empty(), "LOST: {wrong:#?}");
 }

@@ -96,6 +96,11 @@ does not depend on membership).
 - **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
   one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
   caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
+- **So is one that can go by relays only, while the node does not know which process of the target it is for.** By relays it leaves in several
+  copies, and without a name one of them could run in the target's next process as well. The node asks the target, four times a second as
+  long as it holds the signal, and takes the target's record if that comes first; most often it knows the name already, from the record or
+  from any signal of the target's. The signals of one kind to one target leave in the order they were sent; by two relays they can arrive in another, as any signal can. One whose target is not heard from in
+  ten seconds is lost, and counted `unnamed` in `individual_frames_dropped`. A target with a direct link is sent to at once.
 - **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
   by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
   known here, and is not among them.

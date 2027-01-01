@@ -211,7 +211,8 @@ pub enum IndividualDoor {
     Oversize,
     /// Received, and dropped by this node's inbound rate limit.
     RateLimited,
-    /// Another node's call that names no process ([`process`](crate::process)): passed on, it could run in two. No honest node sends one.
+    /// It names no process ([`process`](crate::process)), and by relays it could run in two: another node's, which no honest node sends; or this node's
+    /// own, held for its target's name until its time ended.
     Unnamed,
     /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
     /// if no relay reaches the target either; no node can tell.
