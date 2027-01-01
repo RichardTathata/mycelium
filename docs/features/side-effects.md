@@ -34,7 +34,8 @@ This feature is turned on in code.
   contract lives in the substrate since adopter-surface X9, so the published binary can run it
   (`mycelium test --faults recovery`); `mycelium-effects` re-exports it unchanged.
 - **Begin its history once.** A ledger that is not there, is empty, or does not say where its history begins is refused (`NoHistory`): a lost one would take every effect of
-  the past for a new one. `mycelium effects new <ledger>`, or [`history::declare_new`](../../src/effects/history.rs), says that there is none. Do not put
+  the past for a new one. `mycelium effects new <ledger>`, or [`history::declare_new`](../../src/effects/history.rs), says that there is none; it
+  refuses where the directory is missing, as that of a volume that is not mounted is. Do not put
   that call in front of every open: it would say so on the day the ledger was lost, too. Back the ledger up as you do a database.
 - **From 2.x**, `mycelium effects import <2.x ledger> <new ledger>` brings over what was done. It reads the old ledger whole or writes nothing, and lists the operations of
   unknown outcome: probe those, or settle them by hand. `--dry-run` shows it first ([the checklist](../guide/deprecations.md#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)).

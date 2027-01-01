@@ -50,8 +50,8 @@ pub struct Imported {
 
 fn no_history(path: &Path, why: &str) -> ExternalRefusal {
     ExternalRefusal::NoHistory(format!(
-        "{} {why}. If this node has never carried out an external effect, say so once: `mycelium effects new {0}`. If it has, put its ledger back; that of a 2.x release comes over \
-         with `mycelium effects import <2.x ledger> <new ledger>`",
+        "{} {why}. If external effects were ever carried out from here, put its ledger back: is its volume mounted, is the path right? That of a 2.x release comes over with \
+         `mycelium effects import <2.x ledger> <new ledger>`. Only if none ever was, say so once: `mycelium effects new {0}`",
         path.display()
     ))
 }
@@ -87,8 +87,32 @@ pub(super) fn begins(path: &Path, first: Option<&Vec<u8>>) -> Result<(), Externa
     }
 }
 
+/// Whether the ledger at `path`, with `records`, is the one of the destination whose dedup scope is `scope`. One that holds records, and none of this destination, is another's: with
+/// it every effect of this one would be new. One with no record yet is anybody's.
+pub(super) fn is_of<'a>(path: &Path, scope: &str, records: impl Iterator<Item = &'a Stored>) -> Result<(), ExternalRefusal> {
+    let mut others: Vec<&str> = Vec::new();
+    for r in records {
+        if r.dedup_scope == scope {
+            return Ok(());
+        }
+        if !others.contains(&r.dedup_scope.as_str()) {
+            others.push(&r.dedup_scope);
+        }
+    }
+    if others.is_empty() {
+        return Ok(());
+    }
+    Err(ExternalRefusal::NoHistory(format!(
+        "{} is the ledger of `{}`, and holds nothing of `{scope}`, the destination that it was opened for. Give this destination its own ledger; if it is the same one under a new \
+         name, give it the dedup scope it had",
+        path.display(),
+        others.join("`, `")
+    )))
+}
+
 /// **Say that there is no history**: begin an empty ledger at `path`, for a [`Reconciler`](super::Reconciler) whose external effects were never carried out before. Done once, by
-/// whoever knows that; refused where anything stands at the path, an empty file and one that cannot be read included, and the refusal says which.
+/// whoever knows that; refused where anything stands at the path, an empty file and one that cannot be read included, and the refusal says which; and where its directory is not
+/// there, which is what a volume that is not mounted looks like.
 ///
 /// **Do not put this in front of every open.** A program that does so says at each start that there is no history, also on the day the ledger was lost, and then sends
 /// every effect of the past again. `mycelium effects new <ledger>` is this, for an operator's hand.
@@ -115,13 +139,13 @@ fn place(path: &Path, file: &[u8]) -> Result<(), ExternalRefusal> {
     if path.symlink_metadata().is_ok() {
         return Err(refuse());
     }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+        return Err(failed("begin", path, format!("the directory {} is not there. If it is on a volume, mount that first; otherwise make it", dir.display())));
+    }
     let mut beside = path.as_os_str().to_owned();
     beside.push(format!(".{}.tmp", std::process::id()));
     let beside = PathBuf::from(beside);
     let placed = (|| {
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            mycelium_core::persistence::create_dir_all_synced(dir)?;
-        }
         let mut f = mycelium_core::owner_only::create(&beside)?;
         f.write_all(file)?;
         f.sync_all()?;
@@ -161,7 +185,8 @@ fn is_2_x(path: &Path) -> Result<bool, ExternalRefusal> {
 }
 
 /// **Bring over the history of the ledger that a 2.x release wrote at `from`**, into a ledger of this release at `to`: offline, with neither in use. It reads `from` whole or
-/// writes nothing, and never changes it. Run again it changes nothing ([`Imported::already`]). `dry`: say what it would do, and write nothing.
+/// writes nothing, and never changes it. **The age of an unknown outcome counts from the import**: its probe budget was set for a node that runs, and by now would be spent before
+/// the first probe. The probes that 2.x made still count. Run again it changes nothing ([`Imported::already`]). `dry`: say what it would do, and write nothing.
 /// `mycelium effects import` is this, for an operator's hand.
 pub fn import_2_x(from: impl AsRef<Path>, to: impl AsRef<Path>, dry: bool) -> Result<Imported, ExternalRefusal> {
     let (from, to) = (from.as_ref(), to.as_ref());
@@ -179,12 +204,16 @@ pub fn import_2_x(from: impl AsRef<Path>, to: impl AsRef<Path>, dry: bool) -> Re
         return Err(failed("import", from, "it holds no record. If no external effect was ever carried out, say so with `mycelium effects new`"));
     }
     let count = records.len() as u64;
+    let now_ms = mycelium_core::sim_seam::wall_now_ms();
     // The last record of an operation is how it stands.
     let mut last: BTreeMap<String, Stored> = BTreeMap::new();
     for mut r in records {
         // Sent, and no answer written: its outcome is not known.
         if r.state == "prepared" {
             r.state = "unknown".into();
+        }
+        if r.state == "unknown" {
+            r.first_unknown_at_ms = Some(now_ms);
         }
         last.insert(r.operation_id.clone(), r);
     }
@@ -246,7 +275,11 @@ fn told(i: &Imported, from: &str, to: &str, dry: bool) -> String {
     if i.unknown.is_empty() {
         said.push_str("\nNo operation is of unknown outcome");
     } else {
-        said.push_str(&format!("\n{} of unknown outcome. Ask the destination what became of each, with a probe or by hand; none is sent again as new:", i.unknown.len()));
+        said.push_str(&format!(
+            "\n{} of unknown outcome. Ask the destination what became of each, with a probe or by hand; none is sent again as new. The time a probe may take (`max_age_ms`) counts \
+             from this import:",
+            i.unknown.len()
+        ));
         for op in &i.unknown {
             said.push_str(&format!("\n  {op}"));
         }
@@ -312,6 +345,12 @@ mod tests {
         let once = std::fs::read(&new).unwrap();
         assert_eq!(import_2_x(&old, &new, false).unwrap(), Imported { already: true, ..found });
         assert!(once == std::fs::read(&new).unwrap() && before == std::fs::read(&old).unwrap(), "nothing is changed");
+        // The fixture is of the day it was written, and its budget is an hour.
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let imported = read_journal(&new).unwrap();
+        for r in imported[1..].iter().map(|f| serde_json::from_slice::<Stored>(f).unwrap()).filter(|r| r.state == "unknown") {
+            assert!(now - r.first_unknown_at_ms.unwrap() < 600_000, "{}: its age counts from the import", r.operation_id);
+        }
 
         let r = open(&new).unwrap();
         let idem = || EffectClass::Idempotent { compensation: None };
@@ -345,6 +384,8 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         assert!(why(open(&path)).contains("is empty"));
         let refused = |path: &Path| declare_new(path).unwrap_err().to_string();
+        let unmounted = d.join("volume/ledger.journal");
+        assert!(refused(&unmounted).contains("mount") && !d.join("volume").exists(), "a directory is not made in place of a volume");
         assert!(refused(&path).contains("an empty file stands there"));
         std::fs::write(&path, frame(b"{}").unwrap()).unwrap();
         assert!(why(open(&path)).contains("does not say where its history begins"));
@@ -352,6 +393,27 @@ mod tests {
         declare_new(&path).unwrap();
         assert!(refused(&path).contains("a ledger stands there"));
         open(&path).unwrap().apply(&effect("op-1", b"5", EffectClass::Irreversible), None).await.unwrap();
+        // Another destination's ledger knows nothing of this one's effects.
+        struct Orders;
+        impl ExternalDestination for Orders {
+            fn identity(&self) -> &str { "orders" }
+            fn dedup_scope(&self) -> &str { "orders" }
+            fn host(&self) -> Option<&str> { None }
+            fn send(&self, _: &IdempotencyKey, _: &Effect) -> Result<DestinationCommit, EffectRefusal> { unreachable!() }
+            fn observe(&self, _: &IdempotencyKey) -> ProbeAnswer { ProbeAnswer::Unknown }
+        }
+        let others = || Reconciler::open(&path, Arc::new(Orders), EgressPolicy::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let why = loop {
+            match others() {
+                Err(ExternalRefusal::NoHistory(why)) => break why,
+                // The reconciler above lets go of the file as its writer ends.
+                Err(e) if std::time::Instant::now() < deadline => { let _ = e; tokio::time::sleep(std::time::Duration::from_millis(10)).await }
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("opened"),
+            }
+        };
+        assert!(why.contains("`payments`") && why.contains("`orders`"), "{why}");
         #[cfg(unix)]
         {
             let link = d.join("link.journal");

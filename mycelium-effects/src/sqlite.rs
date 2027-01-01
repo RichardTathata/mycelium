@@ -87,6 +87,9 @@ pub struct ImportedRows {
     pub operations: u64,
     /// The database was marked already, and nothing was written.
     pub already: bool,
+    /// **The file may lack its last operations**: it is of SQLite's write-ahead mode, and no `-wal` lay beside it. That is as it should be after the last connection was closed in
+    /// order; of a file that was copied while it was in use, what stood in the `-wal` is lost, and would be carried out again.
+    pub without_its_wal: bool,
 }
 
 /// What a database holds of ours.
@@ -99,6 +102,16 @@ fn holds(conn: &Connection) -> rusqlite::Result<Holds> {
     let table = |name: &str| conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", params![name], |_| Ok(())).optional().map(|t| t.is_some());
     let form = if table("effects_history")? { conn.query_row("SELECT form FROM effects_history", [], |r| r.get(0)).optional()? } else { None };
     Ok(Holds { dedup: table("effects_dedup")?, form })
+}
+
+/// Whether the file is of SQLite's write-ahead mode and has no `-wal` beside it. Asked before it is opened, which makes one.
+fn without_its_wal(path: &Path) -> std::io::Result<bool> {
+    let mut header = [0u8; 20];
+    std::io::Read::read_exact(&mut std::fs::File::open(path)?, &mut header)?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    // Bytes 18 and 19, the file format's write and read version, are 2 in that mode.
+    Ok(header[18] == 2 && !Path::new(&wal).exists())
 }
 
 /// The database at `path`, which is never made here.
@@ -117,7 +130,7 @@ impl SqliteDestination {
         let path = path.as_ref().to_path_buf();
         let no_history = |why: &str| Err(OpenError::NoHistory(format!("{} {why}", path.display())));
         if !path.exists() {
-            return no_history("is not there. If no operation was ever committed at this destination, say so once with `SqliteDestination::declare_new`; if one was, put the database back");
+            return no_history("is not there. If an operation was ever committed at this destination, put the database back: is its volume mounted, is the path right? Only if none ever was, say so once with `SqliteDestination::declare_new`");
         }
         match holds(&existing(&path)?)? {
             Holds { dedup: true, form: Some(FORM) } => Ok(Self { path, identity: identity.into(), handler }),
@@ -141,8 +154,8 @@ impl SqliteDestination {
             Ok(m) if m.len() == 0 => return refused("an empty file stands there, which may be what is left of a database"),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(parent) = path.parent() {
-                    let _ = mycelium::owner_only::create_dir_all(parent);
+                if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+                    return refused(&format!("the directory {} is not there. If it is on a volume, mount that first; otherwise make it", dir.display()));
                 }
                 // The node's user's alone, and so are the files SQLite puts beside it.
                 if let Err(e) = mycelium::owner_only::open(std::fs::OpenOptions::new().write(true).create_new(true), path) {
@@ -171,6 +184,7 @@ impl SqliteDestination {
         if !path.exists() {
             return refused("it is not there".into());
         }
+        let without_its_wal = without_its_wal(path).unwrap_or(false);
         let mut conn = existing(path)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let held = holds(&tx)?;
@@ -194,7 +208,7 @@ impl SqliteDestination {
             }
         }
         match held.form {
-            Some(FORM) => return Ok(ImportedRows { operations, already: true }),
+            Some(FORM) => return Ok(ImportedRows { operations, already: true, without_its_wal }),
             Some(form) => return refused(format!("it keeps its history in form {form}, of a later release")),
             None => {}
         }
@@ -202,7 +216,7 @@ impl SqliteDestination {
             tx.execute_batch(&format!("{HISTORY}; INSERT INTO effects_history VALUES (1, {FORM}, 'imported from 2.x');"))?;
             tx.commit()?;
         }
-        Ok(ImportedRows { operations, already: false })
+        Ok(ImportedRows { operations, already: false, without_its_wal })
     }
 
     /// Where the database lives.
@@ -333,6 +347,7 @@ mod tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         dir.join("effects.sqlite")
     }
 
@@ -534,11 +549,11 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(open(), Err(OpenError::NoHistory(why)) if why.contains("import_2_x")));
         assert!(matches!(SqliteDestination::declare_new(&path), Err(OpenError::Refused(why)) if why.contains("import_2_x")));
-        assert_eq!(SqliteDestination::import_2_x(&path, true).unwrap(), ImportedRows { operations: 2, already: false });
+        assert_eq!(SqliteDestination::import_2_x(&path, true).unwrap(), ImportedRows { operations: 2, already: false, without_its_wal: false });
         assert!(before == std::fs::read(&path).unwrap() && open().is_err(), "a dry run writes nothing");
-        assert_eq!(SqliteDestination::import_2_x(&path, false).unwrap(), ImportedRows { operations: 2, already: false });
+        assert_eq!(SqliteDestination::import_2_x(&path, false).unwrap(), ImportedRows { operations: 2, already: false, without_its_wal: false });
         let once = std::fs::read(&path).unwrap();
-        assert_eq!(SqliteDestination::import_2_x(&path, false).unwrap(), ImportedRows { operations: 2, already: true });
+        assert_eq!(SqliteDestination::import_2_x(&path, false).unwrap(), ImportedRows { operations: 2, already: true, without_its_wal: false });
         assert!(once == std::fs::read(&path).unwrap(), "a second import changes nothing");
         let d = open().unwrap();
         assert_eq!(d.apply(&effect("order-1", 2, b"apples")).unwrap().dedup, DedupOutcome::Replayed);
@@ -550,6 +565,23 @@ mod tests {
 
     /// **A lost or replaced database is refused, and none is made in its place**, at an open and under a destination that is open. Each refusal of `declare_new` says what
     /// stands there. Seen failing first: an empty database was made, and the operation was carried out again.
+    /// **A copy made without its write-ahead log says so**: the import reads what is there, finds the last operation missing, and warns. Seen failing first: it said two of three, and
+    /// nothing else.
+    #[test]
+    fn a_database_copied_without_its_wal_is_warned_about() {
+        let path = temp("copied");
+        let live = Connection::open(&path).unwrap();
+        live.pragma_update(None, "journal_mode", "wal").unwrap();
+        live.execute_batch(&format!("{DEDUP}; INSERT INTO effects_dedup VALUES ('a', 1, 'a#1', 1), ('b', 2, 'b#1', 2);")).unwrap();
+        live.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        live.execute("INSERT INTO effects_dedup VALUES ('c', 3, 'c#1', 3)", []).unwrap();
+        let copy = path.with_file_name("copy.sqlite");
+        std::fs::copy(&path, &copy).unwrap();
+        assert_eq!(SqliteDestination::import_2_x(&copy, true).unwrap(), ImportedRows { operations: 2, already: false, without_its_wal: true });
+        // In place, its log beside it, all three are read.
+        assert_eq!(SqliteDestination::import_2_x(&path, true).unwrap(), ImportedRows { operations: 3, already: false, without_its_wal: false });
+    }
+
     #[test]
     fn a_database_that_is_gone_or_replaced_is_refused_and_not_made_anew() {
         let path = begun("gone");

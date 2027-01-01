@@ -427,7 +427,7 @@ struct Ledger {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Stored {
     pub(super) operation_id: String,
-    dedup_scope: String,
+    pub(super) dedup_scope: String,
     class: String,
     compensation: Option<String>,
     content_hash: u64,
@@ -435,7 +435,7 @@ pub(super) struct Stored {
     pub(super) state: String,
     probes: u32,
     retries: u32,
-    first_unknown_at_ms: Option<u64>,
+    pub(super) first_unknown_at_ms: Option<u64>,
     prepared_at_ms: u64,
     max_probes: u32,
     max_age_ms: u64,
@@ -509,7 +509,7 @@ impl Stored {
 impl Ledger {
     /// Open the ledger at `path`: the journal first (ownership, then the torn-tail repair), then the fold. The
     /// journal's writer is spawned on the current tokio runtime, so a reconciler is opened where it will run.
-    fn open(path: &Path) -> Result<Self, ExternalRefusal> {
+    fn open(path: &Path, scope: &str) -> Result<Self, ExternalRefusal> {
         super::history::there(path)?;
         let journal = Journal::open(path, "effects/ledger").map_err(|e| ExternalRefusal::Ledger(format!("open {}: {e}", path.display())))?;
         let mut records = HashMap::new();
@@ -528,6 +528,7 @@ impl Ledger {
                 }
             }
         }
+        super::history::is_of(path, scope, records.values())?;
         Ok(Self { journal, records: std::sync::Mutex::new(records) })
     }
 
@@ -895,14 +896,15 @@ impl<D: ExternalDestination + 'static> crate::agent::exposure::ExposureSource fo
 
 impl<D: ExternalDestination> Reconciler<D> {
     /// Open a reconciler over the ledger at `ledger_path` (a journal file of this reconciler's own; a second
-    /// owner is refused by name, a frame the ledger cannot read refuses the open, and so does a ledger that is not there:
-    /// [`declare_new`](super::history::declare_new)), for one destination,
+    /// owner is refused by name, a frame the ledger cannot read refuses the open, and so does a ledger that is not there,
+    /// [`declare_new`](super::history::declare_new), or that holds records and none of this destination's dedup scope), for one destination,
     /// under one egress policy. **Needs a tokio runtime**: the ledger's writer is spawned there, so a reconciler is
     /// opened where it will run — and re-opened after that runtime is gone, as a restarted node re-opens its WAL.
     pub fn open(ledger_path: impl AsRef<Path>, destination: Arc<D>, egress: EgressPolicy) -> Result<Self, ExternalRefusal> {
+        let ledger = Ledger::open(ledger_path.as_ref(), destination.dedup_scope())?;
         Ok(Self {
             destination,
-            ledger: Ledger::open(ledger_path.as_ref())?,
+            ledger,
             egress,
             counts: Arc::new(RefusalCounts::default()),
             #[cfg(all(feature = "gateway", feature = "tls"))]

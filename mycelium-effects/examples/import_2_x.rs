@@ -5,7 +5,9 @@
 //! cargo run -p mycelium-effects --example import_2_x -- orders.sqlite --write    # does it
 //! ```
 //!
-//! Stop what uses the database, and copy it, first. The tables of your application are not touched. With no argument it makes a small 2.x database and imports
+//! Without the source: `cargo install --git https://github.com/RichardTathata/mycelium --tag v3.0.0 --example import_2_x mycelium-effects`, then `import_2_x orders.sqlite`.
+//!
+//! Stop what uses the database, and copy it with SQLite's own backup (`sqlite3 orders.sqlite ".backup copy.sqlite"`), first. The tables of your application are not touched. With no argument it makes a small 2.x database and imports
 //! that one, so that you see what it says.
 
 use mycelium_effects::SqliteDestination;
@@ -27,6 +29,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn import(path: &Path, write: bool) -> Result<(), Box<dyn std::error::Error>> {
     let found = SqliteDestination::import_2_x(path, !write)?;
     println!("{}: {} committed operations read", path.display(), found.operations);
+    if found.without_its_wal {
+        println!(
+            "WARNING: it is of SQLite's write-ahead mode and no {}-wal lies beside it. If this is a copy made while the database was in use, its last operations are missing: copy it again with \
+             SQLite's backup, or with its -wal. If every connection was closed before, all is here",
+            path.display()
+        );
+    }
     println!("{}", match (found.already, write) {
         (true, _) => "imported already; nothing was written",
         (false, true) => "imported: a 3.0 node answers each of them `Replayed`",

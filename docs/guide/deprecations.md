@@ -13780,28 +13780,42 @@ again. Now that is refused.
 **Before you stop the last 2.x node.** 3.0 starts with an empty KV, so what was remembered there is gone. Go through these:
 
 1. **The tuple space: the queue must be empty.** An effect that was committed under 2.x is not recognised: its operation was `tuple/{ns}/{stage}/{number}`, and is now
-   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* `depth()` shows nothing queued
-   and nothing in flight at any stage.
+   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* `GET /gateway/tuple/depth`, or
+   `depth()`, shows nothing queued and nothing in flight at any stage.
 2. **Commitments: none may be open.** An award is in the KV, so a requirement announced again in 3.0 is awarded again. *Done when* each requirement with an award has its report
    (`reports`), and the rest are closed (`close`). Write down what was awarded and not reported: whoever did it must say whether it was done.
 3. **Schedules: which slot has run.** The record of the last run is in the KV, so a 3.0 holder runs the slot that is due when it starts. Its operation is the same as in 2.x,
    `sched/{id}/{slot}`, so work that goes through a history imported below is not done twice. For other work, stop 2.x just before a slot is due and start 3.0 after it was, or accept one
    run more. *The slot due now* is `(seconds since 1970 − phase_secs) / period_secs`, rounded down. *Has it run?* Look for its operation at the destination.
 4. **What your application remembers in the KV**, such as a key that says that something was done: export it, and write it into 3.0 before the application starts.
-5. **Stop the applications that carry out effects, then the nodes.** Copy each ledger and each database.
+5. **Stop the applications that carry out effects, then the nodes.** Copy each ledger; a file is enough. Copy each database **with every connection closed, through SQLite's backup**
+   (`sqlite3 orders.sqlite ".backup copy.sqlite"`), or with its `-wal` beside it: what stands in the `-wal` alone is missing from the file, and would be carried out again. The import warns
+   where it may be.
 
 **Then, for each ledger and each database:**
 
 ```text
 mycelium effects import effects-2.x.journal effects.journal --dry-run
 mycelium effects import effects-2.x.journal effects.journal
-cargo run -p mycelium-effects --example import_2_x -- orders.sqlite
-cargo run -p mycelium-effects --example import_2_x -- orders.sqlite --write
+
+cargo install --git https://github.com/RichardTathata/mycelium --tag v3.0.0 --example import_2_x mycelium-effects
+import_2_x orders.sqlite
+import_2_x orders.sqlite --write
 ```
 
+- Run them as the node's user, in a directory it may write to: what they write is that user's alone.
+- **Point the application at the new ledger.** The old path is refused. A database keeps its path.
+
 - Each says how many records and operations it read. One that it cannot read whole it refuses, and writes nothing. Run again it changes nothing. The 2.x ledger stays as it was.
-- **It lists the operations of unknown outcome**: sent, with no answer on record. 3.0 never sends them as new. Probe each (`Reconciler::probe`), or ask the destination yourself.
+- **It lists the operations of unknown outcome**: sent, with no answer on record. 3.0 never sends them as new. Probe each (`Reconciler::probe`), or ask the destination yourself. The time
+  that a probe may take, `max_age_ms`, counts from the import; the probes that 2.x made still count.
 - A ledger that ends inside a record is refused: open it once with 2.x, which repairs it.
+
+**What no import can tell you.**
+
+- **An older copy, or a second import after 3.0 has worked, forgets what was done since**, and that is done again. Ask the destination what it has before you put a copy in place.
+- A ledger that holds records, and none of the destination that opens it, is refused. One with no record yet does not say whose it is.
+- A database file that is replaced under a running destination is taken as it is: an operation that it does not hold is carried out.
 
 **Not yours to do:** a grant of 2.x does not verify in a 3.0 fleet, so nothing runs under one again; whoever needs it asks again. An `[[activation]]` runs its command again on the new directory, as it does on every new host.
 
