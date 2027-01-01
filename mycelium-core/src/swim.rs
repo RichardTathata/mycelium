@@ -666,7 +666,8 @@ pub async fn run_swim_listener(
             }
             // `changed()` (not `wait_for`) avoids holding a !Send watch guard across the
             // await; shutdown is monotonic false→true, so any change means stop.
-            _ = shutdown_rx.changed() => break,
+            // The state, not a change of it; the block lets its guard go before the arm runs.
+            _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
         }
     }
     alive.store(false, Ordering::Relaxed);
@@ -777,7 +778,8 @@ pub async fn run_swim_prober(
     loop {
         tokio::select! {
             biased;
-            _ = shutdown_rx.changed() => break,
+            // The state, not a change of it; the block lets its guard go before the arm runs.
+            _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
             _ = ticker.tick() => {
                 ticks = ticks.wrapping_add(1);
                 let round = ProberRound {
