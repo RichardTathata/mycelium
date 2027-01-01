@@ -71,7 +71,7 @@
 1 src/agent/call_soak_tests.rs jsonwebtoken::encode
 1 src/agent/client_grant_tests.rs mycelium_core::sig::forge::raw  # a possession proof in no envelope, to see it refused at /mcp
 1 src/agent/client_sig_tests.rs mycelium_core::sig::forge::raw  # a call signed in no envelope, refused at the door and the provider
-1 src/agent/consent_decision_tests.rs mycelium_core::sig::forge::raw  # removals and cohorts, not in the envelope yet, under a consent key
+1 src/agent/consent_decision_tests.rs mycelium_core::sig::forge::raw  # a cohort declaration signed bare by a consent key, carried as an Ed25519 signature, to show it is refused
 1 src/agent/endorsement_tests.rs mycelium_core::unenveloped::sign_kv_update  # one frame as a peer without an endorsed key sends it, to see what the door does
 1 src/agent/exchanged_token.rs jsonwebtoken::decode
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode

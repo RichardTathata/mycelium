@@ -170,7 +170,7 @@ sections of this page describe signatures a later change converts. The rules a c
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **Nothing signs bytes it is handed** (3.0, §309). What is not in the envelope, a KV write, an identity proof and a DPoP proof, is made by
   `mycelium_core::unenveloped`, one function for each, from typed fields, with the tag put there by the function. A new function that took a message would
-  bring back what `sign_with_identity` was. The signature-sites check lists each caller of these and of `tls::sign_bytes` under them.
+  bring back raw signing by another name. The role claim and the CA's commitment are still signed raw, until they are in the envelope. The signature-sites check lists each caller of these and of `tls::sign_bytes` under them.
 - **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
   (`sim_seam::input_bytes`).
 - **A new domain** is a line of `registry!` and a line of `tests/fixtures/sig-v3/generate.py`'s own table; the test

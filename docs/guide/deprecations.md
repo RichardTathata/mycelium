@@ -2904,7 +2904,7 @@ possession proof signed by its client key.
   `TrustedExternalIssuers` gained `set_client_key(issuer, issued, key)` (it replaces a held key only with a newer
   issuance), `client_key` and `verify_client`. A clone of a `SharedExternalIssuers` is the same set. An attached
   execution authority's set is fed each client principal's current key. A client key verifies a grant holder's
-  possession proof and nothing else: `verify_signed_by` reads configured keys only, so no mandate, checkpoint, cohort
+  possession proof and nothing else: `verify_signed_by` (gone in 3.0.0, §309; `verify_record_by` now) reads configured keys only, so no mandate, checkpoint, cohort
   declaration, head, record or removal verifies under one.
 - **The digest a grant binds** is still the mandate `arguments_digest`, which differs across languages for floats in
   exponent form. That defect is open as `identity-and-lifecycle.md` §9 O1.
@@ -9297,7 +9297,7 @@ unauthorised advertiser. Now:
 
 - **A policy reaches beyond `resolve` only when signed by a configured capauthz authority.** A node names its
   authorities with `with_capauthz_authorities(authorities, external)` — the shape of `with_membership_authorities`:
-  issuers verified through configured keys only (`verify_signed_by`, `Authenticity::Current`), never a client's and
+  issuers verified through configured keys only (`verify_signed_by`, since 3.0.0 `verify_record_by`; `Authenticity::Current`), never a client's and
   never the writer's own. The signature binds the path (`ns`, `name`), the roles, the issuer and the time. An operator
   holding an authority's key writes with `set_capability_authz_signed`; `set_capability_authz` (and the consensus path)
   signs only where an authority is this node's own member issuer (`member:{this node}`), and otherwise writes the
@@ -13829,7 +13829,7 @@ was the caller's to say, and anybody who could hand the caller bytes could say i
 | You had | Now |
 |---|---|
 | `agent.sign_with_identity(bytes)` | `agent.sign_app("name", bytes)`: signed as `app/name`, in the node's fleet |
-| `tls::verify_bytes(&key, bytes, &sig)` on such a signature | `sig::verify_app(fleet, &AppName::new("name")?, &keys, bytes, &sig)`, with the fleet's id (`GossipAgent::fleet_id`) and the keys you trust for that node |
+| `tls::verify_bytes(&key, bytes, &sig)` on such a signature | `sig::verify_app(fleet, &AppName::new("name")?, &keys, bytes, &sig)`, with the fleet's id (`GossipAgent::fleet_id`) and the keys that `GossipAgent::trusted_identity_keys` gives for that node. Ask for them at each check and do not keep them: a key can be revoked |
 
 `knowledge::issuer::verify_signed_by` is gone too: nothing in the library is signed in the form it read. For a member's or an authority's record use
 `verify_record_by` with the record's domain, for an application's data `sig::verify_app`.

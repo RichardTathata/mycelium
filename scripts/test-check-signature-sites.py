@@ -207,7 +207,7 @@ def projects_no_lint_reaches() -> None:
         })
         subprocess.run(['git', 'init', '-q', root], check=True)
         expect('a project with no signing, unlinted', sites.unlinted_projects(root, []) == [], sites.unlinted_projects(root, []))
-        for line in ('use ed25519_dalek::Signer;', 'ring::signature::x();'):
+        for line in ('use ed25519_dalek::Signer;', 'ring::signature::x();', 'let _ = mycelium_core::unenveloped::sign_dpop_proof(&t.signing_key(), "", 0, 0, None);'):
             write(root, {'fuzz/fuzz_targets/deep/t.rs': line + '\n'})
             faults = sites.unlinted_projects(root, [])
             expect(f'an unlinted project that holds: {line}', len(faults) == 1 and faults[0].startswith('fuzz/fuzz_targets/deep/t.rs:1:'), faults)

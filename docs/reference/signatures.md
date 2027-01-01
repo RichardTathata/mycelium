@@ -438,6 +438,8 @@ No function of a node signs bytes as they are handed over. A software consent ke
 | A KV write in gossip (`SignedData`) | `mycelium.kv/update/1` · `u32` length · the write without its remaining hops | the wire's form |
 | A node's identity proof | `mycelium.identity/proof/1` · `u32` length · its 32-byte keys, one after another | read with the KV's identity records |
 | A DPoP proof | a JWT of type `dpop+jwt` | RFC 9449; an identity provider reads it |
+| A member's role claim | the claim's bytes, with no tag | not moved into the envelope yet |
+| A CA's commitment to its successor | `mycelium/ca-commit/v1` · a zero byte · the 32-byte id of the predecessor · the SHA-256 of the successor's certificate | not moved into the envelope yet |
 | Certificates, TLS handshakes, an identity provider's tokens | X.509, TLS, JWT | other standards |
 
 [`unenveloped.rs`](../../mycelium-core/src/unenveloped.rs) makes the first three, one function for each, from the record's fields: it puts the tag

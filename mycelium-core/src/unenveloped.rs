@@ -1,6 +1,7 @@
-//! **The three signatures of this library that are not in the signing envelope** ([`crate::sig`]): a KV write's in gossip and a node's identity
+//! **Three signatures of this library that do not belong in the signing envelope** ([`crate::sig`]): a KV write's in gossip and a node's identity
 //! proof, whose forms are 2.x's, and the DPoP proof an outside identity provider reads (RFC 9449). Everything else that is signed
-//! is signed there, an application's own data with `GossipAgent::sign_app`.
+//! is signed there, an application's own data with `GossipAgent::sign_app`. Two are still to move there, and sign raw bytes where they are
+//! made: a member's role claim (`SignedRoleClaim` in `mycelium`) and a CA's commitment to its successor ([`CaCommitment`](crate::tls::CaCommitment)).
 //!
 //! Each function here makes or checks one kind of record, from its typed fields, and lays out the signed message itself, its tag first. None
 //! takes a message. They are public, and hidden from the documentation, because `mycelium` and this crate are two crates; they are

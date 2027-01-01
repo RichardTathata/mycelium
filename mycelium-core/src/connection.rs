@@ -6,7 +6,6 @@ use crate::framing::{
     GossipUpdate, SyncEntry, WireMessage, ANTI_ENTROPY_NONCE, DATA_TAG,
     NONCE_OFFSET, TTL_OFFSET,
 };
-#[cfg(feature = "tls")]
 use crate::signal::{parse_own_grp_key, Signal, SignalScope};
 use crate::store::{apply_and_notify_reporting, intern_key, store_hash_acc};
 use crate::node_id::NodeId;
