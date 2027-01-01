@@ -18,9 +18,10 @@ among nodes that could not hand it over. The caller now opens a link of its own,
 
 - **Test under four processes at once.** One test process on an idle machine showed no double run in a rule that ran requests
   twice in one to six runs of 16 under load. A rule about where a call goes is compared with the code before it, in turn, under one load.
-- **A writer may give a call back only at a first contact.** Four versions of "a peer that shows life has turned this node away, so
-  its calls go to relays" (#1198) ran requests twice in 6, 3, 1 and 3 runs of 16: a peer that restarts looks the same as one that turns
-  this node away. What is left is a fact, not a judgement: this process has never had a connection to the peer.
+- **What made a rule for #1198 run requests twice was the copies, not the rule.** Four versions of "a peer that shows life has turned this
+  node away, so its calls go to relays" ran requests twice in 6, 3, 1 and 3 runs of 16: a peer that restarts looks the same as one that
+  turns this node away. Since a call names the process it is for (#1221), a relay's copy cannot run in the next one; so a peer outside
+  the set is called through relays when its dial fails, met before or not. A call that names none stays for the next dial.
 - **The load gate found what the quiet run did not**: a configured node that has not started leaves the forwarding set at the first
   health tick, so a rule for "peers outside the set" was one for every fleet's start. Forced in the test, it failed 13 times of 13.
 - A stopping node held its SWIM port for 275 ms past `shutdown()`, by a probe in flight, and answered probes meanwhile.
