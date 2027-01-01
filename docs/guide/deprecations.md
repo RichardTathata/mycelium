@@ -236,6 +236,7 @@ the notice.
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
+| 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
@@ -13484,8 +13485,7 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 | `GET /gateway/audit`: `streams[].verified`, `streams[].segments.verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing`; `segments.signed_and_linked` |
 | `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
 
-**Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline
-command are a change of their own. A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
+**Not covered.** What nobody but the node saw before a theft ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)). A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
 ([what-is-proven](../operations/what-is-proven.md#audit-standing-outside-the-fleet)).
 
 **Who is affected.** Whoever reads, exports, verifies or prunes the audit log.
@@ -13622,6 +13622,29 @@ refused as that.
 
 - ***Check:*** `cargo test --lib --features compliance -- standing_tests capauthz_door_tests authority::tests`; `cargo test -p mycelium-core --features tls --lib tls::standing`.
 - **Code:** `mycelium-core/src/tls/standing.rs`, `src/agent/standing.rs`, `src/authority.rs`.
+
+## 291. Other nodes note each audit stream, and a stream can be checked from a file (3.0.0)
+
+**What changed.**
+
+- **Every node with `[tls]` and `compliance` notes three or so other nodes' audit streams in its own**, every six hours where there is something new: a record with the target `audit/witness` and the
+  principal `mycelium`, which says the seq and the hash it saw, and when. `audit_witness_secs` sets how often; `0` stops this node's notes.
+- **A record can stand as `witnessed`**, on the word of other nodes, where it stood on the node's own word or not at all ([the table](../operations/audit.md#3-verifying-evidence)).
+- **A stream says where it went on to**, if this node saw more of it than is here: `seen_beyond`, in `GET /gateway/audit` and `AuditTally` ([why](../operations/audit.md#when-the-newest-records-are-taken-away)).
+- **`mycelium audit evidence`** writes a stream to a file, and **`mycelium audit verify`** checks it with the CA's certificate and nothing else. The file holds [all the log says, and names of other nodes](../operations/audit.md#a-file-that-proves-itself).
+- **`mycelium audit note`**, or `POST /gateway/audit/note` with the new scope `audit:write`, asks for notes now.
+
+**Why.** After a theft nobody but the robbed node could say what its log had been, and nobody without a node could check any of it.
+
+**What you do.** Nothing for the notes. A program that counts the records of a stream, or expects none but its own, leaves out those with the target `audit/witness`, as it does `audit/key`. For an auditor: give them the CA's
+certificate by another way than the file.
+
+**Who is affected.** Whoever reads `sys/audit/`, the sink or `GET /gateway/audit` record by record. On every node of a fleet of 100 the notes take about 0.3 MB a day.
+
+**Will the compiler tell me?** **No.** `AuditBasis` and `AuditTally` are `#[non_exhaustive]`.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_witness audit_evidence`; `cargo test --features compliance --test audit_offline`.
+- **Code:** `src/agent/audit_witness.rs` (`round`, `ask_now`), `src/agent/audit_evidence.rs` (`evidence`, `verify_evidence`), `src/audit_cli.rs`.
 
 ## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
 

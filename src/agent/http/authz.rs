@@ -465,6 +465,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/llm/stream"          => "llm:invoke",
         // Audit trail (WS2)
         "/gateway/audit"               => "audit:read",
+        "/gateway/audit/evidence"      => "audit:read",
+        "/gateway/audit/note"          => "audit:write",
         "/gateway/audit/branch"        => "identity:write",
         "/gateway/records/decision/{sha256}" => "audit:read",
         "/gateway/records/evidence/{sha256}" => "audit:read",

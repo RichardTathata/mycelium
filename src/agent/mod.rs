@@ -222,6 +222,10 @@ pub(crate) mod audit;
 #[cfg(feature = "compliance")]
 pub(crate) mod audit_history;
 #[cfg(feature = "compliance")]
+pub(crate) mod audit_witness;
+#[cfg(feature = "compliance")]
+pub(crate) mod audit_evidence;
+#[cfg(feature = "compliance")]
 pub(crate) mod audit_start;
 /// Key revocation: validated under `tls` (every verifier of a node's key consults it — post-360 plan
 /// row Q); issued under `compliance`.
@@ -409,6 +413,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.explain",
     "sys.replica-sync.v1",
     "sys.call-cancel.v1",
+    "sys.audit-note.v1",
     "sys.audit-head.v1",
     "sys.process-ask.v1",
     "sys.process-is.v1",
@@ -579,6 +584,10 @@ pub use audit::{
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
     AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
 };
+#[cfg(feature = "compliance")]
+pub use audit_evidence::{verify_evidence, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA};
+#[cfg(feature = "compliance")]
+pub use audit_witness::{AskedNote, WitnessNote, WITNESS_TARGET};
 #[cfg(feature = "compliance")]
 pub use audit_start::{AuditSealed, ExplainedBranch, BRANCH_TARGET};
 #[cfg(feature = "compliance")]
@@ -3729,6 +3738,24 @@ impl GossipAgent {
     /// it before.
     pub fn audit_history(&self, node: &NodeId) -> Vec<JudgedRecord> {
         audit::judged_stream(&self.task_ctx, node).records
+    }
+
+    /// What other nodes say they saw of `node`'s audit stream, as of this node's last look (at most ten minutes ago). Each is one
+    /// member's word.
+    pub fn audit_notes(&self, node: &NodeId) -> Vec<WitnessNote> {
+        self.task_ctx.audit_history.notes_on(&self.task_ctx, node)
+    }
+
+    /// `node`'s audit stream as this node holds it, as **a file that proves itself**: with the certificates, revocations and witnesses' notes
+    /// that [`verify_evidence`](crate::verify_evidence) needs beside the CA's certificate, and nothing else.
+    pub fn audit_evidence(&self, node: &NodeId) -> String {
+        audit_evidence::evidence(&self.task_ctx, node)
+    }
+
+    /// Ask three other nodes to note this node's audit stream **now**, as before planned work: the seq asked about, and what each
+    /// answered. What is noted is provable to others even if this node's key is stolen a minute later.
+    pub async fn audit_note_now(&self) -> Result<(u64, Vec<AskedNote>), crate::error::GossipError> {
+        audit_witness::ask_now(&self.task_ctx).await.map_err(|reason| crate::error::GossipError::InvalidField { field: "audit", reason })
     }
 
     /// **Say in this node's own log that a second history of it was its own too**, and why: the two processes, the restored backup, the restart without

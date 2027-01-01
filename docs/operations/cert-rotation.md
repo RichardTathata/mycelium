@@ -518,7 +518,8 @@ new CA and a restart of every node. What this release changes, and an operator s
   copy the file to nodes only after it has. What to know:
   - **the audit history, before the old CA is dropped.** Once no node trusts the old CA, a node that did not see the records signed under it cannot check
     them, and no setting changes that. So first let every node that must be able to check the history be up for ten minutes, with `[persistence]`, or export
-    the history with its certificates ([audit.md](audit.md#after-the-fleets-ca-was-replaced));
+    the history with its certificates ([audit.md](audit.md#after-the-fleets-ca-was-replaced)). An evidence file taken now can be checked for good with the old CA's certificate
+    (`mycelium audit evidence`), so keep that certificate;
   - a node holding a commitment needs `[persistence]`, and refuses to start without it, naming it;
   - **the node's certificate directory must be on a file system with hard links** (FAT, exFAT and some SMB mounts
     have none): a pin is published by hard link, so that "the first commitment from this CA" cannot be replaced by a

@@ -105,6 +105,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An audit log can be checked from a file** (2026-12-27, `deprecations.md` §291): `mycelium audit evidence` writes a node's stream with its certificates, revocations and notes, and `mycelium audit
+  verify <file> --ca <ca-cert.pem>` checks it with no node and no network. The report names the CA of each signer, and says what the file does not show.
+- **Other nodes note each audit stream in their own**, every six hours (`audit_witness_secs`) or when asked (`mycelium audit note`), so that after a theft a record
+  can stand on more than the robbed node's word.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.

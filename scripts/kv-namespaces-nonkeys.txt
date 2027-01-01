@@ -103,6 +103,7 @@ catalogue/withdrawal  # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 operator/setting      # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 app/{}                # sig.rs AppName::domain: the domain name of an application's own records
 mycelium.client/1     # tls.rs CLIENT_FILE_SCHEMA: the schema of the public file beside a client's key
+mycelium.audit-evidence/1  # audit_evidence.rs EVIDENCE_SCHEMA: the schema of an evidence file
 shutdown/begin        # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/given-back   # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/stop         # sim_seam.rs: the place of a shutdown in a recording, not a key
