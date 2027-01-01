@@ -64,6 +64,7 @@ pub mod rate;
 pub mod receipt;
 pub mod outbound;
 pub mod removal;
+pub mod route_ask;
 pub mod schema_handle;
 pub mod seen;
 pub mod self_connect;

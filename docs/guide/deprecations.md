@@ -234,6 +234,7 @@ the notice.
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -13549,6 +13550,26 @@ from a node without `[tls]`.
   test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
+## 292. A node that nobody forwards to asks for a route (3.0.0)
+
+**What changes.** Under SWIM a seed that every node names can end up in no node's forwarding set. It then received no fleet-wide or
+group signal, consensus proposals among them, and could only report it. Now it asks: after three health ticks without a
+forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
+ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
+
+**What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
+that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
+the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
+
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
+
+**Will the compiler tell me?** Yes for the literal. No for the alert.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.inbound_route, .inbound_signal_silent_rounds'`.
+- **Code:** `mycelium-core/src/route_ask.rs`, `src/agent/inbound_route.rs`, `src/agent/tasks.rs` (`run_health_monitor`).
 
 ## 297. A call that leaves by relays names the process it is for, and a call can end as `CalleeRestarted` (3.0.0)
 

@@ -148,6 +148,7 @@ mod emergent_groups;
 mod wiring;
 pub(crate) mod helpers;
 mod parked;
+mod inbound_route;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;
@@ -393,6 +394,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.call-cancel.v1",
     "sys.process-ask.v1",
     "sys.process-is.v1",
+    "sys.route-ask.v1",
     "invoke.bulk",
 ];
 
@@ -1063,11 +1065,19 @@ pub struct SystemStats {
     pub signals_shed_local: u64,
 
     /// **Whether anyone forwards to this node, by its own reading** (#917): consecutive health ticks on which no
-    /// signal frame arrived from a peer while this node knew one. A node in no peer's forwarding set — a seed every
+    /// signal frame arrived from a peer while this node knew one, a call or a reply its sender brought here itself aside. A node in no peer's forwarding set — a seed every
     /// node bootstraps to, when its rendezvous keepers have all lost it from their views — reads a rising streak
     /// whatever the fleet sends. So does a node of a fleet that sends no signal: read it beside the fleet's traffic.
     /// Resets to `0` on the tick after a frame arrives.
     pub inbound_signal_silent_rounds: u64,
+
+    /// How often this node asked members to forward to it, having received no forwarded frame for three health ticks while its
+    /// state pulls brought what no frame had (#922); a request to several members counts once.
+    pub inbound_route_asked: u64,
+    /// Of those, the ones after which a forwarded frame came while the request held.
+    pub inbound_route_helped: u64,
+    /// Whether such a request holds now.
+    pub inbound_route_holds: bool,
 
     /// Cumulative received signals whose relay onward was refused by a full gossip shard.
     pub signal_forwards_dropped: u64,
