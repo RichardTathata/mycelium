@@ -33,6 +33,8 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   `{node_id}/kv/{wal.bin,snapshot.bin}`; `sync_mode` (`Flush`, `Async` the default, or `Os`, which the writer treats
   as `Async`); `snapshot_wal_threshold` and `snapshot_interval_secs`, which bound replay time; `on_unreadable`
   (`refuse`, the default, or `quarantine`, which moves unreadable files aside and starts).
+- Each record of both files has checksums. Writes that a crash left unfinished at the end of the log are cut at the start; anything else that is not what was written
+  refuses it ([how to tell, and what to do](../operations/deployment.md#persistence-modes)). A file of another release is refused under `quarantine` too.
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), beside the table: how long a write waits for the
   log to answer, five seconds by default. Raise it for a large store, whose snapshots
   hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the

@@ -70,6 +70,9 @@ pub(super) struct Prepared {
     /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
     #[cfg(feature = "compliance")]
     audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
+    /// What this start did to the KV's files, for the audit: a target and its detail.
+    #[cfg(feature = "compliance")]
+    kv_to_tell: Option<(String, serde_json::Value)>,
 }
 
 /// The TLS identity [`GossipAgent::prepare_identity`] loaded and checked, and the key history it republishes.
@@ -878,6 +881,9 @@ impl GossipAgent {
             None
         };
         // Replay WAL + snapshot before any boundary/quorum warm-up reads the store.
+        // What the audit is to say of it, once it can: a tail that was cut, or files set aside.
+        #[cfg(feature = "compliance")]
+        let mut kv_to_tell: Option<(String, serde_json::Value)> = None;
         let mut wal_dir: Option<(std::path::PathBuf, crate::persistence::OwnershipLock)> = None;
         if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
             let kv_state     = Arc::clone(&self.kv_state);
@@ -911,22 +917,34 @@ impl GossipAgent {
 
             // The ownership lock taken above is held from here by the WAL writer.
             match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
-                Ok(max_ts) => {
-                    if max_ts > 0 { self.task_ctx.hlc.observe(max_ts); }
+                Ok(read) => {
+                    if read.max_ts > 0 { self.task_ctx.hlc.observe(read.max_ts); }
+                    #[cfg(feature = "compliance")]
+                    if let Some(t) = read.torn {
+                        kv_to_tell = Some((format!("{}kv/wal", super::audit::JOURNAL_CUT_TARGET), serde_json::json!({ "records_kept": t.entries, "at_byte": t.at, "bytes_cut": t.bytes, "whole_entries_cut": t.gone })));
+                    }
+                }
+                // A file of another release is no unreadable state: it is whole, and no setting starts a node over it.
+                Err(e) if crate::persistence::of_another_release(&e) => {
+                    return Err(GossipError::InvalidField { field: "persistence", reason: e.to_string() });
                 }
                 // Unreadable persisted state (`persist.replay`, plan §8): refuse by default — a
                 // node that starts over state it could not read would snapshot over it. Under
-                // `quarantine` the files are moved aside, never deleted, and the node starts empty.
+                // `quarantine` the files are moved aside, never deleted, and the node starts from what was readable.
                 Err(e) => match pcfg.on_unreadable {
                     crate::config::OnUnreadable::Refuse => {
                         return Err(GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the unreadable files aside and start empty (they are never deleted)"),
+                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the files aside (they are never deleted) and start from what could be read of them, on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
                         });
                     }
                     crate::config::OnUnreadable::Quarantine => {
                         let moved = crate::persistence::quarantine_unreadable(&dir);
                         warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
+                        #[cfg(feature = "compliance")]
+                        {
+                            kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": e.to_string(), "files": moved })));
+                        }
                     }
                 },
             }
@@ -1103,6 +1121,8 @@ impl GossipAgent {
             audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
+            #[cfg(feature = "compliance")]
+            kv_to_tell,
         })
     }
 
@@ -1188,6 +1208,8 @@ impl GossipAgent {
             audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
+            #[cfg(feature = "compliance")]
+            kv_to_tell,
         } = prepared;
         // Before any listener runs, and at each start: a call for the last process is not this one's.
         self.task_ctx.names.draw(self.task_ctx.hlc.decision_now_ms());
@@ -1494,7 +1516,7 @@ impl GossipAgent {
         // Once the sink takes records, for it is to have these too.
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
-            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit);
+            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit, kv_to_tell);
         }
         // After the drain, so that a sink gets the record this may seal.
         #[cfg(feature = "compliance")]

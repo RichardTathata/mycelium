@@ -321,18 +321,17 @@ Executable pins of *today's* semantics. A later PR changes a meaning by changing
 ## 9. Golden on-disk fixtures (V2, this PR)
 
 `tests/fixtures/persistence/<format>/{wal.bin, snapshot.bin, expected.json}` — real files written by
-the writer of a released format, replayed in CI by `golden_fixture_replays_every_released_on_disk_format`
-through the production `replay` + LWW apply path, and checked against `expected.json`. Every released
-format gets a directory; the test walks all of them. Today there is **one** family, `fixint-v1`: the
-`serde_fixint` (bincode-fixed-int-identical) encoding of `KvSnapshot { snapshot_hlc, entries }` and the
-`u32le`-length-prefixed `SyncEntry` WAL records, unchanged since persistence shipped in v1.0.0 (the
-bincode → `serde_fixint` swap was byte-identical, pinned by `layout_is_pinned_by_goldens`). The fixture
+the writer of a format. `golden_fixture_replays_every_on_disk_format_of_this_major` replays them in CI
+through the production `replay` + LWW apply path, and checks them against `expected.json`; the test walks all directories. The fixture
 exercises what the invariants protect: a key present in both snapshot and WAL with LWW deciding, a
 WAL-only key whose HLC is *older* than the snapshot watermark (invariant 2), and a tombstone.
 
-When item 1 changes the format (a record with identities, PR 2/3), the writer of the new format adds
-`fixint-v2/…` and the old directory stays: every released file must still replay. The fixture is
-regenerated only by the ignored test `regenerate_golden_fixture_fixint_v1`, run by hand, never in CI.
+- `kv-frames-1` — 3.0's: the frames of `mycelium-core/src/frames.rs`, the first of which names the form of the entries.
+- `fixint-v1` — 1.0's to 2.x's. **A major release may end a format, in the open**: 3.0 refuses it by name, and the files stay as what the refusal is shown on
+  (`a_file_of_another_release_is_refused_and_left_as_it_is`).
+
+A format change within a major adds a directory, and the old ones still replay. The fixture is
+regenerated only by the ignored test `regenerate_golden_fixture_kv_frames_1`, run by hand, never in CI.
 
 ## 9a. Retrying without the receipt — the prepared write *(PR 3; rationale corrected 2026-09-15)*
 
