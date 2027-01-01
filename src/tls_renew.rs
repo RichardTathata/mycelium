@@ -44,7 +44,7 @@ impl Ended {
         if let Some(node) = doc["node"].as_str() {
             return Err(format!("it is the list of {node} alone, and says nothing of the other nodes' keys: {hint}, without --node"));
         }
-        let listed_at_ms = doc["listed_at_ms"].as_u64().ok_or_else(|| format!("it does not say when it was made: {hint}"))?;
+        let listed_at_ms = doc["listed_at_ms"].as_u64().filter(|ms| *ms > 0).ok_or_else(|| format!("it does not say when it was made: {hint}"))?;
         let mut out = Self { listed_at_ms, ..Self::default() };
         for m in members {
             let name = m.as_str().unwrap_or_default();
@@ -61,15 +61,25 @@ impl Ended {
         Ok(out)
     }
 
+    /// How old the list is by the clock of this host, for the person who renews.
+    pub fn age(&self, now_ms: u64) -> String {
+        let made = tls::utc(self.listed_at_ms);
+        let Some(old) = now_ms.checked_sub(self.listed_at_ms) else {
+            return format!("the list of what the fleet revoked is dated {made}, AHEAD OF THIS HOST'S CLOCK ({}): one of the two clocks is wrong", tls::utc(now_ms));
+        };
+        let age = match old / 60_000 { m @ 0..=119 => format!("{m} minutes"), m @ 120..=2_879 => format!("{} hours", m / 60), m => format!("{} DAYS", m / 1_440) };
+        format!("the list of what the fleet revoked was made {made}, {age} ago; what it revoked since is not on it")
+    }
+
     /// Why `node`'s `key` is not to be certified again, and what to do instead.
     pub fn why(&self, node: &NodeId, key: &[u8; 32]) -> Option<String> {
         if self.members.contains(node) {
             return Some(format!(
                 "{node} was removed from the fleet, and a removal is of the name, for good. The machine comes back only under another node \
-                 id: `mycelium tls issue --node <new ip:port>`"
+                 id: `mycelium tls issue --ca-dir <dir> --node <new ip:port> --out <dir>`"
             ));
         }
-        self.keys.contains(&(node.clone(), *key)).then(|| format!("its key was revoked, so nobody would believe it. Issue a new key: `mycelium tls issue --node {node} --force`"))
+        self.keys.contains(&(node.clone(), *key)).then(|| format!("its key was revoked, so nobody would believe it. Issue a new key: `mycelium tls issue --ca-dir <dir> --node {node} --out <dir> --force`"))
     }
 }
 
@@ -85,9 +95,35 @@ fn proven(bytes: &[u8], ca: &FleetProfile) -> Option<(NodeId, [u8; 32])> {
     (ranks && r.verify_signature(ca.fleet)).then(|| (r.revocation.node_id.clone(), r.revocation.revoked_key))
 }
 
-fn first_certificate(pem: &str) -> Option<Vec<u8>> {
+pub(crate) fn first_certificate(pem: &str) -> Option<Vec<u8>> {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
     CertificateDer::from_pem_slice(pem.as_bytes()).ok().map(|c| c.to_vec())
+}
+
+/// When the certificate in `pem` ends, ms since 1970.
+pub fn ends_ms(pem: &str) -> Option<u64> {
+    tls::cert_not_after_ms(&first_certificate(pem)?)
+}
+
+/// What to doubt of a certificate that ends at `ends_ms` and was just made by the CA in `ca_dir`, for the operator who is there to look at a clock.
+///
+/// A clock that is behind makes certificates that end early, and nothing else shows it: each is valid, and by the same clock far from its end. What
+/// can show it is the CA's own list, where a key first certified later than now was certified by a clock that was right, or by one ahead.
+pub fn doubts(ca_dir: &Path, ends_ms: u64) -> Vec<String> {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let newest = tls::issue_list::read(ca_dir).unwrap_or_default().into_iter().map(|i| i.first_issued_ms).max().unwrap_or(0);
+    let mut out = Vec::new();
+    if newest > now.saturating_add(300_000) {
+        out.push(format!(
+            "this host's clock says {}, and the CA certified a key on {}: one of the two clocks was wrong. If it is this one, this certificate ends \
+             too early: set the clock right and make it again",
+            tls::utc(now), tls::utc(newest)
+        ));
+    }
+    if ends_ms <= now.saturating_add(tls::CERT_RENEW_BEFORE_MS) {
+        out.push(format!("this certificate ends {}, in {} days, because its CA does", tls::utc(ends_ms), ends_ms.saturating_sub(now) / 86_400_000));
+    }
+    out
 }
 
 /// What became of one file.
@@ -144,6 +180,34 @@ mod tests {
     use super::*;
     use base64::Engine as _;
 
+    /// **A clock a year behind is said where the certificate is made**, since the certificate itself shows nothing: it is valid, and ends a year after that
+    /// clock's now, which is today. And one that ends soon because its CA does.
+    #[test]
+    fn a_certificate_made_by_a_wrong_clock_or_a_ca_near_its_end_is_doubted() {
+        use mycelium_core::sim_seam::{step_wall_clock_for_test as step, wall_now_ms};
+        const DAY: i64 = 86_400_000;
+        let dir = std::env::temp_dir().join(format!("myc-doubts-{}-{}", std::process::id(), crate::test_util::alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::mint_ca(&dir).unwrap();
+        let made = |port: u16| {
+            let (cert, _) = crate::issue_node_cert(&dir, &NodeId::new("127.0.0.1", port).unwrap(), &dir.join("out")).unwrap();
+            let ends = ends_ms(&std::fs::read_to_string(cert).unwrap()).unwrap();
+            (ends, doubts(&dir, ends))
+        };
+        let now = wall_now_ms();
+        let (_, good) = made(9001);
+        step(-365 * DAY);
+        let (early, behind) = made(9002);
+        step(tls::CA_LIFETIME_MS as i64 - 20 * DAY);
+        let (_, last) = made(9003);
+        step(0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(good.is_empty(), "{good:?}");
+        assert!(early < now + DAY as u64, "the plant: it ends today");
+        assert!(behind.len() == 1 && behind[0].contains("one of the two clocks was wrong"), "{behind:?}");
+        assert!(last.len() == 1 && last[0].contains("because its CA does"), "{last:?}");
+    }
+
     /// **A list is of the whole fleet, of this one, and says when it was made**; a member it calls removed and a key it proves revoked are not
     /// certified again, and a record that another CA made ends nothing and is counted. A list of one node taken for the whole fleet's
     /// would renew another node's revoked key without a word.
@@ -169,17 +233,22 @@ mod tests {
         let read = |change: &dyn Fn(&mut serde_json::Value)| { let mut d = whole.clone(); change(&mut d); Ended::from_json(&d.to_string(), &profile) };
         let of_one = read(&|d| d["node"] = "10.0.0.1:7000".into()).unwrap_err();
         let undated = read(&|d| { d.as_object_mut().unwrap().remove("listed_at_ms"); }).unwrap_err();
+        let no_time = read(&|d| d["listed_at_ms"] = 0.into()).unwrap_err();
         let ended = read(&|_| {}).unwrap();
+        let ages = [4_999, 5_000 + 60_000 * 7, 5_000 + 3_600_000 * 5, 5_000 + 86_400_000 * 3].map(|now| ended.age(now));
         // The third is not on the CA's list as ended: only the fleet's says so.
         let (cert, _) = crate::issue_node_cert(&ca, &node(3), &dir.join("made-3")).unwrap();
         let removed = renew(&ca, &cert, &dir.join("out"), &ended);
         let nothing = !dir.join("out").exists();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(of_one.contains("alone") && of_one.contains("without --node"), "{of_one}");
-        assert!(undated.contains("when it was made"), "{undated}");
+        assert!(undated.contains("when it was made") && no_time == undated, "{undated} {no_time}");
+        for (age, says) in ages.iter().zip(["AHEAD OF THIS HOST'S CLOCK", " 7 minutes ago", " 5 hours ago", " 3 DAYS ago"]) {
+            assert!(age.contains(says), "{age}");
+        }
         assert_eq!((ended.unproven, ended.listed_at_ms, ended.keys.len()), (1, 5_000, 1));
         assert!(ended.keys.iter().all(|(n, key)| *n == node(1) && ended.why(n, key).is_some_and(|w| w.contains("revoked"))));
         let Outcome::Refused(why) = removed else { panic!("RENEWED: a removed member: {removed:?}") };
-        assert!(why.contains("another node id") && nothing, "{why}");
+        assert!(why.contains("another node id") && why.contains("--ca-dir <dir> --node <new ip:port> --out <dir>") && nothing, "{why}");
     }
 }

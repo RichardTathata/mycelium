@@ -74,6 +74,9 @@ pub(super) struct Prepared {
     /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
     #[cfg(feature = "compliance")]
     audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
+    /// What this start did to the KV's files, for the audit: a target and its detail.
+    #[cfg(feature = "compliance")]
+    kv_to_tell: Option<(String, serde_json::Value)>,
 }
 
 /// The TLS identity [`GossipAgent::prepare_identity`] loaded and checked, and the key history it republishes.
@@ -251,6 +254,15 @@ impl GossipAgent {
         // 2026-10-02): a table whose enforcing code this build compiled out is refused by name, never
         // accepted and ignored. `[oidc]` was dropped at parse time and left the gateway open; `[tls]`
         // and `[gateway_tls]` were kept and ignored — unauthenticated gossip, bearers in cleartext.
+        #[cfg(not(feature = "compliance"))]
+        if !self.config.capability_authorities.is_empty() {
+            return Err(GossipError::InvalidField {
+                field: "capability_authorities",
+                reason: "a policy over who may provide a capability is applied only in a build with the `compliance` feature; this \
+                         build would admit every provider. Build with `--features compliance`"
+                    .into(),
+            });
+        }
         #[cfg(not(feature = "compliance"))]
         for set in [self.config.oidc.is_some()] {
             if set {
@@ -1046,15 +1058,21 @@ impl GossipAgent {
             None
         };
         // Replay WAL + snapshot before any boundary/quorum warm-up reads the store.
+        // What the audit is to say of it, once it can: a tail that was cut, or files set aside.
+        #[cfg(feature = "compliance")]
+        let mut kv_to_tell: Option<(String, serde_json::Value)> = None;
         let mut wal_dir: Option<(std::path::PathBuf, crate::persistence::OwnershipLock)> = None;
         if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
             let kv_state     = Arc::clone(&self.kv_state);
             let intern_keys  = self.config.intern_keys;
             let intern_max   = self.config.intern_max_keys;
 
+            // The highest stamp read, which a replay that ends in an error does not return.
+            let highest = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let apply_fn = {
-                let kv_state = Arc::clone(&kv_state);
+                let (kv_state, highest) = (Arc::clone(&kv_state), Arc::clone(&highest));
                 move |entry: crate::framing::SyncEntry| {
+                    highest.fetch_max(entry.timestamp, std::sync::atomic::Ordering::Relaxed);
                     let key = if intern_keys {
                         intern_key(entry.key, intern_max)
                     } else {
@@ -1077,24 +1095,57 @@ impl GossipAgent {
 
             let cipher = self.data_at_rest_cipher.get().cloned();
 
+            // A start before this one set files aside: the node has voted since as nobody, and goes on so.
+            let withheld = |e: std::io::Error, what: &str| GossipError::InvalidField {
+                field: "persistence",
+                reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
+            };
+            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? {
+                self.withhold_votes(why);
+                let aside = crate::persistence::files_set_aside(&dir);
+                if !aside.is_empty() {
+                    warn!("persistence: {} holds files that an earlier start set aside: {}. What was in them and is at no peer is not in this node's store", dir.display(), aside.join(", "));
+                }
+            }
+
             // The ownership lock taken above is held from here by the WAL writer.
             match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
-                Ok(max_ts) => {
-                    if max_ts > 0 { self.task_ctx.hlc.observe(max_ts); }
+                Ok(read) => {
+                    if read.max_ts > 0 { self.task_ctx.hlc.observe(read.max_ts); }
+                    #[cfg(feature = "compliance")]
+                    if let Some(t) = read.torn {
+                        kv_to_tell = Some((format!("{}kv/wal", super::audit::JOURNAL_CUT_TARGET), serde_json::json!({ "records_kept": t.entries, "at_byte": t.at, "bytes_cut": t.bytes, "whole_entries_cut": t.gone })));
+                    }
+                }
+                // A file of another release is no unreadable state: it is whole, and no setting starts a node over it.
+                Err(e) if crate::persistence::of_another_release(&e) => {
+                    return Err(GossipError::InvalidField { field: "persistence", reason: e.to_string() });
                 }
                 // Unreadable persisted state (`persist.replay`, plan §8): refuse by default — a
                 // node that starts over state it could not read would snapshot over it. Under
-                // `quarantine` the files are moved aside, never deleted, and the node starts empty.
+                // `quarantine` the files are moved aside, never deleted, and the node starts from what was readable.
                 Err(e) => match pcfg.on_unreadable {
                     crate::config::OnUnreadable::Refuse => {
                         return Err(GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the unreadable files aside and start empty (they are never deleted)"),
+                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the files aside (they are never deleted) and start from what could be read of them; the node then takes part in no vote under its name, for good, since what it promised and accepted is in those files (to have a voter again, retire it and take in a new node). Do so on one node at a time and while a peer that has the KV runs: if none does, keep every node's files and see docs/operations/deployment.md, \"Every node refuses its files\""),
                         });
                     }
                     crate::config::OnUnreadable::Quarantine => {
-                        let moved = crate::persistence::quarantine_unreadable(&dir);
+                        // What the node wrote before the damage is not newer than what it writes next, its clock set back or not.
+                        self.task_ctx.hlc.observe(highest.load(std::sync::atomic::Ordering::Relaxed));
+                        // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
+                        crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
+                        self.withhold_votes(e.to_string());
+                        let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
+                        })?;
                         warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
+                        #[cfg(feature = "compliance")]
+                        {
+                            kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": e.to_string(), "files": moved })));
+                        }
                     }
                 },
             }
@@ -1202,6 +1253,7 @@ impl GossipAgent {
         // `start_commit` installs it, and shuts it down — releasing the directory's ownership — if the snapshot refuses.
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
             (Some(pcfg), Some((dir, ownership))) => {
+                let kv_dir = dir.clone();
                 let kv_state = Arc::clone(&self.kv_state);
                 let node_id  = self.node_id.clone();
                 // Inject the Layer-II opacity check the snapshot loop uses to defer
@@ -1241,10 +1293,17 @@ impl GossipAgent {
                         crate::config::OnUnreadable::Refuse => {
                             return Err(GossipError::InvalidField {
                                 field: "persistence",
-                                reason: format!("the startup snapshot that repairs the WAL failed: {e}; the node would otherwise append behind a tail it cannot remove — fix the directory, or set `persistence.on_unreadable = \"quarantine\"` to start without the repair"),
+                                reason: format!("the startup snapshot that repairs the WAL failed: {e}; the node would otherwise append behind a tail it cannot remove — fix the directory, or set `persistence.on_unreadable = \"quarantine\"` to start without the repair; the node then takes part in no vote under its name, for good"),
                             });
                         }
                         crate::config::OnUnreadable::Quarantine => {
+                            // What this node votes now may not survive a restart, so it votes no more.
+                            let why = format!("the startup snapshot that repairs the log failed: {e}");
+                            crate::persistence::withhold_votes(&kv_dir, &why).map_err(|e| GossipError::InvalidField {
+                                field: "persistence",
+                                reason: format!("{why}, and the mark that it votes no more cannot be written: {e}"),
+                            })?;
+                            self.withhold_votes(why);
                             warn!("persistence: the startup snapshot that repairs the WAL failed: {e}; starting without the repair under `on_unreadable = \"quarantine\"` — appends before the next successful snapshot may not survive a restart");
                         }
                     }
@@ -1271,6 +1330,8 @@ impl GossipAgent {
             audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
+            #[cfg(feature = "compliance")]
+            kv_to_tell,
         })
     }
 
@@ -1356,6 +1417,8 @@ impl GossipAgent {
             audit_history,
             #[cfg(feature = "compliance")]
             audit_sink,
+            #[cfg(feature = "compliance")]
+            kv_to_tell,
         } = prepared;
         // Before any listener runs, and at each start: a call for the last process is not this one's.
         self.task_ctx.names.draw(self.task_ctx.hlc.decision_now_ms());
@@ -1453,6 +1516,8 @@ impl GossipAgent {
             }
             // Identity-and-lifecycle I1: fold the client certificate records already in the store.
             super::client_cert::refresh(&self.task_ctx);
+            // The members removed, from the journal and the store, before the first connection.
+            super::standing::start(&self.task_ctx, &self.peer_writers, self.shutdown_tx.subscribe());
             // Watch for future identity publications from peers.
             self.start_identity_watcher();
             self.start_identity_maintenance();
@@ -1662,7 +1727,7 @@ impl GossipAgent {
         // Once the sink takes records, for it is to have these too.
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
-            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit);
+            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit, kv_to_tell);
         }
         // After the drain, so that a sink gets the record this may seal.
         #[cfg(feature = "compliance")]
@@ -1718,11 +1783,14 @@ impl GossipAgent {
                 // The task set is drained at shutdown: a node that stops before any peer connects
                 // must not hold shutdown for the grace period (tuple-space
                 // `shutdown_with_parked_take_waiter_is_prompt` caught exactly that).
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                while ctx.peers.pin().is_empty() && tokio::time::Instant::now() < deadline {
-                    tokio::select! {
+                // Steps of a recorded grid, as the tally heartbeat's: what follows reads the clock, so where the wait ends has a place in a
+                // recording.
+                let mut grace = mycelium_core::sim_seam::sleep_grid_ms("caller-context-marker-grace", 200);
+                for _ in 0..25 {
+                    if !ctx.peers.pin().is_empty() { break; }
+                    tokio::select! { biased;
                         _ = srx.wait_for(|v| *v) => return,
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        _ = grace.step() => {}
                     }
                 }
                 if *srx.borrow() { return; }
@@ -1754,6 +1822,8 @@ impl GossipAgent {
         // not — any node can hold a replica, so any node may be asked. The loop ends on its own
         // when the agent shuts down (`rpc_rx` yields `None`), so it holds nothing open.
         super::replica_sync::serve(self);
+        #[cfg(feature = "compliance")]
+        super::audit_witness::serve(self);
         #[cfg(feature = "compliance")]
         super::audit_start::serve(self);
         // Identity-and-lifecycle I4, PR 3: serve the cancel-forward — a gateway cancelling a call it sent here. Every
@@ -1874,6 +1944,7 @@ impl GossipAgent {
             shutdown_tx:    Arc::clone(&self.shutdown_tx),
             hot:            Arc::clone(&self.task_ctx.hot),
             tls:            self.task_ctx.tls.get().cloned(),
+            calls:          self.task_ctx.transport_bounds.calls.get().cloned(),
         };
 
         let rxs = self.gossip_rxs
@@ -1890,6 +1961,21 @@ impl GossipAgent {
                 ctx.clone(),
             ));
         }
+    }
+
+    /// From here on this process takes part in no vote ([`votes_withheld`](Self::votes_withheld)), and says so once.
+    fn withhold_votes(&self, why: String) {
+        warn!("consensus: this node takes part in NO VOTE under its name {}, now and after every restart: what it promised and accepted may be lost ({why}). \
+            It serves everything else. To have a voter in its place, retire it from its groups and electorates and take in a new node under a new name", self.node_id);
+        let _ = self.task_ctx.votes_withheld.set(why);
+    }
+
+    /// Why this node takes part in no vote, if it does not: a start set its files aside, or could not repair them
+    /// ([`OnUnreadable::Quarantine`](crate::config::OnUnreadable::Quarantine)), and what it promised and accepted as a voter was in them. It
+    /// answers no proposer and proposes nothing (`Timeout` at once). Nothing in the library ends it. Known once `start()` has returned;
+    /// also `votes_withheld` on `GET /stats`.
+    pub fn votes_withheld(&self) -> Option<&str> {
+        self.task_ctx.votes_withheld.get().map(String::as_str)
     }
 
     /// Bind the gateway's port and resolve its TLS material, so a busy port or an unreadable
@@ -1924,6 +2010,7 @@ impl GossipAgent {
     /// refreshes its liveness in the `peers` map, so the health monitor's staleness eviction works off
     /// UDP probing.
     fn start_swim_listener(&self, socket: Arc<tokio::net::UdpSocket>, udp_addr: SocketAddr) {
+        let _ = self.swim_socket.set(Arc::downgrade(&socket));
         use std::sync::atomic::AtomicBool;
         use std::time::Duration;
         let state = mycelium_core::swim::SwimState::with_health(
@@ -1944,8 +2031,12 @@ impl GossipAgent {
         // A datagram does not prove who sent it. With [tls], who is of the fleet is known by its certificate record.
         if self.config.tls.is_some() {
             let core = Arc::clone(&self.task_ctx.core);
+            #[cfg(feature = "tls")]
+            state.set_member(move |node| core.standing_of(node, mycelium_core::sim_seam::wall_now_ms()));
+            #[cfg(not(feature = "tls"))]
             state.set_member(move |node| !core.trusted_keys(node).is_empty());
         }
+        self.task_ctx.swim_health.set_table(&state);
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
         state.set_transport_bounds(Arc::clone(&self.task_ctx.transport_bounds));
@@ -1972,6 +2063,10 @@ impl GossipAgent {
 
     fn start_health_monitor(&self) {
         self.spawn_task(run_health_monitor(super::tasks::HealthMonitorContext {
+            health:          Arc::clone(&self.task_ctx.swim_health),
+            route_asks:      Arc::clone(&self.task_ctx.transport_bounds.route_asks),
+            names:           Arc::clone(&self.task_ctx.names),
+            own_ttl:         self.config.default_ttl,
             node_id:         self.node_id.clone(),
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peers:           Arc::clone(&self.peers),
@@ -2005,7 +2100,11 @@ impl GossipAgent {
     }
 
     fn start_gc_task(&self) {
-        self.spawn_task(run_gc_task(super::tasks::GcContext {
+        self.spawn_task(run_gc_task(self.gc_context()));
+    }
+
+    pub(super) fn gc_context(&self) -> super::tasks::GcContext {
+        super::tasks::GcContext {
             node_id:         self.node_id.clone(),
             kv_state:        Arc::clone(&self.kv_state),
             live_entries:    Arc::clone(&self.live_entries),
@@ -2020,7 +2119,7 @@ impl GossipAgent {
             intern_max_keys:    self.config.intern_max_keys,
             shutdown_tx: Arc::clone(&self.shutdown_tx),
             gc_alive:    Arc::clone(&self.gc_alive),
-        }));
+        }
     }
 
     /// Seeds `signal_handlers.sender_log` from `sys/quorum/` Layer I entries written
@@ -2170,6 +2269,7 @@ impl GossipAgent {
                 }
                 super::renewal::round(&ctx);
                 super::ca_ended::republish(&ctx);
+                super::standing::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
                 super::revocation::retire_replaced(&ctx);
@@ -2326,7 +2426,8 @@ impl GossipAgent {
 
     /// Signals all background tasks to stop and waits up to `timeout` for them to exit.
     ///
-    /// Tasks that have not exited within the timeout are logged as warnings and abandoned.
+    /// Tasks that have not exited within the timeout are logged as warnings and abandoned. On a node with a consumer of a log group
+    /// the wait until its claim is given back, 1.5 s at most and never more than half of `timeout`, is part of it.
     /// Passing `Duration::MAX` replicates the old unbounded-wait behaviour.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) {
         // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
@@ -2385,7 +2486,7 @@ impl GossipAgent {
         // (`gcap/{group}/{ns}/{name}/{self}`). Their own tasks tombstone them only when the shutdown
         // signal wakes them, after the flush below, so with a handle still live the tombstone never
         // left and peers kept routing to this node until the entry's TTL (#611's review; `gcap/` found
-        // by enumerating every soft-state task). `cap-group/` stays excluded, as said below.
+        // by enumerating every soft-state task). `cap-group/` stays out: see below.
         let own_suffix = format!("/{}", self.node_id);
         let mut agent_owned_keys: Vec<String> = self.kv_state.store.pin()
             .iter()
@@ -2406,12 +2507,9 @@ impl GossipAgent {
             let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
         }
         #[cfg(all(feature = "gateway", feature = "consensus"))]
-        super::http::leave_log_groups(&self.task_ctx).await;
-        // `cap-group/{name}` definitions are gossiped by whichever node
-        // currently owns the CapabilityGroupHandle. We cannot tell ownership
-        // from the key alone; rely on the persist task's own tombstone path
-        // for graceful retract. On crash the def persists until TTL — this
-        // is intentional (the niche outlives one individual).
+        let timeout = timeout.saturating_sub(super::http::leave_log_groups(&self.task_ctx, timeout / 2).await);
+        // `cap-group/{name}` is left: a definition is the fleet's, and the governors need it after its definer has gone.
+        // Only a handle dropped while the node runs retracts one (`KeptKey`), and its tombstone is queued by now.
         let _ = self.state.compare_exchange(
             AgentState::Running as u8, AgentState::Stopped as u8,
             Ordering::AcqRel, Ordering::Acquire,
@@ -2423,6 +2521,8 @@ impl GossipAgent {
         // routed RPCs to a dead provider until its capability's TTL). Bounded; a node with nothing
         // queued pays one yield.
         self.flush_outbound_before_shutdown(Duration::from_millis(250)).await;
+        // Before the signal, which closes the port: a node that is stopping answers no probe (`SwimHealth::stop`).
+        self.task_ctx.swim_health.stop();
         // Before the signal: a shard the signal stops is then not counted as a loss by whoever finds it closed (#953's
         // review) — a clean shutdown raises none of #953's doors (a peer writer still counts what it holds at its stop, #867).
         mycelium_core::sim_seam::fence(mycelium_core::sim_seam::FENCE_STOP).await;
@@ -2467,6 +2567,15 @@ impl GossipAgent {
             && time::timeout(timeout, wal.shutdown()).await.is_err()
         {
             warn!("shutdown: the WAL writer did not exit within {:?}", timeout);
+        }
+        // The SWIM port is free when this returns, so an application may start the node again in this process: a probe made for
+        // another member runs in a task of its own, told to end above, and holds the socket until it has.
+        if let Some(socket) = self.swim_socket.get().filter(|s| s.strong_count() > 0) {
+            // Read only when there is something to wait for: a recorded run that held no probe has no such reading.
+            let since = mycelium_core::sim_seam::mono_now_ns();
+            while socket.strong_count() > 0 && mycelium_core::sim_seam::mono_since(since) < timeout.min(Duration::from_secs(1)) {
+                mycelium_core::sim_seam::sleep_ms("shutdown/swim-port", 1).await;
+            }
         }
         // Post-360 plan row Q: release the revocation journal, so an agent restarted over the same
         // directory in this process can own it.

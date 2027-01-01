@@ -30,7 +30,7 @@ impl Companion<Text> for Shop {
         *self.lane.lock().unwrap() = lane;
         self.doors.lock().unwrap().push(doors.clone());
     }
-    fn arrived(&self, tickets: Vec<Ticket>) {
+    fn arrived(&self, _: &Store<Text>, tickets: Vec<Ticket>, _: Vec<ItemId>) {
         self.lane.lock().unwrap().join(tickets);
     }
     fn conflicts(&self, conflicts: Vec<Conflict>) {
@@ -63,11 +63,12 @@ struct Start {
     /// Its node's health interval. Of itself it asks nobody for state for up to half of it.
     health_secs: u64,
     config: Box<dyn Fn(&mut DriverConfig)>,
+    node: Box<dyn Fn(&mut GossipConfig)>,
 }
 
 impl Start {
     fn new(part: Part, peers: &[&NodeId]) -> Start {
-        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, config: Box::new(|_| {}) }
+        Start { peers: peers.iter().map(|p| (*p).clone()).collect(), part, disk: None, ahead_ms: 0, health_secs: 10, config: Box::new(|_| {}), node: Box::new(|_| {}) }
     }
     fn disk(self, disk: &Mem) -> Start {
         Start { disk: Some(disk.clone()), ..self }
@@ -93,6 +94,7 @@ impl One {
         config.bootstrap_peers = start.peers;
         config.reconnect_backoff_secs = 1;
         config.health_check_interval_secs = start.health_secs;
+        (start.node)(&mut config);
         let agent = Arc::new(GossipAgent::new(id.clone(), config));
         let mut store = DriverConfig::new("shop", "orders", start.part);
         store.look = LOOK;
@@ -960,7 +962,7 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
 #[test]
 fn what_dead_lives_said_does_not_pile_up() {
     let y = id();
-    let (mut a, b) = {
+    let (mut a, mut b) = {
         let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
         wait("it serves", || a.stand() == Stand::Serving);
         let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
@@ -978,6 +980,10 @@ fn what_dead_lives_said_does_not_pile_up() {
     let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
     wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
     wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+    // what another node said is not this one's to remove, however long ago
+    b.kill();
+    std::thread::sleep(10 * LOOK);
+    assert_eq!(a.adverts().iter().filter(|x| x.0 == b.id).count(), 1);
 }
 
 /// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
@@ -1001,4 +1007,54 @@ fn a_second_driver_of_one_store_is_refused() {
     let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
     let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
     assert!(again.is_ok(), "{:?}", again.err());
+}
+
+/// A policy on `{name}.store`, signed by an authority that the nodes list, says who may serve. A store of a node without the role is asked by
+/// nobody and followed by nobody. What any member writes beside a signed policy changes nothing.
+#[cfg(all(feature = "compliance", feature = "tls"))]
+#[test]
+fn a_policy_on_the_stores_name_says_who_may_serve() {
+    use crate::test_util::{authority_line, policy_by};
+    let certs = std::env::temp_dir().join(format!("ledger-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&certs);
+    let listed = |start: Start| {
+        let certs = certs.clone();
+        let node = move |config: &mut GossipConfig| {
+            let mut tls = crate::TlsConfig::default();
+            tls.auto_cert_dir = certs.clone();
+            config.tls = Some(tls);
+            config.capability_authorities = vec![authority_line(7)];
+        };
+        Start { node: Box::new(node), ..start }
+    };
+    let (a, b) = pair(listed(Start::new(Part::Auto, &[])), |a| listed(Start::new(Part::Auto, &[a])));
+    let policy = |name: &str, roles: &[&str], ms: u64| {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        let record = policy_by(7, b.agent.fleet_id().unwrap(), ("shop", name), roles, ms);
+        assert!(b.agent.carry_standing_record(&record.to_text()).unwrap().in_force);
+    };
+    let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
+    let one_again = || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b);
+    wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    policy("orders.store", &["operator"], 1_000);
+    wait("one that may not serve is not asked", || asked(&b).is_none());
+    wait("nor followed", || b.stand() == Stand::Serving);
+    assert!(!may_serve(&b.agent, "shop", "orders"));
+    wait("each says so of itself", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&Warning::MayNotServe)));
+    policy("orders.store", &[], 2_000);
+    wait("one again", one_again);
+    // one of 2.x, on a name that nobody advertises now
+    policy("orders.primary", &["operator"], 1_000);
+    let old = Warning::OldPolicy { on: "orders.primary".into() };
+    wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
+    assert!(asked(&b).is_some(), "and decides nothing");
+    // what any member may write, beside a policy that is signed: nothing
+    let forged = format!("{}shop/orders.store/forged", mycelium_core::tls::standing::CAPABILITY_POLICY_PREFIX);
+    {
+        let _in = b.runtime.as_ref().unwrap().enter();
+        assert!(b.agent.kv().set(forged, bytes::Bytes::from_static(b"anything")));
+    }
+    std::thread::sleep(6 * LOOK);
+    wait("still one", one_again);
+    let _ = std::fs::remove_dir_all(&certs);
 }

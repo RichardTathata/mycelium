@@ -146,6 +146,8 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("id.proofs_required", "Peer-identity integrity (CC6)"),
     ("id.ca_key_off_node", "Key custody (CA, at-rest KMS) (CC6)"),
     ("id.revocation_authority", "Key management — compromise (CC6)"),
+    ("id.removal_authority", "Key management — compromise (CC6)"),
+    ("cap.provider_policy", "Capability authorization (CC6)"),
     ("ae.authorised_at_seam", "Capability authorization (CC6)"),
     ("ae.recorded_before_dispatch", "Capability authorization (CC6) · Audit trail (CC7)"),
     ("prov.enforcement", "Capability authorization (CC6)"),
@@ -1010,6 +1012,8 @@ mod tests {
             ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "advertise_address = \"192.0.2.7\"\nallow_plaintext_mesh = true"),
             ("plain-peer", "bootstrap_peers = [\"192.0.2.9:7946\"]", "tls", "GOSSIP_TLS_CERT_PEM", "allow_plaintext_mesh = true"),
             ("nameless", "bind_address = \"0.0.0.0\"\nallow_plaintext_mesh = true", "advertise_address", "GOSSIP_ADVERTISE_ADDRESS", "advertise_address = \"192.0.2.7\""),
+            // A build without `consensus` refuses the setting itself (`mycelium-gateway-free-tests/tests/gated_settings.rs`).
+            #[cfg(feature = "consensus")]
             ("forgetful", "consensus_electorate = \"council\"", "persistence", "base_path", "[persistence]\nbase_path = \"/tmp/mycelium-doctor-memory\""),
         ] {
             let text = format!("bind_port = {port}\n{lines}\n");

@@ -10,7 +10,7 @@
 //!
 //! 1. **`take`** the item — a claim under a lease;
 //! 2. **commit its effect** at an [`EffectDestination`], under an `operation_id` derived from the
-//!    item (`tuple/{namespace}/{stage}/{id}`), and wait for the destination-commit receipt;
+//!    item (`tuple/{namespace}/{stage}/{id}/{hop}`), and wait for the destination-commit receipt;
 //! 3. only then **`ack`** (or **`complete`**) — the pipeline's receipt, after the destination's.
 //!
 //! A worker that dies between 2 and 3 leaves the item in flight. The lease expires — or the primary
@@ -32,7 +32,7 @@
 use crate::{Effect, EffectDestination, EffectRefusal, apply_within};
 use bytes::Bytes;
 use mycelium::{AttemptId, DestinationCommit, OperationId};
-use mycelium_tuple_space::{TupleError, TupleSpace};
+use mycelium_tuple_space::{ItemRef, TupleError, TupleSpace};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,11 +43,11 @@ pub struct TupleConsumer<D: EffectDestination + 'static> {
     namespace:   String,
 }
 
-/// One item consumed: its tuple id, and the destination's receipt for its effect.
+/// One item consumed: its id at the hop it was taken at, and the destination's receipt for its effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Consumed {
-    /// The tuple id, as `take` returned it.
-    pub id: u64,
+    /// As `take` returned it.
+    pub id: ItemRef,
     /// What the destination said — `Fresh`, or `Replayed` for a re-delivered item whose effect had
     /// already been committed.
     pub receipt: DestinationCommit,
@@ -80,23 +80,20 @@ impl<D: EffectDestination + 'static> TupleConsumer<D> {
         Self { space, destination, namespace: namespace.into() }
     }
 
-    /// The operation an item is committed under: `tuple/{namespace}/{stage}/{id}`. Stable across
-    /// re-deliveries — the tuple id survives lease expiry and a WAL restart — which is what makes
-    /// the second apply a replay of the first rather than a new operation.
+    /// The operation an item is committed under: `tuple/{namespace}/{stage}/{id}/{hop}`. The same at every
+    /// re-delivery — an item keeps its id for life, and its hop until it is completed — which is what makes
+    /// the second apply a replay of the first rather than a new operation. The hop is in it because an item may come back to
+    /// a stage: without it that work would read as a replay, and its effect would be lost.
     ///
-    /// **The rule it relies on: an id is never reissued to other work.** The destination dedups on
-    /// this id and compares content, so a reused id would make new work with the same bytes
-    /// `Replayed` (no write) and with other bytes `Conflict`. A WAL with history fences past every id
-    /// it held; a space with no id history — transient, or a missing or empty WAL — starts from the
-    /// wall clock's ms × 1024 plus a discriminator drawn below 1 024 (`fresh_id_base`, ER3, ER3-F1).
-    /// **Its assumption:** two fresh starts of one namespace whose clocks read within *N*/1024 ms of
-    /// each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can
-    /// overlap — a clock stepped back, or a device with no real-time clock booting at a repeatable
-    /// time. Two started in the same millisecond start at different ids (1 in 1 024 at the same one)
-    /// and overlap once either has issued as many ids as their discriminators are apart: the
-    /// discriminator narrows that case, it does not close it.
-    pub fn operation_id(&self, stage: &str, id: u64) -> OperationId {
-        OperationId::new(format!("tuple/{}/{}/{}", self.namespace, stage, id))
+    /// **The rule it relies on: an id is never issued to other work.** The destination dedups on
+    /// this operation and compares content, so a reused id would make new work with the same bytes
+    /// `Replayed` (no write) and with other bytes `Conflict`. An id has 48 bits of the clock and 48 random ones, drawn anew at
+    /// each opening of a space, so no restart, lost log or clock set back gives one out twice.
+    ///
+    /// **A destination does not recognise what was committed under Mycelium 2.x**, whose operations were
+    /// `tuple/{namespace}/{stage}/{number}`. Finish the work of a space with 2.x before its nodes are upgraded.
+    pub fn operation_id(&self, stage: &str, id: ItemRef) -> OperationId {
+        OperationId::new(format!("tuple/{}/{}/{}/{}", self.namespace, stage, id.id, id.hop))
     }
 
     /// Take one item from `stage`, commit its effect, then acknowledge it.
@@ -139,7 +136,7 @@ impl<D: EffectDestination + 'static> TupleConsumer<D> {
     async fn commit(
         &self,
         stage: &str,
-        id: u64,
+        id: ItemRef,
         payload: &Bytes,
         apply_deadline: Duration,
     ) -> Result<DestinationCommit, ConsumeError> {

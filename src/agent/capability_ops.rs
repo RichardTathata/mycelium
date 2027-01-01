@@ -17,7 +17,6 @@
 
 use crate::capability::{CapEntry, Capability, CapFilter};
 use crate::node_id::NodeId;
-use crate::signal::{LoadState, encode_load_state};
 use bytes::Bytes;
 use std::{
     sync::{Arc, atomic::{AtomicBool, Ordering}},
@@ -444,26 +443,25 @@ pub(super) enum Door {
     Background,
 }
 
-/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): one read's view of
-/// the `sys/capauthz/{ns}/{name}` policies. An advertiser is admitted unless a policy governs its capability and its
-/// signature-verified role claim holds none of the required roles.
+/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): one read's view of the
+/// policies over who may provide a capability ([`super::standing::policy`]). `resolve`, the gateway's lookups, `/a2a` and its card,
+/// sharding, the requirement paths, wiring and wired dispatch (a group's contributors too), demand, `watch_capabilities`, the
+/// membership governor (peers and this node itself) and the coverage-gap detector all ask here, and all get the same answer.
 ///
-/// **Only a signed policy reaches the widened doors** (round 2, B1): a policy signed under a key this node trusts for
-/// its signer ([`super::capauthz::PolicyRead::Verified`]) applies at every door — wiring and wired dispatch, demand,
-/// the gateway's lookups, `/a2a`, sharding, the requirement paths, the watches, the membership governor (peers and
-/// this node itself) and the coverage-gap detector. A legacy unsigned policy, or one that does not verify, applies at
-/// `resolve` / `resolve_for_caller` only ([`AuthzRead::resolve_reach`]) — what it decided before — and is counted on
-/// `cap_authz_unsigned_policies` at a caller-facing door. No policy, or a build without `compliance`: admitted.
+/// An advertiser is admitted unless a policy governs the capability and its signature-verified role claim holds none of the
+/// roles required. Where a policy stands in the store that no listed authority signed, and none that one did is known, nobody
+/// is; a node that lists no authority for policies admits everybody. The advertisement itself spreads all the same: a resolver
+/// declines to act on it, and no write is refused.
 ///
-/// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each
-/// unverified policy it met once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
+/// `/mcp` tools are outside this: an MCP tool is not a `cap/` advertisement.
+///
+/// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each capability
+/// with a policy that does not verify once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
 /// process; a background read counts nothing. Policies are read once per read.
 pub(super) struct AuthzRead<'a> {
     ctx:        &'a TaskCtx,
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
     door:       Door,
-    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
-    any_policy: bool,
     #[cfg(feature = "compliance")]
     tally:      std::cell::RefCell<AuthzTally>,
 }
@@ -471,50 +469,40 @@ pub(super) struct AuthzRead<'a> {
 #[cfg(feature = "compliance")]
 #[derive(Default)]
 struct AuthzTally {
-    policies:   ahash::AHashMap<(Arc<str>, Arc<str>), super::capauthz::PolicyRead>,
+    policies:   ahash::AHashMap<(Arc<str>, Arc<str>), super::standing::Policy>,
     refused:    ahash::AHashSet<NodeId>,
     unverified: ahash::AHashSet<(Arc<str>, Arc<str>)>,
 }
 
 impl<'a> AuthzRead<'a> {
-    /// A read at `door`, applying signed policies only.
     pub(super) fn new(ctx: &'a TaskCtx, door: Door) -> Self {
-        Self { ctx, door, any_policy: false, #[cfg(feature = "compliance")] tally: Default::default() }
-    }
-
-    /// `resolve`'s reach: any policy, verified or not — what an unverified policy has decided since D4, kept so no
-    /// upgrade step weakens what is enforced today. `resolve` / `resolve_for_caller` read it at [`Door::Caller`];
-    /// `watch_capabilities`' re-read at [`Door::Background`], so it matches its first snapshot (R2-3) silently.
-    pub(super) fn resolve_reach(ctx: &'a TaskCtx, door: Door) -> Self {
-        Self { ctx, door, any_policy: true, #[cfg(feature = "compliance")] tally: Default::default() }
+        Self { ctx, door, #[cfg(feature = "compliance")] tally: Default::default() }
     }
 
     /// Is `advertiser` admitted to provide `cap` in this read?
     pub(super) fn admits(&self, advertiser: &NodeId, cap: &Capability) -> bool {
         #[cfg(feature = "compliance")]
         {
-            use super::capauthz::PolicyRead;
+            use super::standing::Policy;
             let key = (Arc::clone(&cap.namespace), Arc::clone(&cap.name));
             let policy = {
                 let mut t = self.tally.borrow_mut();
                 t.policies.entry(key.clone())
-                    .or_insert_with(|| super::capauthz::read_policy(self.ctx, &cap.namespace, &cap.name))
+                    .or_insert_with(|| super::standing::policy(self.ctx, &cap.namespace, &cap.name))
                     .clone()
             };
-            let required = match policy {
-                PolicyRead::Open => return true,
-                PolicyRead::Verified(r) => r,
-                PolicyRead::Unverified(r) => {
-                    self.tally.borrow_mut().unverified.insert(key);
-                    if !self.any_policy { return true; }
-                    r
-                }
-            };
-            if super::capauthz::advertiser_authorized(self.ctx, advertiser, &required) {
-                return true;
+            if matches!(policy, Policy::Ignored | Policy::Closed) {
+                self.tally.borrow_mut().unverified.insert(key);
             }
-            self.tally.borrow_mut().refused.insert(advertiser.clone());
-            false
+            let admitted = match policy {
+                Policy::Open | Policy::Ignored => true,
+                Policy::Roles(roles) => super::rbac::advertiser_authorized(self.ctx, advertiser, &roles),
+                Policy::Closed => false,
+            };
+            if !admitted {
+                self.tally.borrow_mut().refused.insert(advertiser.clone());
+            }
+            admitted
         }
         #[cfg(not(feature = "compliance"))]
         {
@@ -542,12 +530,31 @@ impl Drop for AuthzRead<'_> {
             let refused_nodes: Vec<String> = t.refused.iter().map(|n| n.to_string()).collect();
             let unverified_caps: Vec<String> = t.unverified.iter().map(|(ns, n)| format!("{ns}/{n}")).collect();
             warn!(refused = ?refused_nodes, unverified_policies = ?unverified_caps,
-                "capauthz: routed around advertisers lacking a required role; an unsigned or unverified policy applies \
-                 at resolve only (re-issue it with set_capability_authz) — further warnings for 10 s suppressed");
+                "advertisers lack a role that a policy requires, or a policy in the store is signed by no authority on this \
+                 node's list (make one with `mycelium authority capability-policy`); further warnings for 10 s suppressed");
         }
     }
 }
 
+
+/// Of `of`, those whose node may provide `ns/name` by the policy of that name, as `resolve` judges it. For a reader of advertisements whose own
+/// names no policy can give, as a companion's store has: it asks for a name that stays.
+pub(crate) fn who_may_provide<T>(ctx: &TaskCtx, ns: &str, name: &str, caller: bool, mut of: Vec<T>, node: impl Fn(&T) -> &NodeId) -> Vec<T> {
+    let (read, asked) = (AuthzRead::new(ctx, if caller { Door::Caller } else { Door::Background }), Capability::new(ns, name));
+    of.retain(|t| read.admits(node(t), &asked));
+    of
+}
+
+/// A policy stands for `ns/name`, or a record in its place that no listed authority signed.
+pub(crate) fn has_policy(ctx: &TaskCtx, ns: &str, name: &str) -> bool {
+    #[cfg(feature = "compliance")]
+    return super::standing::policy(ctx, ns, name) != super::standing::Policy::Open;
+    #[cfg(not(feature = "compliance"))]
+    {
+        let _ = (ctx, ns, name);
+        false
+    }
+}
 
 /// [`resolve_filter_against_kv`] at a `now_ms` the caller read: a pass that resolves several filters reads the
 /// clock once, so a recording holds one wall read per pass rather than one per filter.
@@ -692,25 +699,9 @@ pub(crate) fn subscribe_prefix_on_kv(
 
 /// Background task for the Phase-3 `declare_requirement` opacity coupling.
 /// Writes `LoadState { is_opaque: true }` to `opacity_key` in the local KV
-/// store and fans it out over gossip.
+/// store and fans it out over gossip ([`write_mark`](super::opacity::write_mark)).
 fn write_opacity_key(ctx: &TaskCtx, opacity_key: &Arc<str>) {
-    use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
-    use crate::store::apply_and_notify;
-    let payload = encode_load_state(&LoadState {
-        fill_ratio: 1.0, is_opaque: true, written_at_ms: now_ms(),
-    });
-    // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-    ctx.soft_state_gate.write(|| {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(opacity_key), payload, false, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        mycelium_core::ops::count_local_write(false);
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
-    });
+    super::opacity::write_mark(ctx, opacity_key, 1.0);
 }
 
 /// Tombstones `opacity_key` in the local KV store and fans the tombstone over
@@ -814,11 +805,20 @@ pub(super) async fn run_consolidated_opacity_watcher(
     };
     #[cfg(test)] test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
     let mut wake_at = next_change(&local, initial_judged);
+    // A mark still held is stamped again, or the peers read this node as free once it is old. Ticked only while one is held.
+    let mut renew = mycelium_core::sim_seam::interval_ms(
+        "requirement/opacity-renew", super::opacity::mark_renewal_ms(&ctx.config), tokio::time::MissedTickBehavior::Skip,
+    );
     loop {
         let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
+        let held = local.iter().any(|l| l.opaque_written);
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx)  => break,
             _ = registry.notify.notified()        => {},
+            _ = renew.tick(), if held => {
+                for l in local.iter().filter(|l| l.opaque_written) { write_opacity_key(&ctx, &l.opacity_key); }
+                continue;
+            }
             r = cap_rx.changed() => { if r.is_err() { break; } }
             r = own_rx.changed() => { if r.is_err() { break; } }
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}

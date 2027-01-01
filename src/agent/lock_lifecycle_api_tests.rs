@@ -563,39 +563,6 @@ async fn a_later_try_of_one_lock_call_takes_what_an_earlier_try_was_decided_for(
     a.shutdown().await;
 }
 
-/// **A policy is put in force by votes this node counted, and by no record** (#1127, open). `b` carries `a`'s policy through
-/// after `a` was told `Timeout`; `a`, calling again, is told `AlreadyDecided`, and applies nothing. Nor does an old policy
-/// called again replace a newer one: that failed first, on the engine that applied it for the record.
-#[cfg(feature = "compliance")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_policy_is_applied_only_for_votes_counted_here() {
-    let (a, b, _la, _lb) = linked_pair().await;
-    let read = |key: &str| a.kv().get(key).map(|v| String::from_utf8_lossy(&v).to_string());
-    let hold = crate::consensus::hold_proposals(b.node_id(), "capauthz/late/policy");
-    let brief = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_secs(2), ..ConsensusConfig::default() };
-    let roles = || vec!["operator".to_string()];
-    let first = a.set_capability_authz_via_consensus("late", "policy", roles(), brief).await;
-    assert!(matches!(first, ConsensusResult::Timeout { .. }), "{first:?}");
-    assert!(hold.reached() >= 1, "b never held it");
-    let carried = b.consensus().exclusive_propose("capauthz/late/policy", Bytes::from_static(b"b's own"), ConsensusConfig::default()).await;
-    assert!(matches!(carried, ConsensusResult::Superseded { .. }), "b did not carry a's policy: {carried:?}");
-    drop(hold);
-    assert!(until(|| matches!(top(&a, "capauthz/late/policy"), SlotView::Top(_)), 10_000).await);
-    let again = a.set_capability_authz_via_consensus("late", "policy", roles(), ConsensusConfig::default()).await;
-    assert!(matches!(again, ConsensusResult::AlreadyDecided { .. }), "{again:?}");
-    assert_eq!(read("sys/capauthz/late/policy"), None, "a policy in force for a record that carries no votes");
-
-    let decided = a.set_capability_authz_via_consensus("n", "p", vec!["old".into()], ConsensusConfig::default()).await;
-    assert!(matches!(decided, ConsensusResult::Committed { .. }), "{decided:?}");
-    assert!(read("sys/capauthz/n/p").unwrap().contains("old"), "the control: votes counted here put it in force");
-    a.set_capability_authz("n", "p", vec!["new".into()]);
-    let again = a.set_capability_authz_via_consensus("n", "p", vec!["old".into()], ConsensusConfig::default()).await;
-    assert!(matches!(again, ConsensusResult::AlreadyDecided { .. }), "{again:?}");
-    assert!(read("sys/capauthz/n/p").unwrap().contains("new"), "OVERWRITTEN: an old policy called again replaced a newer one");
-    a.shutdown().await;
-    b.shutdown().await;
-}
-
 /// **A guard never outlives the lease that was decided.** The tries of one `lock` call carry one value, so a later try's
 /// phase 1 can adopt the first one's undecided envelope and commit it, with the first one's window. `b` accepts `a`'s first
 /// envelope and its votes are lost; `a` then loses two ballots and tries again. Seen failing first: the deadline counted

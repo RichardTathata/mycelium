@@ -214,7 +214,7 @@ the notice.
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read a document and a field by the methods §279 names; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
-| 267 | an application that passes `GossipAgent::sign_with_identity` bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 267 | nobody by itself: §309 | 3.0.0 | as §309 | |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
 | 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, calls `run_peer_writer`, or matches `mycelium_core::framing::ForwardHint`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `link`, `individual_drops` and `gone_at_most`; pass `link`; add an arm for `Own`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
@@ -235,13 +235,26 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 290 | **a fleet that removes members or sets policies over capabilities**: code that calls `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`, `set_capability_authz_signed` or `set_capability_authz_via_consensus`, or names `mycelium::membership`; whoever holds such an authority's key | 3.0.0 | make a key with `mycelium authority keygen`, list it on every node, sign the removals and policies again ([§290](#290-an-authority-over-the-fleet-is-a-key-of-its-own-and-never-a-nodes-300)) | **Yes** for the calls; no for a policy that nobody signed: at a node that lists an authority for policies it closes its capability, at any other it is ignored |
+| 291 | an operator of a fleet with `[tls]` and `compliance`: every node writes a few audit records of its own a day; code that matches `AuditBasis` or counts the records of a stream; a token with a list of scopes | 3.0.0 | nothing, or set `audit_witness_secs`; count by `target`; give `audit:write` to whoever may ask for a note ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)) | **No** |
+| 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
+| 294 | whoever still has a `ca-commit.pem` of a 2.x CA; Rust code that makes or checks a `CaCommitment` itself | 3.0.0 | remove the old file or pin, which the refusal names; pass the CA's pair, a `sig::SecretKey` ([§294](#294-a-cas-commitment-to-its-successor-is-signed-with-both-its-keys-300)) | **Yes** for the calls; an old file is refused by name at the start |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 300 | **a worker that goes on after `TupleError::Timeout` and stops at any other error**; code that reads every failed call as a timeout; a client of the gateway that branches on a code | 3.0.0 | treat `Busy` / `busy` as not run, and send the call again after a pause ([§300](#300-a-node-that-is-full-answers-busy-and-the-call-did-not-run-300)) | no |
+| 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
+| 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election`'s `FirstLook`, `RivalWatch`, `ClockWatch`, `settle`, `has_peers` or `first_by_text` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
+| 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
+| 304 | every fleet with `[tls]`, a year after its certificates were made | 3.0.0 | renew the certificates once a year ([§304](#304-a-certificate-lasts-a-year-300)) | **No** |
+| 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
 | 306 | **a fleet without `[tls]` on more than one machine**; a node in a container with no certificate; `/a2a` served beyond loopback without an evaluator; a node without `[persistence]` that decides grants, issues call mandates, names `consensus_electorate` or limits across the fleet; a build that wants no TLS | 3.0.0 | give each node a certificate, or name the open mode; attach an evaluator; add `[persistence]`; build with `default-features = false` ([§306](#306-a-node-that-is-open-or-forgets-does-not-start-300)) | **No** — the start refuses, and says which line mends it |
+| 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
+| 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
+| 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2903,7 +2916,7 @@ possession proof signed by its client key.
   `TrustedExternalIssuers` gained `set_client_key(issuer, issued, key)` (it replaces a held key only with a newer
   issuance), `client_key` and `verify_client`. A clone of a `SharedExternalIssuers` is the same set. An attached
   execution authority's set is fed each client principal's current key. A client key verifies a grant holder's
-  possession proof and nothing else: `verify_signed_by` reads configured keys only, so no mandate, checkpoint, cohort
+  possession proof and nothing else: `verify_signed_by` (gone in 3.0.0, §309; `verify_record_by` now) reads configured keys only, so no mandate, checkpoint, cohort
   declaration, head, record or removal verifies under one.
 - **The digest a grant binds** is still the mandate `arguments_digest`, which differs across languages for floats in
   exponent form. That defect is open as `identity-and-lifecycle.md` §9 O1.
@@ -9296,7 +9309,7 @@ unauthorised advertiser. Now:
 
 - **A policy reaches beyond `resolve` only when signed by a configured capauthz authority.** A node names its
   authorities with `with_capauthz_authorities(authorities, external)` — the shape of `with_membership_authorities`:
-  issuers verified through configured keys only (`verify_signed_by`, `Authenticity::Current`), never a client's and
+  issuers verified through configured keys only (`verify_signed_by`, since 3.0.0 `verify_record_by`; `Authenticity::Current`), never a client's and
   never the writer's own. The signature binds the path (`ns`, `name`), the roles, the issuer and the time. An operator
   holding an authority's key writes with `set_capability_authz_signed`; `set_capability_authz` (and the consensus path)
   signs only where an authority is this node's own member issuer (`member:{this node}`), and otherwise writes the
@@ -12412,24 +12425,9 @@ the two defaults.
 
 ## 267. Raw signing refuses bytes that begin `mycelium/sig/` (3.0.0)
 
-**What changes.** `GossipAgent::sign_with_identity` signs the bytes it is given, except those that begin `mycelium/sig/`: it
-answers `None`, as it does on a node without an identity, and logs why. A software consent key signs no
-bytes of a caller's at all ([§281](#281-a-clients-call-a-proof-of-possession-and-a-decision-are-signed-for-one-fleet-300)).
-
-**Why.** That is how the bytes of the [signing envelope](../reference/signatures.md) begin. A node promises that a signature
-in that form is about the kind of record it names, and a function that signs whatever it is handed cannot keep that.
-
-**Who is affected.** Only a caller whose own messages begin so. Every other message is signed as before.
-
-**What you do.** Sign an application's data with `GossipAgent::sign_app`, which puts it in the envelope under a name of the
-application's own, and check it with `sig::verify_app`.
-
-**Will the compiler tell me?** **No.** It is a refusal at run time.
-
-- ***Check:*** `cargo test --lib --features tls -- raw_signing_refuses`; `cargo test -p mycelium-core --features tls --lib --
-  the_signing_envelopes_bytes_are_refused`.
-- **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
-  `mycelium-core/src/sig.rs` (`is_enveloped`).
+A software consent key signs no bytes of a caller's at all
+([§281](#281-a-clients-call-a-proof-of-possession-and-a-decision-are-signed-for-one-fleet-300)), and neither does a node:
+`GossipAgent::sign_with_identity` is gone ([§309](#309-a-node-signs-an-applications-data-under-the-applications-name-and-not-bytes-as-they-are-handed-over-300)).
 
 ## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
 
@@ -12459,9 +12457,9 @@ cannot read as one of those, a 2.x key among them, never.
 
 **A 2.x data directory is not kept.** 3.0 reads no 2.x data: move `{base_path}/{node}` and
 `{base_path}/identity` of every node away (`[persistence]`; `{node}` is the node's id), and put your
-application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
-the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
-counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
+application's own data back through your application. **A node started on an old one does not start**: it
+names the file, and leaves it as it was ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)). Nor does anything count that the old
+fleet's nodes signed: no 2.x certificate or key revocation under the new CA, and no audit record.
 
 **There is no way back on the same directory.** 2.46 and earlier, started once on a directory that 3.0 has used, cut the node's journals to nothing and run on
 ([why, and how to go back](../operations/deployment.md#rolling-upgrades)). Back up before the first start of 3.0.
@@ -13322,7 +13320,7 @@ takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 
 - **`GET /gateway/identity/revoked`** also has `fleet_id`, `removed_members`, `listed_at_ms` and `node`, which is the node it was asked
   for, or null for the whole fleet. `mycelium tls renew` takes only a whole list, and says how old it is.
 
-**What to do.** Nothing now: the certificates this release makes end in 2099.
+**What to do.** Plan [the yearly renewal](../operations/cert-rotation.md#once-a-year): a certificate lasts 365 days ([§304](#304-a-certificate-lasts-a-year-300)).
 
 **Who is affected.** A script that expects two or three files in `auto_cert_dir` finds one more.
 
@@ -13404,6 +13402,48 @@ them after a restart. Announce again what was open: its offers must be made agai
 - ***Check:*** `cargo test -p mycelium-commitment`; `cargo run -p mycelium-commitment --example redistribution_cn`.
 - **Code:** `mycelium-commitment/src/lib.rs` (`sign_as`, `holds`, `ContractNet::announce_signed`, `head_is`, `proven`).
 
+## 285. A node calls its target straight, and keeps room for its members (3.0.0)
+
+**What changes.** A node's own request or reply goes straight to its target whether or not the target is in the forwarding set
+([signal mesh](../features/signal-mesh.md)). Past about nine nodes a first call to a node that had just joined was lost, half of them
+in a fleet of seventeen, and so was the reply to one that called first. For such a call the node opens a link, which closes after
+2 s without a frame; 64 at most. It opens one only to a node it has reason to know, so a client of the gateway cannot make it dial an
+address of its choosing. With `group_aware_forwarding = false` too, where everything else a node sends still goes to its whole set.
+
+**The first call to a peer outside the set that has just restarted ends as `CalleeRestarted`**, although nothing ran it, until the name of its new
+process has reached the caller (12 of 12 in a test). The caller cannot tell that from a call that ran: send it again at once if it may run twice, else ask the peer
+first what became of it.
+
+When the last eighth of a node's `max_connections` is taken, it closes the inbound connection idle longest among those that carried
+nothing but calls to it, and a caller that gets one of those slots is served and leaves after its first call. That makes room for a
+member; it does not promise one ([measured](../operations/what-is-proven.md#callers-do-not-crowd-members-out)). The caller loses none that the node reads within a
+second, and dials again at its next one. A member's control lane that carried only calls can be asked to leave too; it opens again.
+`SystemStats::inbound_call_links_closed` and the metric `gossip_inbound_call_links_closed_total` count them.
+
+`shutdown()` returns with the SWIM port free: a probe the node was making for another member held it for 275 ms longer, and an
+application that started its node again met its own port in use. A node that is stopping answers no probe.
+
+**A peer that only relays reach** (behind address translation, or a firewall) is called through them, as before. This node tries the
+straight road first. For a member outside the forwarding set, what it cannot send goes to the relays: at once when the dial is
+refused, after 500 ms when nothing answers, and from then on at once while it dials on. Only a call that names the peer's process goes
+there ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)), so none can run in two. So a call takes up to 500 ms longer, once and
+again after a while without calls. A member that accepts and closes, as one at `max_connections` does, loses the call that was written into the
+connection; the next ones go by relay.
+
+A peer **in** the set may have gone, and its next process be on its way, so its calls wait for the next dial
+([§271](#271-a-writer-notices-that-its-peer-has-gone-300)). One that this process has never had a connection to and that answers no
+dial for 500 ms is called by relay too. Calls to a configured node that nobody has heard from wait, in the set and out of it.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (one new field), calls
+`mycelium_core::connection::handle_connection` (one new argument, a guard from `InboundLinks::opened`), or matches `ForwardHint`
+without a `_` arm (`Reply`, `Relays`), or builds a `WriterTiming` literal (`calls`).
+
+**Will the compiler tell me?** Yes for the three Rust items. No for the rest.
+
+- ***Check:*** `cargo test --lib -- one_road_tests inbound_room_tests`.
+- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`), `mycelium-core/src/outbound.rs` (`Calls`, `Known`), `mycelium-core/src/bounds.rs`
+  (`InboundLinks`), `mycelium-core/src/swim_health.rs` (`stop`).
+
 ## 286. A leadership says when its lease ends (3.0.0)
 
 **What changes.** `elect_leader` can commit what an earlier call of the same node proposed, and the lease then began with that call.
@@ -13484,8 +13524,7 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 | `GET /gateway/audit`: `streams[].verified`, `streams[].segments.verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing`; `segments.signed_and_linked` |
 | `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
 
-**Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline
-command are a change of their own. A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
+**Not covered.** What nobody but the node saw before a theft ([§291](#291-other-nodes-note-each-audit-stream-and-a-stream-can-be-checked-from-a-file-300)). A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
 ([what-is-proven](../operations/what-is-proven.md#audit-standing-outside-the-fleet)).
 
 **Who is affected.** Whoever reads, exports, verifies or prunes the audit log.
@@ -13557,7 +13596,7 @@ The payloads are what they were, and so are the ids of records and the digests o
 | `SignedRecord { record, signature: Vec<u8> }`, `SignedHead`, `SignedCohortDeclaration` | `signature: mycelium::sig::Signature`; one base64 string in JSON |
 | `sign_knowledge_record(&record)`: `[u8; 64]` | `Signature` |
 | `sign_with_identity(&head.canonical_bytes())` | `sign_knowledge_head(head).await`: `SignedHead`, for this node's own streams |
-| a `MemberKeys` literal | has `retired`: each replaced key and when it was replaced |
+| a `MemberKeys` literal | has `retired`: each key that was replaced, or whose certificate has ended, and when |
 | a `match` on `Authenticity`, `UnverifiableReason`, `HeadVerdict` or `SignAsMemberError` | more of them: `Retired`; `NoFleet`, `AfterKeyEnded`; `SignedUnderRetiredKey`, `ReplacedAfterTheft`; `MismatchedRecord`, `NotContinued`, `NotKept` |
 | an outside issuer's `key.sign(&record.canonical_bytes())` | `SignedRecord::sign(record, &SecretKey::ed25519(&key), None)`; `SignedHead::sign` likewise |
 | an operator's `key.sign(&declaration.canonical_bytes())` | `SignedCohortDeclaration::sign(declaration, &SecretKey::ed25519(&key), fleet)` |
@@ -13586,6 +13625,95 @@ from a node without `[tls]`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
 
+## 290. An authority over the fleet is a key of its own, and never a node's (3.0.0)
+
+**What changes.**
+
+- **A member's removal and a policy over a capability count when a key on the reader's list signed them**, a pair of Ed25519 and
+  ML-DSA-65, for this fleet. New in the configuration: `membership_authorities` and `capability_authorities`
+  (`GOSSIP_MEMBERSHIP_AUTHORITIES`, `GOSSIP_CAPABILITY_AUTHORITIES`), read at the start.
+- **A node's own key is no authority.** `member:…` in either list refuses the start. A node's key is replaced, retired and certified
+  for a time, and what it signed for good would fall with it.
+- **`mycelium authority`** makes the key and signs, offline; it had no command. The file it writes is text that a person can read, and a
+  node takes it only when the text is what the record says. `mycelium authority carry` (`POST /gateway/authority/carry`,
+  `GossipAgent::carry_standing_record`) hands it to a member.
+- **A policy that no listed authority signed closes the capability**: nobody qualifies. It was applied at `resolve` alone. On a node that
+  lists no authority every policy is ignored; it was applied at `resolve`.
+- **What a node has counted it keeps**, one for each key that signed, in the identity journal and against a deletion in the shared store.
+- **In the store a record lies under its own digest**: `sys/membership/removed/{node}/{digest}`, `sys/capauthz/{ns}/{name}/{digest}`.
+  Nobody can occupy that before it is made.
+- **Removed:** `with_membership_authorities`, `offer_member_removal`, `with_capauthz_authorities`, `set_capability_authz`,
+  `set_capability_authz_signed`, `set_capability_authz_via_consensus`, the module `mycelium::membership`, `CapAuthzAuthorities`, and
+  the slot family `capauthz/`.
+
+`GET /gateway/identity/revoked` also has `standing`: each removal and policy in force at the node, and the key it rests on.
+
+**Why no round of consensus** (#1127). A policy counts by its signature, whoever carries it, so a round could neither add to it nor take from
+it, and a slot is decided once and for all. If several operators have to agree, the policy needs two authorities' signatures: that is
+**not built**.
+
+**What to do.** [Removing a member](../operations/cert-rotation.md#removing-a-member) and
+[who may provide a capability](../operations/rbac.md#who-may-provide-a-capability) have the steps. Sign again what stands: a record that 2.x made is
+refused as that.
+
+**Will the compiler tell me?** For the calls. Not for a policy written without an authority's signature: `cap_authz_unsigned_policies` on
+`/stats` counts it, and the log names it.
+
+- ***Check:*** `cargo test --lib --features compliance -- standing_tests capauthz_door_tests authority::tests`; `cargo test -p mycelium-core --features tls --lib tls::standing`.
+- **Code:** `mycelium-core/src/tls/standing.rs`, `src/agent/standing.rs`, `src/authority.rs`.
+
+## 291. Other nodes note each audit stream, and a stream can be checked from a file (3.0.0)
+
+**What changed.**
+
+- **Every node with `[tls]` and `compliance` notes three or so other nodes' audit streams in its own**, every six hours where there is something new: a record with the target `audit/witness` and the
+  principal `mycelium`, which says the seq and the hash it saw, and when. `audit_witness_secs` sets how often; `0` stops this node's notes.
+- **A record can stand as `witnessed`**, on the word of other nodes, where it stood on the node's own word or not at all ([the table](../operations/audit.md#3-verifying-evidence)).
+- **A stream says where it went on to**, if this node saw more of it than is here: `seen_beyond`, in `GET /gateway/audit` and `AuditTally` ([why](../operations/audit.md#when-the-newest-records-are-taken-away)).
+- **`mycelium audit evidence`** writes a stream to a file, and **`mycelium audit verify`** checks it with the CA's certificate and nothing else. The file holds [all the log says, and names of other nodes](../operations/audit.md#a-file-that-proves-itself).
+- **`mycelium audit note`**, or `POST /gateway/audit/note` with the new scope `audit:write`, asks for notes now.
+
+**Why.** After a theft nobody but the robbed node could say what its log had been, and nobody without a node could check any of it.
+
+**What you do.** Nothing for the notes. A program that counts the records of a stream, or expects none but its own, leaves out those with the target `audit/witness`, as it does `audit/key`. For an auditor: give them the CA's
+certificate by another way than the file.
+
+**Who is affected.** Whoever reads `sys/audit/`, the sink or `GET /gateway/audit` record by record. On every node of a fleet of 100 the notes take about 0.3 MB a day.
+
+**Will the compiler tell me?** **No.** `AuditBasis` and `AuditTally` are `#[non_exhaustive]`.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_witness audit_evidence`; `cargo test --features compliance --test audit_offline`.
+- **Code:** `src/agent/audit_witness.rs` (`round`, `ask_now`), `src/agent/audit_evidence.rs` (`evidence`, `verify_evidence`), `src/audit_cli.rs`.
+
+## 292. A node that nobody forwards to asks for a route (3.0.0)
+
+**What changes.** Under SWIM a seed that every node names can end up in no node's forwarding set. It then received no fleet-wide or
+group signal, consensus proposals among them, and could only report it. Now it asks: after three health ticks without a
+forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
+ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
+
+**Without SWIM** the seed is safe, and a node that joins late is not: nothing is shuffled there, so one that joined when every forwarding set was full stood in
+none for good, heard no fleet-wide signal and dropped its peers after three ticks. It asks as soon as it knows more peers than
+a set holds, and later whenever a whole tick brings no `Ping`. In three runs at the defaults one that joined fourteen nodes heard the fleet after 15 to 19 s: its
+second tick, and then the next tick of a member it asked. A shorter `health_check_interval_secs` shortens that. Until then it has the fleet's writes by its own pulls.
+
+**What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
+that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
+the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
+
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most. One that never stops asking gives its place up after 48 ticks if
+another asks, and a configured peer that
+lives is the last to go for one. In plaintext one host can name as many nodes as it likes and so hold the three places of each member it reaches: use `[tls]` where
+members are not trusted. Behind a translated address, in plaintext, a node's request is not taken, since it does not come from the host it names; the member logs
+that once.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
+
+**Will the compiler tell me?** Yes for the literal. No for the alert.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.inbound_route, .inbound_signal_silent_rounds'`.
+- **Code:** `mycelium-core/src/route_ask.rs`, `src/agent/inbound_route.rs`, `src/agent/tasks.rs` (`run_health_monitor`).
+
 ## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
 
 **What changes.** `{namespace}/{name}.store` is where a companion's store will say whether it serves or mirrors, and callers go
@@ -13601,6 +13729,26 @@ name `store` alone, without a dot before it, is not affected.
 
 - ***Check:*** search your code and unit files for a capability name that ends in `.store`.
 
+## 294. A CA's commitment to its successor is signed with both its keys (3.0.0)
+
+**What changes.** `ca-commit.pem` is signed in the [signing envelope](../reference/signatures.md) as `ca/succession`, with both of the
+committing CA's keys, Ed25519 and ML-DSA-65, for the fleet its certificate names. It had the Ed25519 signature alone. The file is about 8 KB,
+was under 2 KB, and its signed section is version 2.
+
+**What 2.x wrote is refused as that**: as the operator's file, as a pin, and where `tls commit` would write. In the shared store it is read
+as absent and counted, as any copy that does not verify.
+
+| Rust, before | Now |
+|---|---|
+| `CaCommitment::sign(der, &signing_key, der)` | takes the CA's pair, a `sig::SecretKey` |
+| `CaCommitment::sig: [u8; 64]` | `signature: Vec<u8>` |
+
+**What to do.** A CA made for 3.0 makes its commitment with `mycelium tls commit`. Remove the file or the pin of a 2.x CA, which the
+refusal names.
+
+- ***Check:*** `cargo test -p mycelium-core --features compliance --lib ca_commit_tests`; `cargo test --lib --features compliance -- ca_commit`.
+- **Code:** `CaCommitment` (`mycelium-core/src/tls.rs`), `src/agent/ca_commit.rs`.
+
 ## 295. A revocation stands against what a member writes, and `grant/…/revoked` is signed (3.0.0, #1167)
 
 **What changes.** Any member could prevent a grant's revocation, or undo one. `grant/{agent}/{request}/revoked` was signed by nobody, and where
@@ -13609,13 +13757,13 @@ over with the first one, which says that nothing is revoked: a provider that had
 
 - **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
   while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. Under a member that
-  writes without a pause that may come late, and work under way may go on until it stops or the grant ends. How, and what can still hide a
+  writes without a pause that may come late. How, and what can still hide a
   revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
 - **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
   where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
   writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
   is all there is, and the node writes the signed records when there is room. After `503 not_durable` the revocation is in force and sent; it was
-  forgotten. Repeat it, as before, until the disk has it. New in `/stats`: `grant_endings`.
+  forgotten. Repeat it, as before, until the disk has it. New in `/stats`: `grant_endings`, `kv_arrivals_missed`.
 - **`POST /gateway/grants/{agent}/{request}`** has three new refusals of an issue: `400 malformed_request_id`, for an id that is not printable ASCII of at most 256 bytes; `409 revocation_key_taken`, where something other than this node's own revocation stands at
   `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
   were answered as written.
@@ -13798,6 +13946,271 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
 
+## 300. A node that is full answers `busy`, and the call did not run (3.0.0)
+
+A call to a node whose receivers of the kind were all full was dropped there, counted, and its caller waited out its timeout. The node answers now.
+
+| Where | What |
+|---|---|
+| `RpcError`, `BulkError`, both `#[non_exhaustive]` | a variant more, `Busy`: **not run**, and safe to send again |
+| the gateway's doors | `503` with `"error": "busy"`; JSON-RPC `-32029`, at `/mcp` with `data.reason` `busy`; the reliable emit answers `{"ack": "timeout"}` |
+| both SDKs | `CalleeBusyError`; in Python from `rpc_call` alone |
+| the tuple space, the blackboard | `TupleError::Backpressure`, from `take` too, and `BlackboardError::Busy`: both `503` over HTTP |
+| the evidence, a grant | nothing ran, and the grant's use is given back, under `[tls]` |
+| `SignalHandlers::deliver` | returns whether the node was full |
+| `GET /stats` | `busy_calls`: `told`, `untold`, `heard`, `refused` |
+
+**What you do.** Send a call that ended as `Busy` again after a pause, longer each time; `rpc_call_when_free` does. **A worker that loops on
+`take` must go on at `TupleError::Backpressure` as it does at `TupleError::Timeout`**: one that goes on at `Timeout` and stops at any other error stops the
+first time its primary is full, where it waited out its time before:
+
+```rust
+match ts.take("work", wait).await {
+    Ok((id, item)) => { /* … */ }
+    Err(TupleError::Timeout | TupleError::Backpressure { .. }) => tokio::time::sleep(pause).await,
+    Err(e) => return Err(e),
+}
+```
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- callee_busy_tests`.
+- **Code:** `mycelium-core/src/busy.rs`, `mycelium-core/src/signal.rs` (`deliver_to_handlers`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs`.
+
+## 301. The tuple space stands on the item ledger (3.0.0, #1176, #1181)
+
+**The queue must be empty before the upgrade.** An effect that was committed under 2.x is not recognised: its operation was
+`tuple/{ns}/{stage}/{number}`, and is now `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. No log of 2.x is read
+either: 3.0 refuses it by name and leaves it as it is, also where all its work is finished.
+
+**What you do, for each space:**
+
+1. Stop the producers. Let the workers drain it with 2.x, until **every node** of `GET /gateway/tuple/overview` shows `depth` 0 and `inflight` 0 at every stage, the secondaries too.
+   `depth()` asks the primary alone, and a secondary can hold work that the primary does not know of. What to do with that, and how to tell whether it was done:
+   [the steps](../operations/companions.md#upgrading-from-2x).
+2. Stop all its nodes. 2.x and 3.0 nodes never share a space: 3.0 does not speak 2.x at all.
+3. Move each 2.x log file aside, with its `.lock`, and **keep it**: 2.x can still read it, and 3.0 cannot. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
+4. Start the 3.0 nodes, and the clients with the 3.0 packages. For the first start set `start_empty`, or the primary may wait up to 20 s for a store that
+   holds something.
+5. **A capability policy on `tuple/{ns}.primary` says nothing in 3.0.** Make one for `tuple/{ns}.store` with `mycelium authority capability-policy`. Until then each store
+   logs a warning with the policy's name (`OldPolicy`), and every node may serve.
+
+**What changes in code:**
+
+- **An id is an `ItemRef`**, in text and JSON the string `{32 hexadecimal digits}.{hop}`; before, it was a number. `complete` returns the same id one hop
+  further, and not a new one. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with the new form in the error. Any id of another form is a
+  `400` too; before, it was a `422`.
+- **Gone from `TupleConfig`:** `mirror_payload_limit` (every item is replicated), `heartbeat_interval`, `replay_chunk_size`, `replay_chunk_bytes`. **New:**
+  `start_empty`, `accept_incomplete`.
+- **Gone from `TupleSpace`:** `mirror_sync_failures`, `sync_oversized_items`, `mirror_refused_ids`, `rivals`. `status()` says how the store stands, with
+  its rivals in `Status::rivals`, and `results_dropped()` counts the results that were dropped. Gone from `TupleError`: `IdSpaceExhausted`. New: `Start`.
+- **`TupleSpace::new` opens the log for `Auto` too**, and returns its refusal; before, the node became a client and logged it.
+
+**What changes in running:**
+
+- `cap_refresh` is 3 s by default, before 10 s. A mirror serves about 13 s after its primary died, and at once after a `shutdown()`. Calls wait meanwhile.
+- **Two primaries become one.** A `complete` that was accepted can be dropped there, if another worker completed the same item at the other primary. Both
+  were told that theirs is accepted. It is logged as a `Conflict` and counted. Until they meet, an item can be handed out at both, as in 2.x: work that must not run twice carries
+  the item's id to the place that can refuse a second one ([the page](../features/tuple-space.md#what-it-guarantees-and-what-it-does-not)).
+- **A log is bound to its space, not to its fleet.** A folder that is copied to another fleet's node, under the same space, is opened there: a space is often made
+  before its node knows its fleet. The node logs its fleet when the store starts (`it runs in this fleet`).
+- A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
+- An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused. Where another worker holds the
+  item at that moment both did the work: the first finish counts, and the second is answered `NotFound` (HTTP 404). An item that no worker has had is refused as before, unless it came from the log or
+  from another node, which cannot say whether somebody had it.
+- A caller asks the node that served it last for up to 250 ms before it looks again who serves. A policy that was changed, or a member that was removed, reaches it that much
+  later. A node that is asked and does not serve says so, at every call; whether the policy admits it, it does not check.
+- **The processor time an item takes** is about what it was, or less, and does not grow with what waits: 190 to 220 µs for a `put`, a `take` and an `ack` by way of a third node, at the primary, its
+  mirror and the client together, with 200 bytes an item and with or without a log, for an empty space and for one of 100,000 items. 2.x took 235 to 350 µs. (Release build, Apple M2 Max, runs of 12 to 15 s, on a busy machine.)
+- After a change of the primary a lane is in the order of the items' first `put`. What a worker had at a clean stop is queued again when its lease ends.
+- `wal_path` is a folder of the store's own: one that holds other files and no log is refused, and nothing in it is changed.
+- An item too large for a message is refused also where the space has no mirror.
+- `{ns}.primary`, `{ns}.secondary` and `{ns}.candidate` are no longer advertised. Each store advertises `tuple/{ns}.{life}.store`, with its `state`. To find the
+  one that serves: `mycelium::item_ledger::driver::who_serves(&agent, "tuple", ns)`.
+
+| In 2.x | In 3.0 |
+|---|---|
+| `mycelium_tuple_sync_failures_total` | gone: a mirror that is behind is in `status()` and in the log |
+| `mycelium_tuple_sync_oversized_total` | gone: no store holds such an item |
+| — | `mycelium_tuple_conflicts_total`: accepted results that were dropped |
+| — | `mycelium_tuple_may_lack_items_total`: it served though it may lack something |
+| overview `sync.failures`, `sync.oversized` | gone |
+| overview `rivals.now`, `rivals.detected` | as before, and back at 0 once the two are one |
+| — | overview `store`: `stand`, `held`, `waiting_for`, `lost_at`, `results_dropped`, `needs` while it waits for a whole store, and `may_not_serve` where a policy does not admit the node |
+
+**Will the compiler tell me?** **Yes** for the types, the settings and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a
+tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.
+
+- ***Check:*** before you stop 2.x, `GET /gateway/tuple/overview` shows `depth` 0 and `inflight` 0 at every stage of every node. After the start one node's
+  overview has `store.stand` `serving`, and the others `mirror`.
+- **Code:** `mycelium-tuple-space/src/` (`lib.rs`, `queues.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`, `mycelium-effects/src/tuple_consumer.rs`. Tests:
+  `mycelium-tuple-space/tests/stores.rs`, `an_id_of_another_form_is_refused_by_name`.
+
+## 302. The blackboard stands on the item ledger (3.0.0, #1176, #1181)
+
+**The board must be empty before the upgrade, or its facts posted again after it.** No log of 2.x is read: 3.0 refuses it by name and leaves it as it is. Facts get
+new ids, so what you keep elsewhere under a 2.x id names nothing any more.
+
+**What you do, for each board:** as for a [tuple space](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181). Stop those who post, and let
+the 2.x workers claim and ack until `depth()` shows `available` 0 and `inflight` 0, and stop all nodes. That is the primary's view alone, and a board shows no other: so start each former secondary once more with 2.x, alone, on a copy of its
+log, and ask it for its `depth` ([the steps](../operations/companions.md#upgrading-from-2x)). Move each log file and its `.lock` aside, keep them, and start the 3.0 nodes and clients. Facts that are
+only read, and that nobody will ack: `read` them with 2.x, and `post` them again with 3.0. **A capability policy on `blackboard/{ns}.primary` says nothing in 3.0:** set it again on
+`blackboard/{ns}.store`. Until then each store logs a warning with the policy's name, and every node may serve.
+
+**What changes in code:**
+
+- **An id is an `ItemId`**, in text and JSON a string of 32 hexadecimal digits; before, it was a number. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with
+  the new form in the error.
+- **`claim` returns a `Claimed`**, the fact and its `ClaimId`, and `ack` and `release` take that `ClaimId`, `{fact's id}.{number}`; before, they took the fact's id. Over HTTP the
+  answer of a claim has `claim` beside `fact`, and `ack` and `release` want it as `id`. In both SDKs it is the first of the three that `claim` gives, where the id was, so
+  a program that passes that on needs no change. The id of a fact is refused with a 400 that says so.
+- **Gone:** the type `BoardStore`, which was the store without a node. From `Blackboard`: `mirror_retired`, `mirror_unvouched`, `mirror_digest_resyncs`, `mirror_sync_failures`,
+  `mirror_refused_acked`, `mirror_refused_ids`, `sync_oversized_facts` and `rivals`. `status()` says how the store stands, with its rivals in `Status::rivals`. From
+  `BlackboardError`: `IdSpaceExhausted`.
+- **New:** `status()`, `stats()`, `local_depth()`, `facts_dropped()`; the settings `start_empty` and `accept_incomplete`; `BlackboardError::Start`.
+- **`Blackboard::new` opens the log for `Auto` too**, and returns its refusal; before, the node became a client and logged it.
+- **`mycelium::election::FirstLook`, `RivalWatch`, `settle` and `has_peers` are no longer public**, and `ClockWatch` and `first_by_text` are gone. They were for the two companions, and the
+  role machine has what it needs of them. `winner`, `rank`, `elect` and the rest stay.
+
+**What changes in running:** as in §301 for `cap_refresh`, the takeover, two primaries that become one, the start of a primary, and the advertisement, which is
+`blackboard/{ns}.{life}.store`. And for the board:
+
+- Until two primaries have met, a fact can be claimed at both, as in 2.x. Work that must not run twice carries the fact's id to the place that can refuse a second one.
+- **Calls wait for a primary**, for ten `cap_refresh`; before, they failed at once with `NoProvider`. `depth` still does.
+- A claim goes with the role when the primary is stopped; before, the fact could be claimed again at once.
+- An ack after the claim's time was up is taken, if nobody else has acked the fact; before, it was refused. Where another holds the fact at that moment both did the
+  work: the first ack counts, and the second is answered `NotFound` (HTTP 404). A release by a claim that is over no longer frees the fact from the one who has it now.
+- A `read` whose answer does not fit one message is refused (`AnswerTooLarge`, HTTP 413); before, it timed out.
+- A malformed id is a `400`; before, it was a `422`.
+- After the death of a primary two claimers can both be told that their ack is accepted, as its mirror may not have had the first one yet.
+- `shutdown()` syncs the log; before, up to about a second could be lost.
+
+| In 2.x | In 3.0 |
+|---|---|
+| `mycelium_blackboard_sync_failures_total` | gone: a mirror that is behind is in `status()` and in the log |
+| `mycelium_blackboard_sync_oversized_total` | gone: no store holds such a fact |
+| — | `mycelium_blackboard_conflicts_total`: two facts under one id, of which one was dropped |
+| — | `mycelium_blackboard_may_lack_facts_total`: it served though it may lack something |
+
+**Will the compiler tell me?** **Yes** for the types and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a tool that reads
+`{ns}.primary` or the metrics, nor for facts left on a 2.x board.
+
+- ***Check:*** before you stop 2.x, `GET /gateway/bb/depth` shows `available` 0 and `inflight` 0. After the start `is_primary()` is true on one node, and
+  `is_secondary()` on the others.
+- **Code:** `mycelium-blackboard/src/` (`lib.rs`, `facts.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`. Tests: `mycelium-blackboard/tests/board_stores.rs`,
+  `a_fact_id_of_another_form_is_refused_by_name`.
+
+## 303. The KV's log and snapshot carry checksums, and 2.x files are refused (3.0.0)
+
+`wal.bin` was a length and a record, `snapshot.bin` one blob. A changed value was read as it stood. Both are in frames now, each with a marker and two
+checksums, and the first says in what form the entries are.
+
+| Before | Now |
+|---|---|
+| a byte that was changed in a value was read | refused, by its place |
+| — | a 2.x file, or a later release's, is refused by name. Neither file is read, moved or emptied, under `on_unreadable = "quarantine"` too |
+| a hole that a power loss left in the log refused the start, or cut all behind it without a word | among writes that no sync had made durable it is cut, and told; before a sync it is damage and refuses |
+| a torn tail and a quarantine were in the log alone | in the audit too: `journal/cut/kv/wal`, `kv/set-aside` |
+| `DataAtRestCipher` was called once for a snapshot | once for each frame of it, about a mebibyte of entries |
+| `persistence::replay(…) -> io::Result<u64>` | `-> io::Result<Replayed>`, with `max_ts` |
+| `persistence::KvSnapshot` | gone |
+
+**What you do.** A 3.0 fleet starts with empty data directories ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)). Carry over what must survive through the application:
+export it on 2.x, write it on 3.0. Keep the old directories until you have.
+
+**Will the compiler tell me?** For `replay`'s result and `KvSnapshot`, yes. For the files, the start does.
+
+- ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
+- **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).
+
+## 304. A certificate lasts a year (3.0.0)
+
+Certificates ended in 2099, so a revocation was the only thing that ended a key. The fleet's CA issues them for 365 days now: to nodes, services and
+people. [Renewing one](../operations/cert-rotation.md#once-a-year) keeps the key.
+
+| | Before | Now |
+|---|---|---|
+| a certificate from `tls issue`, `tls renew`, or that a node signs for itself | ends in 2099 | ends after 365 days, or with its CA if that is sooner |
+| a CA from `tls ca` or `tls commit` | ends in 2099 | ends after ten years. Nothing is certified after it, and the nodes say so from a year before |
+| a start under a certificate that has ended | the node ran, and nobody believed it | refused, with the end, this host's clock and what to do |
+| a knowledge record of a member whose certificate has ended | of an unknown member | counts, if it is dated up to the end |
+
+**The log says it in time.** From 60 days before a node's certificate ends it warns once a day, from 14 days before as an error, with the days left, the
+file and the command. A node that renews its own says so only when it could not, and why.
+
+**What to do.** Put the yearly renewal in a calendar, and alert on `gossip_identity_cert_days_left` below 60. A node that has the CA's key beside it
+renews its own certificate. Keep an eye on hosts whose clock may be wrong at the start: a clock a year ahead reads a good certificate as ended.
+
+**Who is affected.** Every fleet with `[tls]`, a year after its certificates were made. Code that expects 2099 in a certificate.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `mycelium tls show <directory of certificates>` names the days each has left; `cargo test -p mycelium-core --features tls --lib -- a_certificate_lasts_a_year a_node_does_not_start`.
+- **Code:** `set_not_after_for_issue`, `CERT_LIFETIME_MS`, `CA_LIFETIME_MS` and `pre_issued` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`.
+
+## 305. An external effect needs its history, and 2.x's is imported (3.0.0)
+
+An effect outside the fleet is carried out once because its operation is remembered: in the ledger of a `Reconciler`, or beside the business rows of a
+`SqliteDestination`. Both used to begin an empty memory where none was there. So a lost file, or an upgrade that left it behind, had every effect of the past carried out
+again. Now that is refused.
+
+| Before | Now |
+|---|---|
+| `Reconciler::open` made a ledger where none was | `ExternalRefusal::NoHistory`; `mycelium effects new <ledger>` or `effects::history::declare_new` begins one, once |
+| a 2.x ledger | refused, by name; `mycelium effects import <2.x ledger> <new ledger>` brings it over |
+| `SqliteDestination::open` made a database, or the table in it, and answered a `rusqlite::Error` | `OpenError::NoHistory`; `SqliteDestination::declare_new` begins one, once |
+| a 2.x database | refused, by name; `SqliteDestination::import_2_x` marks it, in place |
+| a database deleted under a running destination was made anew | each apply is refused |
+
+**Before you stop the last 2.x node.** 3.0 starts with an empty KV, so what was remembered there is gone. Go through these:
+
+1. **The tuple space: the queue must be empty.** An effect that was committed under 2.x is not recognised: its operation was `tuple/{ns}/{stage}/{number}`, and is now
+   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* **every node** of
+   `GET /gateway/tuple/overview`, the secondaries too, shows `depth` 0 and `inflight` 0 at every stage. `GET /gateway/tuple/depth` and `depth()` ask the primary alone, and a secondary can
+   hold accepted items that the primary does not know of. Its log does not say whether such an item was done: look each one up where its effect would be, and keep the 2.x logs until then
+   ([step by step](../operations/companions.md#upgrading-from-2x)).
+2. **Commitments: none may be open.** An award is in the KV, so a requirement announced again in 3.0 is awarded again. *Done when* each requirement with an award has its report
+   (`reports`), and the rest are closed (`close`). Write down what was awarded and not reported: whoever did it must say whether it was done.
+3. **Schedules: which slot has run.** The record of the last run is in the KV, so a 3.0 holder runs the slot that is due when it starts. Its operation is the same as in 2.x,
+   `sched/{id}/{slot}`, so work that goes through a history imported below is not done twice. For other work, stop 2.x just before a slot is due and start 3.0 after it was, or accept one
+   run more. *The slot due now* is `(seconds since 1970 − phase_secs) / period_secs`, rounded down. *Has it run?* Look for its operation at the destination.
+4. **What your application remembers in the KV**, such as a key that says that something was done: export it, and write it into 3.0 before the application starts.
+5. **Stop the applications that carry out effects, then the nodes.** Copy each ledger; a file is enough. Copy each database **with every connection closed, through SQLite's backup**
+   (`sqlite3 orders.sqlite ".backup copy.sqlite"`), or with its `-wal` beside it: what stands in the `-wal` alone is missing from the file, and would be carried out again. The import warns
+   where it may be.
+
+**Then, for each ledger and each database:**
+
+```text
+mycelium effects import effects-2.x.journal effects.journal --dry-run
+mycelium effects import effects-2.x.journal effects.journal
+
+cargo install --git https://github.com/RichardTathata/mycelium --tag v3.0.0 --example import_2_x mycelium-effects
+import_2_x orders.sqlite
+import_2_x orders.sqlite --write
+```
+
+- Run them as the node's user, in a directory it may write to: what they write is that user's alone.
+- **Point the application at the new ledger.** The old path is refused. A database keeps its path.
+
+- Each says how many records and operations it read. One that it cannot read whole it refuses, and writes nothing. Run again it changes nothing. The 2.x ledger stays as it was.
+- **It lists the operations of unknown outcome**: sent, with no answer on record. 3.0 never sends them as new. Probe each (`Reconciler::probe`), or ask the destination yourself. The time
+  that a probe may take, `max_age_ms`, counts from the import; the probes that 2.x made still count.
+- A ledger that ends inside a record is refused: open it once with 2.x, which repairs it.
+
+**What no import can tell you.**
+
+- **An older copy, or a second import after 3.0 has worked, forgets what was done since**, and that is done again. Ask the destination what it has before you put a copy in place.
+- A ledger that holds records, and none of the destination that opens it, is refused. One with no record yet does not say whose it is.
+- A database file that is replaced under a running destination is taken as it is: an operation that it does not hold is carried out.
+
+**Not yours to do:** a grant of 2.x does not verify in a 3.0 fleet, so nothing runs under one again; whoever needs it asks again. An `[[activation]]` runs its command again on the new directory, as it does on every new host.
+
+**Will the compiler tell me?** For `SqliteDestination::open`, whose error is `OpenError` now. For a program that relied on a ledger being made, no: its open is refused.
+
+- ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
+- **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.
+
 ## 306. A node that is open or forgets does not start (3.0.0)
 
 What used to run with a warning, or with none, is refused at the start. Each refusal names its setting and what mends it, and
@@ -13835,3 +14248,87 @@ What used to run with a warning, or with none, is refused at the start. Each ref
 - ***Check:*** `mycelium doctor node.toml` ends without `WOULD REFUSE`.
 - **Code:** `src/agent/guarantee.rs` (`mesh_exposure`, `needs_memory`), `src/agent/lifecycle.rs` (`preflight`), `mycelium-core/src/owner_only.rs`
   (`anothers`), `mycelium-core/src/swim.rs` (`set_member`).
+
+## 307. A full node stays full at its peers, and a group definition outlives its definer (3.0.0)
+
+**What changes.**
+
+- **A node that is full reads as full for as long as it is.** Its mark was stamped once, so a peer read it as free once the stamp was older than
+  the peer's `max_age`, or than two health intervals in the consensus counters. Now whoever holds a mark stamps it again, every 3.3 s at the
+  defaults, one gossiped KV write per held mark. That is the governor's mark, a requirement's and a group requirement's.
+- **A governor's handle dropped while the node is full lowers its mark** and sends `BOUNDARY_TRANSPARENT`. The mark used to stay, and the node read
+  itself as full until something else lowered it.
+- **A node's stop no longer retracts the group definitions it declared.** Only dropping the `CapabilityGroupHandle` while the node runs does.
+
+**Who sees it.** Callers of `is_node_opaque`, `peer_load` and `suggest_leader`, and the gauge of opaque nodes: a node with a requirement nobody
+meets stays opaque there until it is met. With `count_opaque_as_absent` set, such a node is counted out of a quorum for as long as it is full, not
+for the first two health intervals only.
+
+**What you do.** Give `max_age` no less than ten seconds at the default settings. Drop the handle before the stop if the group is to end with the
+program. [Governed membership](../features/governed-membership.md) says how to remove a definition nobody declares any more.
+
+- ***Check:*** `cargo test --lib -- full_mark_tests`, `cargo test --lib -- group_definition_tests`.
+- **Code:** `src/agent/opacity.rs` (`mark_renewal_ms`), `mycelium-core/src/kv_persist.rs` (`run_kv_persist_task_kept`).
+
+## 309. A node signs an application's data under the application's name, and not bytes as they are handed over (3.0.0)
+
+**What changes.** `GossipAgent::sign_with_identity` is gone. It signed whatever it was given with the node's identity key, so what a signature was about
+was the caller's to say, and anybody who could hand the caller bytes could say it.
+
+| You had | Now |
+|---|---|
+| `agent.sign_with_identity(bytes)` | `agent.sign_app("name", bytes)`: signed as `app/name`, in the node's fleet |
+| `tls::verify_bytes(&key, bytes, &sig)` on such a signature | `sig::verify_app(fleet, &AppName::new("name")?, &keys, bytes, &sig)`, with the fleet's id (`GossipAgent::fleet_id`) and the keys that `GossipAgent::trusted_identity_keys` gives for that node. Ask for them at each check and do not keep them: a key can be revoked |
+
+`knowledge::issuer::verify_signed_by` is gone too: nothing in the library is signed in the form it read. For a member's or an authority's record use
+`verify_record_by` with the record's domain, for an application's data `sig::verify_app`.
+
+`mycelium_core::tls::sign_bytes` and `tls::verify_bytes` are hidden from the documentation: a call still compiles. They are for this
+library alone, and in this repository `scripts/check-signature-sites.py` refuses a new call. Do not call them, nor what is in `mycelium_core::unenveloped`, which makes the three records of this library that are
+[not in the envelope](../reference/signatures.md#what-is-signed-outside-the-envelope). That is public only because `mycelium` and
+`mycelium-core` are two crates.
+
+**Who is affected.** An application that signs or checks data of its own with a node's key. **Signatures it has stored do not verify any more as they are:** sign the
+data again with `sign_app`, or keep a copy of the old check, `ed25519_dalek::VerifyingKey::verify_strict` over the bare bytes, for the old data alone.
+
+**Will the compiler tell me?** Of `sign_with_identity` and `verify_signed_by`, yes. Of `tls::sign_bytes` and `tls::verify_bytes`, no: search for them.
+
+- ***Check:*** `cargo check` of your crate, and `grep -rnE 'tls::(sign|verify)_bytes'` over it. In this repository, `cargo test --lib --features tls -- an_application_signs_under_its_own_name_alone
+  test_wsf_public_identity_signing`; `cargo test -p mycelium-core --features tls --lib -- unenveloped`.
+- **Code:** `src/agent/mod.rs` (`sign_app`), `mycelium-core/src/unenveloped.rs`, `mycelium-core/src/sig.rs` (`verify_app`),
+  `scripts/check-signature-sites.py`.
+
+## 310. A node that set its files aside votes no more (3.0.0)
+
+With `persistence.on_unreadable = "quarantine"` a node moves files that it cannot read aside and starts. What it had promised and accepted as a voter is in
+those files, so a slot could be decided twice, for two values, with its help.
+
+**What changes.** The node starts and serves the KV and everything else, and takes part in no vote under its name, now and after every restart, whatever the
+setting says then. It answers no proposer: one that needs its vote waits until its timeout, as for a node that is away. What the node itself is asked to
+propose (a lock, an election, a slot, an electorate's founding, retirement or completion) fails at once. So does a start that cannot repair its log under `quarantine`.
+
+**What ends it.** Nothing in the library. Retire the node from its groups and electorates and take in a new one under a new name.
+
+**Where it shows.** A warning at each start; `votes_withheld` on `GET /stats`; `GossipAgent::votes_withheld()`. The file `votes-withheld` in the node's KV
+directory keeps it so. If that file cannot be read or written, the node does not start.
+
+**Who is affected.** Nodes with `quarantine` in groups, electorates or cluster decisions. The default, `refuse`, sets nothing aside.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .votes_withheld`.
+- **Code:** `mycelium-core/src/persistence.rs` (`withhold_votes`, `votes_withheld`), `src/agent/lifecycle.rs`, `src/agent/acceptor_guard.rs`.
+
+## 311. The decision trace says when a signal from another node was turned down (3.0.0)
+
+The trace of `signal.admission` held only signals that a node sent itself. One that arrived from another node and was refused, or shed under load, left
+nothing, so a node that ignored a peer said nothing about it. Now it is recorded: one record for each kind and scope a minute, and a count of those
+that followed (`DecisionSink::repeats`, and in `stats_json`).
+
+**What you do.** Nothing, unless your code writes out a `SinkStats` field by field: it has `repeated`, `repeat_no_room` and `repeat_contended`.
+They are not part of `DecisionSink::dropped`.
+
+**Will the compiler tell me?** Yes, for such a literal.
+
+- ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
+- **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).

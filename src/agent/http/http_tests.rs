@@ -341,6 +341,50 @@ async fn test_http_stats_responds() {
     agent.shutdown().await;
 }
 
+/// **`GET /stats` serves every field of `SystemStats`**, read from the struct's own text, so that one left out of its serialization fails here
+/// by name. A loop that ended while the node runs is on `/stats`, `/health` and `/metrics`.
+#[tokio::test]
+async fn stats_serves_every_field_and_a_dead_loop_is_seen() {
+    // Fields that `/stats` does not serve, each with its reason.
+    const LEFT_OUT: &[(&str, &str)] = &[
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions_pending", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_same_value_other_identity", "a build without `consensus` cannot raise it"),
+    ];
+    let source = include_str!("../mod.rs");
+    let fields = source.split_once("\npub struct SystemStats {\n").unwrap().1.split_once("\n}\n").unwrap().0;
+    let fields: Vec<&str> = fields.lines().filter_map(|l| l.strip_prefix("    pub ")?.split_once(':').map(|(name, _)| name)).collect();
+    assert!(fields.len() > 60, "the struct's text was not read: {fields:?}");
+
+    let (gossip, http) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip;
+    cfg.http_port = Some(http);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg);
+    agent.start().await.unwrap();
+    let get = async |path: &str| reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().text().await.unwrap();
+    let json = async |path: &str| serde_json::from_str::<serde_json::Value>(&get(path).await).unwrap();
+    let stats = json("/stats").await;
+    let missing: Vec<&str> = fields.iter().copied().filter(|f| stats.get(f).is_none() && !LEFT_OUT.iter().any(|(l, _)| l == f)).collect();
+    assert!(missing.is_empty(), "not on /stats, and not named as left out: {missing:?}");
+    assert_eq!((&stats["dead_shards"], &stats["gc_alive"], &stats["health_monitor_alive"]), (&serde_json::json!(0), &true.into(), &true.into()));
+    assert!(stats["consensus_signal_drops"].is_object(), "by kind and door, as before");
+
+    let loops = &agent.task_ctx.loops;
+    for ended in [&loops.shards[0], &loops.gc, &loops.health_monitor] { ended.store(false, std::sync::atomic::Ordering::Relaxed); }
+    let (stats, health) = (json("/stats").await, json("/health").await);
+    for (at, seen) in [("/stats", &stats), ("/health", &health["loops"])] {
+        assert_eq!((&seen["dead_shards"], &seen["gc_alive"], &seen["health_monitor_alive"]), (&serde_json::json!(1), &false.into(), &false.into()), "{at}");
+    }
+    assert_eq!(health["status"], "ok", "the process is alive; the body says what in it is not");
+    agent.shutdown().await;
+    let stopped = agent.system_stats();
+    assert!(stopped.gc_alive && stopped.health_monitor_alive && stopped.dead_shards == 0, "a stop kills no loop");
+}
+
 /// Providers currently resolvable for `(scrape, worker)` on this gateway.
 async fn provider_count(client: &reqwest::Client, base: &str) -> usize {
     let v: serde_json::Value = client
@@ -3377,8 +3421,14 @@ async fn an_exclusive_outcome_at_the_gateway_needs_an_electorate_group() {
     let r = post("/overlay/elect", serde_json::json!({"group": "council"})).await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["leader"], agent.node_id().to_string());
-    let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
-    assert_eq!(r.status(), 200, "the lock decides in the fleet's electorate");
+    // A single try answers 409 when its ballots ran out on a slow disk; where it decides is the claim, and a wrong place is a 403.
+    let by = tokio::time::Instant::now() + Duration::from_secs(60);
+    let (status, said) = loop {
+        let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
+        let (status, said) = (r.status(), r.text().await.unwrap());
+        if status != 409 || tokio::time::Instant::now() >= by { break (status, said); }
+    };
+    assert_eq!(status, 200, "the lock decides in the fleet's electorate: {said}");
 
     // A changed roster (an embedded write, a stranger) is not declared: membership is frozen. Nothing recorded.
     let stranger = NodeId::new("127.0.0.1", alloc_port()).unwrap();
@@ -3741,6 +3791,69 @@ async fn test_gateway_oidc_jwt_maps_groups_to_scopes() {
     agent.shutdown().await;
 }
 
+/// **An ordinary pruning makes no honest node look robbed.** Four records are sealed and noted by others, and pruned to a checkpoint. No note says that one is missing: what it speaks of
+/// was pruned, and there is nothing to agree with. A note on a record that should be there says so.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_note_on_a_pruned_record_is_no_loss() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (gossip_port, http_port) = (alloc_port(), alloc_port());
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-audit-pruned-note-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = dir.clone();
+    cfg.tls = Some(tls);
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("auditor", vec!["audit:read".into()])];
+    let a = Arc::new(GossipAgent::new(id.clone(), cfg));
+    a.start().await.unwrap();
+    for i in 0..4 {
+        a.audit(crate::AuditAction::Write, "op", format!("t/{i}"), crate::AuditOutcome::Success, None).unwrap();
+    }
+    let history = &a.task_ctx.audit_history;
+    let witness = NodeId::new("10.0.0.1", 1).unwrap();
+    let note = |seq, content_hash| crate::WitnessNote { witness: witness.clone(), seq, content_hash, at_ms: u64::MAX >> 20, note_seq: seq, key: [1; 32] };
+    let notes: Vec<_> = a.audit_stream(&id).iter().map(|r| note(r.record.seq, r.record.content_hash())).collect();
+    // The looks are over when the notes are put in: a look takes them from the streams alone.
+    let looked = async |over: u64| {
+        for _ in 0..800 {
+            if history.looks.load(SeqCst) > over {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no look");
+    };
+    let client = reqwest::Client::new();
+    let says = async |notes: &[crate::WitnessNote]| {
+        notes.iter().for_each(|n| history.take_in(id.clone(), n.clone()));
+        let answer = client.get(format!("http://127.0.0.1:{http_port}/gateway/audit?node={id}")).header("authorization", "Bearer auditor").send().await.unwrap();
+        let body: serde_json::Value = answer.json().await.unwrap();
+        let of = body["streams"][0]["notes"].as_array().unwrap().iter();
+        of.map(|n| (n["agrees"].as_bool(), n["missing"].as_bool().unwrap(), n["pruned"].as_bool().unwrap())).collect::<Vec<_>>()
+    };
+    looked(0).await;
+    let before = says(&notes).await;
+    let over = history.looks.load(SeqCst);
+    a.audit_checkpoint().unwrap();
+    looked(over).await;
+    let pruned = a.audit_prune_to_checkpoint();
+    let held = a.audit_stream(&id).len();
+    let nothing_held = says(&notes).await;
+    a.audit(crate::AuditAction::Write, "op", "next", crate::AuditOutcome::Success, None).unwrap();
+    let after = says(&[note(4, [9; 32]), note(7, [9; 32])]).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((pruned, held), (4, 0));
+    assert_eq!(before, [(Some(true), false, false); 4]);
+    assert_eq!(nothing_held, [(None, false, true); 4]);
+    assert_eq!(after[..4], [(None, false, true); 4]);
+    assert_eq!(after[4..], [(Some(false), false, false), (Some(false), true, false)], "another record there, and none");
+}
+
 /// WS2: the `/gateway/audit` endpoint returns the node's verified audit
 /// stream to a token holding `audit:read`, and 403s a token without it.
 #[cfg(feature = "compliance")]
@@ -3963,9 +4076,8 @@ async fn raw_routes_require_a_companion_kinds_family_scope() {
         ("blackboard.board.read", "board:read", "board-write"),
         ("blackboard.board.depth", "board:read", "raw-only"),
         ("tuple.work.depth",     "tuple:read",  "tuple-write"),
-        // The replica-sync reads (#714's review, round 2): the write scope read the whole board through `snapshot`.
-        ("blackboard.board.snapshot", "board:read", "board-write"),
-        ("tuple.work.wal_replay", "tuple:read",  "tuple-write"),
+        ("blackboard.board.reach", "board:read", "board-write"),
+        ("tuple.work.reach",     "tuple:read",  "tuple-write"),
         ("blackboard.board",     "board:write", "board-read"),   // a malformed kind under the prefix: the write scope
     ];
     for (kind, scope, token) in cases {

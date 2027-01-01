@@ -96,7 +96,7 @@ mod tests {
         (6, "gw.token_tables:"),
     ];
     /// Each subcommand's `--format json` schema ids, and the source file that holds the literal.
-    const CLI_SCHEMAS: [(&str, &[(&str, &str)]); 11] = [
+    const CLI_SCHEMAS: [(&str, &[(&str, &str)]); 14] = [
         ("init", &[]),
         ("declare", &[("mycelium.declare/1", include_str!("declare.rs"))]),
         ("doctor", &[("mycelium.doctor/1", include_str!("doctor.rs"))]),
@@ -105,7 +105,11 @@ mod tests {
         ("test", &[("mycelium.test-faults/1", include_str!("faults.rs"))]),
         ("explain", &[("mycelium.explain/1", include_str!("../mycelium-core/src/decision.rs")), ("mycelium.closure/1", include_str!("closure.rs"))]),
         ("tls", &[("mycelium.tls/1", include_str!("main.rs"))]),
+        ("effects", &[]),
         ("identity", &[("mycelium.identity/1", include_str!("identity_cli.rs"))]),
+        // `audit` runs in a build with `compliance`; in another it says so and exits 2. The guide is one text for every build and names the feature.
+        ("audit", &[("mycelium.audit/1", include_str!("audit_cli.rs"))]),
+        ("authority", &[("mycelium.authority/1", include_str!("authority.rs"))]),
         ("skills", &[(SCHEMA, include_str!("agent_guide.rs"))]),
         // `dev consent approve` always prints JSON lines; built under `tls` and `gateway` (I7, PR 3a).
         ("dev", &[("mycelium.dev.consent/1", include_str!("dev_consent.rs"))]),

@@ -21,6 +21,7 @@ kv-persist/           # kv_persist.rs: timer-seam stream, one per persisted key
 intent/               # agent/intent.rs: timer-seam stream, one per governor intent key
 opacity/              # agent/opacity.rs: timer-seam stream, one per opacity kind
 ae/journal            # agent/evidence_journal.rs STREAM: the evidence journal queue's seam stream (node-local, never gossiped)
+group/requires-renew/  # agent/emergent_groups.rs: timer-seam stream, one per group task, named by its first opacity key; stamps the held marks again
 ae/tally-heartbeat    # agent/fleet_history.rs GRACE_STREAM / TICK_STREAM: the tally heartbeat's timer-seam streams (#913; its stop point is recorded on them), not a key
 rights/journal        # control/ledger.rs STREAM: the rights ledger journal's seam stream (node-local, never gossiped)
 knowledge/records     # knowledge/durable.rs RECORDS_STREAM: the durable record journal's seam stream (node-local)
@@ -31,12 +32,11 @@ knowledge/own-heads   # agent/own_heads.rs STREAM: the journal of the heads this
 consistent/           # consensus_handle.rs + http/overlay.rs: the overlay-consistent KV write's slot
 leader/               # consensus_handle.rs + http/overlay.rs: the leader-election slot
 electorate/           # electorate.rs: the electorate slots `electorate/{group}/{epoch}` (a genesis), `…/{group}/retire` (a retirement), `…/{group}/carried/{predecessor}` (a migration's completion) and `…/{group}/drop/{predecessor}` (a dropped predecessor) (P2) — slot names; their values live under consensus/committed/
-capauthz/             # agent/mod.rs: the cluster-proposed capability-authz policy's slot (sys/capauthz/ has its own row)
 ae-seat/              # agent/fleet_history.rs SEAT_SLOT_PREFIX: a fleet history counter's seat slot (row K2) — its keys are consensus/life/{escaped slot}/…, which have rows
 
 # ── election ring names and governor actuator names (inputs to rendezvous / the control contract)
 blackboard/           # mycelium-blackboard lib.rs: the primary election's ring name (blackboard/{ns}.primary)
-tuple/{ns}.primary    # mycelium-tuple-space lib.rs: the primary election's ring name
+tuple/{}              # mycelium-tuple-space lib.rs: the name of the store in its log, tuple/{ns}
 boundary/             # agent/opacity.rs: the opacity governor's ControlSpec actuator name
 
 # ── signal / RPC kinds
@@ -44,7 +44,6 @@ cap.invoke/           # mycelium-wasm-host runtime.rs cap_invoke_kind: the rpc_c
 
 # ── identifiers that are not keys
 item-store/           # item_ledger/driver.rs: timer stream names of a store's driver
-tuple/{}/{}/{}        # mycelium-effects tuple_consumer.rs operation_id: an item's stable OperationId, never a KV key
 llm/                  # mycelium-reason route.rs: the `{ns}/{name}` prompt id in an llm.invoke request (the key is prompts/llm/{model})
 
 # ── schema and record-format tags
@@ -76,7 +75,6 @@ refs/heads/           # mycelium-wiki git_store.rs: a git branch ref
 # ── relative segments matched after a row's prefix has been stripped
 pressure/             # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/pressure/{stage}
 rivals/               # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/rivals/{now,detected}
-sync/                 # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/sync/{failures,oversized}
 stage/                # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/stage/{stage}/{metric}
 provision/            # agent/http/authz.rs: the tail of agent/{node}/provision/{item}/error
 mycelium.closure/1    # closure.rs: the schema tag printed at the head of an explain --correlation / --closure rendering (X4), not a key
@@ -104,7 +102,9 @@ catalogue/withdrawal  # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 operator/setting      # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 app/{}                # sig.rs AppName::domain: the domain name of an application's own records
 mycelium.client/1     # tls.rs CLIENT_FILE_SCHEMA: the schema of the public file beside a client's key
+mycelium.audit-evidence/1  # audit_evidence.rs EVIDENCE_SCHEMA: the schema of an evidence file
 shutdown/begin        # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/given-back   # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/stop         # sim_seam.rs: the place of a shutdown in a recording, not a key
 journal/cut/          # agent/audit.rs JOURNAL_CUT_TARGET: the target of an audit record, followed by a journal's name; not a key
+kv/set-aside          # agent/audit.rs KV_SET_ASIDE_TARGET: the target of an audit record; not a key

@@ -63,9 +63,7 @@ pub struct CapabilitiesHandle {
 /// node and name, each advertiser admitted by the capability-authorization gate `resolve` applies — so a re-read
 /// never adds an advertiser the first snapshot (`resolve`) routed around (ER35 PR B).
 pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v: u64) -> AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> {
-    // `resolve`'s reach, silently: the first snapshot is `resolve`'s, so a re-read applying only verified policies
-    // would add back, as `Added`, an advertiser an unverified policy had it leave out (round 2 of #971's review, R2-3).
-    let read = super::capability_ops::AuthzRead::resolve_reach(ctx, super::capability_ops::Door::Background);
+    let read = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
     let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
     for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&ctx.kv_state, "cap/") {
         if is_cap_locality_key(&key) { continue; }
@@ -161,8 +159,7 @@ impl CapabilitiesHandle {
         use super::capability_ops::{scan_prefix_kv_with_ts, is_cap_locality_key, parse_cap_key_or_warn};
         use super::wiring::rank_node_matches;
         let now_ms_val = now_ms();
-        // Any policy, signed or not, as `resolve` has applied it since D4; counted (ER35 PR B).
-        let read = super::capability_ops::AuthzRead::resolve_reach(&self.ctx, Door::Caller);
+        let read = super::capability_ops::AuthzRead::new(&self.ctx, Door::Caller);
         let mut out = Vec::new();
         for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&self.ctx.kv_state, "cap/") {
             if is_cap_locality_key(&key) { continue; }
@@ -470,7 +467,8 @@ impl CapabilitiesHandle {
     /// **explicit routing**: a node joins by calling `join_group` directly, and
     /// `SignalScope::Group(name)` then delivers only to current members.
     ///
-    /// Drop the returned [`CapabilityGroupHandle`] to retract the definition.
+    /// Drop the returned [`CapabilityGroupHandle`] to retract the definition. This node's stop, or its death, does not:
+    /// the definition stays in the fleet, and the groups' members with it.
     #[must_use]
     pub fn define_capability_group(
         &self,
@@ -486,7 +484,7 @@ impl CapabilitiesHandle {
             .or_else(|| def.provides.iter().find_map(|c| crate::capability::capability_name_problem(&c.namespace, &c.name)));
         if let Some(problem) = problem {
             warn!(group = %group, problem, "define_capability_group: refused; nothing is defined");
-            return CapabilityGroupHandle { _retract: cancel_tx, group };
+            return CapabilityGroupHandle { _kept: None, _retract: cancel_tx, group };
         }
         let shutdown_rx            = self.ctx.shutdown_tx.subscribe();
         let ctx: Arc<TaskCtx>      = Arc::clone(&self.ctx);
@@ -496,10 +494,11 @@ impl CapabilitiesHandle {
             let def = Arc::clone(&def_arc);
             Arc::new(move || def.encode())
         };
-        self.ctx.spawn_task(run_kv_persist_task(
-            Arc::clone(&ctx.core), cancel_rx, shutdown_rx, kv_key, interval, payload_fn, None,
-        ));
-        CapabilityGroupHandle { _retract: cancel_tx, group }
+        let (kept, task) = mycelium_core::kv_persist::run_kv_persist_task_kept(
+            Arc::clone(&ctx.core), cancel_rx, shutdown_rx, kv_key, interval, payload_fn,
+        );
+        self.ctx.spawn_task(task);
+        CapabilityGroupHandle { _kept: Some(kept), _retract: cancel_tx, group }
     }
 
     // ── Wiring ───────────────────────────────────────────────────────────────
@@ -785,6 +784,11 @@ impl CapabilitiesHandle {
     }
 
     /// True if `node`'s pheromone trail for `kind` records `is_opaque` within `max_age`.
+    ///
+    /// A node that stays full stamps its mark again every third of the shortest bound the library's own readers use: ten
+    /// seconds, two `health_check_interval_secs` or `signal_window_secs`, so about every 3.3 s at the defaults. A
+    /// `max_age` below that bound can read a full node as free between two renewals; the stamp is the other node's clock,
+    /// so allow for its skew too.
     pub fn is_node_opaque(&self, node: &NodeId, kind: &str, max_age: Duration) -> bool {
         use std::time::{SystemTime, UNIX_EPOCH};
         let now_ms_val = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;

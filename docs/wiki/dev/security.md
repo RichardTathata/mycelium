@@ -168,9 +168,9 @@ sections of this page describe signatures a later change converts. The rules a c
 - **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
   id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
-- **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity`. Add the test to any new function that
-  signs bytes it is handed. **The one exception is `tls::sign_bytes`**, which most records signed today go through: its
-  callers build the message and hold the key. The signature-sites check lists each of its callers.
+- **Nothing signs bytes it is handed** (3.0, §309). What is not in the envelope, a KV write, an identity proof and a DPoP proof, is made by
+  `mycelium_core::unenveloped`, one function for each, from typed fields, with the tag put there by the function. A new function that took a message would
+  bring back raw signing by another name. The role claim and the CA's commitment are still signed raw, until they are in the envelope. The signature-sites check lists each caller of these and of `tls::sign_bytes` under them.
 - **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
   (`sim_seam::input_bytes`).
 - **A new domain** is a line of `registry!` and a line of `tests/fixtures/sig-v3/generate.py`'s own table; the test
@@ -189,8 +189,7 @@ Now: an identity proof signs `mycelium.identity/proof/1 ‖ u32 len ‖ history`
 (`helpers::identity_proof_message`). A consensus message is signed in the envelope (`sig::domain::CONSENSUS_MESSAGE`,
 `ConsensusEngine::sign_payload`), so it is bound to the fleet and the key as well; its verifier takes the signer's trusted keys as
 `CoreCtx::trusted_public_keys`, each read once and kept (`sig::KeyCache`). What is kept is a key read, never an answer per
-node: who a key speaks for is asked again for every message (`a_kept_key_follows_what_is_trusted_now`). `GossipAgent::sign_with_identity` signs what it is given, so its doc states the contract:
-the caller owns the message's domain. Tests:
+node: who a key speaks for is asked again for every message (`a_kept_key_follows_what_is_trusted_now`). Tests:
 `a_signed_consensus_answer_is_not_an_identity_proof`, `an_acceptor_answers_only_a_request_signed_as_a_consensus_message_of_its_fleet`,
 `a_bare_identity_proof_is_refused_now_the_window_is_closed`. Row F also tags **KV `SignedData`**
 (`mycelium.kv/update/1`, `framing::kv_signing_message`; no other form is read), so only role claims, audit records and revocation events are still untagged
@@ -388,6 +387,11 @@ nobody has met. Audit verification still reads the history set.
   every channel that has something in each pass (`start_identity_watcher`).
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
   same records are offered to the anchors only when valid now.
+- **A statement about somebody else is never signed by a node's key** (`mycelium_core::tls::standing`). A node promises for itself, and
+  its key is replaced, retired and certified for a time, so what it signed for good would fall with it, and no date in the record helps:
+  the signer writes it. An authority's key has no certificate; the reader's list decides, and dropping it from the list drops all it said.
+- **Absent and unverifiable are two answers** (`standing::policy`). Where absent means open, a record that does not verify must not
+  read as absent, or any member opens a door by writing over it; and a node that lists no authority must not read it as closed.
 - **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).
   Whatever is in the store may be the thief's, and signing it would launder it.
 - **Work limits on untrusted records count what is new, not what is there.** The fold looked at the first eight records of a key, in
@@ -513,12 +517,12 @@ no A2A skill, no companion route — and no dependant: the companions read their
 [`.log/2026-11-12-log-read-guard.md`](.log/2026-11-12-log-read-guard.md).
 
 **The routes that take a slot name classify by a table of their own (the slot decision of 2026-11-12;
-`deprecations.md` §102).** A slot name is not a KV key — `leader/`, `consistent/`, `electorate/`, `capauthz/` and
+`deprecations.md` §102).** A slot name is not a KV key — `leader/`, `consistent/`, `electorate/` and
 `ae-seat/` are no row of `OWNED_KV_PREFIXES`, and an application may name a slot `agent/…` — so the slot routes
 read `SLOT_FAMILIES` (`src/agent/http/authz.rs`), each row carrying how its decision is read (`None`: served) and
 where it is proposed. **Read:** `GET /consensus/{slot}` answered every slot under `consensus:read` — an award, a
-group's claim, an electorate's members around `govern:read`, a `capauthz/` policy, a seat's attempt id. It refuses
-`cn/`, `clog/`, `electorate/`, `ae-seat/` and `capauthz/` **403** `protected_slot` now (`refuse_owned_slot_read`),
+group's claim, an electorate's members around `govern:read`, a seat's attempt id. It refuses
+`cn/`, `clog/`, `electorate/` and `ae-seat/` **403** `protected_slot` now (`refuse_owned_slot_read`),
 before the store is read, and `consistent/{key}` exactly when the consistent-get door refuses `{key}`; `lock/` and
 `leader/` stay served (decided: the operator's read of a holder has no other non-proposing route). **Propose:**
 rule 1's enumeration for writes found one **consensus** route whose caller names the slot, `POST
@@ -526,20 +530,18 @@ rule 1's enumeration for writes found one **consensus** route whose caller names
 (`consistent/{key}` with the key checked, `lock/{name}`, `leader/{group}`, the group subscription's
 `clog/{stream}/{group}/claim` with the stream checked, `electorate/…` behind `govern:write`), and no MCP tool, A2A
 skill or companion route proposes. On the unguarded route a fleet of one voting in `g` **decided** `cn/…/award`,
-`capauthz/…`, an `ae-seat/…` slot, `clog/…/claim`, `lock/x` and `consistent/{key}` (an owned key's too) — 200,
+an `ae-seat/…` slot, `clog/…/claim`, `lock/x` and `consistent/{key}` (an owned key's too) — 200,
 the value committed; `electorate/g/…` and `leader/g` were already refused by Layer III's electorate door (409
-`electorate_mismatch`). It refuses all eight families now (`refuse_owned_slot_proposal`) before the engine is
+`electorate_mismatch`). It refuses all seven families now (`refuse_owned_slot_proposal`) before the engine is
 built, so no ballot or acceptor record is written. What a forged decision did: an award's slot taken before the
-declarer's (`award_of_verified` drops it, but the slot is taken); a `capauthz/` slot taken, so the consensus-set
-call is superseded and applies nothing (only the caller of `set_capability_authz_via_consensus` writes
-`sys/capauthz/…`); a seat held by no call; a lock no guard releases. **A new family is classified only as far as
+declarer's (`award_of_verified` drops it, but the slot is taken); a seat held by no call; a lock no guard releases. **A new family is classified only as far as
 this:** `every_slot_family_is_classified_for_the_slot_routes` fails on a family in `SAFETY_SLOT_FAMILIES`,
 `FLEET_EXCLUSIVE_PREFIXES` / `FLEET_EXCLUSIVE_SUFFIXED` (what `is_fleet_exclusive_slot` reads, now data),
 `ELECTORATE_SLOT_PREFIX`, `SEAT_SLOT_PREFIX` or the slot-name section of `scripts/kv-namespaces-nonkeys.txt` with
 no row; a component proposing on a literal in none of those is open until its row is added. **Not the
 owner-signed rule:** these are doors for an HTTP client; the slots' records stay as the inventory has them —
 `consensus/life/…`, the legacy `consensus/committed/` reading and the acceptor's memory (*Consensus, electorates
-and exclusivity*), `sys/capauthz/…`, and `cn/{requirement}/award` — and a member still proposes on any slot.
+and exclusivity*) and `cn/{requirement}/award` — and a member still proposes on any slot.
 **Left open, stated:** the slot *names* are still listed by `GET /gateway/kv/keys?prefix=consensus/` (critique plan
 row CR24). **The signal routes reached the same values by another door, and are closed** (2026-11-13, critique
 plan row CR25; the section *A kind the caller names*, below): a `mesh:read` tap on `/signals/consensus.propose`
@@ -904,7 +906,7 @@ record is refused `client_signature_required` at the gateway's doors and at the 
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
 issuance, so interleaved feeds cannot restore a superseded key). **A client key is never an issuer's:**
-`verify_record_by` (and `verify_signed_by`, for a record not in the envelope yet) reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
+`verify_record_by` reads configured keys only, and the one reader of client keys is `GrantVerifier::check`'s
 possession step (`verify_client`) — so no mandate, checkpoint, cohort declaration, head, record or removal verifies
 under one. The issue signs the resource it evaluated into the grant (`bound:resource:`); the revocation evaluates that.
 The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A2aClient` with a `ClientSigner`; the
@@ -1258,8 +1260,8 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   needs the companion's family scope as well as the door's own, decided in the auth layer
   (`authz::companion_kind_gate`, with the credential's whole scope set; `companion_kind_scope` and
   `companion_kind_family` in `src/agent/mod.rs`, ungated): in a raw route's body, the kind's own verb's scope
-  (`read`/`depth`/`snapshot`, `depth`/`wal_replay`, `access` → `:read` — the replica-sync reads included, which
-  #714's second round found under `:write`; every other verb → `:write`); in a signal stream's or the mailbox
+  (`read`/`depth`/`reach`, `depth`/`reach`, `access` → `:read`; every other verb → `:write`; what one replica says to another, `.store`, is refused as the
+  substrate's own, since #714's second round found a write-only token reading a board through it); in a signal stream's or the mailbox
   stream's path, the family's `:read` (a tap receives every frame; a mailbox hands on what a `:write`-gated delivery
   put there); in the serve stream's path, the family's `:write` (serving is answering). A new
   door that carries a kind, in the body or the path, must ask this gate too — `RAW_KIND_ROUTES` and
@@ -1428,7 +1430,7 @@ deliberate where it is used:
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
 the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
 node key is written in, the records of six signing sites, and the strict/lax acceptance of eight edge shapes. The
-other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the grant records) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
+other sites (the KV update (`framing.rs`), the identity proof, the OIDC exchange, the grant records) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
 to the bytes such a site builds is not caught here. Every fixture entry has an owning test, which fails on an entry it
 does not compute. The 914
 C2SP/CCTV vectors gave identical answers on 2.2.0 and 3.0.0 (run out of tree; the result is recorded in the PR and in

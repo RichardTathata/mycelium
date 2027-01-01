@@ -63,22 +63,22 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   its handle drops, and the node's value returns at once. Each is the newer promise of the same node; what a caller
   may run is still decided where the work runs ([provider enforcement](provider-enforcement.md)). Across nodes
   nothing changes: `cap-group/{group}` is not node-scoped, so two nodes defining one group still withdraw each other.
-- **A capability-authorization policy is read at every resolver door** (ER35 PR B, [§216](../guide/deprecations.md)):
+- **A policy over who may provide a capability is read at every resolver door**:
   `resolve`, the gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
   contributors too), demand and the capability watch's re-reads go through one gate
   ([`AuthzRead`](../../src/agent/capability_ops.rs)); so do the A2A card, the membership governor's eligibility (this
-  node's own included) and the coverage-gap detector. **Only a policy signed by a configured capauthz authority**
-  (`with_capauthz_authorities`; `set_capability_authz_signed`) reaches those doors; any other — unsigned, a member's
-  own signature, future-dated, or on a node with no authorities configured (the default) — applies at `resolve` only,
-  as before, and is counted on `cap_authz_unsigned_policies`. A caller-facing read counts each refused
+  node's own included) and the coverage-gap detector. **Only a policy that a listed authority signed**
+  (`capability_authorities`; `mycelium authority capability-policy`) is applied, at all of them alike. Where one stands that none did and
+  no verified one is known, nobody qualifies; a node that lists no authority ignores every policy. Both are counted on
+  `cap_authz_unsigned_policies` ([who may provide a capability](../operations/rbac.md#who-may-provide-a-capability); guarantee [`cap.provider_policy`](../reference/guarantee-catalogue.md#cap.provider_policy)). A caller-facing read counts each refused
   advertiser once on `cap_authz_violations`; background re-evaluations count nothing. `/mcp` tools are outside
   capauthz: an MCP tool is not a `cap/` advertisement. Tests:
   `the_shared_resolver_routes_around_an_unauthorised_advertiser`, `wiring_routes_around_an_unauthorised_advertiser_and_contributor`,
   `demand_counts_no_unauthorised_provider`, `a_capability_watch_reread_routes_around_an_unauthorised_advertiser`,
   `a_refused_advertiser_is_not_eligible_for_a_governed_group`, `a_requirement_served_only_by_a_refused_advertiser_is_a_coverage_gap`,
-  `a_policy_signed_by_a_configured_authority_is_applied_at_every_door`, `a_policy_signed_by_a_members_own_key_reaches_resolve_only`,
-  `with_no_authorities_configured_every_door_behaves_as_main`, `an_unsigned_policy_applies_at_resolve_only_and_is_counted`,
-  `a_future_dated_policy_is_refused_and_counted`, `a_watch_reread_matches_resolve_under_an_unsigned_policy`,
+  `a_policy_signed_by_a_configured_authority_is_applied_at_every_door`, `a_policy_that_no_listed_authority_signed_closes_the_capability`,
+  `a_node_that_lists_no_authority_ignores_every_policy`,
+  `the_last_verified_policy_stands_whatever_is_written_over_it`,
   `a_leader_suggestion_counts_a_refused_advertiser_once`,
   `a_background_read_counts_nothing_and_a_caller_read_counts_each_refusal_once`,
   `this_node_without_the_role_is_not_eligible_for_a_governed_group`, `the_a2a_card_leaves_out_a_skill_only_a_refused_provider_serves`.

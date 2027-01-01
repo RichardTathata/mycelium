@@ -67,7 +67,8 @@ and audit chains, would make a revoked-key record *unattributable*, erasing *who
 posture rule 5: attribution outlives authority. Whether a `Revoked` record counts toward a present decision is the
 resolver's call (plan item K1b). This module only reports the difference.
 
-Rotation is not revocation. A record under a key its member has replaced is `Current` if it is dated up to the replacement
+Rotation is not revocation, and neither is the end of a certificate. A record under a key its member has replaced, or whose certificate has
+ended, is `Current` if it is dated up to then
 (`MemberKeys::retired`), and `Unverifiable(AfterKeyEnded)` if later (2026-12-27). The date is its signer's word, so a back-dated one
 counts: a replaced key is not a stolen one, and whoever fears a copy calls it stolen. A statement of the **present** needs the present
 key: a stream's head and a cohort declaration under a replaced one are `Retired` and do not count. The heads below one under the present

@@ -1,4 +1,5 @@
 export {
+  CalleeBusyError,
   CalleeRestartedError,
   CancelNotReceivedError,
   MyceliumAgent,
@@ -66,7 +67,7 @@ export {
   TupleNotFoundError,
   StageDepth,
 } from "./tuple";
-export { Blackboard, BlackboardNotFoundError, Fact } from "./blackboard";
+export { Blackboard, BlackboardNotFoundError, Claimed, Fact } from "./blackboard";
 export { Wiki, Page, Section, SectionRef, ProposeArgs } from "./wiki";
 export {
   Federation,

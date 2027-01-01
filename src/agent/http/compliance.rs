@@ -68,6 +68,7 @@ pub(super) async fn gw_audit(
 /// One stream of `GET /gateway/audit`.
 #[cfg(feature = "compliance")]
 fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit::StreamRows, limit: usize, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> serde_json::Value {
+    use crate::agent::audit_history::Place;
     let read = super::audit::judge_rows(tc, node, &rows);
     drop(turn);
     let verify = read.verify();
@@ -104,6 +105,18 @@ fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit
         "count":        records.len(),
         "standing":     tally,
         "conflict_from_seq": judged.conflict,
+        // This node saw the log go on to this seq, and that record is not here.
+        "seen_beyond": judged.seen_beyond,
+        // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw; `missing` that there should be one and is none,
+        // `pruned` that it lies below what is held: then there is nothing to agree with.
+        "notes": tc.audit_history.notes_on(tc, node).iter().map(|n| {
+            let place = judged.place_of(n.seq);
+            json!({
+                "witness": n.witness.to_string(), "seq": n.seq, "content_hash": hex32(&n.content_hash), "at_ms": n.at_ms,
+                "agrees": match place { Place::Held(hash) => Some(hash == n.content_hash), Place::Missing => Some(false), Place::Pruned => None },
+                "missing": place == Place::Missing, "pruned": place == Place::Pruned,
+            })
+        }).collect::<Vec<_>>(),
         // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
         "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),
         "explained_branches": judged.explained.iter().map(|b| json!({
@@ -126,6 +139,50 @@ fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit
         "head_hash":    head_hash,
         "records":      shown,
     })
+}
+
+#[cfg(feature = "compliance")]
+#[derive(serde::Deserialize)]
+pub(super) struct EvidenceQuery {
+    node: Option<String>,
+}
+
+/// `GET /gateway/audit/evidence?node=<host:port>` (scope `audit:read`): a node's audit stream, this node's own by default, as an evidence
+/// file ([`crate::verify_evidence`]), one JSON object a line.
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_audit_evidence(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<EvidenceQuery>) -> Response {
+    let tc = Arc::clone(&ctx.agent_ctx);
+    let node = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        None => tc.node_id.clone(),
+        Some(Ok(node)) => node,
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+    };
+    let held = !super::audit::read_stream(&tc, &node).is_empty();
+    if !held {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": format!("this node holds no audit record of {node}")}))).into_response();
+    }
+    match tokio::task::spawn_blocking(move || super::audit_evidence::evidence(&tc, &node)).await {
+        Ok(file) => ([(axum::http::header::CONTENT_TYPE, "application/x-ndjson")], file).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+/// `POST /gateway/audit/note` (scope `audit:write`): ask three other nodes to note this node's audit stream now
+/// ([`GossipAgent::audit_note_now`](crate::GossipAgent::audit_note_now)).
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_audit_note(State(ctx): State<Arc<HttpCtx>>) -> Response {
+    match super::audit_witness::ask_now(&ctx.agent_ctx).await {
+        Ok((seq, asked)) => Json(json!({
+            "node": ctx.agent_ctx.node_id.to_string(),
+            "seq": seq,
+            "noted_by": asked.iter().filter(|a| a.answer.is_ok()).count(),
+            "asked": asked.iter().map(|a| match &a.answer {
+                Ok((upto, at_ms)) => json!({ "witness": a.witness.to_string(), "seq": upto, "at_ms": at_ms }),
+                Err(why) => json!({ "witness": a.witness.to_string(), "error": why }),
+            }).collect::<Vec<_>>(),
+        })).into_response(),
+        Err(why) => (StatusCode::CONFLICT, Json(json!({"error": why}))).into_response(),
+    }
 }
 
 #[cfg(feature = "compliance")]
@@ -165,11 +222,12 @@ pub(super) async fn gw_audit_branch(State(ctx): State<Arc<HttpCtx>>, caller: Opt
 /// A record's standing as every answer here shows it: whether it counts, on what basis, and what is known of the key.
 #[cfg(feature = "compliance")]
 fn standing_json(s: &crate::AuditStanding) -> serde_json::Value {
-    let at = match s {
-        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => Some(at_ms),
-        _ => None,
+    let (at, witnesses) = match s {
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => (Some(at_ms), None),
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::Witnessed { witnesses, at_ms }, .. } => (Some(at_ms), Some(witnesses)),
+        _ => (None, None),
     };
-    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at })
+    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at, "witnesses": witnesses })
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log

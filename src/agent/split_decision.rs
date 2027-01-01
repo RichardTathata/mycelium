@@ -327,9 +327,9 @@ impl Bound {
 }
 
 type EvidenceKey = (Arc<str>, u64, u64, u8);
-type Digest16 = [u8; 16];
+pub(super) type Digest16 = [u8; 16];
 
-fn digest16(s: &str) -> Digest16 {
+pub(super) fn digest16(s: &str) -> Digest16 {
     use sha2::{Digest, Sha256};
     let full: [u8; 32] = Sha256::digest(s.as_bytes()).into();
     let mut out = [0u8; 16];

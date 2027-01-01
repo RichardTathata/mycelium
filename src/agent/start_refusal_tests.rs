@@ -89,7 +89,7 @@ async fn a_start_refused_at_replay_leaves_the_agent_as_it_was() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
     let a = GossipAgent::new(id, config(port, Some(&base)));
     let before = tasks(&a);
     let e = a.start().await.expect_err("an unreadable snapshot refuses the start");
@@ -115,7 +115,7 @@ async fn a_start_refused_at_the_startup_snapshot_stops_its_wal_writer() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     // The ownership lock file exists already, so the read-only directory stops only the snapshot.
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -280,7 +280,7 @@ async fn a_start_dropped_while_it_gives_back_still_leaves_the_agent_idle() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     let a = GossipAgent::new(id, config(port, Some(&base)));
@@ -518,7 +518,7 @@ async fn a_start_refused_after_the_audit_head_journal_opens_releases_it_for_the_
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     let head = base.join(id.to_string()).join("audit").join("head.journal");

@@ -377,6 +377,12 @@ impl RangedArtifactSource for FsLibrarySource {
 mod tests {
     use super::*;
 
+    /// The digest stays what it is, whatever version of `sha2` computes it: taken with 0.10.9.
+    #[test]
+    fn an_artifacts_address_is_pinned() {
+        assert_eq!(ArtifactId::of(b"hello component").to_hex(), "c2c7f965576350ca05e52903b7ecb56c7283ae0835aaa0d4125b40e28a2d0ae8");
+    }
+
     #[test]
     fn id_is_stable_and_hex_round_trips() {
         let id = ArtifactId::of(b"hello component");

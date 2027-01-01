@@ -65,10 +65,17 @@ async fn rpc_roundtrip_two_nodes() {
     let mut cfg = TupleConfig::default();
     cfg.namespace = Arc::from("e2e");
     cfg.role = TupleRole::Primary;
+    cfg.start_empty = true; // a new namespace, and the other node says nothing of itself
     let primary = TupleSpace::new(Arc::clone(&primary_agent), cfg)
         .await
         .expect("primary tuple space");
-    assert!(primary.is_primary());
+    for _ in 0..100 {
+        if primary.is_primary() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(primary.is_primary(), "alone, and with nobody given to wait for");
 
     let mut cfg = TupleConfig::default();
     cfg.namespace = Arc::from("e2e");
@@ -97,7 +104,7 @@ async fn rpc_roundtrip_two_nodes() {
         .complete(id, "stage-b", payload)
         .await
         .expect("complete");
-    assert_ne!(next_id, id);
+    assert_eq!((next_id.id, next_id.hop), (id.id, id.hop + 1), "the same item, a hop further");
 
     // depth reflects the advanced item.
     let depths = client.depth(Some("stage-b")).await.expect("depth");

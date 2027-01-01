@@ -78,8 +78,9 @@ pub struct ActionEnvelope {
 }
 ```
 
-Nothing here is taken on the caller's word. `actor` is chapter 09's verified principal, `via` is the
-signature-verified sender, and `scopes` is an intersection rather than a claim.
+None of this is taken on the word of the client. `via` is the node that signed the call's envelope, `actor` is who that node says the
+client is, and `scopes` is an intersection rather than a claim. How far `actor` can be relied on depends on whether the client has a key of
+its own ([what that leaves open](../operations/rbac.md#a-caller-without-a-key)).
 
 **Why the arguments are split in two.** A digest establishes integrity but carries no meaning: no
 policy can decide *"quantity is within the depot's limit"* or *"the destination is an approved
@@ -440,11 +441,11 @@ let policy = ReferenceEvaluator::new("rev-posts")
 
 | | `FleetConsensus` — exact | `FleetTally` — approximate |
 |---|---|---|
-| What is counted | three *seats*, each a consensus slot held a window from its permit's admission, then released by its holder; leased for the window plus a margin of about 19 s (the longest a claim is allowed to take) in case the holder crashes | the permit times every enforcement point publishes for this actor and counter |
+| What is counted | three *seats*, each a consensus slot held a window from its permit's admission, then released by its holder; leased for the window plus a margin of about 21 s (the longest a claim is allowed to take) in case the holder crashes | the permit times every enforcement point publishes for this actor and counter |
 | When a call is admitted | after its permit **claims a seat** by a consensus write whose lease still covers a whole window from admission; every seat held → `Deny` | when the fleet's sum, as this node has heard it, is below the limit |
 | Without a quorum | the claim cannot be decided → `Indeterminate` (closed) | available — no quorum is needed |
 | Guarantee | the fleet admits at most three in any window, whichever gateways the calls reach — to within the nodes' wall-clock skew | **detection, not prevention**: two gateways can each admit before either's tally reaches the other |
-| Cost | a consensus round per limited call (more while seats are contended) | a gossiped write per permit, and every node's heartbeat |
+| Cost | a consensus round per limited call (more while seats are contended; a claim that loses all four of its ballots is not established, and the call is refused, `Indeterminate`, though a seat may be free: try again) | a gossiped write per permit, and every node's heartbeat |
 | Actor | must be named — the reference evaluator does not establish `*` (see *Growth*) | any, `*` included |
 | Limit and window | at most 1 024 seats, a window of 1 ms to 24 h — outside them, not established (see *Bounds*) | the same |
 
@@ -473,9 +474,15 @@ handler returns. No built-in protected kind's consumer depends on arrival order 
 `skill.invoke`, `llm.invoke` each answer per request); an operator-listed kind that does should not be put under an
 exact fleet limit.
 
+*Trying again.* The two refusals ask for different waits. `Deny` says that every seat is held: wait for the window, or what is left of it.
+`Indeterminate` with *no quorum decided seat …* may mean only that other calls claimed at the same moment. Wait a **random** time, up to
+2 s before the second try, and up to twice as long before each one after it. Calls that were refused together and try again at once
+meet again. If it lasts, the electorate has no quorum, and waiting does not help.
+
 *A seat admits once a window.* A seat's lease is fixed when the claim is proposed, and the call is admitted after the
-round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 19 225 ms. That covers
-four ballots that each wait out both 2 s phases, the convergence poll, and a 2 s allowance for the claim's local work.
+round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 25 025 ms. That covers
+four ballots that each wait out both 2 s phases and a pause of up to a second, 2 s of standing back for other calls that claim the same seat, the
+convergence poll, and a 2 s allowance for the claim's local work.
 That allowance is not a timeout; nothing stops local work that runs past it. A seat whose remaining lease is less than
 a whole window at admission is refused (`Indeterminate`, the seat held until its lease ends). The same is checked on
 the monotonic clock, so a backward wall-clock step cannot admit a slow claim. Otherwise a slow claim's seat could
@@ -484,7 +491,7 @@ reopen, and admit again, within one window.
 *A seat is released a window after its permit is admitted.* The holder writes the decision's release marker one window
 after admission, timed on its own monotonic clock. A node reads the seat free either when that marker reaches it or
 when the lease lapses on its own wall clock. The release path needs no clock agreement. The lease path absorbs skew of
-up to about the margin (19 s). So the bound holds, as before, to within the nodes' wall-clock skew. A saturating actor
+up to about the margin (21 s). So the bound holds, as before, to within the nodes' wall-clock skew. A saturating actor
 gets close to its limit every window: at a one-second window, about one admission a second per seat, plus the claim's
 own round. The lease ends the seat only if the holder crashes or shuts down first; a used seat then stays held for the
 window plus the margin. A seat is held for its whole window even when its dispatch fails. A permit whose evidence is

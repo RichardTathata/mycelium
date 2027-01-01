@@ -586,6 +586,35 @@ async fn a_first_checkpoint_written_back_over_the_cancel_is_re_asserted_and_the_
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **A cancel stops the call though it never stands at the provider** (the same race as a grant's revocation, 2027-01-01): a member holds both of the
+/// call's keys at the provider with the latest stamp there is, the first checkpoint at one and junk at the other. The gateway's
+/// record loses there, and is read as it arrives. Seen failing first, without the reader of arrivals: the call ran on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_that_never_stands_at_the_provider_stops_the_call() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let mut answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running_or_answered(1, &mut answered).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().unwrap();
+    let key = call_checkpoint_key(&g.gateway(), &term);
+    assert!(until(|| p.kv(&key).is_some(), Duration::from_secs(10)).await);
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    let hold = |key: &str, value: bytes::Bytes| crate::store::apply_and_notify(&p.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 1, Arc::from(key), value, false, u64::MAX));
+    hold(&key, p.kv(&key).unwrap());
+    hold(&call_issuer::revocation_key(g.ctx(), &term).expect("the call's second key"), bytes::Bytes::from_static(b"~"));
+    assert_eq!(call_issuer::revoke_call(g.ctx(), &term).await, Ok(true));
+    // At the provider: the gateway answers its client as soon as the cancel is recorded, whatever the provider does.
+    let ended = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    let told = p.authority.told_on_arrival.load(Ordering::Relaxed);
+    let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(reply.to_string().contains("cancelled"), "{reply}");
+    assert!(ended && told == 1, "the work at the provider ended: {ended}; told of the cancel as it arrived: {told}");
+}
+
 /// A checkpoint for `term`'s scope under `gateway`'s key segment, signed by `key` — what another member could write.
 fn forged_checkpoint(by: (&ed25519_dalek::SigningKey, mycelium_core::sig::FleetId), gateway: &str, term: &str, seq: u64, at_ms: u64) -> Vec<u8> {
     serde_json::to_vec(&super::gateway_authority::call_mint::checkpoint(by, gateway, &format!("call:{term}"), seq, at_ms, &[])).unwrap()
@@ -622,7 +651,7 @@ async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
     let window = |fleet| window_record(&key, fleet, &n.gateway(), &term, ends);
     let read = |bytes: &[u8]| call_issuer::verified_window(ctx, &win, bytes).is_some();
     let mut old: serde_json::Value = serde_json::from_slice(&window(here)).unwrap();
-    old["sig"] = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&key, b"any")).into();
+    old["sig"] = base64::engine::general_purpose::STANDARD.encode(sig::forge::raw(&sig::SecretKey::ed25519(&key), b"any")).into();
     let of_another_gateway = window_record(&key, here, "node:127.0.0.1:1", &term, ends);
     let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap()), read(&of_another_gateway)];
     super::state_machine::write_owned_kv(ctx, &win, window(elsewhere));
@@ -959,6 +988,8 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // The checkpoint key: forged, then tombstoned — each re-asserted.
     super::state_machine::write_owned_kv(n.ctx(), &cp, forged_checkpoint((&other, n.fleet()), &n.gateway(), &term, 9, n.now()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the forged checkpoint was written over");
+    // Counted only when it still stands at the read after the write: a deletion in between takes the count with it.
+    assert!(until(|| n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) == 1, Duration::from_secs(5)).await, "the first re-assertion counted");
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the tombstone was written over");
     // The count follows the write (`reassert` writes, then counts): wait on it, not on the value.

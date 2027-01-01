@@ -243,6 +243,22 @@ pub async fn linked_pair(tune: impl Fn(&mut crate::GossipConfig)) -> (crate::Gos
 
 // ── A restart that keeps only the WAL (external review 2026-10-31, R2) ──────────────────────────
 
+/// A log that a crash left inside its first frame.
+#[cfg(all(test, unix))]
+pub(crate) fn torn_log() -> Vec<u8> {
+    let mut file = mycelium_core::frames::LOG.frame(&[1; 50]).unwrap();
+    file.truncate(mycelium_core::frames::HEADER + 3);
+    file
+}
+
+/// A snapshot of this release's whose bytes were changed.
+#[cfg(test)]
+pub(crate) fn damaged_snapshot() -> Vec<u8> {
+    let mut file = mycelium_core::frames::SNAPSHOT.frame(b"a snapshot's beginning").unwrap();
+    *file.last_mut().unwrap() ^= 1;
+    file
+}
+
 /// Where a node's `kv/wal.bin` lives under a persistence base: `<base>/<node>/kv/`. Walked rather than spelt out so
 /// the test does not pin the directory layout.
 pub fn kv_dir_under(base: &std::path::Path) -> std::path::PathBuf {
@@ -293,7 +309,7 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
-/// The warnings and errors this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+/// The warnings and errors this thread logs while the guard lives, each as its level and its fields' text (`message` first where it is).
 #[cfg(all(test, feature = "tls"))]
 pub(crate) struct Warnings {
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -341,7 +357,7 @@ impl tracing::Subscriber for WarningLog {
                 self.0.push_str(&format!("{field}={value:?} "));
             }
         }
-        let mut text = Text(String::new());
+        let mut text = Text(format!("{} ", event.metadata().level()));
         event.record(&mut text);
         self.0.lock().unwrap().push(text.0);
     }
@@ -440,6 +456,34 @@ pub(crate) fn certified_again(ca_dir: &std::path::Path, id: &crate::NodeId, node
 pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
     let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), SECOND_HALF.into()).expect("a pair");
     pair.to_pem().expect("its text").to_string()
+}
+
+/// An authority's key pair, by number.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn authority(seed: u8) -> mycelium_core::tls::key_file::PairKey {
+    mycelium_core::tls::key_file::PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]), [seed; 32].into()).expect("a pair")
+}
+
+/// How a configuration names it.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn authority_line(seed: u8) -> String {
+    format!("pair:{}", authority(seed).secret().public().id())
+}
+
+/// A removal of `node` that [`authority`] `seed` signed for `fleet`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn removal_by(seed: u8, fleet: mycelium_core::sig::FleetId, node: &crate::NodeId, keys: Vec<[u8; 32]>) -> crate::StandingRecord {
+    let removal = crate::MemberRemoval { node: node.clone(), keys, issued_at_ms: 1_000, reason: "compromised".into() };
+    crate::StandingRecord::sign(&authority(seed), fleet, crate::Statement::Removal(removal)).expect("a removal")
+}
+
+/// A policy of [`authority`] `seed` for the capability `namespace`/`name`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn policy_by(seed: u8, fleet: mycelium_core::sig::FleetId, (namespace, name): (&str, &str), roles: &[&str], issued_at_ms: u64) -> crate::StandingRecord {
+    let policy = crate::CapabilityPolicy {
+        namespace: namespace.into(), name: name.into(), required_roles: roles.iter().map(|r| r.to_string()).collect(), issued_at_ms, reason: "agreed".into(),
+    };
+    crate::StandingRecord::sign(&authority(seed), fleet, crate::Statement::Policy(policy)).expect("a policy")
 }
 
 #[cfg(test)]

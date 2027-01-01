@@ -242,7 +242,8 @@ for await (const sig of agent.onSignal("render-job")) {
 Blocking point-to-point RPC call. Throws an error named `TimeoutError` if no reply arrives — the
 gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` naming the 504). <!-- history-ok: which SDK version answers so -->
 If the target
-restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run.
+restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run. A
+`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause, longer each time. The SDK has no call that does so by itself.
 
 ```typescript
 const result = await agent.rpcCall("127.0.0.1:57001", "echo", Buffer.from("hello"), {
@@ -492,7 +493,7 @@ a plain `Error`.
 
 **`crossGroupPropose` proposes on application slots only (0.2.10; the gateway's `deprecations.md` §102).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),
-`clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/` —
+`clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/` —
 throws `ProtectedSlotError` ([Errors](#errors)) before anything is proposed; its message names the route to use
 (`distributedLock`, `electLeader` and `consistentSet` for the last three). Against an older gateway the proposal
 was made.
@@ -663,7 +664,8 @@ stream whose cancel was not recorded, or whose outcome the gateway does not know
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
 fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
-`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
+`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. The certificate lasts a year: the operator
+[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for
 the id: it could name another fleet. Against a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused
 `request_malformed` ([upgrade note](../docs/guide/deprecations.md)).
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
@@ -862,7 +864,7 @@ answer to a write is an `Error` naming the method, path, status and response bod
 | `ProtectedKindError` | `403 protected_kind` — `mcp.invoke`, `skill.invoke`, `llm.invoke` (and operator-listed kinds) on a raw mesh route; from the next mycelium MINOR (after v2.40.1) also the substrate's own kinds (`consensus.*`, `sys.*`) at every door that takes a kind, the reply kinds `rpc.result` / `bulk.result` when sent, and a hosted capability's `cap.invoke/…` ([deprecations §103](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)) — `onSignal` and `mailbox` throw it from 0.2.10 (they threw a generic SSE failure); also `invoke.bulk`, and a hosted capability's `cap.invoke/…` on the send verbs and `mailbox` (call a component as a tool through `/mcp`). Stub-tested, not in the live suite | `rpcCall`, `scatterGather`, `emit`, `deliverEvent`, `emitSharded`, `emitReliable`, `rpcServe`, `onSignal`, `mailbox` | `kind` |
 | `ProtectedKeyError` (0.2.2; reads since 0.2.10) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `setWithMinAcks`, `consistentSet`; `get`, `consistentGet`, `scanPrefix`, `keys` (a prefix inside a hidden namespace) | `key`, `status` |
 | `ProtectedStreamError` (0.2.2; reads since 0.2.10) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compactLog`; `scanLog`, `subscribeLog`, `subscribeLogGroup` (thrown before any entry) | `stream`, `status` |
-| `ProtectedSlotError` (0.2.10) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
+| `ProtectedSlotError` | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
 | `SupersededError` (0.2.4) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistentSet`, `crossGroupPropose`, `distributedLock`, `electLeader` | `status` |
 
 ```typescript
@@ -894,7 +896,7 @@ GOSSIP_HTTP_PORT=9311 mycelium --port 9301
 
 cd mycelium-ts
 npm ci
-MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 npx jest tests/live
+MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 MYCELIUM_COMPANIONS_PORT=9335 npx jest tests/live
 ```
 
 ## Gateway endpoint reference

@@ -67,7 +67,7 @@ anyhow   = "1"
 async-trait = "0.1"
 bytes    = "1"
 tracing  = "0.1"
-sha2     = "0.10"
+sha2     = "0.11"
 # The holder's signature on a published rights head (`InstallRights`).
 ed25519-dalek = "3"
 # `rt` only — the provisioner spawns a serve task per hosted capability (tokio::spawn +

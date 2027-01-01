@@ -24,6 +24,34 @@ impl Gateway {
         Ok(Self { base: base.trim_end_matches('/').to_string(), token, client })
     }
 
+    /// An answer that is a text, of any size: an audit evidence file.
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn text(&self, path: &str, node: Option<&str>) -> Result<String, String> {
+        let mut url = reqwest::Url::parse(&format!("{}/{path}", self.base)).map_err(|e| format!("{}: {e}", self.base))?;
+        if let Some(node) = node {
+            url.query_pairs_mut().append_pair("node", node);
+        }
+        let request = self.client.get(url).timeout(std::time::Duration::from_secs(600));
+        let request = match &self.token {
+            Some(t) => request.bearer_auth(t),
+            None => request,
+        };
+        let answer = request.send().await.map_err(|e| format!("{}: {e}", self.base))?;
+        let status = answer.status();
+        let text = answer.text().await.map_err(|e| format!("{}: {e}", self.base))?;
+        if status.is_success() { Ok(text) } else { Err(format!("{}: HTTP {}: {}", self.base, status.as_u16(), text.chars().take(400).collect::<String>())) }
+    }
+
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn post_empty(&self, path: &str) -> Result<Value, String> {
+        self.ask(self.client.post(format!("{}/{path}", self.base))).await
+    }
+
+    #[cfg(feature = "compliance")]
+    pub(crate) async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.ask(self.client.post(format!("{}/{path}", self.base)).json(body)).await
+    }
+
     async fn ask(&self, request: reqwest::RequestBuilder) -> Result<Value, String> {
         let request = match &self.token {
             Some(t) => request.bearer_auth(t),
@@ -63,6 +91,11 @@ impl Gateway {
     /// Hand `text`, a file `mycelium tls revoke` wrote, to the gateway's node; what it says, as the list has it.
     pub async fn carry(&self, text: String) -> Result<Value, String> {
         self.ask(self.client.post(format!("{}/gateway/identity/carry", self.base)).body(text)).await
+    }
+
+    /// Hand `text`, a file `mycelium authority` wrote, to the gateway's node; what it says.
+    pub async fn carry_standing(&self, text: String) -> Result<Value, String> {
+        self.ask(self.client.post(format!("{}/gateway/authority/carry", self.base)).body(text)).await
     }
 
     /// Call `key`, an earlier key of the gateway's node, stolen since `since_ms`; the time that holds.

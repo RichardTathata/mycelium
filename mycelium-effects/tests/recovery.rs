@@ -73,6 +73,7 @@ async fn a_worker_that_died_after_the_effect_is_re_delivered_and_replays_it() {
     std::fs::create_dir_all(&dir).unwrap();
     let wal = dir.join("orders.wal");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
 
     // ── Generation 1: the worker takes the item, commits its effect, and dies before acking. ────
@@ -142,6 +143,7 @@ async fn a_refused_effect_leaves_the_item_in_flight_for_re_delivery() {
     let refusing: Handler = Arc::new(|_tx: &rusqlite::Transaction<'_>, _e: &Effect| {
         Err("the ledger is closed".to_string())
     });
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", refusing).unwrap());
 
     let item_id;
@@ -185,6 +187,7 @@ async fn a_fresh_item_is_committed_then_acknowledged() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
 
     let (agent, space) = primary(mycelium::test_util::alloc_port(), &dir.join("orders.wal")).await;

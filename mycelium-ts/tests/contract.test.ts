@@ -7,7 +7,7 @@
  * Written first and seen failing against the SDK before the fixes (the commit names which).
  */
 
-import { CalleeRestartedError, MyceliumAgent } from "../src/agent";
+import { CalleeBusyError, CalleeRestartedError, MyceliumAgent } from "../src/agent";
 import { sseStream } from "../src/sse";
 
 type Seen = { url: string; method: string; body: string | null };
@@ -167,6 +167,14 @@ describe("verbs the review did not reach (the 2026-10-06 sweep of every verb aga
     expect((e as Error).name).toBe("TimeoutError");
     mockFetch(`{"error":"timeout"}`, 504);
     expect(await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x)).not.toBeInstanceOf(CalleeRestartedError);
+  });
+
+  it("a call a full node did not run has a type of its own, and is no timeout", async () => {
+    mockFetch(`{"ok":false,"error":"busy"}`, 503);
+    const e = await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(CalleeBusyError);
+    mockFetch(`{"ok":false,"error":"not_sent"}`, 503);
+    expect(await agent().rpcCall("127.0.0.1:1", "echo").catch((x: unknown) => x)).not.toBeInstanceOf(CalleeBusyError);
   });
 
   it("the package root exports the stream error a caller is told to catch", async () => {

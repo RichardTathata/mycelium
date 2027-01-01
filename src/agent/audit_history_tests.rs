@@ -66,6 +66,11 @@ pub(crate) fn chain(from: Option<(u64, [u8; 32])>, by: &[(&Key, u64)]) -> Vec<Si
         .collect()
 }
 
+/// `h` saw another record at `seq` of `of`'s stream under `key`, at `at_ms`.
+pub(crate) fn saw_another(h: &AuditHistory, of: &NodeId, seq: u64, key: [u8; 32], at_ms: u64) {
+    h.lock().chains.entry(of.clone()).or_default().push(Chain { points: vec![Point { seq, hash: [9; 32], key, at_ms }] });
+}
+
 pub(crate) fn end(r: &[SignedAuditRecord]) -> Option<(u64, [u8; 32])> {
     r.last().map(|r| (r.record.seq, r.record.content_hash()))
 }
@@ -92,11 +97,11 @@ fn a_past_keys_records_count_by_what_is_linked_on_top_of_them() {
     let mut r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2), (&new, T + 3)]);
     let late = chain(end(&r), &[(&old, T + 1)]);
     r.extend(late);
-    let j = judge_with(&node(), r, &[], &keys, &[]);
+    let j = judge_with(&node(), r, &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "linked_by_current_key", "current_key", "current_key", "not_linked"]);
     // With no current key and nothing seen, a signature is all there is, and it is not enough.
     let gone = signers(vec![old.signer(1, AuditKeyState::Past, None)]);
-    assert_eq!(names(&judge_with(&node(), chain(None, &[(&old, T)]), &[], &gone, &[])), ["not_linked"]);
+    assert_eq!(names(&judge_with(&node(), chain(None, &[(&old, T)]), &[], &gone, &[], &[])), ["not_linked"]);
 }
 
 /// Only the current key's checkpoint stands behind the records before it.
@@ -106,9 +111,9 @@ fn a_checkpoint_counts_under_the_current_key_only() {
     let keys = signers(vec![new.signer(2, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Past, None)]);
     let r = chain(None, &[(&old, T), (&old, T + 1)]);
     let (_, head) = end(&r).unwrap();
-    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&old, 2, head)], &keys, &[])), ["not_linked"; 2]);
-    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&new, 2, [9; 32])], &keys, &[])), ["not_linked"; 2], "of another chain");
-    assert_eq!(names(&judge_with(&node(), r, &[checkpoint(&new, 2, head)], &keys, &[])), ["linked_by_current_key"; 2]);
+    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&old, 2, head)], &keys, &[], &[])), ["not_linked"; 2]);
+    assert_eq!(names(&judge_with(&node(), r.clone(), &[checkpoint(&new, 2, [9; 32])], &keys, &[], &[])), ["not_linked"; 2], "of another chain");
+    assert_eq!(names(&judge_with(&node(), r, &[checkpoint(&new, 2, head)], &keys, &[], &[])), ["linked_by_current_key"; 2]);
 }
 
 /// The table of the runbook, §3: a stolen key's record by what there is to show for it.
@@ -123,7 +128,7 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
         if current {
             r.extend(chain(end(&r), &[(&new, T + 5)]));
         }
-        names(&judge_with(&node(), r, &[], &keys(current), points))[..2].to_vec()
+        names(&judge_with(&node(), r, &[], &keys(current), points, &[]))[..2].to_vec()
     };
     let seen = |ms| [point(&before[1], &k, ms)];
     assert_eq!(judged(&[], false), ["key_stolen"; 2]);
@@ -138,19 +143,19 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
     for (ms, basis) in [(T - THEFT_MARGIN_MS, "seen_here"), (T - THEFT_MARGIN_MS + 1, "own_word"), (T - 1, "own_word"), (T, "own_word"), (T + 1, "own_word")] {
         for on_top in [point(&r[1], &k, ms), point(&r[2], &new, ms)] {
             let whose = on_top.points[0].seq;
-            let j = judge_with(&node(), r.clone(), &[], &keys(true), &[on_top]);
+            let j = judge_with(&node(), r.clone(), &[], &keys(true), &[on_top], &[]);
             assert_eq!(names(&j), [basis, basis, "current_key"], "a point of record {whose}, seen {} ms from the theft", ms as i64 - T as i64);
         }
     }
     // Two points, one from before the theft and one after it: the early one counts.
     let both = [point(&r[1], &k, T - THEFT_MARGIN_MS), point(&r[2], &new, T + 6)];
-    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &both)), ["seen_here", "seen_here", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &both, &[])), ["seen_here", "seen_here", "current_key"]);
     // A point reaches down through the links, never up.
     assert_eq!(judged(&[point(&before[0], &k, T - 3_000_000)], false), ["seen_here", "key_stolen"]);
     // After the stated time nothing counts, not even linked under the new key; what is before it does.
     let mut r = chain(None, &[(&k, T - 1), (&k, T + 1)]);
     r.extend(chain(end(&r), &[(&new, T + 2)]));
-    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &[])), ["own_word", "after_key_ended", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), r, &[], &keys(true), &[], &[])), ["own_word", "after_key_ended", "current_key"]);
 }
 
 /// A retired key is the node's own: up to its end it counts as any past key does.
@@ -158,7 +163,7 @@ fn a_stolen_keys_record_counts_only_with_something_from_before_the_theft() {
 fn a_retired_keys_record_counts_up_to_its_end() {
     let (old, new) = (key(1), key(2));
     let keys = signers(vec![new.signer(2, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Retired, Some(KeyEnd::retired(at(T))))]);
-    let j = judge_with(&node(), chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]), &[], &keys, &[]);
+    let j = judge_with(&node(), chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "after_key_ended", "current_key"]);
     assert_eq!(j.records[0].standing.key(), Some("retired"));
 }
@@ -171,11 +176,11 @@ fn nothing_reaches_a_record_through_a_broken_link() {
     let r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]);
     let mut other = r.clone();
     other[1] = chain(end(&r[..1]), &[(&old, T + 9)]).remove(0);
-    assert_eq!(names(&judge_with(&node(), other, &[], &keys(), &[])), ["not_linked", "not_linked", "current_key"]);
+    assert_eq!(names(&judge_with(&node(), other, &[], &keys(), &[], &[])), ["not_linked", "not_linked", "current_key"]);
     let mut planted = r.clone();
     planted[1] = chain(end(&r[..1]), &[(&stranger, T + 1)]).remove(0);
-    assert_eq!(names(&judge_with(&node(), planted, &[], &keys(), &[])), ["not_linked", "not_signed", "current_key"]);
-    assert_eq!(names(&judge_with(&NodeId::new("127.0.0.1", 7101).unwrap(), r, &[], &keys(), &[])), ["not_signed"; 3]);
+    assert_eq!(names(&judge_with(&node(), planted, &[], &keys(), &[], &[])), ["not_linked", "not_signed", "current_key"]);
+    assert_eq!(names(&judge_with(&NodeId::new("127.0.0.1", 7101).unwrap(), r, &[], &keys(), &[], &[])), ["not_signed"; 3]);
 }
 
 /// What somebody puts between two records detaches neither from the other: a node seals past a slot that is taken, and the link goes by the hash.
@@ -188,7 +193,7 @@ fn a_record_in_between_detaches_nothing() {
     let mut link = chain(end(&r), &[(&new, T + 5)]).remove(0).record;
     link.seq = 3;
     let link = SignedAuditRecord::sign(link, fleet(), &new.0).unwrap();
-    let j = judge_with(&node(), [r, between, vec![link]].concat(), &[], &keys, &[]);
+    let j = judge_with(&node(), [r, between, vec![link]].concat(), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["linked_by_current_key", "linked_by_current_key", "not_linked", "current_key"]);
     assert_eq!(j.tips.iter().map(|t| t.seq).collect::<Vec<_>>(), [3]);
 }
@@ -199,7 +204,7 @@ fn a_record_this_node_cannot_check_has_a_name_of_its_own() {
     let (earlier, new, stranger) = (key(1), key(2), key(3));
     let mut keys = signers(vec![new.signer(2, AuditKeyState::Current, None)]);
     keys.unchecked.push(PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &earlier.raw()).unwrap());
-    let j = judge_with(&node(), chain(None, &[(&earlier, T), (&stranger, T + 1), (&new, T + 2)]), &[], &keys, &[]);
+    let j = judge_with(&node(), chain(None, &[(&earlier, T), (&stranger, T + 1), (&new, T + 2)]), &[], &keys, &[], &[]);
     assert_eq!(names(&j), ["signer_unknown", "not_signed", "current_key"]);
     assert!(j.records[0].standing.explain().contains("CA this node does not trust"));
 }
@@ -212,14 +217,14 @@ fn two_branches_with_support_are_a_conflict_from_the_fork_on() {
     let honest = chain(None, &[(&k, T), (&k, T + 1), (&k, T + 2)]);
     let mut forked = honest[..1].to_vec();
     forked.extend(chain(end(&forked), &[(&k, T + 7), (&k, T + 8)]));
-    let j = judge_with(&node(), forked, &[], &keys, &[point(&honest[1], &k, T + 3)]);
+    let j = judge_with(&node(), forked, &[], &keys, &[point(&honest[1], &k, T + 3)], &[]);
     assert_eq!((j.conflict, names(&j)), (Some(1), vec!["current_key", "two_branches", "two_branches"]));
-    assert!(judge_with(&node(), honest.clone(), &[], &keys, &[point(&honest[1], &k, T + 3)]).conflict.is_none());
+    assert!(judge_with(&node(), honest.clone(), &[], &keys, &[point(&honest[1], &k, T + 3)], &[]).conflict.is_none());
 }
 
 pub(crate) fn look_with(h: &AuditHistory, records: &[SignedAuditRecord], keys: &Signers, now: u64) -> Judged {
     let chains = h.lock().chains.get(&node()).cloned().unwrap_or_default();
-    let j = judge_with(&node(), records.to_vec(), &[], keys, &chains);
+    let j = judge_with(&node(), records.to_vec(), &[], keys, &chains, &[]);
     let held = records.iter().flat_map(|r| [r.record.content_hash(), r.record.prev_hash]).collect();
     h.remember(&node(), &j, keys, &held, now, &|_| true);
     j
@@ -749,7 +754,7 @@ fn a_certificate_outlasts_its_records_being_away() {
     let keys = || signers(vec![new.signer(3, AuditKeyState::Current, None), old.signer(1, AuditKeyState::Past, None)]);
     let r = chain(None, &[(&old, T), (&old, T + 1), (&new, T + 2)]);
     let look = |h: &AuditHistory, r: &[SignedAuditRecord], i: u64, trusted: bool| {
-        let j = judge_with(&node(), r.to_vec(), &[], &keys(), &[]);
+        let j = judge_with(&node(), r.to_vec(), &[], &keys(), &[], &[]);
         h.remember(&node(), &j, &keys(), &HashSet::new(), T + i * LOOK, &|_| trusted);
         h.lock().certificates[&node()].len()
     };
@@ -801,7 +806,7 @@ fn a_record_is_checked_once_until_it_or_the_keys_change() {
     let mut look = |r: &[SignedAuditRecord], keys: Vec<Signer>| {
         CHECKED.set(0);
         let s = Signers { known: known.take(), ..signers(keys) };
-        let mut j = judge_with(&node(), r.to_vec(), &[], &s, &[]);
+        let mut j = judge_with(&node(), r.to_vec(), &[], &s, &[], &[]);
         known = Some(Arc::new(std::mem::take(&mut j.checked)));
         (CHECKED.get(), names(&j))
     };
@@ -951,6 +956,111 @@ async fn streams_taken_at_once_are_each_as_read_alone() {
     assert_eq!((sizes, verified), ((3, 1, true, true), true), "two records and the rotation's");
 }
 
+/// **What holds when a member takes the newest records away.** What is left verifies. A node that saw them says how far the log went; one that did not says nothing. The
+/// next record the owner seals links to what is gone, and then it shows to everybody. What the owner pruned to its checkpoint is no such lack.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn newest_records_taken_away_show_to_who_saw_them_and_with_the_next_record() {
+    let (dir, port) = fresh("cut-tail");
+    let (pp, sp) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+    let saw = joined(&dir, pp, true, port).await;
+    let a = joined(&dir, port, true, pp).await;
+    let stranger = joined(&dir, sp, true, pp).await;
+    let id = a.node_id().clone();
+    for i in 0..4 {
+        seal(&a, &format!("t/{i}"));
+    }
+    until("both have the log", || [&saw, &stranger].iter().all(|n| n.audit_stream(&id).len() == 4)).await;
+    look_at(&saw.task_ctx, &id, &crate::agent::audit::StreamRows::of(&saw.task_ctx, &id));
+    for seq in [2, 3] {
+        assert!(saw.kv().delete(crate::audit_key(&id, seq)));
+    }
+    until("they are gone everywhere", || [&saw, &stranger, &a].iter().all(|n| n.audit_stream(&id).len() == 2)).await;
+    let says = |n: &crate::GossipAgent| n.audit_verify(&id).map(|t| (t.current_key, t.seen_beyond));
+    let cut = (says(&saw), says(&stranger));
+    seal(&a, "next");
+    until("the next record is there", || [&saw, &stranger].iter().all(|n| n.audit_stream(&id).len() == 3)).await;
+    let next = (says(&saw), says(&stranger));
+    for n in [&a, &saw, &stranger] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(cut, (Ok((2, Some(3))), Ok((2, None))));
+    assert!(next.0.is_err() && next.1.is_err(), "{next:?}");
+    // Pruned by the owner to its checkpoint: nothing is missing.
+    let (k, h) = (key(1), AuditHistory::default());
+    let keys = signers(vec![k.signer(1, AuditKeyState::Current, None)]);
+    let r = chain(None, &[(&k, T), (&k, T + 1)]);
+    look_with(&h, &r, &keys, T + 9);
+    let chains = h.lock().chains[&node()].clone();
+    let (seq, hash) = end(&r).unwrap();
+    let beyond = |cps: &[SignedAuditCheckpoint]| judge_with(&node(), vec![], cps, &keys, &chains, &[]).seen_beyond;
+    assert_eq!((beyond(&[]), beyond(&[checkpoint(&k, seq + 1, hash)])), (Some(1), None));
+}
+
+/// **Two looks at once write a note once.** The two that did it twice: the look that a rotation or a checkpoint wakes, and another that had begun before that one had written. Here
+/// both have seen that a note is due, and then that one has to be said again; the one that ends second writes nothing, nor does one that began while the first was writing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_looks_at_once_write_a_note_once() {
+    use crate::agent::audit_witness::tests::{aged, notes_in, three};
+    let ([a, b, c], dir) = three("two-looks").await;
+    until("the first looks", || [&a, &b, &c].iter().all(|n| n.task_ctx.audit_history.has_looked())).await;
+    aged(&a, 7).await;
+    until("the record is there", || b.audit_stream(a.node_id()).len() == 1).await;
+    let ctx = &b.task_ctx;
+    let begun = || {
+        let mut round = Round::begin(ctx);
+        for (node, rows) in crate::agent::audit::StreamRows::of_all(ctx).into_values() {
+            let looked = look_at(ctx, &node, &rows);
+            round.take(ctx, &node, &looked);
+        }
+        round
+    };
+    let (one, other) = (begun(), begun());
+    one.end(ctx);
+    other.end(ctx);
+    let due = notes_in(&b);
+    let looks = || ctx.audit_history.looks.load(std::sync::atomic::Ordering::SeqCst);
+    // The rotation wakes the node's own look, which says the note again; this one had begun before it.
+    let over = looks();
+    b.rotate_identity(std::time::Duration::from_millis(50)).await.unwrap();
+    let late = begun();
+    until("its own look after the rotation", || looks() > over).await;
+    late.end(ctx);
+    look(ctx);
+    let again = notes_in(&b);
+    // One that begins while another writes.
+    ctx.audit_history.rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let meanwhile = begun();
+    let over = looks();
+    meanwhile.end(ctx);
+    let wrote = looks() > over;
+    ctx.audit_history.rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    look(ctx);
+    let goes_on = looks() > over;
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((due, again), (1, 2), "one when it was due, and that one again under the new key");
+    assert!(!wrote && goes_on, "the next look writes again");
+}
+
+/// A note dated further ahead than clocks may differ does not count yet, and counts when its time has come.
+#[test]
+fn a_note_dated_ahead_waits_for_its_time() {
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let note = |at_ms| (node(), WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms, note_seq: 0, key: [1; 32] });
+    // What is said again is so once, until the key changes or the log begins elsewhere.
+    let (h, one) = (AuditHistory::default(), NodeId::new("10.0.0.1", 1).unwrap());
+    let still = |since| h.to_say_again(since, &(one.clone(), 7, [7; 32]));
+    let first = ([1; 32], Some(0));
+    assert!(still(first) && still(first), "asking does not say it");
+    h.has_said_again((one.clone(), 7, [7; 32]));
+    assert!(!still(first) && still(([2; 32], Some(0))) && still(([2; 32], Some(4))));
+    let looked = Looked { said: Arc::new(vec![note(now - 1), note(now + THEFT_MARGIN_MS / 2), note(now + 2 * THEFT_MARGIN_MS)]), ..Default::default() };
+    assert_eq!(timely(&looked).len(), 2);
+}
+
 /// A stop in a look keeps what was looked at, and what this node itself sealed is written first.
 #[tokio::test]
 async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
@@ -965,11 +1075,22 @@ async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
     let between = state();
     look_and_write(&ctx, &stopped, true).await.unwrap();
     let after = state();
+    // A node that stops notes nothing more; one that goes on does.
+    let (_tx, runs) = tokio::sync::watch::channel(false);
+    let at_the_stop = ctx.audit_history.has_looked();
+    look_and_write(&ctx, &runs, false).await.unwrap();
+    let noted = (at_the_stop, ctx.audit_history.has_looked());
+    // What others say of a stream is part of what a look at it is made from.
+    let print = |notes: &[WitnessNote]| print_of(&ctx, &crate::agent::audit::StreamRows::of(&ctx, &id), &signers_by(&ctx, &id, &[]), &[], notes);
+    let note = WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms: 1, note_seq: 0, key: [1; 32] };
+    let prints = (print(&[]), print(&[note]));
     let head = a.audit_stream(&id).last().map(|r| (r.record.seq, r.record.content_hash()));
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(between, (head, 0, 0), "its own last record is on disk, and no stream was looked at");
     assert_eq!(after, (head, 1, 0), "the last look comes to it");
+    assert_eq!(noted, (false, true));
+    assert_ne!(prints.0, prints.1);
 }
 
 /// What a look costs with 100 streams of 10,000 records:

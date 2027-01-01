@@ -545,7 +545,8 @@ where
             tokio::select! {
                 biased;
                 _ = &mut stop_rx => break,
-                _ = shutdown_rx.changed() => break,
+                // The state, not a change of it: a loop that subscribed after the signal has no change to see.
+                _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
                 _ = ticker.tick() => runner.tick(&work).await,
             }
         }
@@ -715,6 +716,8 @@ impl Runner {
         });
         let deadline_stream = format!("sched/{}/deadline", s.id);
         for run in tick.runs {
+            // A stopping node starts no further slot: what is left is due again, here or at the next holder.
+            if *self.ctx.shutdown_tx.borrow() { return; }
             let reason = match run.kind { RunKind::OnTime => "ran", RunKind::Late => "ran_late", RunKind::ForGap { .. } => "ran_for_gap" };
             let (key, slot, kind) = (run.operation_id(), run.slot, run.kind);
             // The run's deadline is one period, through the seam: work that overruns it is abandoned, so a holder's

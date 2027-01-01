@@ -996,6 +996,124 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     assert!(matches!(after_timeout, Preflight::Refuse(_)), "spent after the timeout");
 }
 
+/// **A one-use grant does not run twice by a made-up refusal**: while the call under it runs at the provider, a member that knows its nonce fills the
+/// provider's queue and sends the nonce in the gateway's name. The use stays spent. Before, the provider signed that the call had not run, the use was given
+/// back, and the grant admitted a second run. A provider that is full in truth gives it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_in_use_is_not_given_back_by_a_made_up_refusal() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
+    const WORK: &str = "t.granted";
+    let dir = scratch("busy-forged");
+    let http_port = alloc_port();
+    let (a, _) = started(&dir, http_port).await;
+    let join = async |tag: &str| {
+        let n = Node { certs: dir.join("tls"), bootstrap: vec![a.node_id().clone()], authority: false, port: None };
+        started_as(&dir.join(tag), alloc_port(), &n, false).await.0
+    };
+    let (b, c) = (join("b").await, join("c").await);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || [&a, &b, &c].iter().all(|n| n.peers().len() == 2)).await;
+    assert!(met, "precondition: the three know each other");
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Nantes"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = Arc::clone(&a.task_ctx);
+    let permit = || ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let call = || {
+        let (a, b) = (Arc::clone(&a), b.node_id().clone());
+        tokio::spawn(async move {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
+                crate::RpcError::Busy => GatewayDispatchError::Busy,
+                e => GatewayDispatchError::Rpc(e),
+            })
+        })
+    };
+    crate::callee_busy_tests::reached(&a, &b).await;
+    let mut rx = b.service().rpc_rx(WORK);
+    let first = permit().await;
+    let calling = call();
+    let req = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+    crate::callee_busy_tests::has_a_running_call_refused(&c, &a, &b, WORK, req.nonce()).await;
+    b.service().rpc_respond(&req, br#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#.to_vec());
+    let forged = release_grant_claim_after(&ctx, &first, &calling.await.unwrap()).await;
+    let again = permit().await;
+    // The queue is full still: the next call is refused in truth, under another grant.
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let (params, resource) = (serde_json::json!({"_meta": presented(&grant, asked["resource"].as_str().unwrap(), &args, &key)}), asked["resource"].as_str().unwrap().to_string());
+    let second = ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call").await;
+    let truth = release_grant_claim_after(&ctx, &second, &call().await.unwrap()).await;
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(&first, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: the first call holds the use");
+    assert_eq!(forged, None, "TWICE: the use of a call that runs was given back");
+    assert!(matches!(again, Preflight::Refuse(_)), "TWICE: a second run was admitted");
+    assert!(matches!(&second, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: {}", describe(&second));
+    assert_eq!(truth.as_deref(), Some("busy"), "a call the provider did not run gives its use back");
+}
+
+/// **Nor by the provider's next process**, which does not know what the one before it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_in_use_is_not_given_back_by_a_provider_that_restarted() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
+    const WORK: &str = "t.granted";
+    let dir = scratch("busy-restarted");
+    let http_port = alloc_port();
+    let (a, _) = started(&dir, http_port).await;
+    let join = async |tag: &str, port: u16| {
+        let n = Node { certs: dir.join("tls"), bootstrap: vec![a.node_id().clone()], authority: false, port: Some(port) };
+        started_as(&dir.join(tag), alloc_port(), &n, false).await.0
+    };
+    let pb = alloc_port();
+    let (b, c) = (join("b", pb).await, join("c", alloc_port()).await);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || [&a, &b, &c].iter().all(|n| n.peers().len() == 2)).await;
+    assert!(met, "precondition: the three know each other");
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Nantes"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = Arc::clone(&a.task_ctx);
+    let permit = || ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let call = || {
+        let (a, b) = (Arc::clone(&a), b.node_id().clone());
+        tokio::spawn(async move {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
+                crate::RpcError::Busy => GatewayDispatchError::Busy,
+                e => GatewayDispatchError::Rpc(e),
+            })
+        })
+    };
+    crate::callee_busy_tests::reached(&a, &b).await;
+    let mut rx = b.service().rpc_rx(WORK);
+    let first = permit().await;
+    let calling = call();
+    let req = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+    let nonce = req.nonce();
+    drop((req, rx));
+    b.shutdown().await;
+    drop(b);
+    let b = join("b", pb).await;
+    let _unread = b.service().rpc_rx(WORK);
+    let met = crate::restarted_peer_tests::until(Duration::from_secs(60), || b.peers().len() == 2 && c.connected_peers().contains(b.node_id())).await;
+    assert!(met, "precondition: the new process is met");
+    crate::callee_busy_tests::has_a_running_call_refused(&c, &a, &b, WORK, nonce).await;
+    let ended = calling.await.unwrap();
+    let given_back = release_grant_claim_after(&ctx, &first, &ended).await;
+    let again = permit().await;
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(&first, Preflight::Proceed { grant_claim: Some(_), .. }), "precondition: the first call holds the use");
+    assert_eq!(given_back, None, "TWICE: the use of a call that ran was given back, which ended {ended:?}");
+    assert!(matches!(again, Preflight::Refuse(_)), "TWICE: a second run was admitted");
+}
+
 /// **A companion's door gives a grant's use back when the gateway refused before sending** (deprecations §181). A route a
 /// companion mounts runs the gateway's preflight through `GossipAgent::gateway_preflight` — which claims a single-use
 /// grant's use as `/mcp` does — and reports the dispatch through `gateway_record_execution`. The gateway's own refusal

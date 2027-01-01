@@ -45,9 +45,9 @@ certificate where the CA key is. The two-domain scaffold's
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
   ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
-- [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
-  [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
-  [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
+- **A member is removed by an authority**, a key pair the nodes list (`membership_authorities`) and nobody's node key: `mycelium authority
+  remove-member`, then `mycelium authority carry <file>` to any member ([the steps](../operations/cert-rotation.md#removing-a-member)). It
+  cannot be undone. The node is refused at the handshake once seen. Each refused handshake is counted by
   reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`,
   `revoked`, `other_fleet` and `ended` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
   [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
@@ -89,16 +89,18 @@ which needs two processes and lives in the Docker suites.
 - **A renewed node keeps its trust:** `a_renewed_node_is_trusted_when_its_old_certificate_ends`,
   `a_running_node_takes_a_renewed_certificate_and_no_other` and `an_old_certificate_put_back_changes_nothing`, in
   [`src/agent/renewal_tests.rs`](../../src/agent/renewal_tests.rs).
-- **What the end of a certificate does today:** no peer believes what its key signs, and none opens a new connection to the node. **Not:**
-  a start under an ended certificate is not refused, and open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`. The certificates this release makes end
-  in 2099, so none comes near its end yet.
+- **A certificate lasts 365 days, and no longer than the fleet's CA, which lasts ten years:** `a_certificate_lasts_a_year_and_ends_with_its_ca_at_the_latest`. Once it
+  has ended no peer believes what its key signs, none opens a new connection to the node, and the node
+  [does not start](../operations/cert-rotation.md#a-fleet-that-stood-still-for-more-than-a-year): `a_node_does_not_start_under_a_certificate_that_has_ended`, both in
+  [`mycelium-core/src/tls/issue_tests.rs`](../../mycelium-core/src/tls/issue_tests.rs). **Not:** open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`.
 - **What calling a key stolen does not do yet:** no reader compares the date of a stored value or of a history record with the time
   given ([the ledger](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)).
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
   taken on first sight and read by audit verification alone, where a record forged today verifies as an old one does.
 - **Guarantees:** [`id.proofs_required`](../reference/guarantee-catalogue.md#id.proofs_required),
-  [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node) and
-  [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority).
+  [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node),
+  [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority) and
+  [`id.removal_authority`](../reference/guarantee-catalogue.md#id.removal_authority).
 - **Under a change of roots** (plan row I2, PRs 1 and 2a): a node changes only its own trust (under one owner with
   `rotate_identity`), and everything it judged under the old roots is judged again — and a certificate's expiry is
   judged while the node runs, as at a restart. An anchored key keeps its certificates — one per issuer, journaled under `[persistence]` — and
@@ -109,7 +111,7 @@ which needs two processes and lives in the Docker suites.
   are re-judged before their next frame and closed when the new roots refuse the peer (`sessions_closed_by_roots`).
 - **A CA commits to its successor, and a node pins that** (plan row I2, PR 2b-1; `deprecations.md` §120): on the
   issuer's host `mycelium tls commit --ca-dir <dir> --successor <dir>` mints the successor CA and writes
-  `ca-commit.pem`, the old CA's signature over its successor — once. An operator copies that file into a node's
+  `ca-commit.pem`, the signature of the old CA's two keys over its successor — once. An operator copies that file into a node's
   certificate directory; the node assesses it against the root it trusts, pins it under its own `succession/`
   (durably, before it goes on) and from then on refuses a second commitment from that CA, counting each
   (`ca_commitment_conflict`); a file it cannot read as a commitment, or one a trusted CA did not sign, refuses the
@@ -132,7 +134,7 @@ which needs two processes and lives in the Docker suites.
   and its compromise is recovered by re-issue only — CA succession (plan row I2) has its reload path, its standing
   rules, the commitment and the pin in the library and nothing yet that changes a node's roots: the successor-signed
   record, its phases under `succession/` (PRs 2b-2 to 2b-4) and `tls succeed` (PR 3) are I2's next PRs; a removed member's gateway tokens are a
-  separate revocation ([cert rotation § Removing a member](../operations/cert-rotation.md#removing-a-member-an-operators-authority-c5)).
+  separate revocation ([cert rotation § Removing a member](../operations/cert-rotation.md#removing-a-member)).
 - **Evidence:** the ledger rows
   [identity proofs required by default](../operations/what-is-proven.md#identity-proofs-required-default-so-member),
   [a revoked key stops verifying](../operations/what-is-proven.md#key-node-has-revoked-stops-verifying) and
@@ -150,5 +152,5 @@ which needs two processes and lives in the Docker suites.
 - **Design:** [`identity-authentication.md`](../design/identity-authentication.md),
   [`revocation-authority.md`](../design/revocation-authority.md) and [`member-removal.md`](../design/member-removal.md).
 - **Code:** [`src/agent/revocation.rs`](../../src/agent/revocation.rs), [`src/agent/revocation_record.rs`](../../src/agent/revocation_record.rs),
-  [`src/agent/signed_stamps.rs`](../../src/agent/signed_stamps.rs), [`src/membership.rs`](../../src/membership.rs),
+  [`src/agent/signed_stamps.rs`](../../src/agent/signed_stamps.rs), [`src/agent/standing.rs`](../../src/agent/standing.rs),
   [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs).

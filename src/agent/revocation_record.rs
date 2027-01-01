@@ -148,6 +148,15 @@ impl SignedRevocation {
         NodeRecord::parse(&self.revoker_record).map(|r| r.identity.key).unwrap_or_default()
     }
 
+    /// What it says of the key.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn end(&self) -> mycelium_core::removal::KeyEnd {
+        match self.revocation.kind {
+            RevocationKind::Retired => mycelium_core::removal::KeyEnd::retired(self.revocation.cut_off),
+            RevocationKind::Stolen => mycelium_core::removal::KeyEnd::stolen(self.revocation.cut_off),
+        }
+    }
+
     /// Whether the pair in the revoker's certificate record signed this, in this fleet. Whether that certificate, and the
     /// other, are the fleet CA's is a check of its own.
     pub fn verify_signature(&self, fleet: FleetId) -> bool {

@@ -1,0 +1,7 @@
+{
+  "schema": "mycelium.authority/1",
+  "command": "keygen",
+  "directory": "${OUT}/ops",
+  "authority": "${BY}",
+  "fleet_id": "${FLEET}"
+}

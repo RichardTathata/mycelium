@@ -241,8 +241,8 @@ pub enum ConsensusResult {
     /// **The two rest on different evidence.** In the first this node counted the votes. In the second it has its own
     /// acceptor's acceptance of the proposal, and one gossiped decision record that names it: that record carries no votes,
     /// is not signed, and could have been written by any member that heard the proposal. Where that difference matters, fence
-    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim and an
-    /// authorization policy take effect only for them.
+    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim takes effect
+    /// only for them.
     ///
     /// This says what the electorate decided, and nothing about **this node's disk**: the commit's local durability is
     /// on the receipt, [`cluster_propose_receipt`](crate::ConsensusHandle::cluster_propose_receipt) and its siblings
@@ -1899,7 +1899,7 @@ impl ConsensusEngine {
         // This node's own promise and vote count toward the quorum below; on a slot whose forgotten promise was
         // detected they are withheld like any other answer (`acceptor_guard`).
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_size));
         }
         // Register for BOUNDARY_TRANSPARENT signals so we can re-evaluate quorum
         // mid-ballot when previously-opaque members become available.
@@ -1987,7 +1987,7 @@ impl ConsensusEngine {
             end.ballots = _attempt + 1;
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_size));
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
@@ -2094,7 +2094,7 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt + 1, quorum_size));
             }
             // Through the electorate's gate, inside the same `compute` as the claim (P2 round 2, finding 1): a
             // superseding genesis adopted here since the door ends this proposal, by name.
@@ -3122,6 +3122,8 @@ impl ConsensusEngine {
     /// did not reach the disk: the member then reports nothing.
     pub(crate) async fn close_for_carry(&self, d: &ElectorateDecl) -> bool {
         use crate::agent::electorate::{retire_cert_key, retire_slot};
+        // A node that forgot what it accepted reports nothing: an empty manifest would say that it accepted nothing (`acceptor_guard`, detection 4).
+        if crate::agent::acceptor_guard::may_vote(&self.task_ctx).is_err() { return false; }
         if self.retirement_view(&d.group).is_none() { return false; }
         let slot: Arc<str> = Arc::from(retire_slot(&d.group).as_str());
         let gate = Gate { group: Arc::from(d.group.as_str()), slot: Arc::clone(&slot), epoch: d.epoch, kind: GateKind::Retire };
@@ -3456,7 +3458,7 @@ impl ConsensusEngine {
     }
 
     /// **Which group may decide a slot** (round 2, finding 2c): a fleet-exclusive slot (`lock/`, `consistent/`,
-    /// `capauthz/`, a commitment award) only in the fleet's exclusive electorate, and a slot that names its
+    /// a commitment award) only in the fleet's exclusive electorate, and a slot that names its
     /// group (`leader/{g}`, `electorate/{g}/…`) only in that group — so two groups never decide one
     /// `consensus/committed/{slot}`. `Err` says why not.
     pub(crate) fn check_slot_family(&self, slot: &str, group: &str) -> Result<(), String> {
@@ -3518,7 +3520,7 @@ impl ConsensusEngine {
                 };
             }
             _ => {
-                // A cluster-scoped proposal for an exclusive slot — every family, `capauthz/` and commitment
+                // A cluster-scoped proposal for an exclusive slot — every family, commitment
                 // awards included (round 2, finding 2b) — while the fleet decides those in an electorate group,
                 // is not answered: a lagging or pre-P2 proposer cannot decide one across the cluster.
                 let exclusive = crate::agent::electorate::SAFETY_SLOT_FAMILIES.iter().any(|f| slot.starts_with(f))
@@ -3760,7 +3762,7 @@ impl ConsensusEngine {
             .sum();
 
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_required));
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3817,7 +3819,7 @@ impl ConsensusEngine {
         for _attempt in 0..config.max_ballots {
             end.ballots = _attempt + 1;
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_required));
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 

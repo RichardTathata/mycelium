@@ -806,12 +806,17 @@ pub(super) fn log_group_events(
         })
 }
 
-/// One consumer's claim value, `{node}:{nonce}`, as a lock acquire's: two consumers of one group at one node are two, and the
-/// second waits as one at another node does.
+/// One consumer's claim value, `{node}:{mark}{nonce}`, the mark this start's own: two consumers of one group at one node are two, and
+/// the second waits as one at another node does.
 #[cfg(feature = "consensus")]
 pub(super) fn log_consumer(ctx: &TaskCtx) -> Bytes {
-    Bytes::from(format!("{}:{:016x}", ctx.node_id, crate::agent::consensus_handle::lock_nonce()))
+    let draw = crate::agent::consensus_handle::lock_nonce;
+    Bytes::from(format!("{}{:016x}", consumers_of(ctx, ctx.soft_state_gate.claim_mark(draw)), draw()))
 }
+
+/// What the claim values of this node's consumers begin with, for the start with this mark.
+#[cfg(feature = "consensus")]
+fn consumers_of(ctx: &TaskCtx, mark: u64) -> String { format!("{}:{mark:016x}", ctx.node_id) }
 
 /// Releases a consumer's claim when its task ends, if this node reads it as decided for that consumer: the next one, and the
 /// same client when it comes back, need not wait for the lease to run out.
@@ -829,11 +834,8 @@ impl LogClaim {
 #[cfg(feature = "consensus")]
 impl Drop for LogClaim {
     fn drop(&mut self) {
-        if let crate::consensus_life::SlotView::Top(top) =
-            crate::consensus_life::read_slot(&self.ctx.kv_state, &self.slot, mycelium_core::sim_seam::wall_now_ms())
-            && !top.ended && top.value.as_ref() == Some(&self.consumer) {
-                crate::consensus::release_envelope_try(&self.ctx, &self.slot, &top.env);
-        }
+        // Not while unwinding: under a replay the reading can diverge, and a second panic ends the process. The lease ends the claim.
+        if !std::thread::panicking() { release_if(&self.ctx, &self.slot, |held| *held == self.consumer); }
         self.ctx.soft_state_gate.given_back();
     }
 }
@@ -843,34 +845,49 @@ impl Drop for LogClaim {
 #[cfg(feature = "consensus")]
 const LEAVE_CLAIM_MS: u64 = 1_000;
 
+/// Release `slot`'s live decision if its value is one that `ours` knows.
+#[cfg(feature = "consensus")]
+fn release_if(ctx: &TaskCtx, slot: &str, ours: impl FnOnce(&Bytes) -> bool) {
+    if let crate::consensus_life::SlotView::Top(top) =
+        crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms())
+        && !top.ended && top.value.as_ref().is_some_and(ours) {
+            crate::consensus::release_envelope_try(ctx, slot, &top.env);
+    }
+}
+
 /// This node's consumers give their claims back, for a shutdown: before its flush, so that the release reaches the others and a
 /// consumer at another node need not wait for the lease to run out. Called with the soft-state gate closed, which ends every consumer
-/// here, each with its stream; a claim or a renewal under way is decided first, or given up after [`LEAVE_CLAIM_MS`], so that none
-/// commits after the release. At once on a node without a consumer.
+/// here, each with its stream. A claim or a renewal under way is decided first, or given up after [`LEAVE_CLAIM_MS`], so that none
+/// commits after the release; one given up can still be carried through by another node's proposer, and stands for its lease then.
+/// Waits `at_most` that long, and answers how long it was. At once on a node that never had a consumer.
 #[cfg(feature = "consensus")]
-pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>) {
-    use mycelium_core::sim_seam::{deadline_ms, fence, FENCE_GIVEN_BACK};
+pub(crate) async fn leave_log_groups(ctx: &Arc<TaskCtx>, at_most: Duration) -> Duration {
+    use mycelium_core::sim_seam::{deadline_ms, fence, mono_instant, FENCE_GIVEN_BACK};
+    let Some(mark) = ctx.soft_state_gate.claims_marked() else { return Duration::ZERO };
+    let began = mono_instant();
     if ctx.soft_state_gate.has_claims() {
-        if deadline_ms("clog/given-back", LEAVE_CLAIM_MS + 500).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
+        let ms = u64::try_from(at_most.as_millis()).unwrap_or(u64::MAX).min(LEAVE_CLAIM_MS + 500);
+        if deadline_ms("clog/given-back", ms).unless(ctx.soft_state_gate.claims_given_back()).await.is_none() {
             tracing::warn!("shutdown: a log group's consumer did not give its claim back in time; its lease ends it");
         }
         fence(FENCE_GIVEN_BACK).await;
     }
-    // Also with no consumer left: a claim can stand for one that ended before.
-    release_log_claims(ctx);
-}
-
-/// Releases what is still decided for a consumer of this node: one consumer's proposal can carry another's value through after that
-/// other has ended, and then nobody else gives it back.
-#[cfg(feature = "consensus")]
-fn release_log_claims(ctx: &Arc<TaskCtx>) {
-    let (kept, own) = (crate::consensus::consensus_ns::COMMITTED, format!("{}:", ctx.node_id));
-    let mut claims: Vec<_> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")).into_iter()
-        .filter(|(key, value)| key.ends_with("/claim") && value.starts_with(own.as_bytes())).collect();
-    claims.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    for (key, consumer) in claims {
-        drop(LogClaim::new(ctx, key[kept.len()..].to_string(), consumer));
+    // A last look, also with no consumer left: one's proposal can carry another's value through after that other has ended, and then
+    // nobody else gives it back. By the committed key and by the record, since either can come first.
+    let ours = consumers_of(ctx, mark);
+    let mine = |value: &Bytes| value.starts_with(ours.as_bytes());
+    let mut slots = std::collections::BTreeSet::new();
+    let kept = crate::consensus::consensus_ns::COMMITTED;
+    for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{kept}clog/")) {
+        if mine(&value) { slots.insert(key[kept.len()..].to_string()); }
     }
+    let records = format!("{}{}", crate::consensus_life::LIFE_PREFIX, crate::consensus_life::escape_slot("clog/"));
+    for (_, record) in crate::store::scan_kv_prefix(&ctx.kv_state, &records) {
+        if let Some(env) = crate::consensus_life::Envelope::decode(&record)
+            && env.value.as_ref().is_some_and(mine) { slots.insert(env.slot); }
+    }
+    for slot in slots { release_if(ctx, &slot, mine); }
+    began.elapsed()
 }
 
 /// The lease of a log group's claim, renewed every third of it.
@@ -892,6 +909,7 @@ pub(super) fn log_group_task(
     lease:       Duration,
 ) -> (tokio::sync::mpsc::Receiver<(serde_json::Value, mycelium_core::log_cursor::LogRow)>, tokio::task::JoinHandle<()>) {
     use mycelium_core::log_cursor::{self, LogPosition, LogRow};
+    use mycelium_core::sim_seam::{deadline_ms, deadline_ms_from, sleep_ms, within, Deadline, First};
     let kv_state    = Arc::clone(&task_ctx.kv_state);
     let mut shutdown = task_ctx.shutdown_tx.subscribe();
     let (tx, rx) = tokio::sync::mpsc::channel::<(serde_json::Value, LogRow)>(capacity);
@@ -904,12 +922,16 @@ pub(super) fn log_group_task(
         let _claim = claim;
         let lease_secs = lease.as_secs().max(1);
         // When this consumer must stop: the end of the lease that was decided, whatever a renewal in flight will come to
-        // (#1201). A claim won again after that is a new one, and another consumer may have moved the group's position.
-        let claimed_until = |began: std::time::Instant| {
-            let held = crate::consensus::live_decision(&kv_state, &claim_slot)
-                .filter(|d| d.value == holder)?;
+        // (#1201). A claim won again after that is a new one, and another consumer may have moved the group's position. The rule is
+        // `consensus::lease_deadline`'s, the earlier of two ends, here as two bounds: neither length is taken from what is left on
+        // the machine's clock, so a recording and its replay ask for the same waits (#833).
+        struct Held { token: u64, term: Deadline, end: Deadline }
+        let claimed = |term: Deadline| {
+            let held = crate::consensus::live_decision(&kv_state, &claim_slot).filter(|d| d.value == holder)?;
+            let from = mycelium_core::sim_seam::mono_instant();
             // A record with no end is no claim this task makes.
-            Some((held.token, crate::consensus::lease_deadline(Some((began, Duration::from_secs(lease_secs))), Some(held.expires_at_ms?))?))
+            let left = held.expires_at_ms?.saturating_sub(mycelium_core::sim_seam::wall_now_ms());
+            Some(Held { token: held.token, term, end: deadline_ms_from("clog/lease", from, left) })
         };
         // A single active consumer is an exclusive outcome (P2): flagged, and decided where the locks are.
         let mk_cfg = || crate::consensus::ConsensusConfig {
@@ -940,9 +962,9 @@ pub(super) fn log_group_task(
                 } => None,
             }
         };
-        let (mut token, mut until) = loop {
+        let mut held = loop {
             if tx.is_closed() || *shutdown.borrow() || leaving() { return; }
-            let began = mycelium_core::sim_seam::mono_instant();
+            let term = deadline_ms("clog/term", lease_secs * 1_000);
             let won = matches!(
                 propose().await.map(crate::consensus::outcome),
                 Some(crate::consensus::ConsensusResult::Committed { .. }),
@@ -950,14 +972,14 @@ pub(super) fn log_group_task(
             if won {
                 tokio::select! { biased;
                     _ = task_ctx.soft_state_gate.leaving() => return,
-                    _ = tokio::time::sleep(Duration::from_millis(1000)) => {} // let the winning commit converge
+                    _ = sleep_ms("clog/converge", 1_000) => {} // let the winning commit converge
                 }
-                if let Some(claim) = claimed_until(began) { break claim; }
+                if let Some(claim) = claimed(term) { break claim; }
             }
             // Lost the race, or a live lease is held elsewhere — stand by; retry after it may lapse.
             tokio::select! { biased;
                 _ = task_ctx.soft_state_gate.leaving() => return,
-                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                _ = sleep_ms("clog/stand-by", 500) => {}
             }
         };
 
@@ -966,47 +988,30 @@ pub(super) fn log_group_task(
         // position below is this task's *queued* position; the recorded one moves only as the stream
         // hands an entry on (the `map` after the channel).
         let mut position: LogPosition = log_cursor::read_position(&kv_state, &stream_name, &group_name);
-        let renew_every = lease / 3;
-        let mut last_renew = std::time::Instant::now();
+        let renewal = || deadline_ms("clog/renew", (lease / 3).as_millis() as u64);
+        let mut renew = renewal();
+        // Nothing more is handed on, what is queued included.
+        let stop = || active.store(false, std::sync::atomic::Ordering::Release);
+        /// What a pass waited for.
+        enum Pass { Sent, Idle, ClientGone, Leaving }
 
         loop {
             if *shutdown.borrow() { return; }
-            // Renew the lease while active (re-propose the SAME holder value → re-endorsed while
-            // live; a different proposer is superseded). If we somehow lost the claim (a partition
-            // let another win), stop — a single active consumer is the invariant.
-            // It stops at the end of its lease all the same: a renewal can take longer than what is left.
-            let left = until.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-            if left.is_zero() {
-                active.store(false, std::sync::atomic::Ordering::Release);
-                return;
-            }
-            let lapsed = mycelium_core::sim_seam::sleep_ms("clog/lease", left.as_millis() as u64);
-            tokio::pin!(lapsed);
-            if leaving() {
-                active.store(false, std::sync::atomic::Ordering::Release);
-                return;
-            }
-            if last_renew.elapsed() >= renew_every {
-                let began = mycelium_core::sim_seam::mono_instant();
-                let still = tokio::select! { biased;
-                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
-                    _ = &mut lapsed => None,
-                    _ = propose() => claimed_until(began),
-                };
-                last_renew = std::time::Instant::now();
-                let Some((renewed, end)) = still else {
-                    active.store(false, std::sync::atomic::Ordering::Release);
-                    return;
-                };
-                // Not decided: the same lease, which no clock that was set back makes longer.
-                until = if renewed == token { until.min(end) } else { end };
-                token = renewed;
-                continue;
-            }
-
             let next = log_cursor::rows_after(&kv_state, &stream_name, &position).into_iter().next();
-            if let Some(row) = next {
-                position = LogPosition::past(&row);
+            let after = next.as_ref().map(LogPosition::past);
+            let pass = async {
+                let Some(row) = next else {
+                    // Idle: the drain loop otherwise only notices a disconnected client via a failed
+                    // `tx.send`, which never fires while the stream is idle — so the task looped forever
+                    // RENEWING the exclusive `clog/{stream}/{group}/claim` lease, permanently blocking
+                    // failover to a standby consumer (audit 2026-07-15 pass 4). Check the channel here so a
+                    // client that disconnects during an idle stream releases the claim.
+                    if tx.is_closed() { return Pass::ClientGone; }
+                    return tokio::select! { biased;
+                        _ = task_ctx.soft_state_gate.leaving() => Pass::Leaving,
+                        _ = sleep_ms("clog/idle", 100) => Pass::Idle,
+                    };
+                };
                 use base64::Engine as _;
                 let data = json!({
                     "stream":    stream_name,
@@ -1014,22 +1019,39 @@ pub(super) fn log_group_task(
                     "value_b64": base64::engine::general_purpose::STANDARD.encode(&row.value),
                 });
                 tokio::select! { biased;
-                    _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => return,
-                    _ = async { tokio::select! { _ = &mut lapsed => {} _ = task_ctx.soft_state_gate.leaving() => {} } } => {
-                        active.store(false, std::sync::atomic::Ordering::Release);
-                        return;
-                    }
-                    sent = tx.send((data, row)) => if sent.is_err() { return; },
+                    _ = task_ctx.soft_state_gate.leaving() => Pass::Leaving,
+                    sent = crate::agent::capability_ops::send_unless_shutdown(&tx, (data, row), &mut shutdown) =>
+                        if sent { Pass::Sent } else { Pass::ClientGone },
                 }
-            } else {
-                // Idle: the drain loop otherwise only notices a disconnected client via a failed
-                // `tx.send`, which never fires while the stream is idle — so the task looped forever
-                // RENEWING the exclusive `clog/{stream}/{group}/claim` lease, permanently blocking
-                // failover to a standby consumer (audit 2026-07-15 pass 4). Check the channel here so a
-                // client that disconnects during an idle stream releases the claim (task returns → lease
-                // stops renewing → it expires and a standby can acquire).
-                if tx.is_closed() { return; }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            // The lease's end first, then the renewal: a bound that is due comes before the next entry.
+            match within(&mut [&mut held.term, &mut held.end, &mut renew], pass).await {
+                // Moved only for an entry that was queued: one that a bound cut off is read again.
+                First::Other(Pass::Sent) => if let Some(after) = after { position = after; },
+                First::Other(Pass::Idle) => {}
+                First::Other(Pass::ClientGone) => return,
+                First::Other(Pass::Leaving) => return stop(),
+                First::Ran(2) => {
+                    // Renew the lease while active (re-propose the SAME holder value → re-endorsed while
+                    // live; a different proposer is superseded). If we somehow lost the claim (a partition
+                    // let another win), stop — a single active consumer is the invariant.
+                    // It stops at the end of its lease all the same: a renewal can take longer than what is left.
+                    let term = deadline_ms("clog/term", lease_secs * 1_000);
+                    let proposed = async {
+                        tokio::select! { biased;
+                            _ = crate::agent::capability_ops::await_shutdown(&mut shutdown) => {}
+                            _ = propose() => {}
+                        }
+                    };
+                    if let First::Ran(_) = within(&mut [&mut held.term, &mut held.end], proposed).await { return stop(); }
+                    let Some(now) = claimed(term) else { return stop() };
+                    held = if now.token == held.token {
+                        // Not decided: the same lease, which no clock that was set back makes longer.
+                        Held { token: held.token, term: held.term, end: held.end.sooner(now.end) }
+                    } else { now };
+                    renew = renewal();
+                }
+                First::Ran(_) => return stop(),
             }
         }
     });
@@ -1129,7 +1151,7 @@ pub(super) async fn gw_overlay_emit_reliable(
         // #865's review). This route does answer the gateway's other refusals before sending as 4xx/5xx
         // (`dispatch_refused`), so `503 not_sent` here, telling a caller a retry is safe, is a possible follow-up
         // (`docs/design/gateway-own-flood.md`). `GET /stats` `rpc_requests.not_sent` counts it.
-        Err(GatewayDispatchError::NotSent) => Json(json!({ "ack": "timeout" })).into_response(),
+        Err(GatewayDispatchError::NotSent | GatewayDispatchError::Busy) => Json(json!({ "ack": "timeout" })).into_response(),
         Err(e) => dispatch_refused(e),
     }
 }

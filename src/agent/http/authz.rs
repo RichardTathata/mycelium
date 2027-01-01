@@ -465,6 +465,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/llm/stream"          => "llm:invoke",
         // Audit trail (WS2)
         "/gateway/audit"               => "audit:read",
+        "/gateway/audit/evidence"      => "audit:read",
+        "/gateway/audit/note"          => "audit:write",
         "/gateway/audit/branch"        => "identity:write",
         "/gateway/records/decision/{sha256}" => "audit:read",
         "/gateway/records/evidence/{sha256}" => "audit:read",
@@ -472,6 +474,7 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/identity/revoke"     => "identity:write",
         "/gateway/identity/revoked"    => "transparency:read",
         "/gateway/identity/carry"      => "identity:write",
+        "/gateway/authority/carry"     => "identity:write",
         "/gateway/identity/client-cert" => "identity:write",
         // WS-C governance (intent publish + effective-state snapshot)
         "/gateway/govern"              => "govern:read",
@@ -770,6 +773,8 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
         // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
+        // With no `[tls]` any member can make up a provider's word that it was full, so there it gives nothing back.
+        Err(GatewayDispatchError::Busy) if ctx.tls.get().is_none() => return None,
         Err(e) if e.refused_before_sending() => e.reason().to_string(),
         Err(_) => return None,
     };
@@ -1796,7 +1801,8 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::CallNotDurable)
         | Err(GatewayDispatchError::StoreFull)
         | Err(GatewayDispatchError::CancelledBeforeSent)
-        | Err(GatewayDispatchError::NotSent) => Execution::None,
+        | Err(GatewayDispatchError::NotSent)
+        | Err(GatewayDispatchError::Busy) => Execution::None,
         Err(_) => Execution::Unknown,
     }
 }
@@ -2095,6 +2101,8 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
         // the request's; nothing was sent, so a retry is safe.
         GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
+        // The provider is full, and nothing ran.
+        GatewayDispatchError::Busy => StatusCode::SERVICE_UNAVAILABLE,
         // No answer to a call that was sent: unknown, never a refusal.
         GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
         GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,
@@ -2268,19 +2276,17 @@ pub(crate) struct SlotFamily {
 /// Consensus slot families that are not an application's to propose in — the ONE table both directions of the
 /// routes that take a slot name read: `GET /consensus/{slot}` and `POST /gateway/consensus/cross_group_propose`
 /// (the maintainer's decision of 2026-11-12, the follow-up to the kv:read and log-read decisions; critique plan
-/// row CR1). A slot name is its own namespace, not a KV key: `leader/`, `consistent/`, `electorate/`, `capauthz/`
+/// row CR1). A slot name is its own namespace, not a KV key: `leader/`, `consistent/`, `electorate/`
 /// and `ae-seat/` are no row of [`OWNED_KV_PREFIXES`], and an application may name a slot `agent/…` or `tools/…`,
 /// so that table does not classify slots.
 ///
 /// - **Component-owned** — `cn/` (a commitment's award, `cn/{requirement}/award`: requirement, awardee, declarer),
 ///   `clog/` (a consumer group's claim, `clog/{stream}/{group}/claim`: the holder), `electorate/` (an electorate's
 ///   genesis, retirement and migration records: its members — a governance read, behind `govern:read`), `ae-seat/`
-///   (a fleet counter's seats: the attempt that holds each), `capauthz/` (a capability's authorisation policy:
-///   its roles). Refused on read **and** on proposal: until this table a `consensus:read` token read each, around
+///   (a fleet counter's seats: the attempt that holds each). Refused on read **and** on proposal: until this table a `consensus:read` token read each, around
 ///   `govern:read` for an electorate, and a `consensus:write` token could propose in each but an electorate's (which
 ///   Layer III's electorate door already refused a cross-group proposal) through the cross-group route — an
-///   award's slot taken before the declarer's, a planted claim, a policy's slot taken so that the
-///   `set_capability_authz_via_consensus` call that follows is superseded.
+///   award's slot taken before the declarer's, a planted claim.
 /// - **The exclusive verbs' own** — `lock/`, `leader/`, `consistent/`: read by this route (see
 ///   [`SlotFamily::read_through`]), proposed only through the route that owns the verb, which is where the lease,
 ///   the holder's value, the converged-holder read and the owned-key refusal live.
@@ -2329,13 +2335,6 @@ pub(crate) const SLOT_FAMILIES: &[SlotFamily] = &[
                             no route reads them"),
         proposed_through: "a fleet counter's seat is claimed by the action evaluator when it admits a call; no \
                            route proposes one",
-    },
-    SlotFamily {
-        prefix: "capauthz/",
-        read_through: Some("a capability's authorisation policy is read in process by the resolvers that enforce \
-                            it; no route reads it"),
-        proposed_through: "a capability's authorisation policy is proposed in process through \
-                           `set_capability_authz_via_consensus`; no route proposes it",
     },
     SlotFamily {
         prefix: "lock/",

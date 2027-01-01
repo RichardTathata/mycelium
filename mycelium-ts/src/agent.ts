@@ -311,7 +311,7 @@ export class ProtectedStreamError extends Error {
  * The gateway refused a **protected consensus slot** (HTTP 403 `protected_slot`, 0.2.10): `crossGroupPropose`
  * proposes on application slots only. A slot in a family a component or one of the substrate's own verbs
  * proposes in — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`,
- * `capauthz/`, `lock/`, `leader/`, `consistent/` — is refused before anything is proposed; `message` names the
+ * `lock/`, `leader/`, `consistent/` — is refused before anything is proposed; `message` names the
  * route or the component that proposes in it (`distributedLock`, `electLeader`, `consistentSet` for the last
  * three).
  */
@@ -352,6 +352,18 @@ export class CalleeRestartedError extends Error {
   constructor(what: string) {
     super(`${what}: the target restarted; the call may have run, or not`);
     this.name = "TimeoutError";
+  }
+}
+
+/**
+ * The node a call went to is full and **did not run it** (HTTP 503 `busy`). Sending the call again is safe: it runs once. Wait a moment
+ * first, and longer each time; the SDK does not send it again by itself.
+ */
+export class CalleeBusyError extends Error {
+  readonly status = 503;
+  constructor(what: string) {
+    super(`${what}: the target is full and did not run the call`);
+    this.name = "CalleeBusyError";
   }
 }
 
@@ -532,6 +544,11 @@ export class MyceliumAgent {
       let body: { error?: string } = {};
       try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
       if (body.error === "superseded") throw new SupersededError();
+    }
+    if (resp.status === 503) {
+      let body: { error?: string } = {};
+      try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
+      if (body.error === "busy") throw new CalleeBusyError(`${method} ${path}`);
     }
     // 504 is the gateway's answer to an expired deadline (`rpc/call`, `scatter`): a
     // `TimeoutError`, as the README promises and the Python SDK raises — not a generic failure.
@@ -1583,7 +1600,7 @@ export class MyceliumAgent {
    * @param groups - Per-group quorum requirements.
    * @returns a {@link CommitResult} (`.localDurability` — on the gateway node's own disk).
    * @throws {@link ProtectedSlotError} for a slot in a family a component or one of the substrate's own verbs
-   *   proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`):
+   *   proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/`):
    *   the gateway's `403 protected_slot`, whose message names the route to use (0.2.10).
    *
    * @example

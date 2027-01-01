@@ -109,7 +109,7 @@ here). Each worker ([`worker/worker.py`](worker/worker.py)) runs
 lane-addressed, not content-matched: classic Linda retrieves tuples by template
 matching over one flat bag; this space keeps Linda's generative decoupling and
 blocking pull but replaces matching with **named per-stage FIFO lanes**
-([`mycelium-tuple-space/src/store.rs`](../../mycelium-tuple-space/src/store.rs) —
+([`mycelium-tuple-space/src/queues.rs`](../../mycelium-tuple-space/src/queues.rs) —
 per-stage queues + parked waiters). Payloads are opaque; an item is "at stage B"
 because it sits in the `stage-b` lane, and `complete(id, "stage-c", out)` moves
 it atomically to the next lane. A B-worker never searches for A-output — it just

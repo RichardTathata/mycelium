@@ -4,7 +4,7 @@
 //! `oidc_exchange_live_tests`.
 
 use super::exchanged_token::ed25519_jwk_thumbprint;
-use super::oidc_exchange::dpop_proof;
+use mycelium_core::unenveloped::sign_dpop_proof as dpop_proof;
 use crate::{GossipAgent, GossipConfig, NodeId};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -461,7 +461,7 @@ fn the_dpop_proof_is_an_eddsa_jws_under_the_node_key() {
     assert_eq!((payload["htm"].as_str(), payload["htu"].as_str(), payload["iat"].as_u64()), (Some("POST"), Some("https://idp.example/token"), Some(1_794_000_000)));
     use base64::Engine as _;
     let sig: [u8; 64] = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[2]).unwrap().try_into().unwrap();
-    assert!(crate::tls::verify_bytes(&key.verifying_key().to_bytes(), format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig));
+    assert!(key.verifying_key().verify_strict(format!("{}.{}", parts[0], parts[1]).as_bytes(), &ed25519_dalek::Signature::from_bytes(&sig)).is_ok());
 }
 
 /// **An exchange that does not yield a token is refused by name, and nothing runs** (I5, PR 2). An IdP that answers 200
