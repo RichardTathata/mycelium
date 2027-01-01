@@ -364,7 +364,7 @@ pub(crate) use helpers::make_gossip_update;
 #[cfg(feature = "gateway")]
 pub use mcp::McpClientHandle;
 pub use mcp::{McpCall, McpError, McpToolHandle};
-pub use rpc::{RpcError, RpcRequest, RpcRequestRx};
+pub use rpc::{Refusal, RpcError, RpcRequest, RpcRequestRx};
 
 /// RPC kinds that are **protected work**: each has a door of its own where authority is checked.
 /// `mcp.invoke` is `/mcp` `tools/call` (AE preflight, mandates); `skill.invoke` is `/a2a` (the same);
@@ -423,6 +423,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.process-ask.v1",
     "sys.process-is.v1",
     "sys.call-busy.v1",
+    "sys.call-refused.v1",
     "sys.route-ask.v1",
     "invoke.bulk",
 ];
@@ -2214,6 +2215,7 @@ impl GossipAgent {
                     if sig.payload.len() >= 8
                         && (sig.kind.as_ref() == signal_kind::RPC_RESULT
                             || sig.kind.as_ref() == signal_kind::BULK_RESULT
+                            || sig.kind.as_ref() == signal_kind::CALL_REFUSED
                             || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS
                             || sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY)
                     {

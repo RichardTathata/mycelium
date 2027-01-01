@@ -1802,6 +1802,8 @@ pub(crate) fn observed_execution(
     use super::action_evaluator::Execution;
     match dispatched {
         Ok(_) => Execution::Completed,
+        // The provider refused the call, and no effect ran; or it withdrew the call while it ran, and some or all of its work may have been done.
+        Err(GatewayDispatchError::Refused(r)) => if r.may_have_run() { Execution::Unknown } else { Execution::Failed },
         Err(GatewayDispatchError::ProviderWithoutContext(_))
         | Err(GatewayDispatchError::ContextTooLarge)
         | Err(GatewayDispatchError::Exchange(_))
@@ -2089,6 +2091,11 @@ pub(super) fn ae_seal_reference(_ctx: &Arc<TaskCtx>, _reference: &super::action_
 /// HTTP shape of a refused gateway dispatch (item 7): `412 Precondition Failed` — the
 /// precondition being a provider that enforces the caller context, or a context to send.
 pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
+    // The provider's own refusal: `403` with its reason, or `409` for a call it withdrew while it ran, which may have done some of its work.
+    if let GatewayDispatchError::Refused(r) = &e {
+        let status = if r.may_have_run() { StatusCode::CONFLICT } else { StatusCode::FORBIDDEN };
+        return (status, Json(json!({ "ok": false, "error": e.reason(), "reason": r.reason, "detail": r.message, "data": r.data }))).into_response();
+    }
     let provider = match &e {
         GatewayDispatchError::ProviderWithoutContext(n) => Some(n.to_string()),
         _ => None,
@@ -2113,6 +2120,7 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // No answer to a call that was sent: unknown, never a refusal.
         GatewayDispatchError::Rpc(_) => StatusCode::GATEWAY_TIMEOUT,
         GatewayDispatchError::MissingContext | GatewayDispatchError::ProviderWithoutContext(_) => StatusCode::PRECONDITION_FAILED,
+        GatewayDispatchError::Refused(_) => StatusCode::FORBIDDEN, // answered above
     };
     (status, Json(json!({ "ok": false, "error": e.reason(), "detail": e.to_string(), "provider": provider })))
         .into_response()

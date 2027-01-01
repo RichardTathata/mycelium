@@ -727,7 +727,7 @@ fn serve_counted(p: &GossipAgent, kind: &'static str, answer: &'static [u8]) -> 
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            super::rpc::rpc_respond_ctx(&ctx, &req, bytes::Bytes::from_static(answer));
+            answer_as_sent(&ctx, &req, answer);
         }
     });
     ran
@@ -838,10 +838,16 @@ fn refuse_first(p: &GossipAgent, kind: &'static str, n: usize) {
         while let Some(copy) = rx.recv().await {
             seen += 1;
             if seen <= n {
-                super::rpc::rpc_respond_ctx(&ctx, &crate::RpcRequest::from(copy), bytes::Bytes::from_static(UNKNOWN_SIGNER));
+                answer_as_sent(&ctx, &crate::RpcRequest::from(copy), UNKNOWN_SIGNER);
             }
         }
     });
+}
+
+/// What a node answers: its refusal as one, and anything else as a result.
+#[cfg(feature = "gateway")]
+fn answer_as_sent(ctx: &super::TaskCtx, req: &crate::RpcRequest, what: &'static [u8]) {
+    if what == UNKNOWN_SIGNER { super::rpc::rpc_refuse_ctx(ctx, req, what) } else { super::rpc::rpc_respond_ctx(ctx, req, what) }
 }
 
 /// `rpc_rx`'s refusal of a call whose signer is not known.
@@ -919,7 +925,7 @@ async fn a_second_refusal_of_an_earlier_copy_says_nothing_of_the_newest() {
     {
         let (copies, ctx, mut rx) = (std::sync::Arc::clone(&copies), std::sync::Arc::clone(&p.task_ctx), p.mesh().signal_rx("refused.twice"));
         tokio::spawn(async move {
-            let answer = |req: &crate::RpcRequest, what: &'static [u8]| super::rpc::rpc_respond_ctx(&ctx, req, bytes::Bytes::from_static(what));
+            let answer = |req: &crate::RpcRequest, what: &'static [u8]| answer_as_sent(&ctx, req, what);
             let first = crate::RpcRequest::from(rx.recv().await.expect("the first copy"));
             answer(&first, UNKNOWN_SIGNER);
             let second = crate::RpcRequest::from(rx.recv().await.expect("the second copy"));

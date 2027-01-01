@@ -255,6 +255,7 @@ the notice.
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 | 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
+| 317 | **a client of `/gateway/rpc/call`, scatter or the reliable emit that reads a refusal from the reply's bytes, or takes each `200` for a call that ran**; Rust code that does the same with `rpc_call`; a skill whose output is an object of `error` and `reason` | 3.0.0 | read the status, or catch `CalleeRefusedError`; match `RpcError::Refused`; refuse with `rpc_refuse` ([§317](#317-a-providers-refusal-is-an-error-and-never-the-calls-result-300)) | **No** |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -14314,3 +14315,27 @@ A record without errors, and so every permit's, has the bytes and the hash it ha
 record without the field reads as one with none.
 
 - **Code:** `src/agent/action_evaluator.rs` (`AeEvidence::errors`, `for_decision`), `src/mandate.rs`.
+
+## 317. A provider's refusal is an error, and never the call's result (3.0.0)
+
+A provider's node that refused a call, for who calls or for what the caller may do, answered as a program does, and the gateway handed that on as the
+call's result: `200` with `"ok": true`. The reliable emit said `acknowledged`. A refusal has a signal kind of its own now.
+
+| | Before | Now |
+|---|---|---|
+| `POST /gateway/rpc/call` | `200`, the refusal in `result_b64` | `403` `{"ok": false, "error": "refused_by_provider", "reason", "detail", "data"}`; `409` where the call was stopped while it ran (`cancelled`) |
+| `POST /gateway/scatter` | the refusal counted as a reply | it is under `refused`, with its `reason`, and counts for no `min_ok` |
+| `POST /gateway/overlay/emit_reliable` | `{"ack": "acknowledged"}` | as for `rpc/call` |
+| `/a2a` | a skill's output that looked like a refusal was answered as one | it is the skill's result |
+| Rust: `rpc_call` and what is built on it | `Ok` with the refusal's bytes | `Err(RpcError::Refused)`; at a gateway `GatewayDispatchError::Refused` |
+| both SDKs | the refusal's bytes | `CalleeRefusedError`, with `reason`, `detail`, `data` and whether it may have run |
+
+The LLM doors answer a provider's own refusal as they did. Where the provider's node refuses before the provider is asked, `/mcp` and the LLM doors now
+answer an error with its `reason`, and not a reply that cannot be read. `mycelium-reason` goes by it too: a cancelled call ends the route, and a blob's
+holder that refuses is no damaged copy. New: `ServiceHandle::rpc_refuse`, with which an application refuses in the same way; the skill runner and
+`mycelium-guardrails` do, for a caller who is not on their list (`unauthorized`).
+
+**Will the compiler tell me?** No. `RpcError` and `GatewayDispatchError` may gain variants.
+
+- ***Check:*** no client of yours looks for `"error"` in what a call returned in order to learn that it was refused.
+- **Code:** `src/agent/rpc.rs` (`Refusal`, `rpc_refuse_ctx`), `src/agent/http/authz.rs` (`dispatch_refused`).

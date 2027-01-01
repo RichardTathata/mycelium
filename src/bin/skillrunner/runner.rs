@@ -126,8 +126,7 @@ impl SkillRunner {
                     mycelium::AuditOutcome::Denied,
                     Some(serde_json::json!({"nonce": nonce, "reason": reason, "via": req.sender().to_string()}).to_string()),
                 );
-                let err = serde_json::json!({"error": "unauthorized: caller not in authorized_callers"});
-                self.agent.service().rpc_respond(&req, Bytes::from(serde_json::to_vec(&err).unwrap_or_default()));
+                self.agent.service().rpc_refuse(&req, "unauthorized", "caller not in authorized_callers");
                 return;
             }
         }

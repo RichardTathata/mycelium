@@ -533,7 +533,12 @@ async fn soak(s: Soak) -> Report {
                         let caller = ResolvedPrincipal { principal: g.principal(), scopes: vec![], subject_token: None };
                         let dispatch = gateway_rpc_call_with_mandate(g.ctx(), Some(&caller), p.a.node_id().clone(), Arc::from(SKILL), Bytes::from(i.to_string()), Duration::from_secs(120), Some(&grant), Some(&resource), None);
                         let out = CALL_SINK.scope(sink, dispatch).await;
-                        (out.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("dispatch refused: {e:?}")), Instant::now(), g.now())
+                        let said = match out {
+                            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                            Err(super::gateway_caller::GatewayDispatchError::Refused(r)) => String::from_utf8_lossy(&r.body()).into_owned(),
+                            Err(e) => format!("dispatch refused: {e:?}"),
+                        };
+                        (said, Instant::now(), g.now())
                     })
                 }
             });

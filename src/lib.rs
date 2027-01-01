@@ -471,7 +471,7 @@ pub use agent::{
     AgentPolicy, ExecutionState, AgentStateMachine, PolicyViolation,
     BulkError, BulkServeHandle,
     GossipAgent, MailboxHandle, McpCall, McpError, McpToolHandle, McpToolRefused, McpHandle,
-    MeshEvent, RpcError, RpcRequest, RpcRequestRx, ScatterError, ScatterResult, SystemStats,
+    MeshEvent, Refusal, RpcError, RpcRequest, RpcRequestRx, ScatterError, ScatterResult, SystemStats,
     CallerAttestation, CallerError, GatewayCaller, RequestPrincipal,
     CALLER_CONTEXT_VERSION, PRINCIPAL_ANONYMOUS,
     federation_principal, legacy_token_principal, named_token_principal, node_principal, oidc_principal, positional_token_principal,

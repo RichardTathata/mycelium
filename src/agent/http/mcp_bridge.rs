@@ -321,7 +321,10 @@ pub(super) async fn mcp_handler(
                 Err(e) => Json(json!({
                     "jsonrpc": "2.0", "id": id,
                     "error": {"code": e.json_rpc_code(), "message": e.to_string(),
-                              "data": {"reason": e.reason()}},
+                              "data": match &e {
+                                  GatewayDispatchError::Refused(r) => r.data_with_reason(),
+                                  _ => json!({"reason": e.reason()}),
+                              }},
                 })).into_response(),
             }
         }

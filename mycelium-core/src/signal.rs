@@ -1647,6 +1647,9 @@ pub mod signal_kind {
     /// `GossipAgent::rpc_respond` to handle
     /// the nonce automatically.
     pub const RPC_RESULT: &str = "rpc.result";
+    /// The reply to a call that **the node** refused, or stopped while it ran: the nonce as in [`RPC_RESULT`], and a JSON object with `error`, `reason`
+    /// and perhaps `data`. A kind of its own, so that no result of an application's can be taken for a refusal, whatever it holds.
+    pub const CALL_REFUSED: &str = "sys.call-refused.v1";
     /// Reply to an [`INVOKE_BULK`] call. Same nonce-prefix convention as
     /// [`RPC_RESULT`] but on a dedicated kind so bulk and RPC reply handlers
     /// do not compete for the same signal dispatch slot.

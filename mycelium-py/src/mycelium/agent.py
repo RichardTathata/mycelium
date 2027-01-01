@@ -107,6 +107,29 @@ class CalleeBusyError(RuntimeError):
     Wait a moment first, and longer each time; the SDK does not send it again by itself."""
 
 
+class CalleeRefusedError(RuntimeError):
+    """The node a call went to refused it, and says why (HTTP 403 ``refused_by_provider``): ``reason``, a stable name such as
+    ``not_a_named_gateway`` or ``action_denied``, ``detail``, a sentence, and ``data``, what else it said, or ``None``.
+
+    **Nothing ran, unless** :attr:`may_have_run`: a call whose authority ended while it ran (``cancelled``, HTTP 409) may have done some
+    or all of its work. What a program answers is never this error, whatever it looks like."""
+
+    def __init__(self, target: str, answer: Dict[str, Any]) -> None:
+        self.reason = str(answer.get("reason") or "refused")
+        self.detail = str(answer.get("detail") or "")
+        self.data = answer.get("data")
+        super().__init__(f"{target} refused the call ({self.reason}): {self.detail}")
+
+    @property
+    def may_have_run(self) -> bool:
+        return self.reason == "cancelled"
+
+
+def _raise_if_refused(resp: httpx.Response, target: str) -> None:
+    if resp.status_code in (403, 409) and _error_word(resp) == "refused_by_provider":
+        raise CalleeRefusedError(target, resp.json())
+
+
 class CancelNotReceivedError(RuntimeError):
     """:meth:`MyceliumAgent.rpc_confirm_stopped` was called for a request whose stream never received a ``cancel``
     event for it (identity-and-lifecycle I4; the maintainer's decision of 2026-11-17): the SDK never claims a stop it
@@ -154,9 +177,25 @@ def _error_word(resp: httpx.Response) -> str | None:
         return None
 
 
+class ExpiredBeforeGrantError(httpx.HTTPStatusError):
+    """A lock or a leadership was won too late: its lease had run out before the decision was made (HTTP 409 ``expired_before_grant``).
+
+    Raised by ``distributed_lock``, ``elect_leader`` and ``elect_leader_receipt``. Nobody holds it through this call, and nobody else has to
+    have wanted it, so it is no :class:`SupersededError`: try again, or ask for a longer ``ttl_secs``.
+    """
+
+    def __init__(self, resp: httpx.Response) -> None:
+        super().__init__(
+            "won too late: the lease had run out before the decision was made (409 expired_before_grant); try again, or ask for a longer lease",
+            request=resp.request, response=resp,
+        )
+
+
 def _raise_if_superseded(resp: httpx.Response) -> None:
     if resp.status_code == 409 and _error_word(resp) == "superseded":
         raise SupersededError(resp)
+    if resp.status_code == 409 and _error_word(resp) == "expired_before_grant":
+        raise ExpiredBeforeGrantError(resp)
 
 
 class ProtectedKeyError(_ProtectedWriteError):
@@ -1352,6 +1391,7 @@ class MyceliumAgent:
             TimeoutError: If the node does not respond within ``timeout_secs``.
             CalleeRestartedError: If the node restarted meanwhile; a :class:`TimeoutError`, and as unknown.
             CalleeBusyError: If the node is full and did not run the call: sending it again is safe.
+            CalleeRefusedError: If the node refused the call, with its ``reason``.
             httpx.HTTPStatusError: For other HTTP errors.
         """
         secs = whole_seconds(timeout_secs)
@@ -1364,6 +1404,7 @@ class MyceliumAgent:
         with self._pool.sync(timeout=secs + 5.0) as c:
             resp = c.post("/gateway/rpc/call", json=body)
             _raise_if_protected(resp)
+            _raise_if_refused(resp, target)
             if resp.status_code == 503 and _error_word(resp) == "busy":
                 raise CalleeBusyError(f"{target} is full and did not run the call")
             if resp.status_code == 504:
@@ -2290,7 +2331,7 @@ class MyceliumAgent:
     ) -> str:
         """Send ``payload`` to ``target`` and wait for an explicit ACK.
 
-        Returns ``"acknowledged"`` or ``"timeout"``.
+        Returns ``"acknowledged"`` or ``"timeout"``; a target whose node refuses it is a :class:`CalleeRefusedError`.
         The receiver calls ``rpc_respond`` to acknowledge. ``timeout_secs`` is sent in whole seconds,
         a fraction rounded up, never below 1 (0.2.10; the route refused a fraction 422). ``correlation`` and
         ``parent`` ride in ``_meta`` (adopter-surface Y11), read only when an exposure rule selects this door.
@@ -2305,6 +2346,7 @@ class MyceliumAgent:
         with self._pool.sync(timeout=secs + 5.0) as c:  # the server parks for timeout_secs
             resp = c.post("/gateway/overlay/emit_reliable", json=body)
             _raise_if_protected(resp)
+            _raise_if_refused(resp, target)
             data = resp.raise_for_status().json()
         return data["ack"]
 

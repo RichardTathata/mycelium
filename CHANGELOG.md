@@ -240,6 +240,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a provider's refusal is an error, and never the call's result** (`deprecations.md` §317). `POST /gateway/rpc/call` answered `200` with `"ok": true` and the
+  refusal as the result, and the reliable emit said `acknowledged`. It is `403` with the provider's `reason` now, `409` for a call that was stopped while it ran,
+  `CalleeRefusedError` in both SDKs and `RpcError::Refused` in Rust. What a program answers is its result, whatever it looks like. New:
+  `ServiceHandle::rpc_refuse`.
 - **Breaking: the tuple space stands on the item ledger** (`deprecations.md` §301, #1176, #1181). **Finish the work of every space with 2.x before the
   upgrade.** An item keeps one id for life, a string with its hop; two primaries become one; a primary that is back empty or with an old log does
   not hide what its mirror has; a mirror takes over in about 13 s after a death and at once after a stop, and calls wait for it. A 2.x log is

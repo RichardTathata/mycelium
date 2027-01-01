@@ -554,7 +554,7 @@ async fn a_spoofed_sender_gets_no_lane_from_the_provider() {
     let mut payload = fastrand::u64(1..).to_le_bytes().to_vec();
     payload.extend_from_slice(&framed);
     let correlation = u64::from_le_bytes(payload[..8].try_into().unwrap());
-    let mut answers = c.a.mesh().signal_rx("rpc.result");
+    let mut answers = c.a.mesh().signal_rx(crate::signal::signal_kind::CALL_REFUSED);
     let forged = mycelium_core::framing::WireMessage::Signal {
         ttl: g.ctx().default_ttl, nonce: fastrand::u64(1..), from: c.ctx().names.mine(), to: p.ctx().names.mine(), sender: cid.clone(),
         scope: crate::SignalScope::Individual(pid.clone()), kind: Arc::from(CANCEL_RPC_KIND), payload: Bytes::from(payload), hlc_seq: None,

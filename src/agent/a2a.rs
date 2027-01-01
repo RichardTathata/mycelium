@@ -1196,13 +1196,13 @@ async fn dispatch_send(
         // A timeout is *unknown*, never a negative — a long-running skill may well have completed.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         {
-            super::http::ae_record_execution(&state.task_ctx, &preflight, observed_of_skill(&dispatched)).await;
+            super::http::ae_record_execution(&state.task_ctx, &preflight, super::http::observed_execution(&dispatched)).await;
         }
 
         match dispatched {
-            Ok(reply) if let Some((reason, message, cause)) = provider_refusal(&reply) => {
-                warn!("A2A send refused by the provider for skill {}: {message}", skill_id);
-                Err(jsonrpc_error_with_data(id, -32003, &provider_said(&reason, &message), reason_and_cause(reason, cause)))
+            Err(ref e @ GatewayDispatchError::Refused(ref r)) => {
+                warn!("A2A send refused by the provider for skill {}: {}", skill_id, r.message);
+                Err(jsonrpc_error_with_data(id, -32003, &e.to_string(), reason_and_cause(&r.reason, r.data["cause"].as_str())))
             }
             Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
             Err(GatewayDispatchError::Rpc(e)) => {
@@ -1248,45 +1248,8 @@ impl SendEnd {
     }
 }
 
-/// What this gateway observed of a skill's dispatch: the mapping the MCP edge uses, and for a reply that is the provider's
-/// refusal `Failed`, as no effect ran — or `Unknown` where the call lost its
-/// authority while it ran (`cancelled`): some or all of the work may have been done.
-#[cfg(all(feature = "gateway", feature = "tls"))]
-fn observed_of_skill(dispatched: &Result<Bytes, GatewayDispatchError>) -> super::action_evaluator::Execution {
-    use super::action_evaluator::Execution;
-    match dispatched.as_ref().ok().and_then(|reply| provider_refusal(reply)) {
-        Some((reason, ..)) if reason == "cancelled" => Execution::Unknown,
-        Some(_) => Execution::Failed,
-        None => super::http::observed_execution(dispatched),
-    }
-}
-
-/// The sentence for a provider's refusal, or for a call it withdrew while it ran: whether the work stopped, it does not say.
-fn provider_said(reason: &str, message: &str) -> String {
-    let did = if reason == "cancelled" { "withdrew the call while it ran" } else { "refused the call" };
-    format!("the provider {did}: {message}")
-}
-
-/// **The provider refused, and said so** (#745's review, O4): the provider's refusal bodies — a caller-context refusal
-/// at its receive boundary and a provider-enforcement refusal — are a JSON object with a string `error` and a string
-/// `reason`. A skill's reply is its raw output, unframed, so the shape is the only signal: a skill whose output is
-/// exactly such an object is read as refused, whatever it did before it answered (stated). `/mcp` reads a JSON-RPC `error` instead (`reply_reports_failure`).
-/// Its reason, its sentence, and `data.cause`: why it did not take the call's own mandate.
-fn provider_refusal(reply: &[u8]) -> Option<(String, String, Option<String>)> {
-    let v: Value = serde_json::from_slice(reply).ok()?;
-    let message = v.get("error")?.as_str()?;
-    // The node's two refusal bodies exactly (#745's confirm round): `rpc_rx`'s caller-context refusal, and the
-    // provider-enforcement refusal (`ProviderRefusal::rpc_body`: `error`, `reason` and `data`, nothing else).
-    let caller_context = message.starts_with("caller context refused") && v.as_object().is_some_and(|o| o.len() == 2);
-    let provider_enforcement = v.get("data").is_some() && v.as_object().is_some_and(|o| o.len() == 3);
-    (caller_context || provider_enforcement).then(|| {
-        let cause = v["data"]["cause"].as_str().map(str::to_string);
-        Some((v.get("reason")?.as_str()?.to_string(), message.to_string(), cause))
-    }).flatten()
-}
-
 /// The `data` of a provider's refusal at this door.
-fn reason_and_cause(reason: String, cause: Option<String>) -> Value {
+fn reason_and_cause(reason: &str, cause: Option<&str>) -> Value {
     let mut data = json!({ "reason": reason });
     if let Some(cause) = cause {
         data["cause"] = json!(cause);
@@ -2012,13 +1975,14 @@ pub(crate) async fn tasks_send_subscribe(
 
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                super::http::ae_record_execution(&state.task_ctx, &preflight, observed_of_skill(&dispatched)).await;
+                super::http::ae_record_execution(&state.task_ctx, &preflight, super::http::observed_execution(&dispatched)).await;
             }
 
             match dispatched {
-                Ok(reply) if let Some((reason, message, cause)) = provider_refusal(&reply) => {
-                    warn!("A2A streamed send refused by the provider for skill {}: {message}", skill_id);
-                    Err((Some(reason), Some(message), cause))
+                Err(GatewayDispatchError::Refused(r)) => {
+                    warn!("A2A streamed send refused by the provider for skill {}: {}", skill_id, r.message);
+                    let cause = r.data["cause"].as_str().map(str::to_string);
+                    Err((Some(r.reason), Some(r.message), cause))
                 }
                 Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
                 Err(GatewayDispatchError::Rpc(e)) => {
@@ -2218,24 +2182,13 @@ mod tests {
 
     use super::*;
 
-    /// **Only the node's refusal bodies read as a refusal** (#745's confirm round, item 5): `rpc_rx`'s caller-context
-    /// refusal and the provider-enforcement refusal, exactly; a skill's output that merely has `error` and `reason` is
-    /// its output. Seen failing first with any object holding a string `error` and `reason` read as a refusal.
+    /// What a refusal's error says beside its sentence, and why the call's own mandate was not taken, where that is the reason.
     #[test]
-    fn only_the_nodes_refusal_bodies_read_as_refusals() {
-        let caller = br#"{"error":"caller context refused: the client's signature on this call was refused: client_key_unknown","reason":"client_key_unknown"}"#;
-        let provider = br#"{"error":"authority not established","reason":"authority_not_established","data":{"checked":[]}}"#;
-        assert_eq!(provider_refusal(caller).map(|r| r.0), Some("client_key_unknown".into()));
-        assert_eq!(provider_refusal(provider).map(|r| r.0), Some("authority_not_established".into()));
-        let barred = br#"{"error":"the call may have been cancelled","reason":"authority_not_established","data":{"cause":"barred"}}"#;
-        let (reason, message, cause) = provider_refusal(barred).unwrap();
-        assert_eq!((message.as_str(), cause.as_deref()), ("the call may have been cancelled", Some("barred")), "why the call's mandate was not taken");
-        assert_eq!(reason_and_cause(reason, cause), json!({ "reason": "authority_not_established", "cause": "barred" }));
-        assert_eq!(reason_and_cause("unsigned".into(), None), json!({ "reason": "unsigned" }));
-        for output in [&br#"{"error":"the forecast service is down","reason":"upstream"}"#[..], br#"{"error":"x","reason":"y","detail":1}"#, br#""caller context refused""#, b"plain text"] {
-            assert_eq!(provider_refusal(output), None, "a skill's output read as a refusal: {}", String::from_utf8_lossy(output));
-        }
+    fn the_data_of_a_refusal_has_its_reason_and_its_cause() {
+        assert_eq!(reason_and_cause("authority_not_established", Some("barred")), json!({ "reason": "authority_not_established", "cause": "barred" }));
+        assert_eq!(reason_and_cause("unsigned", None), json!({ "reason": "unsigned" }));
     }
+
     use crate::{GossipAgent, GossipConfig, NodeId};
 
     /// A call its provider withdrew while it ran is unknown in this gateway's evidence; one it refused has failed.
@@ -2243,7 +2196,8 @@ mod tests {
     #[test]
     fn a_stopped_call_is_recorded_unknown_and_a_refused_one_failed() {
         use crate::agent::action_evaluator::Execution;
-        let refusal = |reason: &str| Ok(Bytes::from(json!({ "error": reason, "reason": reason, "data": {} }).to_string()));
+        let observed_of_skill = crate::agent::http::observed_execution;
+        let refusal = |reason: &str| Err(GatewayDispatchError::Refused(Box::new(crate::agent::rpc::Refusal::new(reason, reason))));
         assert_eq!(observed_of_skill(&refusal("cancelled")), Execution::Unknown);
         assert_eq!(observed_of_skill(&refusal("not_admitted")), Execution::Failed);
         assert_eq!(observed_of_skill(&Ok(Bytes::from_static(b"done"))), Execution::Completed);

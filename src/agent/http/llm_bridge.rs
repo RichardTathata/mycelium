@@ -432,6 +432,10 @@ pub(super) async fn llm_stream_event(
             let data = serde_json::json!({"type":"done","output":output}).to_string();
             Event::default().data(data)
         }
+        Err(GatewayDispatchError::Refused(r)) => {
+            let data = serde_json::json!({"type":"error","error":"refused_by_provider","reason":r.reason,"detail":r.message,"data":r.data_with_reason()}).to_string();
+            Event::default().data(data)
+        }
         Err(e @ GatewayDispatchError::Rpc(_)) => {
             let data = serde_json::json!({"type":"error","error":e.reason()}).to_string();
             Event::default().data(data)

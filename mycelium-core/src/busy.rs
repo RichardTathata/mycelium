@@ -72,8 +72,8 @@ pub struct Busy {
 /// The correlation nonce of a signal that may be a call: one to a single node, of no kind that answers or that consensus sends. Whether
 /// somebody waits for an answer only the sender knows; to one that does not, `busy` means nothing.
 fn call_nonce(sig: &Signal) -> Option<u64> {
-    use crate::signal::signal_kind::{BULK_RESULT, RPC_RESULT};
-    if !matches!(sig.scope, SignalScope::Individual(_)) || crate::signal::never_shed(&sig.kind) || [RPC_RESULT, BULK_RESULT, CALL_BUSY].contains(&&*sig.kind) {
+    use crate::signal::signal_kind::{BULK_RESULT, CALL_REFUSED, RPC_RESULT};
+    if !matches!(sig.scope, SignalScope::Individual(_)) || crate::signal::never_shed(&sig.kind) || [RPC_RESULT, BULK_RESULT, CALL_REFUSED, CALL_BUSY].contains(&&*sig.kind) {
         return None;
     }
     correlation_nonce(&sig.payload)

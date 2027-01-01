@@ -11,6 +11,8 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 A MINOR (0.13.0): new API and a change in what `anchor()` seals. Requires `mycelium` 2.45.0 or later
 (`canonical_json`).
 
+- **A refusal by a provider's node is read as one** (`RpcError::Refused`, `deprecations.md` §317): a cancelled call ends the route also where the node says so,
+  a blob's holder that refuses for good gives `BlobMiss::Refused`, and bytes that only look like a refusal are a damaged copy. Needs `mycelium` 3.0.0.
 - **`RouterConfig` and `ModelProfile` are `#[non_exhaustive]`** (`deprecations.md` §266). **Source break** for a struct
   literal, `..Default::default()` included: start from `RouterConfig::default()` or `ModelProfile::new(model)` and assign.
 - **The trace anchor hashes the records as stored and names its form; `verify_anchor` checks it** (mycelium #933,

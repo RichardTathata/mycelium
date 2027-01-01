@@ -7,6 +7,8 @@
 //! they can keep using `pub(crate)` items like `ConnContext`, `KvState`,
 //! `GossipUpdate`, etc.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::*;
 use crate::connection::ConnContext;
 use crate::framing::{
@@ -5185,7 +5187,7 @@ async fn the_built_in_llm_provider_fails_closed_with_no_evaluator_like_every_oth
         let a = Arc::clone(&a);
         async move {
             let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
-            let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.expect("a reply");
+            let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.said().expect("a reply");
             String::from_utf8_lossy(&reply).into_owned()
         }
     };
@@ -5273,7 +5275,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
         async move {
             let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
             let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
-            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await;
+            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await.said();
             let answer: serde_json::Value = answer.map(|b| serde_json::from_slice(&b).unwrap()).unwrap_or_default();
             answer["reason"].as_str().map(str::to_string)
         }
@@ -18897,7 +18899,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
     let reply = |b: bytes::Bytes| serde_json::from_slice::<serde_json::Value>(&b).unwrap();
 
     // 1. Direct, no grant: refused at the provider, the tool never runs.
-    let r = reply(agent.service().rpc_call(me.clone(), "mcp.invoke", payload.clone(), Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call(me.clone(), "mcp.invoke", payload.clone(), Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["error"]["data"]["reason"], "authority_not_established", "{r}");
     assert_eq!(ran.load(Ordering::SeqCst), 0, "the tool never ran");
 
@@ -18921,7 +18923,7 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
         .expect("a tls identity");
     let presented = serde_json::to_value(PresentedMandate::new(grant, &proof))
     .unwrap();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
     assert!(r.get("error").is_none(), "an established mandate is admitted at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     assert_eq!(seen_calls.lock().unwrap().as_slice(), &[(holder.clone(), true)],
@@ -18929,21 +18931,21 @@ async fn test_c3_provider_enforcement_decides_direct_member_calls() {
 
     // 3. Revoked: refused again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", payload.clone(), &presented, &tool, Duration::from_secs(5)).await.said().unwrap());
     assert!(r.get("error").is_some(), "a revoked appointment is refused at the provider: {r}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
 
     // 4. A skill claim naming another node, or a skill not served here: refused on the claim.
     let other = "skill:depot/dispatch@10.9.9.9:1".to_string();
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &other, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &other, Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_not_here", "{r}");
     let unserved = format!("skill:depot/unknown@{me}");
-    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &unserved, Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", b"go".to_vec(), &presented, &unserved, Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_not_served", "{r}");
     assert_eq!(skill_seen.load(Ordering::SeqCst), 0, "the skill loop never saw either");
 
     // 5. An operator-listed protected kind: refused at `rpc_rx`, the serve loop never sees it.
-    let r = reply(agent.service().rpc_call(me.clone(), "depot.custom", b"x".to_vec(), Duration::from_secs(5)).await.unwrap());
+    let r = reply(agent.service().rpc_call(me.clone(), "depot.custom", b"x".to_vec(), Duration::from_secs(5)).await.said().unwrap());
     assert_eq!(r["reason"], "resource_unnamed", "{r}");
     assert_eq!(custom_seen.load(Ordering::SeqCst), 0, "the serve loop never saw the refused call");
 
@@ -19096,9 +19098,8 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     assert_eq!(authority.sweep(wall_ms()), 2);
     let tool_reply: serde_json::Value = serde_json::from_slice(&tool_task.await.unwrap().expect("answered")).unwrap();
     assert!(tool_reply["error"]["message"].as_str().unwrap_or("").contains("authority lapsed"), "{tool_reply}");
-    let skill_reply = skill_task.await.unwrap().expect("answered");
-    let skill_reply: serde_json::Value = serde_json::from_slice(&skill_reply).unwrap();
-    assert_eq!(skill_reply["reason"], "cancelled", "the node's word, not the skill's text: {skill_reply}");
+    let skill_reply = skill_task.await.unwrap();
+    assert!(matches!(&skill_reply, Err(crate::RpcError::Refused(r)) if r.may_have_run()), "the node's word, not the skill's text: {skill_reply:?}");
 
     // 3. Both stops recorded, requested before confirmed.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -19656,7 +19657,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         }
     };
     let (tool_args, skill_args, custom_args, member_mandate) = (&tool_args, &skill_args, &custom_args, &member_mandate);
-    let as_text = |r: Result<Bytes, crate::agent::RpcError>| match r {
+    let as_text = |r: Result<Bytes, crate::agent::RpcError>| match r.said() {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) => format!("rpc error: {e}"),
     };

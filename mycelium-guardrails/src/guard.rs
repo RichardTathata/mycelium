@@ -118,8 +118,7 @@ where
                     });
                 }
                 CallerVerdict::Denied => {
-                    let err = br#"{"error":"unauthorized: caller not in authorized_callers"}"#.to_vec();
-                    agent.service().rpc_respond(&req, err);
+                    agent.service().rpc_refuse(&req, "unauthorized", "caller not in authorized_callers");
                 }
             }
         }

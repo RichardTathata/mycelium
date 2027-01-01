@@ -763,6 +763,8 @@ pub enum GatewayDispatchError {
     /// **The provider is full and did not run the call** ([`RpcError::Busy`]): a negative, the provider's word, signed under `[tls]`. A minted call's term
     /// is revoked, so that no copy still under way runs either.
     Busy,
+    /// **The provider's node refused the call**, and says why ([`RpcError::Refused`]): nothing ran, unless it was stopped while it ran.
+    Refused(Box<super::rpc::Refusal>),
 }
 
 #[cfg(any(feature = "gateway", test))]
@@ -772,12 +774,13 @@ impl GatewayDispatchError {
     /// context, a minted term not durable, a full store, a cancel before the send, `not_sent` — so nothing ran at the
     /// provider and a grant's use a door claimed is given back (`release_grant_claim_after`, deprecations §181).
     /// `true` for `Busy` too: the request was sent, and the provider says that it did not run it.
-    /// `false` for `Rpc`: the request was handed on, and a timeout may have run. Exhaustive on purpose: a new variant
+    /// `false` for `Rpc`: the request was handed on, and a timeout may have run. And for `Refused`: the request was sent, and the word that nothing ran is
+    /// not signed. Exhaustive on purpose: a new variant
     /// must say which it is.
     #[cfg(feature = "gateway")]
     pub(crate) fn refused_before_sending(&self) -> bool {
         match self {
-            GatewayDispatchError::Rpc(_) => false,
+            GatewayDispatchError::Rpc(_) | GatewayDispatchError::Refused(_) => false,
             GatewayDispatchError::Exchange(_)
             | GatewayDispatchError::CallNotDurable
             | GatewayDispatchError::StoreFull
@@ -794,6 +797,7 @@ impl GatewayDispatchError {
     pub fn json_rpc_code(&self) -> i32 {
         match self {
             GatewayDispatchError::Rpc(_) => -32000,
+            GatewayDispatchError::Refused(_) => -32003,
             GatewayDispatchError::MissingContext => -32020,
             GatewayDispatchError::ProviderWithoutContext(_) => -32021,
             GatewayDispatchError::ContextTooLarge => -32023,
@@ -820,6 +824,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::StoreFull => "store_full",
             GatewayDispatchError::NotSent => "not_sent",
             GatewayDispatchError::Busy => "busy",
+            GatewayDispatchError::Refused(_) => "refused_by_provider",
         }
     }
 }
@@ -850,6 +855,10 @@ impl std::fmt::Display for GatewayDispatchError {
             GatewayDispatchError::StoreFull => f.write_str(
                 "store_full: this gateway's store is at its live-entry cap and refused the call's call: mandate records, so the call is not sent; nothing ran",
             ),
+            GatewayDispatchError::Refused(r) => {
+                let did = if r.may_have_run() { "withdrew the call while it ran" } else { "refused the call" };
+                write!(f, "the provider {did}: {}", r.message)
+            }
             GatewayDispatchError::Busy => f.write_str("the provider is full and did not run the call; it may be sent again"),
             GatewayDispatchError::NotSent => f.write_str(
                 "the call was not sent: this gateway's queue to the provider stayed full until the call's timeout; nothing ran",
@@ -972,7 +981,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
-    if sent.as_ref().is_ok_and(|answer| refused_for_unknown_signer(answer)) && stop() {
+    if unknown_signer_refused(&sent) && stop() {
         refused("cancelled_before_sent");
         return Err(GatewayDispatchError::CancelledBeforeSent);
     }
@@ -1040,7 +1049,7 @@ async fn send_until_known(
         if let Some(refusal) = &copies.refusal
             && stop()
         {
-            return Ok(refusal.clone());
+            return refusal.clone();
         }
         let nonce = copies.register();
         let sent = tokio::select! { biased;
@@ -1049,7 +1058,7 @@ async fn send_until_known(
         };
         if !sent {
             // This copy never left, and those before it were refused: nothing ran.
-            return copies.refusal.ok_or(super::rpc::RpcError::NotSent);
+            return copies.refusal.unwrap_or(Err(super::rpc::RpcError::NotSent));
         }
         while !copies.newest_refused {
             tokio::select! { biased;
@@ -1058,7 +1067,7 @@ async fn send_until_known(
             }
         }
         let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
-            return copies.refusal.ok_or(super::rpc::RpcError::Timeout);
+            return copies.refusal.unwrap_or(Err(super::rpc::RpcError::Timeout));
         };
         tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
         tokio::select! { biased;
@@ -1075,7 +1084,7 @@ struct Copies<'a> {
     newest: usize,
     newest_refused: bool,
     /// The last refusal.
-    refusal: Option<Bytes>,
+    refusal: Option<Result<Bytes, RpcError>>,
 }
 
 impl Copies<'_> {
@@ -1090,14 +1099,13 @@ impl Copies<'_> {
 
     /// The next reply: `Some`, an answer that is not the refusal, to any copy; `None`, a refusal, noted.
     async fn answer(&mut self) -> Option<Result<Bytes, RpcError>> {
-        let (copy, answer) = match self.replies.next().await {
-            (copy, Ok(answer)) => (copy, answer),
-            // A copy that is not the first: that it was not run says nothing of those before, whose refusal stands.
-            (_, Err(RpcError::Busy)) if let Some(refusal) = &self.refusal => return Some(Ok(refusal.clone())),
-            (_, Err(e)) => return Some(Err(e)),
-        };
-        if !refused_for_unknown_signer(&answer) {
-            return Some(Ok(answer));
+        let (copy, answer) = self.replies.next().await;
+        // A copy that is not the first: that it was not run says nothing of those before, whose refusal stands.
+        if answer == Err(RpcError::Busy) && let Some(refusal) = &self.refusal {
+            return Some(refusal.clone());
+        }
+        if !matches!(&answer, Ok(reply) if refused_for_unknown_signer(reply)) && !unknown_signer(&answer) {
+            return Some(answer);
         }
         self.newest_refused |= copy == self.newest;
         self.refusal = Some(answer);
@@ -1114,7 +1122,22 @@ impl Copies<'_> {
     }
 }
 
-/// Is `answer` a receive boundary's refusal for [`CallerError::UnknownSigner`]: `rpc_rx`'s and the serve stream's, the MCP
+/// Is `answer` the node's refusal for [`CallerError::UnknownSigner`]?
+fn unknown_signer(answer: &Result<Bytes, RpcError>) -> bool {
+    matches!(answer, Err(RpcError::Refused(r)) if r.reason == CallerError::UnknownSigner.code())
+}
+
+/// [`unknown_signer`], and the same in the two forms of their own, as a gateway has it.
+#[cfg(any(feature = "gateway", test))]
+fn unknown_signer_refused(sent: &Result<Bytes, GatewayDispatchError>) -> bool {
+    match sent {
+        Ok(reply) => refused_for_unknown_signer(reply),
+        Err(GatewayDispatchError::Refused(r)) => r.reason == CallerError::UnknownSigner.code(),
+        Err(_) => false,
+    }
+}
+
+/// Is `answer` a receive boundary's refusal for [`CallerError::UnknownSigner`] in a form of its own: the MCP
 /// tool loop's, or `llm.invoke`'s?
 fn refused_for_unknown_signer(answer: &[u8]) -> bool {
     // Every one of them is short; a large answer is not parsed.
@@ -1124,8 +1147,7 @@ fn refused_for_unknown_signer(answer: &[u8]) -> bool {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(answer) else { return false };
     let code = CallerError::UnknownSigner.code();
     let says = |t: &serde_json::Value| t.as_str().is_some_and(|t| t.starts_with("caller context refused"));
-    says(&v["error"]) && v["reason"] == code
-        || v["error"]["code"] == -32022 && says(&v["error"]["message"]) && v["error"]["data"]["reason"] == code
+    v["error"]["code"] == -32022 && says(&v["error"]["message"]) && v["error"]["data"]["reason"] == code
         || v["error"] == "caller_context_refused" && v["detail"] == CallerError::UnknownSigner.to_string()
 }
 
@@ -1136,6 +1158,7 @@ fn dispatch_error(e: RpcError) -> GatewayDispatchError {
     match e {
         RpcError::NotSent => GatewayDispatchError::NotSent,
         RpcError::Busy => GatewayDispatchError::Busy,
+        RpcError::Refused(r) => GatewayDispatchError::Refused(r),
         other => GatewayDispatchError::Rpc(other),
     }
 }
@@ -2871,6 +2894,7 @@ mod tests {
         let named = format!("skill:depot/shelf-1@{}", a.node_id());
         let read = |resource: Option<&str>| frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "depot.read", "oidc:idp/alice", &[], Bytes::from_static(b"shelf 1"), None, resource).unwrap();
         let relayed = super::super::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from("depot.erase"), read(None), std::time::Duration::from_secs(5)).await;
+        let relayed = super::super::rpc::Said::said(relayed);
         let erased = erased.load(std::sync::atomic::Ordering::SeqCst);
         let receive = |f: Bytes| verify_received(&a.task_ctx, &request_from(a.node_id(), "depot.read", f)).map(|c| c.unwrap().resource).map_err(|e| e.code());
         let other = format!("skill:depot/shelf-2@{}", a.node_id());
@@ -2894,9 +2918,10 @@ mod tests {
         let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
             "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
         let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
-        assert!(refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&e)), "rpc_rx and the serve stream");
+        let node = |e: &CallerError| Err(RpcError::Refused(Box::new(super::super::rpc::Refusal::new(e.code(), e.to_string()))));
+        assert!(unknown_signer(&node(&e)) && !unknown_signer(&node(&other)), "rpc_rx and the serve stream");
         assert!(says(mcp(&e)) && says(llm(&e)), "the tool loop and llm.invoke");
-        assert!(!refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&other)));
+        assert!(!refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&e)), "the same words as a result");
         assert!(!says(mcp(&other)) && !says(llm(&other)));
         assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": "unknown_signer"})), "a tool's own answer");
         assert!(!refused_for_unknown_signer(b"unknown_signer") && !refused_for_unknown_signer(b""));

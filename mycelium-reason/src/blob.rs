@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent};
+use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent, RpcError};
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
@@ -416,37 +416,31 @@ enum ReplyOutcome {
     Miss,
     /// Bytes that fail the content address — a damaged copy ([`DAMAGED_REPLY`]) or a forgery.
     Corrupt,
-    /// The provider's RPC layer answered for it — a caller-context or provider-enforcement refusal, a JSON object
-    /// with an `error` — so its store was never asked (#564). `transient` unless its `reason` is one that holds until
-    /// something changes ([`PERMANENT_REFUSALS`]); `reason` as given, or `unspecified`.
-    Refused { transient: bool, reason: String },
 }
 
 /// Refusal reasons that waiting does not undo: an envelope that is malformed, mismatched, unsigned or badly signed; a
 /// removed member; a denied action or authority not established; a malformed call. Any other reason — an unknown signer
-/// or a marker not yet gossiped, capacity, a timeout, a reason this version does not know, or none (an older peer) — is
+/// or a marker not yet gossiped, capacity, a timeout, a reason this version does not know — is
 /// treated as transient: retried within the caller's deadline rather than ending the wait (#564's review).
 const PERMANENT_REFUSALS: &[&str] = &[
     "malformed", "via_mismatch", "unsigned", "bad_signature", "removed",
     "action_denied", "authority_not_established", "malformed_call", "caller_context_too_large",
 ];
 
-/// Classify one reply. The content address is checked first, so a blob that happens to be such JSON is still a blob.
+/// Whether a refusal passes by itself.
+fn transient(reason: &str) -> bool {
+    !PERMANENT_REFUSALS.contains(&reason)
+}
+
+/// Classify one reply, by its content address. A holder's refusal is no reply: it comes as [`RpcError::Refused`].
 fn reply_outcome(bytes: &[u8], id: &BlobId) -> ReplyOutcome {
     if bytes.is_empty() {
-        return ReplyOutcome::Miss;
+        ReplyOutcome::Miss
+    } else if BlobId::of(bytes) == *id {
+        ReplyOutcome::Valid
+    } else {
+        ReplyOutcome::Corrupt
     }
-    if BlobId::of(bytes) == *id {
-        return ReplyOutcome::Valid;
-    }
-    let Ok(serde_json::Value::Object(o)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        return ReplyOutcome::Corrupt;
-    };
-    if !o.get("error").is_some_and(|e| e.is_string()) {
-        return ReplyOutcome::Corrupt;
-    }
-    let reason = o.get("reason").and_then(|r| r.as_str()).unwrap_or("unspecified").to_string();
-    ReplyOutcome::Refused { transient: !PERMANENT_REFUSALS.contains(&reason.as_str()), reason }
 }
 
 /// Why [`MeshBlobStore::fetch`] did not return a blob.
@@ -576,12 +570,12 @@ impl MeshBlobStore {
                     asked.push(format!("{node}=corrupt"));
                     warn!(id = %id, provider = %node, "mesh blob failed content verification — trying next provider");
                 }
-                Ok(ReplyOutcome::Refused { transient, reason }) => {
-                    // The holder's RPC layer answered for it, so its store was never asked (#564). A refusal that
-                    // passes as gossip converges (an unknown signer, a marker not yet seen, or no reason — an older
-                    // peer) is a holder that could not be asked yet; any other holds until something changes.
-                    if transient { unreachable += 1 } else { refused += 1 }
-                    asked.push(format!("{node}=refused({reason})"));
+                Err(RpcError::Refused(said)) => {
+                    // The holder's node answered for it, so its store was never asked (#564). A refusal that
+                    // passes as gossip converges (an unknown signer, a marker not yet seen) is a holder that could
+                    // not be asked yet; any other holds until something changes.
+                    if transient(&said.reason) { unreachable += 1 } else { refused += 1 }
+                    asked.push(format!("{node}=refused({})", said.reason));
                 }
                 Ok(ReplyOutcome::Miss) => { missed += 1; asked.push(format!("{node}=miss")); } // it does not hold it (yet)
                 Err(e) => { unreachable += 1; asked.push(format!("{node}=unreachable({e})")); } // it may
@@ -600,6 +594,7 @@ impl MeshBlobStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mycelium::NodeId;
 
     fn store() -> (tempfile::TempDir, FsBlobStore) {
         let dir = tempfile::tempdir().unwrap();
@@ -613,25 +608,56 @@ mod tests {
         assert_eq!(BlobId::of(b"hello blob").to_hex(), "e997afd18e5f6be004fc193aed2c90291e68ab2c7599a62538c935b7fca6ab0f");
     }
 
-    /// #564: a refusal from the provider's RPC layer — caller context, provider enforcement — is not a bad copy; it is
-    /// a holder that could not be asked. A damaged copy and forged bytes stay corrupt; a JSON blob is still a blob.
+    /// A reply is a blob, a miss or a damaged copy, by its content address alone, whatever words it holds; a refusal is none of them (#564).
     #[test]
-    fn an_rpc_refusal_is_not_a_corrupt_copy() {
+    fn a_reply_is_judged_by_its_address_and_a_refusal_by_its_reason() {
         let id = BlobId::of(b"payload");
         assert_eq!(reply_outcome(b"payload", &id), ReplyOutcome::Valid);
         assert_eq!(reply_outcome(b"", &id), ReplyOutcome::Miss);
         assert_eq!(reply_outcome(DAMAGED_REPLY, &id), ReplyOutcome::Corrupt);
         assert_eq!(reply_outcome(b"forged", &id), ReplyOutcome::Corrupt);
-        let refused = |transient: bool, reason: &str| ReplyOutcome::Refused { transient, reason: reason.into() };
-        assert_eq!(reply_outcome(br#"{"error":"caller context refused: unknown signer","reason":"unknown_signer"}"#, &id), refused(true, "unknown_signer"));
-        assert_eq!(reply_outcome(br#"{"error":"caller context refused: removed","reason":"removed"}"#, &id), refused(false, "removed"));
-        assert_eq!(reply_outcome(br#"{"error":"denied","reason":"action_denied","data":null}"#, &id), refused(false, "action_denied"));
-        assert_eq!(reply_outcome(br#"{"error":"full","reason":"at_capacity","data":null}"#, &id), refused(true, "at_capacity"));
-        assert_eq!(reply_outcome(br#"{"error":"caller context refused: unknown signer"}"#, &id), refused(true, "unspecified"),
-                   "an older peer's refusal names no reason: retriable");
-        assert_eq!(reply_outcome(br#"{"error":7}"#, &id), ReplyOutcome::Corrupt, "not a refusal's shape");
-        let json_blob = br#"{"error":"this is the payload"}"#;
-        assert_eq!(reply_outcome(json_blob, &BlobId::of(json_blob)), ReplyOutcome::Valid);
+        let like_a_refusal = br#"{"error":"caller context refused: removed","reason":"removed"}"#;
+        assert_eq!(reply_outcome(like_a_refusal, &id), ReplyOutcome::Corrupt);
+        assert_eq!(reply_outcome(like_a_refusal, &BlobId::of(like_a_refusal)), ReplyOutcome::Valid);
+        for (reason, passes) in [("unknown_signer", true), ("at_capacity", true), ("removed", false), ("action_denied", false)] {
+            assert_eq!(transient(reason), passes, "{reason}");
+        }
+    }
+
+    /// A holder that refuses for good is named as one by the fetch; one that refuses for now is a holder that could not be asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_tells_a_refusing_holder_from_one_that_cannot_be_asked() {
+        let (pa, pb) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+        let node = |port: u16, peer: u16| {
+            let mut cfg = mycelium::GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", peer).unwrap()];
+            Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg))
+        };
+        let (asker, holder) = (node(pa, pb), node(pb, pa));
+        asker.start().await.unwrap();
+        holder.start().await.unwrap();
+        let _ad = holder.capabilities().advertise_capability(Capability::new(BLOB_CAP_NS, BLOB_CAP_NAME), Duration::from_secs(30));
+        let (h, mut rx) = (Arc::clone(&holder), holder.service().rpc_rx(BLOB_FETCH_KIND));
+        let (forever, passing) = (BlobId::of(b"forever"), BlobId::of(b"passing"));
+        let permanent = forever.0;
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let reason = if req.payload()[..] == permanent[..] { "action_denied" } else { "at_capacity" };
+                h.service().rpc_refuse(&req, reason, "no");
+            }
+        });
+        let (_d, s) = store();
+        let mesh = MeshBlobStore::new(Arc::clone(&asker), Arc::new(s), Duration::from_secs(5));
+        let mut got = (None, None);
+        for _ in 0..200 {
+            got = (mesh.fetch(&forever).await.err(), mesh.fetch(&passing).await.err());
+            if got.0 != Some(BlobMiss::NotFound) && got.1 != Some(BlobMiss::NotFound) { break; } // the capability has arrived
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        asker.shutdown().await;
+        holder.shutdown().await;
+        assert_eq!(got, (Some(BlobMiss::Refused), Some(BlobMiss::Unavailable)));
     }
 
     #[test]

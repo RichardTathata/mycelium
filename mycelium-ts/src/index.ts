@@ -1,5 +1,7 @@
 export {
   CalleeBusyError,
+  CalleeRefusedError,
+  ExpiredBeforeGrantError,
   CalleeRestartedError,
   CancelNotReceivedError,
   MyceliumAgent,

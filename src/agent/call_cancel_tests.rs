@@ -19,6 +19,8 @@
 //! the gate, before `write_durable`, so it pins only that a crash before the write leaves no record. The two `…_while_the_revoke_write_is_held` modes keep the WAL: `mode` is its sync mode,
 //! and their 30 s bound after the release outlasts a 16 s stall.
 
+#[allow(unused_imports)] // by the features of the build
+use crate::agent::rpc::Said;
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};
 use super::call_issuer;
 use super::call_mint_tests::{node, pair_on_own_runtimes, released, until, Opts, F_MS, MCP, N};
@@ -2231,7 +2233,7 @@ fn signed_once(from: &super::TaskCtx, to: &NodeId, checkpoint: &SignedRevocation
 
 /// Send `framed` from `from` to `to` by the shared path, a fresh correlation nonce, and read the answer.
 async fn send_framed(from: &super::TaskCtx, to: &NodeId, framed: &Bytes) -> Option<serde_json::Value> {
-    let reply = super::rpc::rpc_call_framed(from, to.clone(), Arc::from(CANCEL_RPC_KIND), framed.clone(), Duration::from_secs(10)).await.ok()?;
+    let reply = super::rpc::rpc_call_framed(from, to.clone(), Arc::from(CANCEL_RPC_KIND), framed.clone(), Duration::from_secs(10)).await.said().ok()?;
     serde_json::from_slice(&reply).ok()
 }
 

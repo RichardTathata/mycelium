@@ -132,6 +132,12 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   reliable emit) run a preflight only for a registered door kind (`door::decide_raw`); where that decision claimed a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
   (§181).
+- **`Refused`** — the target's node refused the call, and says why: `reason`, a stable name such as `not_a_named_gateway` or `action_denied`, a sentence, and
+  perhaps `data`. Nothing ran; only a call whose authority ended while it ran, `cancelled`, may have done some or all of its work
+  (`Refusal::may_have_run`). The refusal has a signal kind of its own, so what an application answers is always its result, also where it looks like one.
+  An application refuses with [`rpc_refuse`](../../src/agent/service_handle.rs). At `/gateway/rpc/call` and the reliable emit it is HTTP **`403`**,
+  `{"ok": false, "error": "refused_by_provider", "reason", "detail", "data"}`, and **`409`** for `cancelled`; a scatter lists it under `refused`; `/a2a`
+  and `/mcp` answer JSON-RPC **`-32003`** with `data.reason`; the LLM doors as `rpc/call`, or the stream's error event; the SDKs raise `CalleeRefusedError`. The refusal is not signed, so a grant's use is not given back on it.
 - **`Busy`** — the target is full and did not run the call: the queue of each of its receivers for the kind was (256 calls each, unless
   set), or a bulk call met its handler limit at every server of its kind. The other negative: the call may be sent again and runs once; wait a moment
   first, and longer each time, as [`rpc_call_when_free`](../../src/agent/service_handle.rs) does. `rpc_call` does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP
