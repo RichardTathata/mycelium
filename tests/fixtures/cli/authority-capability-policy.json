@@ -1,0 +1,16 @@
+{
+  "schema": "mycelium.authority/1",
+  "command": "capability-policy",
+  "record": {
+    "says": "capability_policy",
+    "capability": "grid/forecast",
+    "required_roles": [
+      "forecaster"
+    ],
+    "reason": "agreed",
+    "issued_at_ms": "<ms>",
+    "authority": "${BY}",
+    "can_be_undone": true,
+    "file": "${OUT}/policy.txt"
+  }
+}

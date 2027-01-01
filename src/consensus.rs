@@ -241,8 +241,8 @@ pub enum ConsensusResult {
     /// **The two rest on different evidence.** In the first this node counted the votes. In the second it has its own
     /// acceptor's acceptance of the proposal, and one gossiped decision record that names it: that record carries no votes,
     /// is not signed, and could have been written by any member that heard the proposal. Where that difference matters, fence
-    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim and an
-    /// authorization policy take effect only for them.
+    /// on the token at the resource. `elect_leader` answers `Decided` only for votes it counted, and a seat claim takes effect
+    /// only for them.
     ///
     /// This says what the electorate decided, and nothing about **this node's disk**: the commit's local durability is
     /// on the receipt, [`cluster_propose_receipt`](crate::ConsensusHandle::cluster_propose_receipt) and its siblings
@@ -3453,7 +3453,7 @@ impl ConsensusEngine {
     }
 
     /// **Which group may decide a slot** (round 2, finding 2c): a fleet-exclusive slot (`lock/`, `consistent/`,
-    /// `capauthz/`, a commitment award) only in the fleet's exclusive electorate, and a slot that names its
+    /// a commitment award) only in the fleet's exclusive electorate, and a slot that names its
     /// group (`leader/{g}`, `electorate/{g}/…`) only in that group — so two groups never decide one
     /// `consensus/committed/{slot}`. `Err` says why not.
     pub(crate) fn check_slot_family(&self, slot: &str, group: &str) -> Result<(), String> {
@@ -3515,7 +3515,7 @@ impl ConsensusEngine {
                 };
             }
             _ => {
-                // A cluster-scoped proposal for an exclusive slot — every family, `capauthz/` and commitment
+                // A cluster-scoped proposal for an exclusive slot — every family, commitment
                 // awards included (round 2, finding 2b) — while the fleet decides those in an electorate group,
                 // is not answered: a lagging or pre-P2 proposer cannot decide one across the cluster.
                 let exclusive = crate::agent::electorate::SAFETY_SLOT_FAMILIES.iter().any(|f| slot.starts_with(f))

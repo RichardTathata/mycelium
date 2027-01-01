@@ -324,7 +324,7 @@ class TestLogGateway:
         assert "/gateway/reason/trace/" in e.value.message
 
     # The slot decision (2026-11-12): the cross-group route proposes on application slots only.
-    @pytest.mark.parametrize("slot", ["cn/py-live/award", "capauthz/py-live/x", "electorate/py-live/1",
+    @pytest.mark.parametrize("slot", ["cn/py-live/award", "electorate/py-live/1",
                                       "ae-seat/py-live/x/0", "clog/py-live/g/claim", "lock/py-live",
                                       "leader/py-live", "consistent/py-live"])
     def test_cross_group_propose_refuses_a_component_owned_slot(self, agent: MyceliumAgent, slot: str) -> None:

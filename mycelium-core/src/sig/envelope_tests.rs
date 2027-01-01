@@ -749,13 +749,12 @@ fn each_domains_judging_is_the_one_listed() {
         ]),
         (History, &["audit/record", "audit/checkpoint"]),
         (Configured, &[
-            "ca/key-endorsement", "ca/key-revocation", "ca/succession", "membership/removal", "federation/call", "federation/catalogue",
+            "ca/key-endorsement", "ca/key-revocation", "ca/succession", "membership/removal", "capability/policy", "federation/call", "federation/catalogue",
             "federation/descriptor", "knowledge/external-record", "knowledge/external-head", "knowledge/cohort", "rights/head",
             "commitment/announcement", "commitment/offer", "commitment/close", "commitment/award", "commitment/report",
             "commitment/assessment", "catalogue/entry",
             "catalogue/acceptance",
         ]),
-        (ConfiguredOrLive, &["capability/policy"]),
         (LiveOrStored, &["knowledge/member-record", "knowledge/member-head"]),
         (OwnRule, &["identity/revocation"]),
     ];
