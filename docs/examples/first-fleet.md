@@ -119,8 +119,11 @@ mycelium-artifact verify library --unit units/stem.toml
 ```text
 seeds-lookup.wasm: OK
 published tool/seeds-lookup as … (… B, wasm-component) signed by pair:…, good until …
+note: whom an acceptance is for is not checked …
 verified 1 manifest line(s): ok
 ```
+
+The note is about a second signature, which a fleet may also ask for. This one does not.
 
 Start the desk, and let it say what it needs. Nobody can answer yet:
 
