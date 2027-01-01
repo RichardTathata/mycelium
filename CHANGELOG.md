@@ -314,6 +314,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Calls that claim a fleet-wide seat at the same moment are no longer all refused** (`HistoryScope::FleetConsensus`, guide 20). Each
+  took the other's ballot until none had one left, and with every seat free twelve calls could all be told `Indeterminate`. A claim
+  stands back for the others now, up to 2 s in all. A seat's lease is longer by the same: one whose holder crashed stays held for the
+  window and about 21 s, where it was 19 s. The limit itself is as it was: never more than the seats in one window.
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`

@@ -123,6 +123,66 @@ fn said(r: &PreflightRefusal) -> String {
     format!("{} {} {}", d.reason, d.checked.join(" "), d.errors.join(" "))
 }
 
+/// **Calls that claim at the same moment do not all go away empty.** Twelve claims, four at each of three nodes, for three free seats,
+/// again and again: somebody gets one each time, and no seat is given twice in its window, which is longer than the test. Seen failing first: with no claim standing back for
+/// another, each took the other's ballot until none had one left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn claims_made_at_once_do_not_all_lose() {
+    use super::{claim_seat, Claim, FleetCounter};
+    let (p1, p2, p3) = (port(), port(), port());
+    let a = node(p1, &[], 3, HistoryScope::FleetConsensus, |_| {}).await;
+    let b = node(p2, &[p1], 3, HistoryScope::FleetConsensus, |_| {}).await;
+    let c = node(p3, &[p1, p2], 3, HistoryScope::FleetConsensus, |_| {}).await;
+    let _listeners: Vec<_> =
+        [&a, &b, &c].iter().map(|n| n.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
+    ready(&[&a, &b, &c]).await;
+    let mut admitted = Vec::new();
+    for round in 0..10 {
+        let counter = FleetCounter::new(HistoryScope::FleetConsensus, format!("c-at-once-{round}"), 3, TEN_MIN);
+        let claims = (0..12).map(|i| {
+            let (ctx, counter) = (Arc::clone(&[&a, &b, &c][i % 3].task_ctx), counter.clone());
+            tokio::spawn(async move { claim_seat(&ctx, &counter, "gateway", "actor", &format!("{round}:{i}")).await })
+        });
+        let claims: Vec<Claim> = futures_util::future::join_all(claims.collect::<Vec<_>>()).await.into_iter().map(Result::unwrap).collect();
+        let mut slots: Vec<String> = claims.into_iter().filter_map(|c| match c { Claim::Seat(_, env) => Some(env.slot), _ => None }).collect();
+        slots.sort_unstable();
+        let claimed = slots.len();
+        slots.dedup();
+        assert_eq!(slots.len(), claimed, "round {round}: a seat was given twice in one window: {slots:?}");
+        admitted.push(claimed);
+    }
+    assert!(admitted.iter().all(|n| (1..=3).contains(n)), "seats claimed in each round: {admitted:?}");
+    println!("seats claimed in each round: {admitted:?}");
+    for n in [&a, &b, &c] { n.shutdown().await; }
+}
+
+/// **A claim that wins with its last ballot, having stood back before each one, still holds its seat for a whole window**, and the next
+/// claim finds it held: the standing back is part of the lease's margin. A pin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_claim_won_at_its_last_ballot_holds_its_seat_for_a_window() {
+    use super::{claim_seat, Claim, FleetCounter};
+    let (p1, p2) = (port(), port());
+    let a = node(p1, &[], 1, HistoryScope::FleetConsensus, |_| {}).await;
+    let b = node(p2, &[p1], 1, HistoryScope::FleetConsensus, |_| {}).await;
+    let _listeners: Vec<_> =
+        [&a, &b].iter().map(|n| n.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
+    ready(&[&a, &b]).await;
+    const WINDOW_MS: u64 = 5_000;
+    let counter = FleetCounter::new(HistoryScope::FleetConsensus, "c-last-ballot", 1, WINDOW_MS);
+    let left = Arc::new(std::sync::atomic::AtomicU32::new(super::CLAIM_MAX_BALLOTS - 1));
+    let slot = super::seat_slot(&counter.key, "gateway", "actor", 0);
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().insert(a.node_id().to_string(), (slot, Arc::clone(&left)));
+    let claim = claim_seat(&a.task_ctx, &counter, "gateway", "actor", "first").await;
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+    assert_eq!(left.load(std::sync::atomic::Ordering::SeqCst), 0, "the case is not the one meant: an earlier ballot won");
+    let Claim::Seat(_, env) = claim else { panic!("the last ballot did not win: {claim:?}") };
+    let covers = env.expires_at_ms().unwrap().saturating_sub(mycelium_core::sim_seam::wall_now_ms());
+    assert!(covers >= WINDOW_MS, "the seat is free again {covers} ms after its call was let through");
+    let next = claim_seat(&b.task_ctx, &counter, "gateway", "actor", "second").await;
+    assert!(!matches!(next, Claim::Seat(..)), "two in one window: {next:?}");
+    for n in [&a, &b] { n.shutdown().await; }
+}
+
 /// **The exact scope admits at most N across three gateways under concurrent calls** — twelve calls, four at each
 /// gateway at once, under *at most three in ten minutes*: at most three are admitted, each holding a different seat
 /// decided by consensus; once the seats are full, every gateway denies, naming the scope.
@@ -935,7 +995,7 @@ async fn a_saturating_actor_gets_its_limit_each_short_window() {
 /// **Finding 12: a seat is reclaimed after its window.** One seat in a one-second window: the first call holds it,
 /// the second is denied, and once the seat's lease has ended a third is admitted on the same seat. The margin is cut to
 /// five seconds (the hook) so the lease ends within the test while a claim may still lose a ballot to its timeout; the
-/// derived margin holds a used seat ~19 s past its window.
+/// derived margin holds a used seat ~21 s past its window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_seat_is_reclaimed_after_its_window() {
     let (p1, p2) = (port(), port());
