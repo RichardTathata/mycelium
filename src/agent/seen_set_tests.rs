@@ -42,16 +42,17 @@ async fn a_late_second_copy_to_a_quiet_node_is_dropped() {
 /// and a peer that is not heard for three seconds is taken out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_that_is_not_read_for_want_of_room_stays_a_peer() {
-    let b = node(alloc_port(), &[], |c| { c.swim_failure_detector = false; c.health_check_interval_secs = 1; }).await;
+    let b = node(alloc_port(), &[], |c| { c.swim_failure_detector = false; c.health_check_interval_secs = 1; c.max_seen_entries = 1_000; }).await;
     let (caller, me) = (id(alloc_port()), b.node_id().clone());
     // Somebody listens there, so the peer is silent and not gone.
     let _listens = tokio::net::TcpListener::bind(caller.to_socket_addr()).await.unwrap();
     let mut wire = tokio::net::TcpStream::connect(me.to_socket_addr()).await.unwrap();
     send(&mut wire, &WireMessage::Ping { sender: caller.clone(), known_peers: Vec::new() }).await;
     let seen = Arc::clone(&b.task_ctx.seen);
+    seen.hold_at_most(40_000);
     tokio::task::spawn_blocking(move || {
         let now = mycelium_core::seen::now_ms();
-        for n in 0..4_200_000u64 { seen.mark_and_check((n | 1 << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15), now); }
+        for n in 0..50_000u64 { seen.mark_and_check((n | 1 << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15), now); }
     }).await.unwrap();
     // More than a member may bring in a minute and be read whatever is held.
     for nonce in 1..=6_000u64 {

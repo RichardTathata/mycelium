@@ -53,6 +53,7 @@ fn count(c: &AtomicU64) -> u64 { c.load(Ordering::Relaxed) }
 async fn a_burst_is_answered(tune: impl Fn(&mut GossipConfig) + Copy) {
     let (nodes, _) = fleet(2, tune).await;
     let (a, b) = (&nodes[0], &nodes[1]);
+    reached(a, b).await;
     let ran = slowly(b, 1);
     let mut wrong = Vec::new();
     // From another node, and from the callee itself.
@@ -97,6 +98,7 @@ async fn a_busy_its_node_did_not_sign_is_no_word() {
     use crate::framing::{ForwardHint, WireMessage};
     let (nodes, _) = fleet(3, crate::restarted_tls_tests::over(crate::restarted_tls_tests::tls_dir("forged-busy"))).await;
     let (a, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
+    reached(a, b).await;
     let mut rx = b.service().rpc_rx(SLOW);
     let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"x"), LONG).await }) };
     let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
@@ -150,6 +152,7 @@ async fn the_doors_say_busy() {
     let a = node(pa, &[id(pb)], |c| c.http_port = Some(http)).await;
     let b = node(pb, &[id(pa)], |_| {}).await;
     assert!(until(LONG, || a.peers().len() == 1 && b.peers().len() == 1).await);
+    reached(&a, &b).await;
     let _rx = full(&b, &a).await;
     let marker = format!("sys/caller-context/{}", b.node_id());
     assert!(until(LONG, || a.kv().get(&marker).is_some()).await, "the gateway knows the provider");
@@ -186,6 +189,7 @@ async fn busy_for_a_second_copy_does_not_speak_for_the_first() {
     use crate::agent::gateway_caller::{call_until_known, CallerError};
     let (nodes, _) = fleet(2, |_| {}).await;
     let (a, b) = (&nodes[0], &nodes[1]);
+    reached(a, b).await;
     let mut rx = b.service().rpc_rx(SLOW);
     let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { call_until_known(&a.task_ctx, b, Arc::from(SLOW), Bytes::from_static(b"x"), LONG, || false).await }) };
     let first = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
@@ -226,15 +230,15 @@ pub(crate) fn posing_as(sender: &NodeId, from: u64, via: &Arc<GossipAgent>, to: 
     mycelium_core::framing::dispatch_gossip_try_send(&via.task_ctx.gossip_txs, word, via.node_id().id_hash(), ForwardHint::Individual(to.node_id().clone()), &via.task_ctx.kv_state.dropped_frames);
 }
 
-/// `callee` answers a call of `caller`, by a connection that stands: a first call between two nodes that have just met can be lost on a slow machine.
-#[cfg(feature = "tls")]
+/// `callee` answers a call of `caller`, by a connection that stands, and the caller knows its process: a first call between two nodes that have just met can be lost on a
+/// slow machine, and `busy` is believed of a process that is known.
 pub(crate) async fn reached(caller: &Arc<GossipAgent>, callee: &Arc<GossipAgent>) {
     let mut rx = callee.service().rpc_rx("t.warm");
     let answers = { let b = Arc::clone(callee); tokio::spawn(async move { while let Some(r) = rx.recv().await { b.service().rpc_respond(&r, r.payload()); } }) };
     let mut met = false;
     for _ in 0..60 {
         met = caller.service().rpc_call(callee.node_id().clone(), "t.warm", Bytes::from_static(b"w"), Duration::from_secs(2)).await.is_ok()
-            && crate::restarted_peer_tests::connected(caller, callee.node_id());
+            && (caller.node_id() == callee.node_id() || crate::restarted_peer_tests::connected(caller, callee.node_id()) && mycelium_core::ops::known_process(&caller.task_ctx, callee.node_id()).is_some());
         if met { break; }
     }
     answers.abort();
@@ -290,6 +294,7 @@ async fn a_member_cannot_have_a_running_call_refused() {
 async fn busy_is_not_believed_of_a_call_that_began_long_ago() {
     let (nodes, _) = fleet(2, |_| {}).await;
     let (a, b) = (&nodes[0], &nodes[1]);
+    reached(a, b).await;
     let mut rx = b.service().rpc_rx(SLOW);
     let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"x"), LONG).await }) };
     let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
@@ -317,6 +322,7 @@ async fn a_bulk_call_is_busy_only_if_no_server_took_it() {
     let a = node(pa, &[id(pb)], |c| c.http_port = Some(http)).await;
     let b = node(pb, &[id(pa)], |_| {}).await;
     assert!(until(LONG, || a.peers().len() == 1 && b.peers().len() == 1).await);
+    reached(&a, &b).await;
     b.set_max_concurrent_bulk_handlers(1);
     let (ran, go) = (Arc::new(AtomicU64::new(0)), Arc::new(tokio::sync::Semaphore::new(0)));
     let serve = || {
@@ -347,6 +353,7 @@ async fn a_bulk_call_is_busy_only_if_no_server_took_it() {
 async fn a_call_when_free_outlasts_a_full_queue() {
     let (nodes, _) = fleet(2, |_| {}).await;
     let (a, b) = (&nodes[0], &nodes[1]);
+    reached(a, b).await;
     let mut rx = full(b, a).await;
     let begun = std::time::Instant::now();
     let never = a.service().rpc_call_when_free(b.node_id().clone(), SLOW, Bytes::from_static(b"no"), Duration::from_secs(2)).await;

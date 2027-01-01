@@ -509,7 +509,11 @@ pub(crate) fn goes_to(ctx: &TaskCtx, target: &NodeId, nonce: u64, name: mycelium
     let process = match name {
         CallName::Process(p) | CallName::Again(p) => p,
         _ if *target == ctx.node_id => ctx.names.mine(),
-        _ => mycelium_core::ops::known_process(ctx, target).unwrap_or(0),
+        _ => mycelium_core::ops::known_process(ctx, target).unwrap_or_else(|| {
+            // Not this call's any more, but the next one's.
+            mycelium_core::ops::seek_process(ctx, target);
+            0
+        }),
     };
     if let Some(entry) = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&nonce) { entry.4 = process; }
 }

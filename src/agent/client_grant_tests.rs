@@ -1001,7 +1001,7 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
 /// back, and the grant admitted a second run. A provider that is full in truth gives it back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_in_use_is_not_given_back_by_a_made_up_refusal() {
-    use crate::agent::gateway_caller::{call_until_known, GatewayDispatchError};
+    use crate::agent::gateway_caller::GatewayDispatchError;
     use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
     const WORK: &str = "t.granted";
     let dir = scratch("busy-forged");
@@ -1025,7 +1025,8 @@ async fn a_grant_in_use_is_not_given_back_by_a_made_up_refusal() {
     let call = || {
         let (a, b) = (Arc::clone(&a), b.node_id().clone());
         tokio::spawn(async move {
-            call_until_known(&a.task_ctx, b, Arc::from(WORK), bytes::Bytes::from_static(b"{}"), Duration::from_secs(60), || false).await.map_err(|e| match e {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
                 crate::RpcError::Busy => GatewayDispatchError::Busy,
                 e => GatewayDispatchError::Rpc(e),
             })
@@ -1057,7 +1058,7 @@ async fn a_grant_in_use_is_not_given_back_by_a_made_up_refusal() {
 /// **Nor by the provider's next process**, which does not know what the one before it ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_in_use_is_not_given_back_by_a_provider_that_restarted() {
-    use crate::agent::gateway_caller::{call_until_known, GatewayDispatchError};
+    use crate::agent::gateway_caller::GatewayDispatchError;
     use crate::agent::http::{ae_preflight, release_grant_claim_after, Preflight};
     const WORK: &str = "t.granted";
     let dir = scratch("busy-restarted");
@@ -1082,7 +1083,8 @@ async fn a_grant_in_use_is_not_given_back_by_a_provider_that_restarted() {
     let call = || {
         let (a, b) = (Arc::clone(&a), b.node_id().clone());
         tokio::spawn(async move {
-            call_until_known(&a.task_ctx, b, Arc::from(WORK), bytes::Bytes::from_static(b"{}"), Duration::from_secs(60), || false).await.map_err(|e| match e {
+            // Under this node's own caller context: a provider that knows the node has one refuses a call without.
+            a.service().rpc_call(b, WORK, bytes::Bytes::from_static(b"{}"), Duration::from_secs(60)).await.map_err(|e| match e {
                 crate::RpcError::Busy => GatewayDispatchError::Busy,
                 e => GatewayDispatchError::Rpc(e),
             })

@@ -9,10 +9,12 @@ pub struct ShardedSeen {
     shards: Box<[papaya::HashMap<u64, SeenEntry>]>,
     /// `n_shards - 1`; shard selection is `nonce & mask` (cheap bitwise AND).
     mask: usize,
-    /// When a reader that waits for room may next clear the old ones out, by [`now_ms`]: one of them, once a second.
+    /// When a reader that waits for room may next clear the old ones out, by [`now_ms`]: one of them, every five seconds, since it looks at each nonce held.
     clears_at: std::sync::atomic::AtomicU64,
     /// What each member has brought in its minute: since when, and how many frames.
     brought: papaya::HashMap<u64, (u64, u64)>,
+    /// [`AT_MOST`], and less in a test that fills it.
+    at_most: std::sync::atomic::AtomicUsize,
 }
 
 /// How many nonces are held at the most, or twice `max_seen_entries` if that is more: some 70 bytes each, 300 MB. **Past it no connection is read until the
@@ -85,6 +87,7 @@ impl ShardedSeen {
             mask: n - 1,
             clears_at: std::sync::atomic::AtomicU64::new(0),
             brought: papaya::HashMap::new(),
+            at_most: std::sync::atomic::AtomicUsize::new(AT_MOST),
         }
     }
 
@@ -173,13 +176,19 @@ impl ShardedSeen {
     /// brought more than its share. Asked again with `more` 0 while it waits; it clears out what is old enough meanwhile.
     pub fn must_wait(&self, now: u64, who: u64, more: u64, max_entries: usize) -> bool {
         let brought = self.brought.pin().update_or_insert(who, |(since, n)| if now.saturating_sub(*since) >= AT_LEAST_MS { (now, more) } else { (*since, n + more) }, (now, more)).1;
-        let at_most = AT_MOST.max(max_entries.saturating_mul(2));
+        let at_most = self.at_most.load(std::sync::atomic::Ordering::Relaxed).max(max_entries.saturating_mul(2));
         let held = self.len();
         if held < at_most / 2 || brought <= if held < at_most { FROM_ONE } else { LITTLE } { return false; }
         use std::sync::atomic::Ordering::Relaxed;
         let due = self.clears_at.load(Relaxed);
-        if now >= due && self.clears_at.compare_exchange(due, now + 1_000, Relaxed, Relaxed).is_ok() { self.collect(now, 0, 0); }
+        if now >= due && self.clears_at.compare_exchange(due, now + 5_000, Relaxed, Relaxed).is_ok() { self.collect(now, 0, 0); }
         true
+    }
+
+    /// **Test-only:** holds no more than this, or twice `max_seen_entries`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_at_most(&self, n: usize) {
+        self.at_most.store(n, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// **Test-only:** forgets every nonce last seen at or before `cutoff`, as no tick does.
