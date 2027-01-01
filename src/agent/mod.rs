@@ -142,7 +142,7 @@ mod mcp;
 #[cfg(feature = "gateway")]
 mod mcp_declared;
 pub(crate) mod opacity;
-mod capability_ops;
+pub(crate) mod capability_ops;
 mod demand;
 mod emergent_groups;
 mod wiring;

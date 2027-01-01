@@ -234,6 +234,7 @@ the notice.
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13511,3 +13512,18 @@ from a node without `[tls]`.
   test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
+## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
+
+**What changes.** `{namespace}/{name}.store` is where a companion's store will say whether it serves or mirrors, and callers go
+where it says. So no client may write one: the gateway's `capability/advertise` answers `403 reserved_namespace`, a unit file
+that declares one is refused, and `advertise_capability` logs it and advertises nothing. The A2A card leaves such a name out,
+and a catalogue line that provides one is never installed. `.primary`, `.secondary`, `.candidate` and `.curator` are
+treated as before.
+
+**What you do.** Give a capability of your own whose name ends in `.store` another name, at its provider and its callers. The
+name `store` alone, without a dot before it, is not affected.
+
+**Will the compiler tell me?** **No.**
+
+- ***Check:*** search your code and unit files for a capability name that ends in `.store`.

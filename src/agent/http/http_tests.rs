@@ -471,6 +471,16 @@ async fn test_gateway_units_declare_one_handle_for_a_whole_unit() {
     let r = client.post(format!("{base}/gateway/units/declare"))
         .json(&serde_json::json!({ "toml": "[[capability]]\nns = \"schedule\"\nname = \"close\"\n" })).send().await.unwrap();
     assert_eq!(r.status(), 400, "the loader refuses the reserved namespace");
+    // So is a store's state (#1176): a client that wrote `{x}.store` here would say for this node that it serves.
+    let r = client.post(format!("{base}/gateway/capability/advertise"))
+        .json(&serde_json::json!({ "ns": "tuple", "name": "orders.store" })).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "reserved_namespace");
+    let r = client.post(format!("{base}/gateway/units/declare"))
+        .json(&serde_json::json!({ "toml": "[[capability]]\nns = \"tuple\"\nname = \"orders.store\"\n" })).send().await.unwrap();
+    assert_eq!(r.status(), 400, "the loader refuses the reserved name");
+    let _none = agent.capabilities().advertise_capability(crate::Capability::new("tuple", "orders.store"), std::time::Duration::from_secs(1));
+    assert!(agent.capabilities().resolve(&crate::capability::CapFilter::new("tuple", "orders.store")).is_empty());
     // ER10 (R21): two editions of one requirement are refused by name — a node publishes one record per name.
     let r = client.post(format!("{base}/gateway/units/declare"))
         .json(&serde_json::json!({ "toml": "[[requirement]]\nns = \"library\"\nname = \"hours\"\nschema_id = \"v1\"\n[[requirement]]\nns = \"library\"\nname = \"hours\"\nschema_id = \"v2\"\n" }))

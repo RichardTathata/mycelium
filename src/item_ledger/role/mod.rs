@@ -2,6 +2,7 @@
 //!
 //! [`Machine`] has the rules. It is a pure function: a driver gives it what happened and does what it says.
 
+pub mod advert;
 mod claim;
 mod copy;
 mod list;
