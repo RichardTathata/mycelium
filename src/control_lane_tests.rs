@@ -612,7 +612,7 @@ async fn a_late_twin_of_a_control_request_is_a_late_duplicate_not_a_replay() {
             scope: crate::SignalScope::Individual(a.node_id().clone()),
             payload: buf.freeze(),
             sender: a.node_id().clone(),
-            nonce: 7, process: 0, named: 0
+            nonce: 7, process: 0, named: 0, straight: true
         })
     };
     let replayed = || a.task_ctx.caller_replay.replayed.load(Ordering::Relaxed);
@@ -764,7 +764,7 @@ async fn what_the_lane_does_not_carry_is_refused_and_counted() {
     assert_eq!(big.lane, LaneVerdict::Refused, "REFUSED: a frame over 64 KiB rode the lane");
     let req = |kind: &str, from: &NodeId| crate::Signal {
         kind: Arc::from(kind), scope: crate::SignalScope::Individual(a.node_id().clone()),
-        payload: Bytes::new(), sender: from.clone(), nonce: 9, process: 0, named: 0
+        payload: Bytes::new(), sender: from.clone(), nonce: 9, process: 0, named: 0, straight: true
     };
     let reply_to_other = send("rpc.result", small(), ControlFrame::ReplyTo(&req("mcp.invoke", &nb)), &nb);
     assert_eq!(reply_to_other.lane, LaneVerdict::Refused, "REFUSED: the reply to a non-control request rode the lane");
@@ -920,7 +920,7 @@ async fn a_reply_to_an_unknown_sender_opens_no_lane() {
     let forged = id(alloc_port());
     let req = crate::Signal {
         kind: Arc::from(TEST_CONTROL_KIND), scope: crate::SignalScope::Individual(a.node_id().clone()),
-        payload: Bytes::new(), sender: forged.clone(), nonce: 11, process: 0, named: 0
+        payload: Bytes::new(), sender: forged.clone(), nonce: 11, process: 0, named: 0, straight: true
     };
     let sent = emit_signal_control(&a.task_ctx, Arc::from("rpc.result"), forged.clone(), Bytes::from_static(b"r"), ControlFrame::ReplyTo(&req));
     assert_eq!(sent.lane, LaneVerdict::UnknownPeer, "DIALLED: a reply opened a lane to an unknown sender");

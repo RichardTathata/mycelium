@@ -277,6 +277,9 @@ pub enum CallerError {
     Unsigned,
     /// The signer is not a key this node trusts for `via` (never learned, or revoked).
     UnknownSigner,
+    /// The request says it is its sender's own act, is not signed, and did not come on a connection whose certificate names that node with a key this
+    /// node trusts now. The caller sends it again, signed.
+    NotShown,
     /// The signature does not verify over this request in this fleet: a field or the payload was changed, or it was
     /// made in another fleet or by another key.
     BadSignature,
@@ -337,6 +340,7 @@ impl CallerError {
             CallerError::ViaMismatch { .. } => "via_mismatch",
             CallerError::Unsigned => "unsigned",
             CallerError::UnknownSigner => "unknown_signer",
+            CallerError::NotShown => "sender_not_shown",
             CallerError::BadSignature => "bad_signature",
             CallerError::Missing => "missing",
             CallerError::Removed => "removed",
@@ -380,9 +384,10 @@ impl std::fmt::Display for CallerError {
             }
             CallerError::Unsigned => f.write_str("caller context is unsigned on an authenticated mesh"),
             CallerError::UnknownSigner => f.write_str("caller context signer is not a trusted key for the gateway"),
+            CallerError::NotShown => f.write_str("the request is not signed, and did not come on a connection its sender made with a key this node trusts"),
             CallerError::BadSignature => f.write_str("caller context signature does not verify"),
             CallerError::Missing => f.write_str(
-                "caller context missing from a node that promises one on every RPC (a raw gateway emission is not the node's action)",
+                "the request says nothing of whose act it is: a call is made with `rpc_call`, which says it; bytes sent as a signal are not a call",
             ),
             CallerError::ClientSignature(code) => write!(f, "the client's signature on this call was refused: {code}"),
             CallerError::ClientReplayed => f.write_str("the client's signature was already received (a replay of cn)"),
@@ -964,7 +969,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
-    if sent.as_ref().is_ok_and(|answer| refused_for_unknown_signer(answer)) && stop() {
+    if sent.as_ref().is_ok_and(|answer| refused_as(answer, &CallerError::UnknownSigner)) && stop() {
         refused("cancelled_before_sent");
         return Err(GatewayDispatchError::CancelledBeforeSent);
     }
@@ -999,8 +1004,21 @@ pub(crate) async fn call_until_known(
     timeout: std::time::Duration,
     stop: impl Fn() -> bool,
 ) -> Result<Bytes, super::rpc::RpcError> {
+    timed(ctx, target, kind, (framed, None), timeout, stop).await
+}
+
+/// [`call_until_known`] for an [`OwnCall`]. **A copy is sent unsigned once**: if the provider does not see whose it is (this node's key changed and the
+/// connection is of the old one, or the provider does not hold the new key yet), the next copy is the signed one, and so is each after it.
+pub(crate) async fn call_as_itself(ctx: &TaskCtx, target: NodeId, kind: std::sync::Arc<str>, own: OwnCall, timeout: std::time::Duration) -> Result<Bytes, super::rpc::RpcError> {
+    timed(ctx, target, kind, (own.bare, Some((own.name, own.sealed))), timeout, || false).await
+}
+
+/// The bytes of a call as it is sent first, and, where those are not signed, its name and the signed ones.
+type Sent = (Bytes, Option<(mycelium_core::framing::CallName, mycelium_core::framing::Sealed)>);
+
+async fn timed(ctx: &TaskCtx, target: NodeId, kind: std::sync::Arc<str>, call: Sent, timeout: std::time::Duration, stop: impl Fn() -> bool) -> Result<Bytes, super::rpc::RpcError> {
     let begun = mycelium_core::sim_seam::mono_instant();
-    let answer = send_until_known(ctx, target, kind, framed, timeout, stop, begun).await;
+    let answer = send_until_known(ctx, target, kind, call, timeout, stop, begun).await;
     // The call's, whatever number of copies it took. One that never left has none.
     #[cfg(feature = "metrics")]
     if !matches!(answer, Err(super::rpc::RpcError::NotSent)) {
@@ -1014,7 +1032,7 @@ async fn send_until_known(
     ctx: &TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
-    framed: Bytes,
+    (mut framed, mut own): Sent,
     timeout: std::time::Duration,
     stop: impl Fn() -> bool,
     begun: std::time::Instant,
@@ -1025,7 +1043,7 @@ async fn send_until_known(
     // One for the call, and looked at first: a flood of refusals neither moves it nor hides it.
     let deadline = sleep(left());
     tokio::pin!(deadline);
-    let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
+    let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, not_shown: false, refusal: None };
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
     loop {
         // Here every copy sent so far has been refused, or none was sent.
@@ -1036,7 +1054,7 @@ async fn send_until_known(
         }
         let nonce = copies.register();
         let sent = tokio::select! { biased;
-            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), copies.refusal.is_some()) => sent,
+            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left(), copies.refusal.is_some(), own.clone()) => sent,
             answer = copies.first_answer() => return answer,
         };
         if !sent {
@@ -1048,6 +1066,11 @@ async fn send_until_known(
                 _ = &mut deadline => return Err(super::rpc::RpcError::Timeout),
                 answer = copies.answer() => if let Some(answer) = answer { return answer },
             }
+        }
+        // Every further copy is signed, and the first of them goes at once: what was refused is that the other was not.
+        if let Some((_, sealed)) = own.take() {
+            framed = sealed.bytes();
+            if copies.not_shown { continue; }
         }
         let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
             return copies.refusal.ok_or(super::rpc::RpcError::Timeout);
@@ -1066,6 +1089,8 @@ struct Copies<'a> {
     /// The copy sent last, and whether it was refused. Each one before it was, or it would not have been sent.
     newest: usize,
     newest_refused: bool,
+    /// The last refusal says that the provider did not see whose call it was.
+    not_shown: bool,
     /// The last refusal.
     refusal: Option<Bytes>,
 }
@@ -1086,7 +1111,11 @@ impl Copies<'_> {
             (copy, Ok(answer)) => (copy, answer),
             (_, Err(e)) => return Some(Err(e)),
         };
-        if !refused_for_unknown_signer(&answer) {
+        if refused_as(&answer, &CallerError::NotShown) {
+            self.not_shown = true;
+        } else if refused_as(&answer, &CallerError::UnknownSigner) {
+            self.not_shown = false;
+        } else {
             return Some(Ok(answer));
         }
         self.newest_refused |= copy == self.newest;
@@ -1104,19 +1133,19 @@ impl Copies<'_> {
     }
 }
 
-/// Is `answer` a receive boundary's refusal for [`CallerError::UnknownSigner`]: `rpc_rx`'s and the serve stream's, the MCP
+/// Is `answer` a receive boundary's refusal for `why` (one with nothing of the call's in its text): `rpc_rx`'s and the serve stream's, the MCP
 /// tool loop's, or `llm.invoke`'s?
-fn refused_for_unknown_signer(answer: &[u8]) -> bool {
+fn refused_as(answer: &[u8], why: &CallerError) -> bool {
     // Every one of them is short; a large answer is not parsed.
     if answer.len() > 4_096 {
         return false;
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(answer) else { return false };
-    let code = CallerError::UnknownSigner.code();
+    let code = why.code();
     let says = |t: &serde_json::Value| t.as_str().is_some_and(|t| t.starts_with("caller context refused"));
     says(&v["error"]) && v["reason"] == code
         || v["error"]["code"] == -32022 && says(&v["error"]["message"]) && v["error"]["data"]["reason"] == code
-        || v["error"] == "caller_context_refused" && v["detail"] == CallerError::UnknownSigner.to_string()
+        || v["error"] == "caller_context_refused" && v["detail"] == why.to_string()
 }
 
 /// The dispatch's error for an RPC error: `NotSent` is the gateway's own fact (#864); every other is the provider's
@@ -1218,7 +1247,7 @@ fn refused(reason: &'static str) {
 
 // ── Wire envelope ────────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "fuzz-internals", derive(Debug, PartialEq))]
 struct Envelope {
     v: u8,
@@ -1557,6 +1586,56 @@ fn put_frame(envelope: &[u8], app: Bytes) -> Option<Bytes> {
     Some(buf.freeze())
 }
 
+/// Whether the mesh shows who calls: a node with `[tls]` says with each call of its own whose act it is, and takes none that does not show it.
+pub(crate) fn shows_who_calls(ctx: &TaskCtx) -> bool {
+    #[cfg(feature = "tls")]
+    {
+        ctx.tls.get().is_some()
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
+/// **This node's own call, under `[tls]`, at a node that is no gateway.** It goes unsigned with an empty envelope ("the act of the node that sends this"), which the
+/// connection proves: its certificate names the caller, and the provider takes it on no other. A client of a gateway cannot send one ([`carries_caller_frame`]).
+/// Where the call turns to the relays, or was not believed, it is the signed self envelope of [`frame_self`]: one for the call, signed when first needed.
+pub(crate) struct OwnCall {
+    bare: Bytes,
+    name: mycelium_core::framing::CallName,
+    sealed: mycelium_core::framing::Sealed,
+}
+
+impl OwnCall {
+    /// `name`: the process it is for, chosen before, and the one it is signed for.
+    pub(crate) fn new(ctx: &TaskCtx, target: &NodeId, kind: &Arc<str>, app: Bytes, name: mycelium_core::framing::CallName) -> Self {
+        use mycelium_core::framing::CallName;
+        let bare = put_frame(b"", app.clone()).unwrap_or_default();
+        let op = match name { CallName::Process(p) | CallName::Again(p) => p, CallName::StraightOnly | CallName::AsKnown => 0 };
+        let env = Envelope {
+            v: CALLER_CONTEXT_VERSION, p: node_principal(&ctx.node_id), via: ctx.node_id.to_string(), s: Vec::new(), t: ctx.hlc.decision_now_ms(), n: ctx.hlc.tick(),
+            o: target.to_string(), op, sig: None, m: None, r: None, cs: None, cn: None, ot: None, cm: None, x: Default::default(),
+        };
+        let kind = Arc::clone(kind);
+        #[cfg(feature = "tls")]
+        let tls = ctx.tls.get().cloned();
+        let sealed = mycelium_core::framing::Sealed::new(move || {
+            let mut env = env.clone();
+            #[cfg(feature = "tls")]
+            if let Some(tls) = &tls {
+                env.sig = sign_with(tls, &sig::domain::CALL_ENVELOPE, &envelope_payload(&env, &kind, &app));
+            }
+            #[cfg(not(feature = "tls"))]
+            let _ = (&kind, &mut env);
+            // A node's id is short: it fits.
+            serde_json::to_vec(&env).ok().and_then(|bytes| put_frame(&bytes, app.clone())).unwrap_or_default()
+        });
+        Self { bare, name, sealed }
+    }
+}
+
 /// The **self envelope** a gateway node wraps around its own RPCs
 /// (`principal = node:{self}`, no scopes): what makes a bare RPC-shaped frame from that node
 /// distinguishable from its own action. Falls back to the bare payload only if the envelope
@@ -1576,7 +1655,11 @@ fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<Strin
 /// `tls` identity.
 #[cfg(feature = "tls")]
 pub(crate) fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
-    let tls = ctx.tls.get()?;
+    sign_with(ctx.tls.get()?, domain, payload)
+}
+
+#[cfg(feature = "tls")]
+fn sign_with(tls: &crate::tls::NodeTls, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
     let key = sig::SecretKey::ed25519(&tls.signing_key());
     // Fails only for a key of another suite, or a backend that Ed25519 does not use.
     Some(sig::sign(domain, tls.fleet(), &key, payload).ok()?.to_base64())
@@ -1835,13 +1918,20 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         return Err(CallerError::Removed);
     }
     let env_bytes = match req.frame() {
+        // **Under `[tls]` bytes with no envelope are refused, also on their sender's own connection.** A client can have its gateway send them as a signal
+        // (`signal/emit`, `shard/emit`), and they leave on the gateway's connection: taken for a call, they would be the gateway's act. A node says with each call
+        // of its own that it is one ([`OwnCall`]), and those routes take no payload that says so ([`carries_caller_frame`]).
         Frame::Unframed(_) => {
-            if sender_promises_envelopes(ctx, req.sender()) {
+            if shows_who_calls(ctx) || sender_promises_envelopes(ctx, req.sender()) {
                 return Err(CallerError::Missing);
             }
             return Ok(None);
         }
         Frame::Malformed(why) => return Err(CallerError::Malformed(why.to_string())),
+        // The node's own act, unsigned: the way it came shows whose, or nothing does.
+        Frame::Framed { envelope, .. } if envelope.is_empty() => {
+            return if req.0.straight { Ok(None) } else { Err(CallerError::NotShown) };
+        }
         Frame::Framed { envelope, .. } => envelope,
     };
     let env: Envelope =
@@ -1996,6 +2086,11 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
     // counted as a late duplicate, so `caller_envelopes_replayed` stays a replay signal.
     let control = mycelium_core::control_lane::is_control_kind(req.kind());
     let count = |e: &CallerError| {
+        if matches!(e, CallerError::Missing | CallerError::NotShown) {
+            ctx.request_sends.not_shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(feature = "metrics")]
+            metrics::counter!("gossip_requests_sender_not_shown_total").increment(1);
+        }
         if control && matches!(e, CallerError::Replayed { .. }) {
             ctx.control_lane.stats.late_duplicates.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(feature = "metrics")]
@@ -2374,7 +2469,7 @@ mod tests {
             scope: crate::signal::SignalScope::Individual(sender.clone()),
             payload: buf.freeze(),
             sender: sender.clone(),
-            nonce: 7, process: 0, named: 0
+            nonce: 7, process: 0, named: 0, straight: true
         })
     }
 
@@ -2875,20 +2970,21 @@ mod tests {
         assert_eq!(plants, (Ok(Some(named)), Ok(None)));
     }
 
-    /// **The refusal a call is sent again for is recognised at every door that gives it, and nothing else is.**
+    /// **The refusals a call is sent again for are recognised at every door that gives them, and nothing else is.**
     #[test]
-    fn a_refusal_for_an_unknown_signer_is_recognised_at_each_door() {
-        let says = |v: serde_json::Value| refused_for_unknown_signer(v.to_string().as_bytes());
-        let (e, other) = (CallerError::UnknownSigner, CallerError::BadSignature);
-        let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
-            "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
-        let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
-        assert!(refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&e)), "rpc_rx and the serve stream");
-        assert!(says(mcp(&e)) && says(llm(&e)), "the tool loop and llm.invoke");
-        assert!(!refused_for_unknown_signer(&super::super::rpc::caller_refusal_body(&other)));
-        assert!(!says(mcp(&other)) && !says(llm(&other)));
-        assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": "unknown_signer"})), "a tool's own answer");
-        assert!(!refused_for_unknown_signer(b"unknown_signer") && !refused_for_unknown_signer(b""));
+    fn a_refusal_that_has_a_call_sent_again_is_recognised_at_each_door() {
+        for (e, other) in [(CallerError::UnknownSigner, CallerError::BadSignature), (CallerError::NotShown, CallerError::UnknownSigner)] {
+            let says = |v: serde_json::Value| refused_as(v.to_string().as_bytes(), &e);
+            let mcp = |e: &CallerError| serde_json::json!({"jsonrpc": "2.0", "id": 7,
+                "error": {"code": -32022, "message": format!("caller context refused: {e}"), "data": {"reason": e.code()}}});
+            let llm = |e: &CallerError| serde_json::json!({"error": "caller_context_refused", "detail": e.to_string()});
+            assert!(refused_as(&super::super::rpc::caller_refusal_body(&e), &e), "rpc_rx and the serve stream");
+            assert!(says(mcp(&e)) && says(llm(&e)), "the tool loop and llm.invoke");
+            assert!(!refused_as(&super::super::rpc::caller_refusal_body(&other), &e));
+            assert!(!says(mcp(&other)) && !says(llm(&other)));
+            assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": e.code()})), "a tool's own answer");
+            assert!(!refused_as(e.code().as_bytes(), &e) && !refused_as(b"", &e));
+        }
     }
 
     /// **What travels beside the statement can be neither taken out, put in nor changed.** The mandate, the gateway's `call:`

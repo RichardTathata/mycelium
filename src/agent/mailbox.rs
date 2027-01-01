@@ -53,6 +53,8 @@ use super::TaskCtx;
 /// An event received from a node's mailbox.
 pub struct MeshEvent {
     pub kind:    Arc<str>,
+    /// Who sent it, **as the event says**. Nothing proves it: an event is an entry of the shared store, and any member can write one in another's name. For
+    /// what must be known to come from a node, use a call ([`RpcRequest`](crate::RpcRequest)), or have the payload signed.
     pub sender:  NodeId,
     pub payload: Bytes,
     /// Packed HLC timestamp from the delivery key — useful for causal ordering.

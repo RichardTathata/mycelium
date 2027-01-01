@@ -319,7 +319,9 @@ async fn authorized_callers_judges_the_client_not_the_gateway_node() {
     framed.put_u16(forged_env.len() as u16);
     framed.put_slice(forged_env.as_bytes());
     framed.put_slice(b"hi");
-    let reply = rogue.service().rpc_call(provider.node_id().clone(), "guarded.echo", framed.freeze(), Duration::from_secs(10))
+    let forged = framed.freeze();
+    // As it is: `rpc_call` would take it for the payload of a call of the rogue's own.
+    let reply = crate::agent::rpc::rpc_call_framed(&rogue.task_ctx, provider.node_id().clone(), Arc::from("guarded.echo"), forged.clone(), Duration::from_secs(10))
         .await.expect("forged call still gets a reply");
     let reply = String::from_utf8(reply.to_vec()).unwrap();
     // Refused at the `rpc_rx` boundary itself (review finding 3): the provider loop never
@@ -327,10 +329,7 @@ async fn authorized_callers_judges_the_client_not_the_gateway_node() {
     assert!(reply.contains("caller context refused"), "forgery is refused as such: {reply}");
     // Even with an open allowlist a forged context is refused.
     *allow.lock().unwrap() = vec![];
-    let reply = rogue.service().rpc_call(provider.node_id().clone(), "guarded.echo",
-        { let mut b = BytesMut::new(); b.put_slice(&[0x00, b'G', b'W', b'C', crate::CALLER_CONTEXT_VERSION]);
-          b.put_u16(forged_env.len() as u16); b.put_slice(forged_env.as_bytes()); b.put_slice(b"hi"); b.freeze() },
-        Duration::from_secs(10)).await.expect("reply");
+    let reply = crate::agent::rpc::rpc_call_framed(&rogue.task_ctx, provider.node_id().clone(), Arc::from("guarded.echo"), forged, Duration::from_secs(10)).await.expect("reply");
     assert!(String::from_utf8(reply.to_vec()).unwrap().contains("caller context refused"));
     let _ = SignalScope::Cluster; // keep the import honest under cfg combinations
 

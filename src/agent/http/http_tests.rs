@@ -266,7 +266,7 @@ async fn signal_sse_data_carries_the_kind() {
             scope:   crate::signal::SignalScope::Cluster,
             payload: bytes::Bytes::from_static(b"kettle"),
             sender:  id.clone(),
-            nonce:   7, process: 0, named: 0
+            nonce:   7, process: 0, named: 0, straight: true
         };
         // The subscription registers when the stream is polled; deliver until an event arrives.
         let mut seen = String::new();

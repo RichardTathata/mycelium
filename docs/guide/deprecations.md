@@ -243,6 +243,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 313 | **an application under `[tls]` that builds a request itself as a signal** instead of calling `rpc_call`; code that builds a `Signal` | 3.0.0 | call `rpc_call` ([§313](#313-under-tls-a-call-counts-only-where-its-sender-is-shown-300)) | the literal only |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13906,3 +13907,19 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 313. Under `[tls]` a call counts only where its sender is shown (3.0.0)
+
+A provider took a call with no envelope for the act of the node it names, where that node serves no HTTP: what said otherwise was an entry of the shared store, which any member can
+write over. Now the connection or a signature shows it, or the call is refused: [whose call it is](09-security.md#whose-call-it-is).
+
+| | Without `[tls]` | With `[tls]` |
+|---|---|---|
+| a call by `rpc_call`, and all that is built on it | as before | as before for the application |
+| a request built by hand: a signal whose payload begins with a number, sent by `emit` | taken, as before | refused: `missing` |
+| `Signal` | has the field `straight`: the way it came shows its sender | the same |
+
+**Will the compiler tell me?** For a `Signal` literal only.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .rpc_requests.refused_sender_not_shown` stays as it is while your fleet works.
+- **Code:** `src/agent/gateway_caller.rs` (`OwnCall`, `verify_at`), `mycelium-core/src/connection.rs` (`straight`).

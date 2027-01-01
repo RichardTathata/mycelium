@@ -403,3 +403,6 @@ while let Some(event) = rx.recv().await {
 }
 // drop(handle) to cancel the watcher
 ```
+
+**`event.sender` is what the event says, and nothing proves it**: an event is an entry of the shared store, and any member can write one in another's name.
+For work that depends on who asked, use a call: under `[tls]` the node it came from is proven.

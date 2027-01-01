@@ -315,7 +315,7 @@ impl BulkTransport {
 
     /// Stages `payload` under `nonce` and returns a [`StagedGuard`] that
     /// removes the entry on drop (cancellation-safe cleanup).
-    fn stage(&self, nonce: u64, payload: Bytes) -> StagedGuard<'_> {
+    pub(crate) fn stage(&self, nonce: u64, payload: Bytes) -> StagedGuard<'_> {
         self.staging.pin().insert(nonce, payload);
         StagedGuard { nonce, staging: &self.staging }
     }
@@ -362,7 +362,7 @@ impl BulkTransport {
 
 // ── RAII guard ────────────────────────────────────────────────────────────────
 
-struct StagedGuard<'a> {
+pub(crate) struct StagedGuard<'a> {
     nonce:   u64,
     staging: &'a papaya::HashMap<u64, Bytes>,
 }
@@ -456,7 +456,14 @@ pub(crate) async fn bulk_call_ctx(
     // Stage the payload; _guard removes it on any exit (timeout, cancel, success).
     let _guard = ctx.bulk_transport.stage(nonce, payload);
 
-    let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
+    let mut ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
+    // Signed under `[tls]`, as every call of a node with a gateway is: whoever serves it is told who calls, and fetches from there.
+    if super::gateway_caller::shows_who_calls(ctx) {
+        let said = ticket.split_off(8);
+        let mut signed = BytesMut::from(&ticket[..]);
+        signed.put(super::gateway_caller::frame_self(ctx, &target, signal_kind::INVOKE_BULK, said));
+        ticket = signed.freeze();
+    }
 
     let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
     mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms, name);
@@ -529,8 +536,19 @@ where
     F: Fn(NodeId, Bytes) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Bytes> + Send + 'static,
 {
-    let Some(ticket) = decode_ticket(&sig.payload) else { return };
+    let req = super::rpc::RpcRequest::from(sig.clone());
+    let plain = {
+        let mut b = BytesMut::from(sig.payload.get(..8).unwrap_or_default());
+        b.put(req.payload());
+        b.freeze()
+    };
+    let Some(ticket) = decode_ticket(&plain) else { return };
+    // Each serve loop of this node reads every ticket: only the one that serves the kind judges it, once.
     if ticket.kind != kind.as_ref() { return; }
+    if super::gateway_caller::shows_who_calls(ctx) && let Err(e) = super::gateway_caller::verify_received(ctx, &req) {
+        warn!(kind = %ticket.kind, sender = %sig.sender, "bulk_serve: refused, nothing is fetched: {e}");
+        return;
+    }
     let nonce = ticket.nonce;
     let https = ticket.https;
     let url = fetch_url(&sig.sender, &ticket);

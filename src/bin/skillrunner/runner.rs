@@ -82,7 +82,7 @@ impl SkillRunner {
         let start = Instant::now();
         let nonce = req.nonce();
         // Item 7: the principal to attribute and authorise — a gateway client's principal when a
-        // verified caller context rides on the request, else the (signature-verified) sender node.
+        // verified caller context rides on the request, else the sender node, which `rpc_rx` has shown under `[tls]`.
         let caller = self
             .agent
             .request_principal(&req)
@@ -91,9 +91,9 @@ impl SkillRunner {
         let ns = self.skill.capability.ns.clone();
         let name = self.skill.capability.name.clone();
 
-        // Provider-side authorization (WS1, compliance feature). Under the tls
-        // identity the incoming RPC sender is signature-verified at the
-        // connection layer, so `req.sender()` is trustworthy here — the only
+        // Provider-side authorization (WS1, compliance feature). Under `[tls]`
+        // `rpc_rx` has shown whose call this is, by the connection it came on or by
+        // a signature, so `req.sender()` is proven here — the only
         // place `authorized_callers` can be *enforced* (the caller controls its
         // own resolve). Item 7: a gateway-dispatched call is judged by the
         // client's verified principal, never by the gateway node; a caller

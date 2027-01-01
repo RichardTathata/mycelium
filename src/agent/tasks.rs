@@ -541,7 +541,7 @@ pub(super) async fn run_gossip_shard(
     // An `Individual` frame that had no peer to go to (none was tried). This node's own waits for the forwarding set to
     // change; another node's ends here, and is counted.
     macro_rules! settle {
-        ($data:expr, $sender_hash:expr, $hint:expr, $name:expr, $since:expr, $until:expr, $reply:expr) => {
+        ($data:expr, $sender_hash:expr, $hint:expr, $name:expr, $since:expr, $until:expr, $reply:expr, $sealed:expr) => {
             if hand_offs == 0
                 && let ForwardHint::Individual(target) = &$hint
                 && target.id_hash() != $sender_hash
@@ -551,7 +551,7 @@ pub(super) async fn run_gossip_shard(
                 } else {
                     // It waits for the name if there is a road and no name for it; else for the road.
                     let nameless = $name == Some(CallName::AsKnown) && !targets.is_empty() && names.of(target).is_none();
-                    let f = ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), name: $name, nameless, since: $since, until: $until, reply: $reply };
+                    let f = ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), name: $name, nameless, since: $since, until: $until, reply: $reply, sealed: $sealed.clone() };
                     for gone in parked.park(f, nameless) { note_given_up!(&gone); }
                 }
             }
@@ -582,12 +582,12 @@ pub(super) async fn run_gossip_shard(
                 match retried {
                     Some(f) => Some((f, unsent.held_none())),
                     None => gossip_rx.recv().await.map(|((data, sender_hash, hint), held)| {
-                        let (hint, name, until, reply) = match hint {
-                            ForwardHint::Own(target, name, until) => (ForwardHint::Individual(target), Some(name), until, false),
-                            ForwardHint::Reply(target) => (ForwardHint::Individual(target), None, None, true),
-                            hint => (hint, None, None, false),
+                        let (hint, name, until, reply, sealed) = match hint {
+                            ForwardHint::Own(target, name, until, sealed) => (ForwardHint::Individual(target), Some(name), until, false, sealed),
+                            ForwardHint::Reply(target) => (ForwardHint::Individual(target), None, None, true, None),
+                            hint => (hint, None, None, false, None),
                         };
-                        (ParkedFrame { data, sender_hash, hint, name, nameless: false, since: None, until, reply }, held)
+                        (ParkedFrame { data, sender_hash, hint, name, nameless: false, since: None, until, reply, sealed }, held)
                     }),
                 }
             } => {
@@ -603,7 +603,7 @@ pub(super) async fn run_gossip_shard(
                     note_given_up!(&frame);
                     continue;
                 }
-                let ParkedFrame { data, sender_hash, hint, name, since, until, reply, .. } = frame;
+                let ParkedFrame { data, sender_hash, hint, name, since, until, reply, sealed, .. } = frame;
                 #[cfg(test)]
                 {
                     let pause = TEST_SHARD_PAUSE_MS.pin().get(&self_id.to_string()).copied();
@@ -679,20 +679,27 @@ pub(super) async fn run_gossip_shard(
                             send_to_peer!(target, data);
                         }
                     }
-                    settle!(data, sender_hash, hint, name, since, until, reply);
+                    settle!(data, sender_hash, hint, name, since, until, reply, sealed);
                     continue;
                 }
 
                 // **What relays are given** (`mycelium_core::process`): this node's own call under the name of the process it is for, or nothing,
-                // if it has none. Anything else goes as it is. `data` itself, with no name, is for the peer's own writer alone.
+                // if it has none. Anything else goes as it is. `data` itself, with no name, is for the peer's own writer alone. **A call that is not
+                // signed is signed here**, when it is turned to the relays, and the one that is not goes nowhere then: a name and a signature go together.
                 let by_relays = match (&name, &hint) {
                     (Some(name), ForwardHint::Individual(target)) => match name {
                         CallName::Process(p) | CallName::Again(p) => Some(*p),
                         CallName::StraightOnly => None,
                         CallName::AsKnown => names.of(target),
-                    }.map(|p| mycelium_core::framing::signal_for(&data, p)),
-                    _ => Some(data.clone()),
+                    }.map(Some),
+                    _ => Some(None),
                 };
+                let given = std::cell::OnceCell::new();
+                let relayed = || given.get_or_init(|| match (by_relays, &sealed) {
+                    (Some(Some(_)), Some(sealed)) => sealed.bytes(),
+                    (Some(Some(p)), None) => mycelium_core::framing::signal_for(&data, p),
+                    _ => data.clone(),
+                }).clone();
                 if by_relays.is_none()
                     && let ForwardHint::Individual(target) = &hint
                     && !(group_aware_forwarding && if targets.contains(target) || pinned_peers.pin().contains_key(target) {
@@ -715,17 +722,17 @@ pub(super) async fn run_gossip_shard(
                         // Never a dial to an address that only a frame named (`parked`).
                         nudge!(target);
                     }
-                    settle!(data, sender_hash, hint, name, since, until, reply);
+                    settle!(data, sender_hash, hint, name, since, until, reply, sealed);
                     continue;
                 }
-                // Empty: for the peer's own writer alone, if that writer began to back off since it was looked at above.
-                let relayed = by_relays.unwrap_or_default();
+                // None: for the peer's own writer alone, if that writer began to back off since it was looked at above.
+                let for_relays = by_relays.is_some();
 
                 // Without group-aware forwarding every frame goes to the whole set; but this node's own call to a peer outside it would end there.
                 let own_road = own_call && matches!(&hint, ForwardHint::Individual(t) if !targets.contains(t));
                 if !group_aware_forwarding && !own_road {
-                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && !relayed.is_empty()) {
-                        send_to_peer!(peer, relayed);
+                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && for_relays) {
+                        send_to_peer!(peer, relayed());
                     }
                 } else {
                     match &hint {
@@ -777,8 +784,8 @@ pub(super) async fn run_gossip_shard(
                                     if let Some(c) = calls.filter(|_| !in_set && !routed) { c.used(target); }
                                     // Its writer may give it up to the relays, and only a call that names its process may go there.
                                     let connected = peer_writers.pin().get(target).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
-                                    if !relayed.is_empty() && calls.is_some_and(|c| c.may_need_relays(target, connected)) {
-                                        send_to_peer!(target, relayed);
+                                    if for_relays && calls.is_some_and(|c| c.may_need_relays(target, connected)) {
+                                        send_to_peer!(target, relayed());
                                     } else {
                                         send_to_peer!(target, data);
                                     }
@@ -801,8 +808,8 @@ pub(super) async fn run_gossip_shard(
                                     // The target's own writer comes last: it needs something to redial for, and is given the
                                     // frame itself only if no relay took it. A relay's copy may reach the target's present
                                     // process before this node's dial reaches the next, which would run it again.
-                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && *p != target && !relayed.is_empty()) {
-                                        send_to_peer!(peer, relayed);
+                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && *p != target && for_relays) {
+                                        send_to_peer!(peer, relayed());
                                     }
                                     // A target's or a pin's writer redials on every node (§226). A route's only at the
                                     // frame's originator (lead's decision, PR 3b's Undialable cell): a relay holding
@@ -849,8 +856,8 @@ pub(super) async fn run_gossip_shard(
                                              flooding via relay (topology pressure — consider \
                                              peering RPC-heavy pairs directly)");
                                     }
-                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && !relayed.is_empty()) {
-                                        send_to_peer!(peer, relayed);
+                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && for_relays) {
+                                        send_to_peer!(peer, relayed());
                                     }
                                     if own_call && taken.get() > 0 {
                                         note_individual(IndividualDoor::LeftToRelays.of(about_names), target);
@@ -922,7 +929,7 @@ pub(super) async fn run_gossip_shard(
                         }
                     }
                 }
-                settle!(data, sender_hash, hint, name, since, until, reply);
+                settle!(data, sender_hash, hint, name, since, until, reply, sealed);
             }
             // After what is queued, which a stopping shard still hands on, and before the parked frames' waits.
             _ = shutdown_rx.wait_for(|v| *v) => break,
@@ -1167,6 +1174,17 @@ fn retire_links(
 ) {
     retire_peer_writer(peer_writers, peer, within);
     control_lane.evict(peer);
+}
+
+/// **Make this node's connections anew, after its key has changed**: each that stands is closed once its queue is written, and the next frame to the peer opens
+/// one under the new key. A connection in use would never end by itself, and under the old key it shows nothing of whose calls these are: the peer would refuse
+/// each, and have it again, signed.
+#[cfg(feature = "tls")]
+pub(super) fn remake_links(ctx: &super::TaskCtx, peer_writers: &papaya::HashMap<NodeId, WriterEntry>) {
+    let peers: Vec<NodeId> = peer_writers.pin().keys().cloned().collect();
+    for peer in &peers {
+        retire_links(peer_writers, &ctx.control_lane, peer, Duration::from_millis(ctx.config.handshake_timeout_ms));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2642,7 +2660,7 @@ mod shard_drop_tests {
             ttl: 5, nonce, from: 1, to: 0, sender: NodeId::new("127.0.0.1", 8).unwrap(),
             scope: crate::signal::SignalScope::Individual(target.clone()), kind: Arc::from("k"), payload: Bytes::new(), hlc_seq: None,
         });
-        let own = |s: &Shard, nonce, name| s.txs.try_send_counted(0, "t", (call(nonce), own_hash(), ForwardHint::Own(target.clone(), name, None)));
+        let own = |s: &Shard, nonce, name| s.txs.try_send_counted(0, "t", (call(nonce), own_hash(), ForwardHint::Own(target.clone(), name, None, None)));
         let to = |f: Bytes| (mycelium_core::framing::signal_is_for(&f), f[5]);
         let drain = |rx: &mut mpsc::Receiver<Bytes>| { let mut v = Vec::new(); while let Ok(f) = rx.try_recv() { v.push(to(f)); } v };
 
@@ -2725,7 +2743,7 @@ mod shard_drop_tests {
         let s = shard_with(vec![], &[], 0, false);
         let now = mycelium_core::sim_seam::mono_now_ns();
         for (frame, waits_ms) in [(&b"gone"[..], 50u64), (&b"waits"[..], 60_000)] {
-            s.txs.try_send_counted(0, "t", (Bytes::from_static(frame), own_hash(), ForwardHint::Own(target.clone(), CallName::AsKnown, Some(now + waits_ms * 1_000_000))));
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(frame), own_hash(), ForwardHint::Own(target.clone(), CallName::AsKnown, Some(now + waits_ms * 1_000_000), None)));
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         while s.lost.at(super::IndividualDoor::NoRoute) == 0 {

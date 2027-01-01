@@ -1252,6 +1252,12 @@ pub async fn handle_connection(
                     continue;
                 }
                 stamp_alive(&task_ctx, sender.id_hash());
+                // A request with no signature counts on its sender's own connection alone, and only while the key that made the connection is the
+                // sender's: a session outlives the end of its key.
+                #[cfg(feature = "tls")]
+                let straight = tls.is_none() || addressed_here && its_own() && session_key.as_ref().is_some_and(|k| task_ctx.trusted_keys(&sender).contains(k));
+                #[cfg(not(feature = "tls"))]
+                let straight = true;
                 // The two kinds about names end here, for no handler and no relay.
                 if addressed_here && is_question {
                     crate::ops::emit_answer(&task_ctx, Arc::from(crate::process::PROCESS_IS), sender, from, task_ctx.names.answer(&[]));
@@ -1261,7 +1267,7 @@ pub async fn handle_connection(
                     // A call of this node's waits for it, and is told; or this node asked. Else it is any member's word, and changes nothing by itself.
                     let name = payload.clone();
                     let told = task_ctx.reply_interceptor.as_ref()
-                        .is_some_and(|claim| claim(&Signal { kind, scope, payload, sender: sender.clone(), nonce, process: from, named: to }));
+                        .is_some_and(|claim| claim(&Signal { kind, scope, payload, sender: sender.clone(), nonce, process: from, named: to, straight }));
                     if told {
                         task_ctx.names.turned_away.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     } else if !task_ctx.names.answered_question(&sender, from, &name)
@@ -1301,7 +1307,7 @@ pub async fn handle_connection(
                     if admit {
                         let raw_signal = Signal {
                             kind: Arc::clone(&kind), scope: scope.clone(),
-                            payload: payload.clone(), sender: sender.clone(), nonce, process: from, named: to,
+                            payload: payload.clone(), sender: sender.clone(), nonce, process: from, named: to, straight,
                         };
                         // When ordered delivery is enabled and the signal carries an
                         // hlc_seq, route through the reorder buffer; otherwise deliver
