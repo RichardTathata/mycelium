@@ -47,6 +47,7 @@
 "docs/examples/replay-a-bundle.md" = { state = "refreshed", fate = "new" }
 "docs/examples/fridge-board.md" = { state = "refreshed", fate = "new" }
 "docs/examples/two-doors.md" = { state = "refreshed", fate = "new" }
+"docs/examples/first-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/fleet-reasoning.md" = { state = "refreshed", fate = "new" }
 "docs/examples/guardrail-fleet.md" = { state = "refreshed", fate = "new" }
@@ -293,6 +294,7 @@
 "mycelium-wiki/examples/wiki_council_viz.html" = { state = "old", fate = "kept" }
 "strands-session-mycelium/README.md" = { state = "old", fate = "kept" }
 "templates/README.md" = { state = "old", fate = "kept" }
+"templates/seed-library/README.md" = { state = "refreshed", fate = "new" }
 "templates/governed-call-py/README.md" = { state = "old", fate = "kept" }
 "templates/governed-call/README.md" = { state = "old", fate = "kept" }
 "templates/two-domains/README.md" = { state = "old", fate = "kept" }

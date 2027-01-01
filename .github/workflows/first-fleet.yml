@@ -1,0 +1,44 @@
+# The first example, timed: every command of docs/examples/first-fleet.md, the download included, against a published
+# release, on a machine with no compiler. The page says fifteen minutes; this job is what holds it to that.
+#
+# It runs when a Release workflow for a tag has succeeded, and by hand against any tag. A release candidate counts.
+name: First fleet
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to run the page against, e.g. v3.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  first-fleet:
+    name: The first example in fifteen minutes (published programs)
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      REPO: ${{ github.repository }}
+    steps:
+      # The page as it was at that tag: it is what a reader of that release follows.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+          persist-credentials: false
+      - name: The page, from the download to the last command
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$TAG is no release tag"; exit 1; }
+          start=$(date +%s)
+          FIRST_FLEET_RELEASE="https://github.com/$REPO/releases/download/$TAG" examples/first_fleet/ci_smoke.sh
+          took=$(( $(date +%s) - start ))
+          echo "The first example against $TAG: $took s of machine time; the page promises 15 minutes." | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$took" -lt 900 ] || { echo "::error::the page promises fifteen minutes and took $took s"; exit 1; }

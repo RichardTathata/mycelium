@@ -1,0 +1,5 @@
+# desk — the library's front desk: the published node, which hosts nothing and asks for what it lacks.
+profile = "dev"              # requires nothing; `mycelium doctor desk.toml` says what that leaves open
+bind_address = "127.0.0.1"
+bind_port = 7960
+http_port = 8360             # its gateway, on this machine only

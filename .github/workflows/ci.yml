@@ -737,6 +737,17 @@ jobs:
       - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example repair_manuals
       # Two hosts that do not install, each reason read from its decision trace; then one unit file mended.
       - run: scripts/example-case.sh cargo run -p mycelium-wasm-host --example why_not_installed
+      # The first example, as its page says it: every command of docs/examples/first-fleet.md but the download, with the
+      # programs of this checkout. first-fleet.yml runs the page whole against a published release.
+      - name: The first example's page, command by command
+        run: |
+          set -euo pipefail
+          cargo build -p mycelium-wasm-host --bins --features stem,gateway,llm,object_store,compliance
+          cargo build --bin mycelium --features cli,tls,compliance,llm
+          examples/first_fleet/ci_smoke.sh target/debug
+      # The sample component the Release publishes (docs/examples/first-fleet.md) is the one its source builds: a reader
+      # reads that source and the dependencies in its lock file, and signs these bytes.
+      - run: bash mycelium-wasm-host/tests/fixtures/seeds-lookup-component/build.sh --check
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored
       # The stem node binary (design-time-tooling.md §13): opt-in feature, so check it explicitly.
@@ -1870,6 +1881,7 @@ jobs:
           bash scripts/example-case.sh --list
           bash scripts/ops-console-render.sh --list
           ./scripts/with-pyyaml.sh scripts/test-check-example-matrix.py --list
+          bash examples/first_fleet/ci_smoke.sh --list
           bash mycelium-blackboard/ci_smoke.sh --list
           bash mycelium-wiki/ci_smoke.sh --list
           bash mycelium-reason/ci_smoke.sh --list

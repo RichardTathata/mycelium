@@ -14,7 +14,7 @@ ST3 = { chapter = 1, name = "`mycelium init`: a project to start from", features
 ST4 = { chapter = 1, name = "`mycelium doctor`: what a node enforces, before it starts", features = ["doctor"], surfaces = ["cli:doctor"], examples = ["first_fleet"] }
 ST5 = { chapter = 1, name = "`mycelium skills get fleet`: the guide for a coding agent", features = ["agent-guide"], surfaces = ["cli:skills"], examples = ["first_fleet"] }
 ST6 = { chapter = 1, name = "Choose what is built in", examples = ["operators_morning"] }
-KV1 = { chapter = 2, name = "Shared state that every node holds: the later write wins, and gaps repair themselves", features = ["gossip-kv"], surfaces = ["route:/gateway/kv", "route:/gateway/kv/keys", "py:get", "py:set", "py:delete", "py:keys", "py:scan_prefix", "ts:get", "ts:set", "ts:delete", "ts:keys", "ts:scanPrefix"], examples = ["hello_mesh", "conway", "first_fleet", "fridge_board"] }
+KV1 = { chapter = 2, name = "Shared state that every node holds: the later write wins, and gaps repair themselves", features = ["gossip-kv"], surfaces = ["route:/gateway/kv", "route:/gateway/kv/keys", "py:get", "py:set", "py:delete", "py:keys", "py:scan_prefix", "ts:get", "ts:set", "ts:delete", "ts:keys", "ts:scanPrefix"], examples = ["hello_mesh", "conway", "fridge_board"] }
 KV2 = { chapter = 2, name = "Entries that expire", examples = ["fridge_board"] }
 KV3 = { chapter = 2, name = "A limit on the size of a write, refused by name", examples = ["fridge_board"] }
 KV4 = { chapter = 2, name = "State that survives a restart", features = ["persistence"], examples = ["receipt_ladder", "fridge_board", "pledge_receipts"] }
@@ -47,10 +47,10 @@ AG7 = { chapter = 4, name = "The contract net: announce, offer, award, report", 
 GC1 = { chapter = 5, name = "Finding who can do something", features = ["capability-discovery"], surfaces = ["route:/gateway/capability/*", "route:/gateway/demand", "py:advertise_capability", "py:resolve_capability", "py:demand", "ts:advertiseCapability", "ts:resolveCapability", "ts:demand"], examples = ["hello_capability", "first_fleet"] }
 GC2 = { chapter = 5, name = "Groups that form around a capability", examples = ["elastic_intent"] }
 GC3 = { chapter = 5, name = "The stem: a generic host", features = ["stem"], surfaces = ["bin:mycelium-stem"], examples = ["first_stem_fleet", "first_fleet", "provisioning"] }
-GC4 = { chapter = 5, name = "Installing what is asked for and missing", features = ["demand-provisioning"], examples = ["provisioning", "first_stem_fleet"] }
-GC5 = { chapter = 5, name = "The signed catalogue, and the peer cache", features = ["signed-catalogue"], examples = ["catalog", "first_stem_fleet"] }
+GC4 = { chapter = 5, name = "Installing what is asked for and missing", features = ["demand-provisioning"], examples = ["first_fleet", "provisioning", "first_stem_fleet"] }
+GC5 = { chapter = 5, name = "The signed catalogue, and the peer cache", features = ["signed-catalogue"], examples = ["first_fleet", "catalog", "first_stem_fleet"] }
 GC6 = { chapter = 5, name = "Publishing a component", features = ["artifact-library"], surfaces = ["route:/gateway/artifacts/publish", "py:artifacts", "ts:artifacts", "bin:mycelium-artifact"], examples = ["model_deploy", "repair_manuals"] }
-GC7 = { chapter = 5, name = "Presence bands: floors and ceilings", features = ["presence-bands"], examples = ["first_stem_fleet", "first_fleet"] }
+GC7 = { chapter = 5, name = "Presence bands: floors and ceilings", features = ["presence-bands"], examples = ["first_stem_fleet"] }
 GC8 = { chapter = 5, name = "Trying a new version in its shadow before accepting it", features = ["shadow-acceptance"], examples = ["provisioning"] }
 GC9 = { chapter = 5, name = "Programs started from a declaration", features = ["declared-activation"], examples = ["model_deploy", "repair_manuals"] }
 GC10 = { chapter = 5, name = "Programs confined to what they need", features = ["confined-activations"], examples = ["repair_manuals"] }
@@ -141,7 +141,6 @@ EX16 = { chapter = 10, name = "What each adapter carries", features = ["adapter-
 
 # Examples still to be written, with the programs they take in. A name leaves this list when it is in the matrix.
 [planned]
-first_fleet = "from the published program to a fleet that installs what it lacks; takes the place of hello_capability as the first step"
 pledge_receipts = "donation pledges and their receipts; takes in receipt_ladder"
 seed_exchange_calls = "seed libraries answer each other"
 pantry_approvals = "a supervisor approves a restock"

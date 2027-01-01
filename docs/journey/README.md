@@ -6,7 +6,7 @@ watch or run, and the page that explains the idea.
 
 | Chapter | What you learn | Watch or run | Read |
 |---|---|---|---|
-| 1. A fleet that grows | A missing capability is installed, and restored when its provider stops | [A stem fleet](../examples/first-stem-fleet.md) | [Start here](../start-here.md) |
+| 1. A fleet that grows | A missing capability is installed, and restored when its provider stops | [A fleet that grows, in fifteen minutes](../examples/first-fleet.md), then [a stem fleet](../examples/first-stem-fleet.md) | [Start here](../start-here.md) |
 | 2. Share state | Nodes hold the same facts with no server between them | [Three fridges, one list](../examples/fridge-board.md) | [Gossip KV](../develop/sharing-state.md) |
 | 3. Signal | A message reaches everyone, a group or one node, and a busy node may turn it down | [Tell everybody, some, or one](../examples/ride-share-signals.md), [pass over a depot that is full](../examples/stigmergy.md) | [Signals](../develop/events-and-scopes.md) |
 | 4. Agree | One job has one owner, and everybody can check why | [Who steers the battery](../examples/battery-dispatch.md), [six food pickups](../examples/redistribution-cn.md) | [Consensus](../develop/agreeing.md), [commitments](../guide/24-commitments.md) |
