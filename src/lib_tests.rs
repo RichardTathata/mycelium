@@ -2623,6 +2623,13 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
     cfg.require_identity_proofs = GossipConfig::default().require_identity_proofs;
 }
 
+/// Every member refuses a record of a node whose certificate does not name it, so none is passed on: B learns C's key by a link of its own to C, which it
+/// makes once it knows C. SWIM told it of C before it took only nodes whose certificate is held; now A's Ping does, at a tick.
+#[cfg(feature = "tls")]
+fn a_tick_a_second(cfg: &mut GossipConfig) {
+    cfg.health_check_interval_secs = 1;
+}
+
 /// **A node whose certificate does not name it is trusted for nothing** (3.0; the legacy class is closed for every CA).
 /// C runs on a certificate that names its host alone. Before, B trusted C's retained key set, which a member could write
 /// into: with `require_identity_proofs` off, a key A put into C's identity signed as C. Now no key signs as C at B,
@@ -2630,7 +2637,7 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-legacy", false, proofs_by_default, |cfg, n| {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes_all("s-legacy", false, a_tick_a_second, proofs_by_default, |cfg, n| {
         proofs_by_default(cfg, n);
         legacy_certificate_for(cfg, n);
     }).await;
@@ -2727,7 +2734,7 @@ async fn rotation_does_not_launder_a_poisoned_bare_identity_into_the_history() {
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_double_rotation_keeps_the_original_key_in_the_published_history() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-dblrot", false, proofs_by_default, |cfg, n| {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes_all("s-dblrot", false, a_tick_a_second, proofs_by_default, |cfg, n| {
         proofs_by_default(cfg, n);
         legacy_certificate_for(cfg, n);
     }).await;
