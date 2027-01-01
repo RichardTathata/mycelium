@@ -795,7 +795,7 @@ export class MyceliumAgent {
    * ({@link shownFromRecord}) — signed inside the decision with `signer`, sent beside it without, which a gateway from 2.46.0 refuses. The node compares
    * them with its own record and refuses a difference by name (409 `decision_names_another_request`), so a record
    * rewritten after it was read here is not the one decided; one disagreeing with itself is 409 `unreadable_request`.
-   * The ids-only form is deprecated: a gateway after I7-S refuses it (403 `decision_names_nothing`). With `signer` — a {@link ClientSigner} for a principal holding a client certificate and `grant:issue` at
+   * With `signer` — a {@link ClientSigner} for a principal holding a client certificate and `grant:issue` at
    * the node — the decision is signed (identity-and-lifecycle I3): the node records the signer as its actor, so this
    * client's own bearer needs only `grant:relay`. It is addressed to `node`, read from `GET /health` when not given;
    * `agent` is then the holder's principal, as the pending list names it.
@@ -827,26 +827,10 @@ export class MyceliumAgent {
    *   node's stands beside the request); 503 `not_durable` (not on disk — the WAL or the node's decision journal; the
    *   request is still pending — retry); 500 `serialise`.
    */
-  async grantDecide(record: PendingGrant | GrantEvent, decision: "issue" | "refuse", options?: GrantDecideOptions): Promise<GrantAnswer>;
-  /**
-   * @deprecated Names nothing of what was decided on, and a gateway after identity-and-lifecycle I7-S refuses it
-   * (`decision_names_nothing`) unless its operator sets `gateway_accept_unnamed_decisions`: pass the pending record,
-   * `grantDecide(record, decision)`.
-   */
-  async grantDecide(agent: string, request: string, decision: "issue" | "refuse", options?: GrantDecideOptions): Promise<GrantAnswer>;
-  async grantDecide(
-    first: PendingGrant | GrantEvent | string,
-    second: string,
-    third?: "issue" | "refuse" | GrantDecideOptions,
-    fourth?: GrantDecideOptions,
-  ): Promise<GrantAnswer> {
-    let agent: string, request: string, decision: string, options: GrantDecideOptions, shown: Shown | undefined;
-    if (typeof first === "string") {
-      [agent, request, decision, options, shown] = [first, second, third as string, fourth ?? {}, undefined];
-    } else {
-      if (typeof first.agent !== "string" || typeof first.request !== "string") throw new Error("a request record names its agent and request");
-      [agent, request, decision, options, shown] = [first.agent, first.request, second, (third as GrantDecideOptions | undefined) ?? {}, shownFromRecord(first as Record<string, unknown>)];
-    }
+  async grantDecide(record: PendingGrant | GrantEvent, decision: "issue" | "refuse", options: GrantDecideOptions = {}): Promise<GrantAnswer> {
+    const { agent, request } = record;
+    if (typeof agent !== "string" || typeof request !== "string") throw new Error("a request record names its agent and request");
+    const shown = shownFromRecord(record as Record<string, unknown>);
     if (decision !== "issue" && decision !== "refuse") throw new Error('decision must be "issue" or "refuse"');
     const signed = options.signer
       ? options.signer.signGrantDecision(options.node ?? (await this.nodeId), agent, request, decision, {
@@ -859,7 +843,7 @@ export class MyceliumAgent {
       decision,
       ...(options.ttlSecs !== undefined ? { ttl_secs: options.ttlSecs } : {}),
       ...(options.reason !== undefined ? { reason: options.reason } : {}),
-      ...(signed ? { signed } : shown ? { shown } : {}),
+      ...(signed ? { signed } : { shown }),
     })) as GrantAnswer;
   }
 

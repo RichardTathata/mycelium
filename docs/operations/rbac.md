@@ -294,8 +294,8 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **Answering.** `POST /gateway/grants/{agent}/{request}` with `{"decision": "issue" | "refuse", "ttl_secs": …,
   "reason": …, "signed": {…}}` — the decider's signature, over the terms and over what it read from the pending row
   (`signed.shown`: the tool, resource, arguments digest and expiry). The SDKs build it from the row, given a signer.
-  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing` by
-  default. `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
+  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing`.
+  `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
   `409 already_answered`, `409 not_a_member` (an agent on no member node this gateway knows), `410 expired`.
 - **Signed decisions.** A supervisor with a client certificate signs its answer (`"signed": {...}`, the SDKs'
   `signer=`), and the node records the signer as the actor; a client carrying it needs only `grant:relay`. The
@@ -306,9 +306,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **A decision names what it was made on** (identity-and-lifecycle I7-S, 2.41.0). An issue or refusal names the
   request record's tool, resource, digest and expiry — inside `signed` (the
   SDKs' `grant_decide(record, …)` with a `signer`) — and the node refuses one its own record contradicts (`409
-  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`); for one release
-  [`gateway_accept_unnamed_decisions`](../reference/configuration.md#gateway_accept_unnamed_decisions) admits the
-  latter, counted (`grant_decisions_unnamed`). Upgrade the gateways before the deciders ([grants](../features/grants.md)).
+  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`; [grants](../features/grants.md)).
 - **A person's consent** (identity-and-lifecycle I7; in every build since the registered IANA PEN 67762, `deprecations.md` §196). A developer's
   [consent principal](../features/consent-certificates.md), `consent:{issuer}/{name}`, signs decisions with a P-256
   key and holds `grant:issue` only through

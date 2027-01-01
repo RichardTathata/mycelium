@@ -644,13 +644,10 @@ protected kind — is thrown, never reported as `"timeout"`.
 
 `grantsPending()` reads `GET /gateway/grants/pending` (`grant:read`) and `grantDecide(record, "issue" | "refuse", {
 ttlSecs, reason })` posts the answer to `POST /gateway/grants/{agent}/{request}` (`grant:issue`), `record` a row of
-`grantsPending()` or a `grant_request` event: since 0.2.10 the decision **names what it was made on** — the record's
+`grantsPending()` or a `grant_request` event: the decision **names what it was made on** — the record's
 tool, resource, digest and expiry (`shownFromRecord`) — and the node refuses it if its own record says otherwise
-(`decision_names_another_request`). The ids-only `grantDecide(agent, request, decision)` is `@deprecated`: a gateway
-after identity-and-lifecycle I7-S refuses it (`decision_names_nothing`) unless its operator sets
-`gateway_accept_unnamed_decisions`. Upgrade the gateways first: one before I7-S refuses a signed decision naming the
-block, and **admits a bearer's `shown` while ignoring it** (no comparison);
-issuing is itself an action the node's evaluator decides, so a refusal is the route's 403, and 409 `not_a_member`
+(`decision_names_another_request`).
+Issuing is itself an action the node's evaluator decides, so a refusal is the route's 403, and 409 `not_a_member`
 names an agent on no member node this gateway knows. `grantsIssued(request)` says what became of a request, one row for each holder (`live`, `ended`,
 `revoked`, `barred`, `issued_elsewhere` …), for a supervisor about to revoke. Two refusals of an issue are not for a retry: `malformed_request_id` and
 `revocation_key_taken`; after the second the agent asks again. A node's grant is presented by its holder, the agent's node; a client's own grant by the client (below). `grantRevoke(agent, request, {

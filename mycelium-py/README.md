@@ -289,11 +289,9 @@ wrong key and a proof over other arguments look the same to the gateway, which s
 `grants_pending()` reads `GET /gateway/grants/pending` (`grant:read`) — every unanswered request this node holds — the records gossip, so the fleet's, not only this node's agents' —
 oldest first — and `grant_decide(record, "issue" | "refuse", ttl_secs=…, reason=…)` posts the answer to
 `POST /gateway/grants/{agent}/{request}` (`grant:issue`), `record` a row of `grants_pending()` or a `grant_request`
-event: since 0.2.16 the decision **names what it was made on** — the record's tool, resource, digest and expiry
+event: the decision **names what it was made on** — the record's tool, resource, digest and expiry
 (`shown_from_record`) — and the node refuses it if its own record says otherwise (`decision_names_another_request`).
-The ids-only `grant_decide(agent, request, decision)` is deprecated: a gateway after identity-and-lifecycle I7-S
-refuses it (`decision_names_nothing`) unless its operator sets `gateway_accept_unnamed_decisions`. Upgrade the gateways first: one before I7-S refuses a
-signed decision naming the block, and **admits a bearer's `shown` while ignoring it** (no comparison); issuing is itself an action the node's evaluator decides,
+Issuing is itself an action the node's evaluator decides,
 so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. `grants_issued(request)` says what became of a
 request, one row for each holder (`live`, `ended`, `revoked`, `barred`, `issued_elsewhere` …), for a supervisor about to revoke. Two refusals of an issue are not for a retry:
 `malformed_request_id` and `revocation_key_taken`; after the second the agent asks again. A node's

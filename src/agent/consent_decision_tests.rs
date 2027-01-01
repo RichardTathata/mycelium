@@ -166,11 +166,8 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     let dir = scratch("consent-decide");
     let http_port = alloc_port();
     let unit = unit_with(&decides(RICHARD, ""));
-    // The service's two bodies below name nothing of what was seen (a pre-I7 body, and one naming only `service`):
-    // admitted here under the one-release opt-out (I7-S, D2), so the grade they are recorded with is what is tested.
     let a = started_with(&dir, http_port, None, &unit, |cfg| {
         cfg.gateway_consent_principals = consent_table(&["richard"]);
-        cfg.gateway_accept_unnamed_decisions = true;
     })
     .await;
     let _ = forecaster_key(&a, &dir);
@@ -179,14 +176,14 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     let certificate = key.enrol(&a, &dir, "richard", "consent-richard", ConsentGrade::Tty);
     let certificate_issued = mycelium_core::tls::consent_identity(&certificate).and_then(|id| id.issued_ms).expect("the certificate's issuance");
     let node = a.node_id().to_string();
-    let requests = ask(http_port, 3).await;
+    let requests = ask(http_port, 2).await;
 
     let issued = post_decision(http_port, "relay-secret", &requests[0], issue_body(key.sign(RICHARD, &node, &requests[0], "issue", Some(600), None, Some("tty")))).await;
     let revoked = post_revoke(http_port, "relay-secret", &requests[0], serde_json::json!({"reason": "season over", "signed": key.sign(RICHARD, &node, &requests[0], "revoke", None, Some("season over"), Some("tty"))})).await;
     let now = mycelium_core::sim_seam::wall_now_ms();
-    let plain = post_decision(http_port, "relay-secret", &requests[1], issue_body(crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now))).await;
-    let named = crate::sign_grant_decision_graded(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, Some("service"));
-    let named = post_decision(http_port, "relay-secret", &requests[2], issue_body(named)).await;
+    let seen = asked_block(&requests[1]).expect("asked here");
+    let named = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now, &seen);
+    let named = post_decision(http_port, "relay-secret", &requests[1], issue_body(named)).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -205,16 +202,15 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     assert!(!body.verify_signature(a.fleet_id().unwrap(), "issue", Some(601), None), "another term re-verified");
     let revocation = decided(&journal, "grant.revoke", RICHARD);
     assert_eq!((revocation.len(), &revocation[0].signed_decision.clone().unwrap_or_default()["signed_with"]), (1, &operator_tty), "REVOCATION RECORD");
-    assert_eq!((plain.0, named.0), (200, 200), "{} / {}", plain.1, named.1);
+    assert_eq!(named.0, 200, "{}", named.1);
     let by_service: Vec<_> = decided(&journal, "grant.issue", DECIDER).iter().map(|r| r.signed_decision.clone().unwrap_or_default()).collect();
-    assert_eq!(by_service.len(), 2);
+    assert_eq!(by_service.len(), 1);
     for kept in &by_service {
         let w = &kept["signed_with"];
         assert_eq!((w["key"].as_str(), w["grade"].as_str(), w["grade_source"].as_str()), (Some("ed25519"), Some("service"), Some("certificate_scheme")), "SERVICE: {kept}");
         assert!(w["certificate_issued_ms"].as_u64().is_some_and(|t| t > 0) && w.get("certificate_sha256").is_none(), "SERVICE CERTIFICATE: its issuance, and no digest (the certificate is not read): {kept}");
     }
-    assert_eq!(by_service.iter().filter(|k| k["signed"]["grade"] == "service").count(), 1, "one body named `service`, one named no grade");
-    assert_eq!(by_service.iter().filter(|k| k["signed"].get("grade").is_none()).count(), 1, "a body naming no grade is kept as it was sent");
+    assert_eq!(by_service[0]["signed"]["grade"], "service", "as it was sent");
 }
 
 /// **The grade is the certificate's, inside the signature** (I7 exit 5), on the verifier itself. Three consent
@@ -299,7 +295,7 @@ async fn a_decision_names_the_grade_its_certificate_carries_and_a_relay_cannot_a
     let now = mycelium_core::sim_seam::wall_now_ms();
     let by_service = |grade: Option<&str>| crate::sign_grant_decision_graded(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, "r1", "issue", Some(600), None, now, grade);
     // Since I7-S a service's issue names what it saw: a body naming nothing — pre-I7, or naming only `service` — is
-    // refused by default (D2), and one naming the block under `service` is recorded `service`.
+    // refused, and one naming the block under `service` is recorded `service`.
     for (what, grade) in [("a pre-I7 body", None), ("naming service, and nothing seen", Some("service"))] {
         let got = verified(&a, &by_service(grade), "r1");
         if refusal(&got) != "decision_names_nothing" {

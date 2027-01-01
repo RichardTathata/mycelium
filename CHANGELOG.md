@@ -110,6 +110,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
   `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
   TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **Breaking: no grant decision is admitted that names nothing of what its decider saw.** The setting `gateway_accept_unnamed_decisions` is gone: `true` in a
+  file is refused at load, and the refusal of such a decision (`decision_names_nothing`) says what is missing. Gone with it: the counters
+  `grant_decisions_unnamed` and `mycelium_gateway_decisions_unnamed_total`, and in both SDKs `grant_decide(agent, request, decision)`. Pass the pending
+  request: `grant_decide(record, decision)`.
 - **A federated call that your own gateway refuses says that nothing was sent**, whatever refused it: `sent: false` and `delivery: none` now come with a
   missing bearer or scope, a body it cannot read, a missing field and an unknown partner too. An SDK raised `DeliveryUnknown` for these. And a
   `POST /gateway/federation/connect` that asked a silent gateway no longer says so because another one was refused here.

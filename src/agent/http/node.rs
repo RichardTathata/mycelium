@@ -398,9 +398,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // Grant decisions answered with no decider's signature: none since §9 O6 refuses one, and kept at zero so a
         // dashboard does not break on a missing key. The refusals are `grant_decisions_refused.decision_unsigned`.
         body["grant_decisions_unsigned"] = json!(0);
-        // Identity-and-lifecycle I7-S: decisions answered naming nothing (under the one-release opt-out), and those
-        // refused because what they name is not this node's record.
-        body["grant_decisions_unnamed"] = json!(u.decisions_unnamed.load(std::sync::atomic::Ordering::Relaxed));
+        // Identity-and-lifecycle I7-S: decisions refused because what they name is not this node's record.
         body["grant_decisions_naming_another"] = json!(u.decisions_naming_another.load(std::sync::atomic::Ordering::Relaxed));
         // Identity-and-lifecycle §9 O5: issues refused because the record's arguments hash to no RFC 8785 digest it names.
         body["grant_issues_arguments_unverified"] = json!(u.issues_arguments_unverified.load(std::sync::atomic::Ordering::Relaxed));
