@@ -1129,7 +1129,7 @@ pub(super) async fn gw_overlay_emit_reliable(
         // #865's review). This route does answer the gateway's other refusals before sending as 4xx/5xx
         // (`dispatch_refused`), so `503 not_sent` here, telling a caller a retry is safe, is a possible follow-up
         // (`docs/design/gateway-own-flood.md`). `GET /stats` `rpc_requests.not_sent` counts it.
-        Err(GatewayDispatchError::NotSent) => Json(json!({ "ack": "timeout" })).into_response(),
+        Err(GatewayDispatchError::NotSent | GatewayDispatchError::Busy) => Json(json!({ "ack": "timeout" })).into_response(),
         Err(e) => dispatch_refused(e),
     }
 }

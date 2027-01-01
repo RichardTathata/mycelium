@@ -486,16 +486,26 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     `.refused`. The journal is not compacted: a member that never stops makes it grow by about 8 MB an hour, or 64 MB with the longest keys.
   - **What `200` says:** this node has ended the grant and stopped work under it here, its disk has the revocation, and the store
     held both records when it read them back. `stands` names what is at each: `signed`; for `revoked` also `deletion`, where the node's store
-    is full (`max_store_entries`) and took no new value: a door refuses on that too, and the signed record follows when there is room. **It does not say that a provider knows.** That takes as long as the message, and a provider that is
+    is full (`max_store_entries`) and took no new value: a door refuses on that too, and the signed record follows when there is room. **It does not say that a provider knows.** The answer may take as
+    long as the limits of its synced writes together ([`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) for each); the grant is
+    ended at this node before the first of them. That a provider knows takes as long as the message, and a provider that is
     away learns of it when it is back. `503 superseded` says that a member keeps writing over the records; the detail says
     whether the grant is refused all the same. `507 store_full`: the checkpoint was deleted too, and a deletion at `…/revoked` is all there
     is. New calls are refused; work under way at another node goes on until the signed record has room, which the node keeps trying.
     `503 not_durable`: the log on this node's disk did not take it. The node has ended the grant all the same and sent the revocation to the
     others. Repeat it until the disk takes it; the detail says whether the decision journal has it, without which a restart before then
     may forget it here.
-  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes. **While a member writes over the
-    grant's records without a pause, a provider may not get to read that signature**: the work may then go on until the member stops, or the
-    grant ends, an hour after its issue at most. *Not built.*
+  - **Work under way** is stopped by the issuing node's signature alone, not by what a member writes. A provider reads
+    it as it arrives ([`read_on_arrival`](../../src/agent/grant_revocations.rs)), so a member that writes over it at once, or holds the key with a
+    later stamp, or fills the provider's store, does not keep the work going. **What it still can:** fill the queue of 1,024 before its one reader, by
+    sending records in the form of a revocation faster than that verifies them, about 25,000 a second, or in the moment in which a busy machine does not let it run.
+    That is counted (`/stats` `kv_arrivals_missed`), and the provider then reads the signature from the store, if it still stands there, or
+    when the issuing node writes it again. Where a member holds the key with a later stamp it never stands there, and without this reader nothing
+    stops the work but the grant's own end.
+    It reads the revocations of grants this node has heard of, by a node it takes grants from; one that comes before its grant waits in the store
+    and is read there. **Not bounded:** what a node it takes grants from has revoked, and this one has read in the store, it remembers until it
+    restarts, one entry a grant; where every member may issue, any member can add to that, at keys that fit. Such a node can also fill the queue. The
+    reader is one task: if it ended by a defect it would not be started again before the node is, and the store alone would be read.
   - **Under such a member a revocation may also be refused late**: it travels behind what the member writes. 1.6 s after the `200` is the most
     seen, on slow cores; no limit is promised. A call that begins in that time may run.
   - **What can still hide a revocation**, until an honest answer comes or the grant ends, an hour after its issue at most. *Not built.*

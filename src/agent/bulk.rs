@@ -152,6 +152,12 @@ pub struct BulkTransport {
     /// Bulk tickets this node refused to fetch or whose fetch it abandoned, every reason
     /// (`SystemStats::bulk_fetches_refused`; by reason, `mycelium_bulk_fetches_refused_total`).
     pub(crate) fetches_refused: AtomicU64,
+    /// How many `bulk_serve` tasks this node runs for each kind, and what those that have read a ticket, by the nonce of its frame, did with it: how many have still to read
+    /// it, and whether one took it. At most [`TICKETS_MAX`].
+    #[cfg(feature = "gateway")]
+    servers:               papaya::HashMap<Arc<str>, usize>,
+    #[cfg(feature = "gateway")]
+    tickets:               papaya::HashMap<u64, (usize, bool)>,
     #[cfg(all(feature = "gateway", feature = "tls"))]
     fetch_timeout:         Duration,
     #[cfg(feature = "gateway")]
@@ -160,6 +166,54 @@ pub struct BulkTransport {
     /// refuses an `https` ticket.
     #[cfg(feature = "gateway")]
     tls_client:            std::sync::OnceLock<reqwest::Client>,
+}
+
+/// How many tickets are remembered that not every server of their kind has read yet. Past it all are forgotten, and nobody is told `busy` of one.
+#[cfg(feature = "gateway")]
+const TICKETS_MAX: usize = 4_096;
+
+/// One `bulk_serve` of a kind, counted from before it can be given a ticket until it ends.
+#[cfg(feature = "gateway")]
+pub(super) struct Serves { ctx: Arc<TaskCtx>, kind: Arc<str> }
+
+#[cfg(feature = "gateway")]
+impl Serves {
+    pub(super) fn new(ctx: &Arc<TaskCtx>, kind: &Arc<str>) -> Self {
+        ctx.bulk_transport.servers.pin().update_or_insert(Arc::clone(kind), |n| n + 1, 1);
+        Self { ctx: Arc::clone(ctx), kind: Arc::clone(kind) }
+    }
+}
+
+#[cfg(feature = "gateway")]
+impl Drop for Serves {
+    fn drop(&mut self) {
+        self.ctx.bulk_transport.servers.pin().compute(Arc::clone(&self.kind), |n| match n {
+            Some((_, n)) if *n > 1 => papaya::Operation::Insert(n - 1),
+            Some(_) => papaya::Operation::Remove,
+            None => papaya::Operation::Abort(()),
+        });
+    }
+}
+
+#[cfg(feature = "gateway")]
+impl BulkTransport {
+    /// A server of `kind` has read a ticket, which every server of the kind is given, and `took` it or not. `true` once the last one
+    /// has read it and none took it: **only then was the call not run**. A server that ended before it read the ticket leaves that unsaid.
+    fn read_ticket(&self, kind: &Arc<str>, ticket: u64, took: bool) -> bool {
+        let servers = self.servers.pin().get(kind).copied().unwrap_or(1);
+        let tickets = self.tickets.pin();
+        if tickets.len() >= TICKETS_MAX { tickets.clear(); }
+        let (left, taken) = match tickets.compute(ticket, |now| {
+            let (left, taken) = now.map_or((servers, false), |(_, v)| *v);
+            let now = (left.saturating_sub(1), taken || took);
+            if now.0 == 0 { papaya::Operation::<_, (usize, bool)>::Abort(now) } else { papaya::Operation::Insert(now) }
+        }) {
+            papaya::Compute::Inserted(_, v) | papaya::Compute::Updated { new: (_, v), .. } => *v,
+            papaya::Compute::Aborted(v) => v,
+            papaya::Compute::Removed(_, v) => *v,
+        };
+        left == 0 && !taken
+    }
 }
 
 /// Why a bulk fetch returned no payload.
@@ -225,6 +279,10 @@ impl BulkTransport {
             max_payload,
             active_handlers:  Arc::new(AtomicU64::new(0)),
             fetches_refused:  AtomicU64::new(0),
+            #[cfg(feature = "gateway")]
+            servers: Default::default(),
+            #[cfg(feature = "gateway")]
+            tickets: Default::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             fetch_timeout:    _fetch_timeout,
             #[cfg(feature = "gateway")]
@@ -384,6 +442,8 @@ pub enum BulkError {
     /// The target restarted while the call was under way: unknown, as [`Timeout`](Self::Timeout), since the process the call was for may
     /// have run it ([`RpcError::CalleeRestarted`](crate::RpcError::CalleeRestarted)).
     CalleeRestarted,
+    /// The target is full and did not run the call: it may be sent again ([`RpcError::Busy`](crate::RpcError::Busy)).
+    Busy,
     /// The caller does not have an HTTP server port configured.
     ///
     /// Set `GossipConfig::http_port` before starting the agent, or call
@@ -403,6 +463,7 @@ impl std::fmt::Display for BulkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BulkError::Timeout    => f.write_str("bulk_call timed out — no reply from target"),
+            BulkError::Busy => f.write_str("the target is full and did not run the bulk_call; it may be sent again"),
             BulkError::CalleeRestarted => f.write_str("bulk_call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             BulkError::NoHttpPort => f.write_str("bulk_call requires an http_port in GossipConfig"),
             BulkError::PayloadTooLarge { limit, len } =>
@@ -459,6 +520,7 @@ pub(crate) async fn bulk_call_ctx(
     let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
 
     let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    super::rpc::goes_to(ctx, &target, nonce, name);
     mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms, name);
     #[cfg(test)]
     super::rpc::after_emit::run(&ctx.node_id);
@@ -466,6 +528,7 @@ pub(crate) async fn bulk_call_ctx(
     let deadline = tokio::time::Instant::now() + timeout;
     reply.wait(deadline).await.map_err(|e| match e {
         super::rpc::RpcError::CalleeRestarted => BulkError::CalleeRestarted,
+        super::rpc::RpcError::Busy => BulkError::Busy,
         _ => BulkError::Timeout,
     })
 }
@@ -475,8 +538,9 @@ pub(crate) async fn bulk_call_ctx(
 /// inside the task, it existed only once the task first ran, and a ticket delivered before then had
 /// no receiver and was dropped — the caller's only answer its own `Timeout` (CI run 42371240189).
 #[cfg(feature = "gateway")]
-pub(super) fn bulk_serve_rx(ctx: &TaskCtx) -> tokio::sync::mpsc::Receiver<Signal> {
-    ctx.signal_handlers.register_with_capacity(Arc::from(signal_kind::INVOKE_BULK), 256)
+pub(super) fn bulk_serve_rx(ctx: &Arc<TaskCtx>, kind: &Arc<str>) -> (Serves, tokio::sync::mpsc::Receiver<Signal>) {
+    // Counted first: a server given a ticket and not counted would let another say that nobody took it.
+    (Serves::new(ctx, kind), ctx.signal_handlers.register_with_capacity(Arc::from(signal_kind::INVOKE_BULK), 256))
 }
 
 /// Background task that handles incoming `INVOKE_BULK` signals for a given kind, read from `rx`
@@ -486,7 +550,7 @@ pub(super) async fn bulk_serve_task<F, Fut>(
     ctx:         Arc<TaskCtx>,
     kind:        Arc<str>,
     handler:     Arc<F>,
-    mut rx:          tokio::sync::mpsc::Receiver<Signal>,
+    (_serves, mut rx): (Serves, tokio::sync::mpsc::Receiver<Signal>),
     mut cancel_rx:   oneshot::Receiver<()>,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 )
@@ -555,9 +619,11 @@ where
     let prev = active_handlers.fetch_add(1, Ordering::Relaxed);
     if limit > 0 && prev as usize >= limit {
         active_handlers.fetch_sub(1, Ordering::Relaxed);
-        warn!(kind=%sig_kind, "bulk_serve: handler concurrency limit reached; dropping request");
+        warn!(kind=%sig_kind, "bulk_serve: handler concurrency limit reached; not run");
+        if ctx.bulk_transport.read_ticket(kind, sig.nonce, false) { mycelium_core::busy::refuse(&ctx.core, &sig); }
         return;
     }
+    ctx.bulk_transport.read_ticket(kind, sig.nonce, true);
 
     let handler_clone   = Arc::clone(handler);
     let sender          = sig.sender.clone();

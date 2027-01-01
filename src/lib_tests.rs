@@ -172,6 +172,8 @@ fn spawn_handler_on(
             grp_generation:    Arc::new(AtomicU64::new(0)),
             prefix_watchers:           Arc::new(papaya::HashMap::new()),
             prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
+            arrival_observers:         Arc::new(papaya::HashMap::new()),
+            arrivals_missed:           Arc::new(AtomicU64::new(0)),
             next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
             peer_localities:           Arc::new(papaya::HashMap::new()),
         },
@@ -180,6 +182,7 @@ fn spawn_handler_on(
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -225,6 +228,7 @@ fn spawn_handler_on(
         config: Arc::new(opts.config),
     });
     let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
@@ -5873,6 +5877,8 @@ async fn test_subscribe_notified_via_gossip() {
                 grp_generation:    Arc::new(AtomicU64::new(0)),
                 prefix_watchers:           Arc::new(papaya::HashMap::new()),
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
+                arrival_observers:         Arc::new(papaya::HashMap::new()),
+                arrivals_missed:           Arc::new(AtomicU64::new(0)),
                 next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
                 peer_localities:           Arc::new(papaya::HashMap::new()),
             },
@@ -5881,6 +5887,7 @@ async fn test_subscribe_notified_via_gossip() {
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::default(),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -5917,6 +5924,7 @@ async fn test_subscribe_notified_via_gossip() {
             hot: Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
         });
         let task_ctx = Arc::new(TaskCtx {
+        loops: Default::default(),
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]

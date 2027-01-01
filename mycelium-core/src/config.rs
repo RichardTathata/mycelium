@@ -1493,7 +1493,8 @@ pub struct GossipConfig {
     #[serde(default = "default_evidence_refusals_per_minute")]
     pub evidence_refusals_per_minute: u32,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
-    /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
+    /// kicks in, at each GC tick; none goes within 60 s. Each entry takes ~70 bytes.
+    /// At twice this, and never below 4 194 304, connections are not read until there is room.
     ///
     /// Both Data (`set`/`delete`) and Signal (`emit`) nonces share this budget.
     /// High signal rates (e.g. health probes from many agents) can compete with Data

@@ -178,6 +178,8 @@ pub enum BlackboardError {
     /// The primary restarted while the call was under way: **unknown**, its last process may have carried it out
     /// ([`RpcError::CalleeRestarted`](mycelium::RpcError::CalleeRestarted)). `504 callee_restarted` over HTTP.
     CalleeRestarted,
+    /// The primary is full and did not run the call: it may be sent again. `503 busy` over HTTP.
+    Busy,
     /// WAL I/O error (persistent boards).
     Io(std::io::Error),
     /// Refused at the claim door (adopter-surface Y11): an exposure rule selected the claim, and the action evaluator
@@ -198,6 +200,7 @@ pub enum BlackboardError {
 fn rpc_err(e: mycelium::RpcError) -> BlackboardError {
     match e {
         mycelium::RpcError::CalleeRestarted => BlackboardError::CalleeRestarted,
+        mycelium::RpcError::Busy => BlackboardError::Busy,
         other => BlackboardError::Rpc(other.to_string()),
     }
 }
@@ -212,6 +215,7 @@ impl std::fmt::Display for BlackboardError {
                 "post refused at admission: {available} facts available, high watermark {high_watermark}"
             ),
             BlackboardError::Rpc(s) => write!(f, "rpc error: {s}"),
+            BlackboardError::Busy => write!(f, "the primary is full and did not run the call; it may be sent again"),
             BlackboardError::CalleeRestarted => write!(f, "the primary restarted; its last process may have carried the call out"),
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
@@ -1114,7 +1118,7 @@ impl Blackboard {
             let resp = self
                 .agent
                 .service()
-                .rpc_call(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
+                .rpc_call_when_free(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
                 .await
                 .map_err(rpc_err)?;
             if self.apply_page(&mut sync, &resp)? {
@@ -1131,7 +1135,7 @@ impl Blackboard {
         let Ok(resp) = self
             .agent
             .service()
-            .rpc_call(primary, kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
+            .rpc_call_when_free(primary, kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
             .await
         else {
             return Probe::Unknown;
@@ -1271,7 +1275,7 @@ impl Blackboard {
                 for _ in 0..2 {
                     if agent
                         .service()
-                        .rpc_call(node.clone(), Arc::clone(&kind), body.clone(), Duration::from_secs(5))
+                        .rpc_call_when_free(node.clone(), Arc::clone(&kind), body.clone(), Duration::from_secs(5))
                         .await
                         .is_ok()
                     {

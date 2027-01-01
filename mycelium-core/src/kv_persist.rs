@@ -326,6 +326,18 @@ pub struct HeldKey {
 }
 
 impl HeldKey {
+    /// A second holder of this registration, for the handle of a **record that outlives its node** ([`run_kv_persist_task_kept`]):
+    /// dropped while the node runs, it withdraws the registration there and then, so a shutdown that follows flushes the tombstone.
+    /// Dropped once the node has begun to stop, it writes nothing: a stop is no retraction.
+    fn kept_by_handle(&self) -> KeptKey {
+        KeptKey(Some(Self { ctx: Arc::clone(&self.ctx), key: Arc::clone(&self.key), id: self.id, withdrawn: false }))
+    }
+
+    /// Ends this holder and writes nothing.
+    fn leave(mut self) {
+        self.withdrawn = true;
+    }
+
     /// Register `key` with no value yet — a refresher's, which writes on its first tick ([`run_kv_persist_task`]).
     /// As the newest registration it holds the key at once: an older one stops refreshing it.
     pub fn register(ctx: &Arc<CoreCtx>, key: Arc<str>) -> Self {
@@ -559,6 +571,37 @@ impl Drop for HeldKey {
         }
         dispatch_gossip_try_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames);
     }
+}
+
+/// The handle's hold on a record that outlives its node (`HeldKey::kept_by_handle`).
+#[derive(Debug)]
+pub struct KeptKey(Option<HeldKey>);
+
+impl Drop for KeptKey {
+    fn drop(&mut self) {
+        if let Some(held) = self.0.take()
+            && held.ctx.soft_state_gate.is_closed()
+        {
+            held.leave();
+        }
+    }
+}
+
+/// [`run_kv_persist_task`] for a record that is **the fleet's, not its writer's** (a group definition): it stays when this node
+/// stops or dies, and only the returned [`KeptKey`], dropped while the node runs, retracts it.
+pub fn run_kv_persist_task_kept(
+    ctx:         Arc<CoreCtx>,
+    cancel_rx:   tokio::sync::oneshot::Receiver<()>,
+    shutdown_rx: watch::Receiver<bool>,
+    kv_key:      Arc<str>,
+    interval:    Duration,
+    payload_fn:  PersistPayloadFn,
+) -> (KeptKey, impl std::future::Future<Output = ()> + Send + 'static) {
+    let mut held = HeldKey::register(&ctx, kv_key);
+    let kept = held.kept_by_handle();
+    // The loop's own never withdraws: a stop ends the loop, and a runtime that goes down drops it, and neither is a retraction.
+    held.withdrawn = true;
+    (kept, persist_loop(ctx, cancel_rx, shutdown_rx, held, interval, payload_fn, None))
 }
 
 /// Shared persist-loop primitive: ticks at `interval` and writes `payload_fn()`

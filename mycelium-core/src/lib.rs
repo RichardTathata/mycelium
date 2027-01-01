@@ -35,6 +35,8 @@ compile_error!(
      shipped build may carry — test builds only"
 );
 
+/// The values that reach the store at the keys somebody observes.
+pub mod arrivals;
 pub mod codec;
 pub mod config;
 pub mod serde_fixint;
@@ -60,6 +62,7 @@ pub mod node_id;
 pub mod ops;
 pub mod persistence;
 pub mod process;
+pub mod busy;
 pub mod rate;
 pub mod receipt;
 pub mod outbound;
