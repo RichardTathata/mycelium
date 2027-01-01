@@ -1,0 +1,22 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Three agents, three nodes, and one who may send a van","descr":"A collector asks a bakery and a kitchen and hands over to a planner. The planner may plan and may not send a van, and is refused. The courier, who was appointed for it, sends one. Then a node stops, and the courier carries on at another with the conversation it had.","patterns":["P14","P1","P17"],"anchors":["src/rules.rs","src/agent/action_evaluator.rs","examples/strands_fleet_node.rs"],"example":"strands_fleet_node","crate":"mycelium","concepts":[{"tag":"gateway","name":"appointment","gloss":"who may send a van, signed by the co-op"},{"tag":"I","name":"session","gloss":"what an agent has said and heard, kept in the fleet"},{"tag":"audit","name":"evidence journal","gloss":"what was decided, and for whom"}],"run":"python examples/strands_fleet/run_demo.py","duration_ms":17000,"components":[{"id":"co","kind":"client","label":"collector","layer":"gateway","x":0.1,"y":0.16,"x2":0.18,"y2":0.08},{"id":"pl","kind":"client","label":"planner","layer":"gateway","x":0.1,"y":0.5,"x2":0.5,"y2":0.08},{"id":"cu","kind":"client","label":"courier","layer":"gateway","x":0.1,"y":0.84,"x2":0.82,"y2":0.08},{"id":"k","kind":"gateway","label":"kitchen","layer":"IV","x":0.5,"y":0.16,"x2":0.18,"y2":0.42},{"id":"h","kind":"gateway","label":"hub","layer":"IV","x":0.5,"y":0.5,"x2":0.5,"y2":0.42},{"id":"d","kind":"gateway","label":"depot","layer":"IV","x":0.5,"y":0.84,"x2":0.82,"y2":0.42},{"id":"j","kind":"store","label":"evidence journal","layer":"audit","x":0.84,"y":0.5,"x2":0.5,"y2":0.72,"durable":true,"decorations":[{"deco":"chain","length":0}]}],"edges":[{"id":"co-k","from":"co","to":"k"},{"id":"k-h","from":"k","to":"h"},{"id":"pl-h","from":"pl","to":"h"},{"id":"h-j","from":"h","to":"j"},{"id":"cu-h","from":"cu","to":"h"},{"id":"h-d","from":"h","to":"d"},{"id":"cu-d","from":"cu","to":"d"}],"steps":[{"n":1,"label":"plan","t":0,"at":"co","alt":"The collector asks its own node, the kitchen, for two things: what the bakeries have left and who needs meals. The bakery answers on another node, the hub, and the collector does not notice. Then it hands over to the planner."},{"n":2,"label":"not appointed","t":4700,"at":"pl","alt":"The planner tries to send a van. Only somebody with an appointment may do that, and the planner has none. The hub refuses (ae.preflight: indeterminate) and writes it into its journal."},{"n":3,"label":"appointed","t":7850,"at":"cu","alt":"The courier shows its appointment and proves that it is its own. The hub lets the call through, and the depot sends van 1."},{"n":4,"label":"the hub stops","t":12600,"at":"d","alt":"The hub stops. By then the depot holds the conversation of the courier. The courier carries on there, knows that van 1 has gone, and sends van 2."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"co","to":"k"}
+{"t":950,"seq":3,"ev":"msg","kind":"call","from":"k","to":"h"}
+{"t":1750,"seq":4,"ev":"msg","kind":"receipt","from":"h","to":"k","layer":"IV"}
+{"t":2550,"seq":5,"ev":"msg","kind":"receipt","from":"k","to":"co","layer":"gateway"}
+{"t":4700,"seq":6,"ev":"step","n":2}
+{"t":4850,"seq":7,"ev":"msg","kind":"call","from":"pl","to":"h","outcome":"refused","rule":"ae.preflight","reason":"indeterminate"}
+{"t":5650,"seq":8,"ev":"msg","kind":"seal","from":"h","to":"j"}
+{"t":6450,"seq":9,"ev":"state","on":"j","deco":"chain","set":{"length":1}}
+{"t":7850,"seq":10,"ev":"step","n":3}
+{"t":8000,"seq":11,"ev":"msg","kind":"call","from":"cu","to":"h"}
+{"t":8800,"seq":12,"ev":"msg","kind":"call","from":"h","to":"d"}
+{"t":9600,"seq":13,"ev":"msg","kind":"receipt","from":"d","to":"h","layer":"IV"}
+{"t":10400,"seq":14,"ev":"msg","kind":"receipt","from":"h","to":"cu","layer":"gateway"}
+{"t":10400,"seq":15,"ev":"msg","kind":"seal","from":"h","to":"j"}
+{"t":11200,"seq":16,"ev":"state","on":"j","deco":"chain","set":{"length":2}}
+{"t":12600,"seq":17,"ev":"step","n":4}
+{"t":12750,"seq":18,"ev":"msg","kind":"gossip","from":"h","to":"d"}
+{"t":13550,"seq":19,"ev":"state","on":"h","set":{"dead":true}}
+{"t":14050,"seq":20,"ev":"msg","kind":"call","from":"cu","to":"d"}
+{"t":14850,"seq":21,"ev":"msg","kind":"receipt","from":"d","to":"cu","layer":"gateway"}

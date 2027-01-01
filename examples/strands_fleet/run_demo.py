@@ -18,7 +18,7 @@ checks each from the fleet's own records, then prints ``STRANDS FLEET OK``:
 4. the hub is stopped, once the depot holds both sessions; the courier is resumed through the depot node from its
    stored session, with the conversation it had, and sends the second van — and the swarm's plan is readable there too.
 
-What the run shows and what it does not: ``examples/strands_fleet/README.md``.
+What the run shows and what it does not: ``docs/examples/strands-fleet.md``.
 """
 
 from __future__ import annotations

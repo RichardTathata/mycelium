@@ -58,6 +58,7 @@ fn tokens(s: &str) -> Vec<String> {
 /// Keyword-overlap retrieval over the whole corpus — the *authoritative-specific* layer's job is
 /// structured/lexical recall of the exact curated text, not embedding similarity (that is RAG's role).
 fn retrieve(store: &FsStore, question: &str, k: usize) -> Vec<Hit> {
+    // ANCHOR: retrieve
     let q = tokens(question);
     let mut hits: Vec<Hit> = Vec::new();
     for path in store.list_pages().unwrap_or_default() {
@@ -72,6 +73,7 @@ fn retrieve(store: &FsStore, question: &str, k: usize) -> Vec<Hit> {
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.score));
     hits.truncate(k);
+    // ANCHOR_END: retrieve
     hits
 }
 
@@ -86,9 +88,11 @@ fn ground_prompt(hits: &[Hit], question: &str) -> String {
     format!("{ctx}\nQUESTION: {question}\n\nAnswer using only the context above, and cite the section heading(s):")
 }
 
+// ANCHOR: rules
 const SYSTEM: &str = "You are an assistant for a group's shared wiki. Answer the user's question using \
     ONLY the provided wiki context. Cite the section heading(s) you used. If the context does not cover \
     the question, say so plainly — do not guess.";
+// ANCHOR_END: rules
 
 // ── the mock backend (deterministic CI grounding) ───────────────────────────────
 
@@ -151,12 +155,14 @@ async fn import(store_dir: &Path, group: &str, corpus: &Path) {
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
     agent.start().await.unwrap();
     let store = Arc::new(FsStore::open(store_dir, group).unwrap());
+    // ANCHOR: curator
     let mut wcfg = WikiConfig::new(group);
     wcfg.role = WikiRole::Curator;
     wcfg.cap_refresh = Duration::from_millis(500);
     wcfg.drain_interval = Duration::from_millis(100);
     wcfg.lint_interval = Duration::from_secs(5);
     let wiki = Wiki::new(Arc::clone(&agent), wcfg, Arc::clone(&store)).await;
+    // ANCHOR_END: curator
 
     let mut expected: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(corpus).expect("corpus dir") {
@@ -165,6 +171,7 @@ async fn import(store_dir: &Path, group: &str, corpus: &Path) {
         let stem = path.file_stem().unwrap().to_string_lossy().to_string();
         let text = std::fs::read_to_string(&path).unwrap();
         let (heading, body) = parse_doc(&stem, &text);
+        // ANCHOR: propose
         let page = format!("decisions/{stem}");
         let sid = wiki.new_section_id(&page);
         let attrs = BTreeMap::from([
@@ -172,6 +179,7 @@ async fn import(store_dir: &Path, group: &str, corpus: &Path) {
             ("group".to_string(), group.to_string()),
         ]);
         wiki.propose(&page, sid, heading, body, attrs);
+        // ANCHOR_END: propose
         expected.push(page);
         println!("proposed  {}", path.display());
     }
@@ -193,8 +201,10 @@ async fn import(store_dir: &Path, group: &str, corpus: &Path) {
 
 /// Answer one question: retrieve from the store directly (no node), ground, and phrase with the LLM.
 async fn answer(store: &FsStore, backend: &Arc<dyn LlmBackend>, question: &str) -> String {
+    // ANCHOR: answer
     let hits = retrieve(store, question, 3);
     let prompt = ground_prompt(&hits, question);
+    // ANCHOR_END: answer
     match backend.complete(SYSTEM, &prompt, 512, 0.2).await {
         Ok(r)  => r.output,
         Err(e) => format!("(LLM error: {e})"),
@@ -203,9 +213,11 @@ async fn answer(store: &FsStore, backend: &Arc<dyn LlmBackend>, question: &str) 
 
 async fn ask(store_dir: &Path, group: &str, question: &str, mock: bool) {
     // A reader touches only the data plane: open the store and read. No agent, no curator.
+    // ANCHOR: reader
     let store = FsStore::open(store_dir, group).unwrap();
     let backend = backend(mock);
     println!("{}", answer(&store, &backend, question).await);
+    // ANCHOR_END: reader
 }
 
 async fn chat(store_dir: &Path, group: &str, mock: bool) {
