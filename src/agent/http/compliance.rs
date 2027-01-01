@@ -68,6 +68,7 @@ pub(super) async fn gw_audit(
 /// One stream of `GET /gateway/audit`.
 #[cfg(feature = "compliance")]
 fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit::StreamRows, limit: usize, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> serde_json::Value {
+    use crate::agent::audit_history::Place;
     let read = super::audit::judge_rows(tc, node, &rows);
     drop(turn);
     let verify = read.verify();
@@ -106,11 +107,16 @@ fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit
         "conflict_from_seq": judged.conflict,
         // This node saw the log go on to this seq, and that record is not here.
         "seen_beyond": judged.seen_beyond,
-        // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw, and `missing` that there is none.
-        "notes": tc.audit_history.notes_on(tc, node).iter().map(|n| json!({
-            "witness": n.witness.to_string(), "seq": n.seq, "content_hash": hex32(&n.content_hash), "at_ms": n.at_ms,
-            "agrees": judged.held_at(n.seq) == Some(n.content_hash), "missing": judged.held_at(n.seq).is_none(),
-        })).collect::<Vec<_>>(),
+        // Each is one member's word; `agrees` is whether the record at that seq here is the one it saw; `missing` that there should be one and is none,
+        // `pruned` that it lies below what is held: then there is nothing to agree with.
+        "notes": tc.audit_history.notes_on(tc, node).iter().map(|n| {
+            let place = judged.place_of(n.seq);
+            json!({
+                "witness": n.witness.to_string(), "seq": n.seq, "content_hash": hex32(&n.content_hash), "at_ms": n.at_ms,
+                "agrees": match place { Place::Held(hash) => Some(hash == n.content_hash), Place::Missing => Some(false), Place::Pruned => None },
+                "missing": place == Place::Missing, "pruned": place == Place::Pruned,
+            })
+        }).collect::<Vec<_>>(),
         // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
         "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),
         "explained_branches": judged.explained.iter().map(|b| json!({

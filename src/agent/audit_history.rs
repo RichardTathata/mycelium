@@ -439,6 +439,14 @@ fn no_fleet() -> mycelium_core::sig::FleetId {
 
 // ── The judgment ────────────────────────────────────────────────────────────────────────────
 
+/// See [`Judged::place_of`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Held([u8; 32]),
+    Pruned,
+    Missing,
+}
+
 /// A stream as this node judges it.
 pub(crate) struct Judged {
     /// Whether a key of the node signed it, record by record: what the hash links are walked with.
@@ -453,6 +461,8 @@ pub(crate) struct Judged {
     /// What witnesses say of another record at the seq of one that stands. A note alone makes no conflict: one member could make every stream
     /// one.
     pub(crate) disagreeing: Vec<WitnessNote>,
+    /// Where the owner's newest checkpoint stands: what lies before it, it may have pruned.
+    pruned_to: u64,
     /// **The newest record of this history that this node saw, or that a checkpoint of its owner names, and that is not here**, where it is newer than all that is: somebody took the end away, or it has not
     /// come (again) yet. Not what the node itself pruned to a checkpoint.
     pub(crate) seen_beyond: Option<u64>,
@@ -469,6 +479,16 @@ impl Judged {
     /// Whether the owner can go on from it: its newest record stands under its current key, and in one history: what is in conflict does not stand. So does a log with nothing in it.
     pub(crate) fn stands_now(&self) -> bool {
         self.records.is_empty() || self.newest_under_current().is_some()
+    }
+
+    /// What is at the place that a note speaks of. Nothing there, below the first record held, is what a pruning leaves, and no loss; with no record held at all, below the
+    /// owner's checkpoint.
+    pub(crate) fn place_of(&self, seq: u64) -> Place {
+        match self.held_at(seq) {
+            Some(hash) => Place::Held(hash),
+            None if seq < self.records.first().map_or(self.pruned_to, |r| r.signed.record.seq) => Place::Pruned,
+            None => Place::Missing,
+        }
     }
 
     /// The date of the record held at `seq`, Unix ms.
@@ -643,7 +663,7 @@ pub(crate) fn judge_with(
         records.binary_search_by_key(&n.seq, |r| r.record.seq).is_ok_and(|i| standing[i].is_attested() && hashes[i] != n.content_hash)
     }).cloned().collect();
     disagreeing.sort_by_key(|n| (n.seq, n.at_ms));
-    Judged { signed: by.iter().map(Option::is_some).collect(), checked, disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), explained, unexplained: others, seen_beyond, conflict, tips, used }
+    Judged { signed: by.iter().map(Option::is_some).collect(), checked, disagreeing, records: records.into_iter().zip(standing).map(|(signed, standing)| JudgedRecord { signed, standing }).collect(), explained, unexplained: others, pruned_to, seen_beyond, conflict, tips, used }
 }
 
 /// Whether what was seen at `at_ms` was there before a theft at `since` (HLC), with room for clocks that differ.
@@ -753,9 +773,9 @@ const AWAY_LOOKS: u32 = 6;
 const AWAY_MS: u64 = 60 * 60_000;
 
 /// The key a node signs with, and the first seq its own log holds.
-type SaidSince = ([u8; 32], Option<u64>);
+pub(crate) type SaidSince = ([u8; 32], Option<u64>);
 /// A note: the stream, the seq and the record's hash.
-type Noted = (NodeId, u64, [u8; 32]);
+pub(crate) type Noted = (NodeId, u64, [u8; 32]);
 
 #[derive(Default)]
 pub(crate) struct Remembered {
@@ -971,12 +991,17 @@ impl AuditHistory {
     }
 
     /// Whether the note on `seq` of `node`'s stream is still to be said again. The change of the key, or a pruning, begins anew.
-    pub(crate) fn say_again(&self, since: SaidSince, node: &NodeId, seq: u64, hash: [u8; 32]) -> bool {
+    pub(crate) fn to_say_again(&self, since: SaidSince, note: &Noted) -> bool {
         let mut inner = self.lock();
         if inner.said_again.0 != Some(since) {
             inner.said_again = (Some(since), HashSet::new());
         }
-        inner.said_again.1.insert((node.clone(), seq, hash))
+        !inner.said_again.1.contains(note)
+    }
+
+    /// It is said again, and sealed.
+    pub(crate) fn has_said_again(&self, note: Noted) {
+        self.lock().said_again.1.insert(note);
     }
 
     pub(crate) fn noted_on_request(&self, node: NodeId, seq: u64, now: u64) {

@@ -10,7 +10,7 @@
 //! One JSON object a line: the header, then the parts, then a last line with the number of parts, so that a file cut short is seen.
 
 use super::audit::{AuditSigners, AuditVerifyError, SignedAuditCheckpoint, SignedAuditRecord};
-use super::audit_history::{judge_with, AuditKeyState, Signers};
+use super::audit_history::{judge_with, AuditKeyState, Signers, Place};
 use super::audit_witness::{read, WitnessNote};
 use super::revocation_record::SignedRevocation;
 use super::TaskCtx;
@@ -405,7 +405,7 @@ pub fn verify_evidence(text: &str, ca_certs: &[Vec<u8>]) -> Result<EvidenceRepor
         *standing.entry(format!("{}:{}", r.standing.name(), r.standing.basis())).or_default() += 1;
     }
     // A note on a record that is not here is shown too, unless the file begins above it, as after a pruning.
-    let missing = |n: &WitnessNote| judged.held_at(n.seq).is_none() && first_seq.is_none_or(|first| n.seq >= first);
+    let missing = |n: &WitnessNote| judged.place_of(n.seq) == Place::Missing;
     // With the point that the node explained go the witness's earlier notes on what came before it in the same history.
     let named = |n: &WitnessNote| judged.explained.iter().any(|b| (b.seq, b.content_hash) == (n.seq, n.content_hash));
     let explained = |n: &WitnessNote| named(n) || notes.iter().any(|m| m.witness == n.witness && named(m) && n.seq <= m.seq && n.at_ms <= m.at_ms);

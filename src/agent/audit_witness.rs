@@ -26,7 +26,7 @@ use super::audit_history::{Chain, Judged, Point};
 use super::TaskCtx;
 use crate::node_id::NodeId;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The target of a note, an [`AuditAction::Admin`] record of the principal `mycelium`.
@@ -208,6 +208,7 @@ pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut 
     let current = tls.verifying_key_bytes();
     let lowest_own = lowest.get(&ctx.node_id).copied();
     let mut saw: Vec<Saw> = Vec::new();
+    let mut again: HashSet<super::audit_history::Noted> = HashSet::new();
     for (node, lowest) in lowest {
         let mine = |of: &Notes| of.get(node).into_iter().flatten().filter(|n| n.witness == ctx.node_id && n.seq >= *lowest).cloned().collect::<Vec<_>>();
         let held = mine(notes);
@@ -217,13 +218,18 @@ pub(crate) fn round(ctx: &TaskCtx, owed: Vec<Owed>, before: &Notes, notes: &mut 
         let mut kept = Chain::default();
         said.iter().for_each(|n| kept.push(Point::new(n.seq, n.content_hash, n.key, n.at_ms)));
         let gone = kept.points.iter().filter(|p| !held.iter().any(|n| n.key == current && (n.seq, n.content_hash) == (p.seq, p.hash)));
-        let gone = gone.filter(|p| ctx.audit_history.say_again((current, lowest_own), node, p.seq, p.hash));
-        saw.extend(gone.map(|p| Saw { node: node.to_string(), seq: p.seq, content_hash: hex32(&p.hash), at_ms: p.at_ms }));
+        let gone: Vec<&Point> = gone.filter(|p| ctx.audit_history.to_say_again((current, lowest_own), &(node.clone(), p.seq, p.hash))).collect();
+        again.extend(gone.iter().map(|p| (node.clone(), p.seq, p.hash)));
+        saw.extend(gone.into_iter().map(|p| Saw { node: node.to_string(), seq: p.seq, content_hash: hex32(&p.hash), at_ms: p.at_ms }));
     }
     saw.sort_by(|a, b| (&a.node, a.seq).cmp(&(&b.node, b.seq)));
     saw.extend(due(owed, every_ms).into_iter().map(|o| Saw { node: o.node.to_string(), seq: o.tip.0, content_hash: hex32(&o.tip.1), at_ms: now }));
     let written = seal(ctx, saw);
     for (node, note) in written.iter().filter_map(|s| s.own(ctx, current)) {
+        // Marked once it is sealed: one that the log did not take is tried again at the next look.
+        if let Some(said) = again.take(&(node.clone(), note.seq, note.content_hash)) {
+            ctx.audit_history.has_said_again(said);
+        }
         notes.entry(node).or_default().push(note);
     }
 }

@@ -226,6 +226,9 @@ is left verifies.** What shows that they are gone:
 | a node that saw them, by its own memory | `seen_beyond`, in `GET /gateway/audit` and `audit_verify`: the highest `seq` it saw | the same, and [two branches](#two-branches) once the log has gone on past that `seq` |
 | whoever reads a witness's note on them | the note has `missing` true; an evidence file with it does not hold | the same, and `agrees` false once another record is there |
 
+**`seen_beyond` without a loss.** A reader that has just started may show it for a moment, until the log has come. A node restored from a backup shows it at the others until its log has passed the old `seq`.
+And where a log was pruned to nothing and a member puts one old record of it back, the log reads as gone on to the checkpoint until the node seals its next record; an evidence file made meanwhile ends with 1.
+
 A reader's own memory outlives its restart only with `[persistence]`, and covers what it had looked at, every ten minutes. Notes are written every six hours, or when
 [asked for](#notes-by-other-nodes). **So records deleted within minutes, which no other node had looked at, by somebody who keeps the owner from sealing again, show nowhere.** An
 [`AuditSink`](#4-export-to-an-external-siem--worm-soc-2-ws-c) has its own copy of each record it took.
@@ -522,7 +525,8 @@ by design (the chain is meant to notice).
 | `verify_error` `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
 | `verify_error` `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
 | `notes` of a stream is empty for longer than the interval | the fleet has one node, the others are built without `compliance` or have `audit_witness_secs = 0`, or the stream has only notes in it | ask for a note with `mycelium audit note`: it says why each node did not |
-| a note with `missing: true`, or `seen_beyond` on a stream | records at the end of the log are not here: deleted, or not come yet | if it stays so for more than a minute, treat as an incident ([what shows it](#when-the-newest-records-are-taken-away)); compare with the sink's copy |
+| a note with `missing: true`, or `seen_beyond` on a stream | records at the end of the log are not here: deleted, or not come yet | if it stays so for more than a minute, treat as an incident ([what shows it](#when-the-newest-records-are-taken-away)); or the member does not tell the truth: compare with the sink's copy and the other witnesses |
+| a note with `pruned: true` | its record lies before what is held: the node pruned its log | nothing |
 | a note with `agrees: false` and `missing: false` | that member saw another record at the seq: the node's log was replaced after it, or the member does not tell the truth | treat as an incident: compare with the other witnesses and the sink's copy |
 | records read `signer_unknown` | their certificate is under a CA this node does not trust: usually the fleet's earlier CA, for a node that joined later or restarted without `[persistence]` | read them on a node that was up while that CA was trusted, or check an export with the old CA's certificate (§4) |
 | `audit_streams_in_conflict` above 0 on `/stats`; an `error`: `audit: two branches of this node's audit stream both have support …` | the node signed two histories (a directory put back from an older backup, two processes with one identity, a restart without `[persistence]` and without a peer), or somebody with its key did | find the cause ([two branches](#two-branches)); compare with the sink's archive from `conflict_from_seq` on; if you can explain it, say so with `POST /gateway/audit/branch` |

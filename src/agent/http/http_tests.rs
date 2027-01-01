@@ -3741,6 +3741,69 @@ async fn test_gateway_oidc_jwt_maps_groups_to_scopes() {
     agent.shutdown().await;
 }
 
+/// **An ordinary pruning makes no honest node look robbed.** Four records are sealed and noted by others, and pruned to a checkpoint. No note says that one is missing: what it speaks of
+/// was pruned, and there is nothing to agree with. A note on a record that should be there says so.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_note_on_a_pruned_record_is_no_loss() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (gossip_port, http_port) = (alloc_port(), alloc_port());
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-audit-pruned-note-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = dir.clone();
+    cfg.tls = Some(tls);
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("auditor", vec!["audit:read".into()])];
+    let a = Arc::new(GossipAgent::new(id.clone(), cfg));
+    a.start().await.unwrap();
+    for i in 0..4 {
+        a.audit(crate::AuditAction::Write, "op", format!("t/{i}"), crate::AuditOutcome::Success, None).unwrap();
+    }
+    let history = &a.task_ctx.audit_history;
+    let witness = NodeId::new("10.0.0.1", 1).unwrap();
+    let note = |seq, content_hash| crate::WitnessNote { witness: witness.clone(), seq, content_hash, at_ms: u64::MAX >> 20, note_seq: seq, key: [1; 32] };
+    let notes: Vec<_> = a.audit_stream(&id).iter().map(|r| note(r.record.seq, r.record.content_hash())).collect();
+    // The looks are over when the notes are put in: a look takes them from the streams alone.
+    let looked = async |over: u64| {
+        for _ in 0..800 {
+            if history.looks.load(SeqCst) > over {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no look");
+    };
+    let client = reqwest::Client::new();
+    let says = async |notes: &[crate::WitnessNote]| {
+        notes.iter().for_each(|n| history.take_in(id.clone(), n.clone()));
+        let answer = client.get(format!("http://127.0.0.1:{http_port}/gateway/audit?node={id}")).header("authorization", "Bearer auditor").send().await.unwrap();
+        let body: serde_json::Value = answer.json().await.unwrap();
+        let of = body["streams"][0]["notes"].as_array().unwrap().iter();
+        of.map(|n| (n["agrees"].as_bool(), n["missing"].as_bool().unwrap(), n["pruned"].as_bool().unwrap())).collect::<Vec<_>>()
+    };
+    looked(0).await;
+    let before = says(&notes).await;
+    let over = history.looks.load(SeqCst);
+    a.audit_checkpoint().unwrap();
+    looked(over).await;
+    let pruned = a.audit_prune_to_checkpoint();
+    let held = a.audit_stream(&id).len();
+    let nothing_held = says(&notes).await;
+    a.audit(crate::AuditAction::Write, "op", "next", crate::AuditOutcome::Success, None).unwrap();
+    let after = says(&[note(4, [9; 32]), note(7, [9; 32])]).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((pruned, held), (4, 0));
+    assert_eq!(before, [(Some(true), false, false); 4]);
+    assert_eq!(nothing_held, [(None, false, true); 4]);
+    assert_eq!(after[..4], [(None, false, true); 4]);
+    assert_eq!(after[4..], [(Some(false), false, false), (Some(false), true, false)], "another record there, and none");
+}
+
 /// WS2: the `/gateway/audit` endpoint returns the node's verified audit
 /// stream to a token holding `audit:read`, and 403s a token without it.
 #[cfg(feature = "compliance")]

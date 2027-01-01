@@ -1052,8 +1052,11 @@ fn a_note_dated_ahead_waits_for_its_time() {
     let note = |at_ms| (node(), WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms, note_seq: 0, key: [1; 32] });
     // What is said again is so once, until the key changes or the log begins elsewhere.
     let (h, one) = (AuditHistory::default(), NodeId::new("10.0.0.1", 1).unwrap());
-    let asked = [([1; 32], Some(0)), ([1; 32], Some(0)), ([2; 32], Some(0)), ([2; 32], Some(4)), ([2; 32], Some(4))].map(|since| h.say_again(since, &one, 7, [7; 32]));
-    assert_eq!(asked, [true, false, true, true, false]);
+    let still = |since| h.to_say_again(since, &(one.clone(), 7, [7; 32]));
+    let first = ([1; 32], Some(0));
+    assert!(still(first) && still(first), "asking does not say it");
+    h.has_said_again((one.clone(), 7, [7; 32]));
+    assert!(!still(first) && still(([2; 32], Some(0))) && still(([2; 32], Some(4))));
     let looked = Looked { said: Arc::new(vec![note(now - 1), note(now + THEFT_MARGIN_MS / 2), note(now + 2 * THEFT_MARGIN_MS)]), ..Default::default() };
     assert_eq!(timely(&looked).len(), 2);
 }

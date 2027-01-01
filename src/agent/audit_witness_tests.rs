@@ -360,6 +360,28 @@ async fn a_witness_whose_own_log_does_not_stand_writes_nothing() {
     }
 }
 
+/// A note that this node's log did not take is said again at the next look, and then no more.
+#[tokio::test]
+async fn a_note_that_was_not_sealed_is_tried_again() {
+    let (dir, port) = fresh("not-sealed");
+    let a = started(&dir, port, false).await;
+    let (ctx, stream) = (&a.task_ctx, NodeId::new("10.0.0.1", 1).unwrap());
+    let mine = WitnessNote { witness: a.node_id().clone(), seq: 0, content_hash: [1; 32], at_ms: 1, note_seq: 0, key: [9; 32] };
+    let (before, lowest): (Notes, HashMap<NodeId, u64>) = ([(stream.clone(), vec![mine])].into(), [(stream, 0)].into());
+    let say = || {
+        round(ctx, Vec::new(), &before, &mut Notes::new(), &lowest, 2);
+        notes_in(&a)
+    };
+    // At the end of the sequence there is no place for another record.
+    let next = std::mem::replace(&mut ctx.audit_chain.lock().unwrap().next_seq, u64::MAX);
+    let refused = say();
+    ctx.audit_chain.lock().unwrap().next_seq = next;
+    let then = [say(), say()];
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((refused, then), (0, [1, 1]));
+}
+
 /// Asked for, a note is there in seconds, from every other node of a fleet of three. A node alone has no witness, and is told so by an empty
 /// list; one that sealed nothing has nothing to note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
