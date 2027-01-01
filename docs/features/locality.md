@@ -90,7 +90,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
   store applies is counted on `/stats` `locality_withdrawals` ([reading /stats](../operations/metrics.md#reading-stats))
   and `mycelium_locality_withdrawals_total`. The start-time withdrawal comes before the metrics recorder is installed,
   so it shows on `/stats` only, and the metric is summed over every node in the process
-  ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
+  ([metrics.md § Node lifecycle](../operations/metrics.md#the-store);
   [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-2430-housekeeping-after-er38)).
   The path is written once at start and not refreshed; a clean shutdown tombstones it.
 - **Not built:** `prefer_shared_depth` in a topology policy is parsed and

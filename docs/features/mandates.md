@@ -162,7 +162,7 @@ never gives a yes. CI runs both on every change.
   `answered_on_retry`, `answered_after_receipt`, `unanswered`, `superseded`, `joined`, `provider_joined`, `resigned`,
   `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`,
   `provider_exact_repeats_promoted`) and three
-  counters ([metrics](../operations/metrics.md#contracts-axis--receipts-control-envelope-authorisation)) are the
+  counters ([metrics](../operations/metrics.md#who-may-do-what)) are the
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,

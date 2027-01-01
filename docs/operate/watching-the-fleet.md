@@ -67,7 +67,7 @@ between nodes and the calls. [Every number](../operations/metrics.md) is explain
 | `peers` in `/stats` | about the same on every node, and not 0 | [who is in the fleet](membership-and-topology.md) |
 | `dropped_frames` | it stands still | the queues are short, or a node is gone: [tuning and scaling](tuning-and-scaling.md) |
 | `store_entries` | it stays about the same size | some program writes new keys for ever |
-| `individual_frames_dropped` | it stands still | look here first when calls time out: [each reason](../operations/metrics.md#reading-stats) |
+| `individual_frames_dropped` | it stands still | look here first when calls time out: [each reason](../operations/metrics.md#individual_frames_dropped) |
 | `local_write_wait_timeouts` | 0 | the disk does not answer in time |
 | `wire_version_refused`, `wire_unreadable` | 0 | a node of another release is running |
 | `mesh_handshakes_refused` | 0 | a wrong, ended or removed certificate |
@@ -127,7 +127,7 @@ With the crate `mycelium-agentfacts` a node publishes a signed description of it
 - **Limitation:** the numbers in `/stats` are in memory and begin again at 0 after a restart
   ([reading `/stats`](../operations/metrics.md#reading-stats)).
 - **Limitation:** a node's own numbers are not signed, and a broken node can report nonsense about itself
-  ([`kv_future_stamps`](../operations/metrics.md#reading-stats) is one that any member can push up).
+  ([`kv_future_stamps`](../operations/metrics.md#kv_future_stamps) is one that any member can push up).
 - **Limitation:** some browsers refuse a public page that reads a private address. Serve the page from the network of the
   nodes ([cross-origin reads](../operations/rbac.md#cross-origin-reads-what-a-listed-page-can-see)).
 

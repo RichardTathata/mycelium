@@ -240,7 +240,7 @@
 "docs/operations/engagement-kit.md" = { state = "old", fate = "kept" }
 "docs/operations/federation.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/federation-in-operation.md"] }
 "docs/operations/gateway-tls.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
-"docs/operations/metrics.md" = { state = "old", fate = "kept" }
+"docs/operations/metrics.md" = { state = "refreshed", fate = "kept" }
 "docs/operations/observability.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/watching-the-fleet.md"] }
 "docs/operations/pilot-kit/README.md" = { state = "old", fate = "kept" }
 "docs/operations/pilot-kit/report-template.md" = { state = "old", fate = "kept" }
