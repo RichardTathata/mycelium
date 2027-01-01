@@ -1,0 +1,13 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Sending signals: the signal mesh","descr":"A signal to a scope reaches every node and only the nodes in scope act on it; a busy node sheds it; a signal to one node floods when there is no direct route.","patterns":["P4","P5","P6"],"anchors":["src/rules.rs"],"example":"legend","crate":"docs","duration_ms":8400,"components":[{"id":"e","kind":"node","label":"sender","layer":"II","x":0.12,"y":0.5,"x2":0.5,"y2":0.1},{"id":"r1","kind":"node","label":"node 1","layer":"II","x":0.42,"y":0.22,"x2":0.2,"y2":0.38},{"id":"r2","kind":"node","label":"node 2","layer":"II","x":0.42,"y":0.78,"x2":0.7,"y2":0.38,"decorations":[{"deco":"gauge","fill":0.3}]},{"id":"t","kind":"node","label":"node 3","layer":"II","x":0.78,"y":0.5,"x2":0.45,"y2":0.72}],"groups":[{"id":"crew","label":"group: drivers","layer":"II","members":["r2","t"]}],"edges":[{"id":"e-r1","from":"e","to":"r1"},{"id":"e-r2","from":"e","to":"r2"},{"id":"r1-t","from":"r1","to":"t"},{"id":"r2-t","from":"r2","to":"t"}],"steps":[{"n":1,"label":"a scope","t":0,"at":"e","alt":"Amber is the signal mesh. A signal is a dot. This one is for a group: every node passes it on, and only the members act. A solid tick means the handler ran, a hollow one that the node only passed it on."},{"n":2,"label":"a busy node","t":3000,"at":"r2","alt":"A bar beside a node shows how full it is. A node above its limit sheds the signal: the dot fades with a short tail. That is neither a refusal nor a failure (signal.admission: shed_under_load)."},{"n":3,"label":"one node","t":5400,"at":"t","alt":"A signal for one node takes its direct route. With no route it floods: the same dot, hollow, through every node, and only the one it names acts."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"signal","from":"e","to":"r1","scope":"Group:drivers","relay":true}
+{"t":270,"seq":3,"ev":"msg","kind":"signal","from":"e","to":"r2","scope":"Group:drivers"}
+{"t":1050,"seq":4,"ev":"msg","kind":"signal","from":"r1","to":"t","scope":"Group:drivers"}
+{"t":3000,"seq":5,"ev":"step","n":2}
+{"t":3150,"seq":6,"ev":"state","on":"r2","deco":"gauge","set":{"fill":0.95}}
+{"t":3450,"seq":7,"ev":"msg","kind":"signal","from":"e","to":"r2","scope":"Group:drivers","outcome":"suppressed"}
+{"t":5400,"seq":8,"ev":"step","n":3}
+{"t":5550,"seq":9,"ev":"state","on":"r2","deco":"gauge","set":{"fill":0.3}}
+{"t":5550,"seq":10,"ev":"msg","kind":"signal","from":"e","to":"r1","scope":"Individual:t","route":"flood","relay":true}
+{"t":5670,"seq":11,"ev":"msg","kind":"signal","from":"e","to":"r2","scope":"Individual:t","route":"flood","relay":true}
+{"t":6450,"seq":12,"ev":"msg","kind":"signal","from":"r1","to":"t","scope":"Individual:t","route":"flood"}
