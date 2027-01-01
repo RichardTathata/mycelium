@@ -345,7 +345,7 @@ pub mod egress_credentials;
 pub(crate) use bulk::BulkTransport;
 #[allow(unused_imports)]
 pub(crate) use capability_ops::FilterOpacityRegistry;
-#[cfg(any(feature = "consensus", test))]
+#[cfg(any(feature = "consensus", all(test, feature = "compliance")))]
 pub(crate) use helpers::emit_signal;
 #[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal_async;
