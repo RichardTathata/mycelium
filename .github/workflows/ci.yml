@@ -292,7 +292,7 @@ jobs:
     # read as passed, so one of the five that failed, was cancelled or did not run fails this one.
     name: Test
     runs-on: ubuntu-latest
-    if: always()
+    if: ${{ !cancelled() }}   # not in a cancelled (superseded) run, as `test-coverage`
     needs: [test-default, test-full, test-strict, test-single, test-rest]
     steps:
       - uses: actions/checkout@v4
@@ -380,6 +380,26 @@ jobs:
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-effects
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-commitment
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-coop-examples --features metrics
+      # A shipped build parses JSON floats exactly: serde_json's float_roundtrip in the normal graph (identity-and-
+      # lifecycle I3's RFC 8785 digest). Every test build has it through a dev-dependency, so only this sees it lost.
+      - run: ./scripts/check-serde-float-roundtrip.sh
+      # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
+      # `--cfg mycelium_unstable_provisional_oids` is refused by a compile_error naming the cfg, and with it compiles.
+      # The script strips the cfg from this job's RUSTFLAGS for the first half, in a target directory of its own.
+      - run: ./scripts/check-provisional-oid-cfg.sh
+      # The knowledge layer's SEMANTIC gate (item 3) — a Phase D exit condition. Its own step so the
+      # exit condition is visible, rather than three tests inside a suite of hundreds. This is not
+      # the behavioural claim (§13, research track).
+      - run: make gate-knowledge
+
+  checks:
+    name: Checks (scripts and their self-tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # For the checks that read `cargo metadata`; nothing is compiled here.
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - run: python3 scripts/ci-gate.py --self-test
       # The static forbidden-call check (item 6 PR 3, D12). Runs in the same job as clippy
       # because it is the same kind of claim: the seams cannot erode while PR 4-7 are built.
       - run: ./scripts/check-sim-seams.sh
@@ -387,9 +407,6 @@ jobs:
       # the waits that race something else; the self-test plants each shape.
       - run: python3 scripts/check-stop-races.py
       - run: python3 scripts/check-stop-races.py --self-test
-      # A shipped build parses JSON floats exactly: serde_json's float_roundtrip in the normal graph (identity-and-
-      # lifecycle I3's RFC 8785 digest). Every test build has it through a dev-dependency, so only this sees it lost.
-      - run: ./scripts/check-serde-float-roundtrip.sh
       - run: python3 scripts/check-causal-doors.py
       - run: python3 scripts/check-causal-doors.py --self-test
       # No port picked by binding :0 and releasing it (#897): the port is in the OS ephemeral range, and any outbound
@@ -430,10 +447,6 @@ jobs:
       # warning here and an error on the release workflow's tag push. The self-test plants each, and reads the tree.
       - run: ./scripts/check-release-blockers.sh
       - run: ./scripts/check-release-blockers.sh --self-test
-      # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
-      # `--cfg mycelium_unstable_provisional_oids` is refused by a compile_error naming the cfg, and with it compiles.
-      # The script strips the cfg from this job's RUSTFLAGS for the first half, in a target directory of its own.
-      - run: ./scripts/check-provisional-oid-cfg.sh
       # Security-operations SO3: release.yml verifies every attestation before it uploads an asset or moves `latest`,
       # uploads only what its verification covers, grants signing only to the jobs that sign, and pins every action
       # by commit SHA; the self-test plants each fault and requires the check to name it.
@@ -448,10 +461,6 @@ jobs:
       # requires signed frames. The self-test plants one and requires the gate to name it.
       - run: ./scripts/check-signed-dispatch.sh
       - run: ./scripts/check-signed-dispatch.sh --self-test
-      # The knowledge layer's SEMANTIC gate (item 3) — a Phase D exit condition. Its own step so the
-      # exit condition is visible, rather than three tests inside a suite of hundreds. This is not
-      # the behavioural claim (§13, research track).
-      - run: make gate-knowledge
 
   signature-sites:
     # Nothing signs or verifies outside `mycelium-core/src/sig.rs` (docs/reference/signatures.md) but the sites
@@ -1889,7 +1898,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
     needs: [test-default, test-full, test-strict, test-single, test-rest, test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
-            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy,
+            guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy, checks,
             audit, test-universe, a2a-sdk, strands-fleet, eve-fleet, ops-console, oidc-exchange-live]
     permissions:
       actions: read
