@@ -42,7 +42,6 @@ const HARMLESS: &[(&str, &str)] = &[
     ("gateway_allow_unauthenticated", "no gateway to open"),
     ("gateway_cors_origins", "no gateway; refused without `http_port` in any build"),
     ("gateway_max_connections", "no gateway"),
-    ("gateway_accept_unnamed_decisions", "no door that takes a decision"),
     ("gateway_identity_issuer", "names principals of a gateway that is not there"),
     ("require_identity_proofs", "true by default; without `[tls]` there is no identity to prove, and the start says that gossip is plaintext"),
     ("call_mandate_ttl_secs", "a span of mandates, which are refused here"),
