@@ -1132,7 +1132,7 @@ fn explain_cli(args: Vec<String>) -> i32 {
 /// material, no certificate body. The warnings `tls_writable_by_others` gives go into the document's `warnings`
 /// rather than to stderr; a refusal is on stderr with its exit code and no document.
 fn tls_cli(args: Vec<String>) -> i32 {
-    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]\n       mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]\n       mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] --out <file> [--format text|json]\n       mycelium tls show <file or directory> [--format text|json]";
+    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]\n       mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]\n       mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] [--yes] --out <file> [--format text|json]\n       mycelium tls show <file or directory> [--format text|json]";
     // `--format` is the one flag every subcommand takes; read it out first, so each keeps its own parsing.
     let mut json = false;
     let mut rest = Vec::with_capacity(args.len());
@@ -1597,17 +1597,19 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
 /// proves itself and a line on the CA's issue list; `mycelium identity carry` hands the file to a member. For a key that its
 /// own node cannot revoke: the one it signs with, one a thief uses, one the CA certified later or under a wrong date.
 fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
-    const USAGE: &str = "Usage: mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] --out <file> [--format text|json]
+    const USAGE: &str = "Usage: mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] [--yes] --out <file> [--format text|json]
   --key           the key's id, as `mycelium tls show` and the CA's issue list have it, or its Ed25519 half, as `mycelium identity revocations` has it
   --cert          the node's certificate file, for a key that is not on the issue list
   --stolen-since  somebody else may have used it since; --replaced-at: nobody did, and it signs no more from then on
-  <time>          UTC, as 2026-12-26T09:30Z";
-    let (mut ca_dir, mut node, mut key, mut cert) = (None, None, None, None);
+  <time>          UTC, as 2026-12-26T09:30Z
+  --yes           do not ask, where the key is the newest on the CA's list for the node: the one it may sign with now";
+    let (mut ca_dir, mut node, mut key, mut cert, mut yes) = (None, None, None, None, false);
     let (mut stolen, mut replaced, mut reason, mut out) = (None, None, None, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--yes" => { yes = true; continue; }
             "--ca-dir" => &mut ca_dir,
             "--node" => &mut node,
             "--key" => &mut key,
@@ -1639,6 +1641,21 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
         let key = if key.is_some() { RevokedKey::Named(&text) } else { RevokedKey::Certificate(&text) };
         let out = std::path::Path::new(&out);
         if out.exists() { eprintln!("{} exists: give --out another name", out.display()); return 2; }
+        // Before the CA notes anything: what it has revoked it never certifies again.
+        let newest = newest_key(std::path::Path::new(&ca_dir), &node_id, &key);
+        if let Some(first) = newest {
+            eprintln!("THIS IS THE NEWEST KEY on the CA's list for {node_id}, certified {}. If the node signs with it, every member refuses the node once\n\
+                       the revocation is carried in, until it starts with a new key. After `mycelium tls issue --force` the certificate file shows the new key: the one\n\
+                       it replaced was printed then, and `mycelium identity revocations` lists it. The CA never certifies a revoked key again.", mycelium_core::tls::utc(first));
+            if !yes {
+                eprint!("Type `revoke` to end this key: ");
+                let mut typed = String::new();
+                if std::io::stdin().read_line(&mut typed).is_err() || typed.trim() != "revoke" {
+                    eprintln!("\ntls revoke: nothing was changed (without a terminal, pass --yes)");
+                    return 2;
+                }
+            }
+        }
         let signed = match mycelium::revoke_node_key(std::path::Path::new(&ca_dir), &node_id, key, kind, since_ms, reason) {
             Ok(r) => r,
             Err(e) => { eprintln!("{e}"); return 2; }
@@ -1656,16 +1673,8 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
                 mycelium_core::tls::utc(since_ms), mycelium_core::tls::utc(given_ms));
         }
         let revoked: String = signed.revocation.revoked_key.iter().map(|b| format!("{b:02x}")).collect();
-        // Which key that is, by the CA's own list: after `tls issue --force` the certificate file shows the new one.
-        use mycelium_core::tls::issue_list;
-        let list = issue_list::read(std::path::Path::new(&ca_dir)).unwrap_or_default();
-        let name = format!("node:{node_id}");
-        let newer = list.iter().rfind(|i| i.name == name && i.ed25519.as_deref() == Some(&revoked)).and_then(|i| issue_list::replaced_by(&list, &name, i.first_issued_ms));
-        match newer {
-            Some(newer) => eprintln!("this CA certified a newer key for {node_id}, {}", mycelium_core::tls::utc(newer.first_issued_ms)),
-            None => eprintln!("THIS IS THE NEWEST KEY this CA certified for {node_id}. If the node signs with it, every member refuses the node once this file \
-                               is carried in, until it starts with a new key (`mycelium tls issue --force`). If you meant an earlier \
-                               key, do not carry it in, and issue the node a new key: this CA certifies the revoked one no more"),
+        if newest.is_none() {
+            eprintln!("a newer key stands on the CA's list. If {node_id} has not been restarted with it yet, every member refuses the node from the moment this is carried in");
         }
         if json {
             print_json(&tls_doc(serde_json::json!({
@@ -1681,10 +1690,26 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
     }
     #[cfg(not(feature = "tls"))]
     {
-        let _ = (ca_dir, node, key, cert, stolen, replaced, reason, out, json);
+        let _ = (ca_dir, node, key, cert, stolen, replaced, reason, out, yes, json);
         eprintln!("mycelium tls revoke needs a binary built with the `tls` feature");
         2
     }
+}
+
+/// When the CA first certified `key`, where no key of `node` that stands is newer on its issue list: the one the node may sign with now. `None` for an older
+/// one, and for one that is neither on the list nor a certificate, which the revocation itself refuses.
+#[cfg(feature = "tls")]
+fn newest_key(ca_dir: &std::path::Path, node: &mycelium::NodeId, key: &mycelium::RevokedKey<'_>) -> Option<u64> {
+    use mycelium_core::tls::{issue_list, node_record, NodeRecord};
+    let (list, name) = (issue_list::read(ca_dir).unwrap_or_default(), format!("node:{node}"));
+    let first = match key {
+        mycelium::RevokedKey::Named(text) => list.iter().find(|i| i.name == name && (i.key_id == *text || i.ed25519.as_deref() == Some(*text)))?.first_issued_ms,
+        mycelium::RevokedKey::Certificate(text) => NodeRecord::parse(&node_record::from_pem(text).ok()?).ok()?.first_issued_ms,
+    };
+    // A newer one that is revoked itself is none the node signs with.
+    let ended = |id: &str| list.iter().any(|i| i.key_id == id && i.revoked.is_some());
+    let newer = list.iter().any(|i| i.name == name && i.first_issued_ms > first && !ended(&i.key_id));
+    (!newer).then_some(first)
 }
 
 /// `mycelium tls show <file or dir>` — each certificate, CA and key file: what it is, its fleet, its key's id, when it

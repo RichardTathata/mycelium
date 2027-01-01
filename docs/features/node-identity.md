@@ -48,7 +48,8 @@ certificate where the CA key is. The two-domain scaffold's
   days before the end the log, `/health`, `/stats` and `doctor` say so ([the steps](../operations/cert-rotation.md#renewing-a-certificate)).
 - **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
   `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
-  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)). It asks before it notes the newest key on its list for a node, and without a
+  terminal it needs `--yes` (`a_key_is_ended_from_the_cas_directory_and_carried_in`, [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - **A member is removed by an authority**, a key pair the nodes list (`membership_authorities`) and nobody's node key: `mycelium authority
   remove-member`, then `mycelium authority carry <file>` to any member ([the steps](../operations/cert-rotation.md#removing-a-member)). It
   cannot be undone. The node is refused at the handshake once seen. Each refused handshake is counted by

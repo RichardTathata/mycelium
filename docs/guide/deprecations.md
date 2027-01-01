@@ -12958,7 +12958,8 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 - `GET /gateway/identity/revoked` and `mycelium identity revocations` list them.
 - **The fleet's CA can end any key it certified**: `mycelium tls revoke` on its host makes a file, and `mycelium identity carry` hands
   it to a member. It is for what a node cannot end itself: the key it signs with now, or one certified later
-  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)). For the newest key on the CA's list for a node it asks first, and a
+  script gives `--yes`; an older key takes one command.
 
 **What to do.** For the upgrade itself, nothing: §268's steps found the fleet anew. Then:
 

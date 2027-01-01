@@ -994,8 +994,8 @@ mod identity {
         let unasked = revoke(&[&["--key", &old], &time[..]].concat()).await;
         let list = async || stdout(&run(&["identity", "revocations", "--gateway", &base, "--token", "s3cret"]).await);
         let none_yet = list().await;
-        // By its id, which `tls show` prints as well.
-        let said = revoke(&[&["--key", &old_id, "--yes", "--format", "json"], &time[..]].concat()).await;
+        // By its id, which `tls show` prints as well, in capitals.
+        let said = revoke(&[&["--key", &old_id.to_ascii_uppercase(), "--yes", "--format", "json"], &time[..]].concat()).await;
         let after = list().await;
         let once_more: Value = serde_json::from_str(&stdout(&run(&[&issue[..], &["--force", "--format", "json"]].concat()).await)).unwrap();
         agent.shutdown().await;
@@ -1126,7 +1126,7 @@ mod identity {
         let node = "127.0.0.1:9100";
         let run = async |args: &[&str]| {
             let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+            tokio::task::spawn_blocking(move || mycelium().args(&all).stdin(std::process::Stdio::null()).output().unwrap()).await.unwrap()
         };
         let (ca_dir, issued) = (ca.display().to_string(), dir.join("issued").display().to_string());
         let made = run(&["tls", "issue", "--ca-dir", &ca_dir, "--node", node, "--out", &issued]).await;
@@ -1137,11 +1137,29 @@ mod identity {
         let (file, base) = (out.display().to_string(), format!("http://127.0.0.1:{http}"));
         let revoke = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", node, "--key", &key, "--out", &file];
         let no_time = run(&revoke).await;
+        // Everything in the CA's directory, as bytes.
+        let cas_files = || {
+            let mut files: Vec<_> = std::fs::read_dir(&ca).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+            files.sort();
+            files
+        };
         let gateway = ["--gateway", base.as_str(), "--token", "s3cret", "--format", "json"];
         let listed = async || -> Value { serde_json::from_str(&stdout(&run(&[&["identity", "revocations", "--node", node], &gateway[..]].concat()).await)).unwrap() };
         let time = ["--stolen-since", "2026-10-14T17:46:40Z", "--reason", "lost laptop", "--format", "json"];
-        let said = run(&[&revoke[..], &time[..]].concat()).await;
-        let over = run(&[&revoke[..], &time[..]].concat()).await;
+        // The newest key on the CA's list for the node: asked, and nothing noted after a no, by its id or by its certificate.
+        let untouched = cas_files();
+        let by_cert = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", node, "--cert", &cert, "--out", &file];
+        let asked = [run(&[&revoke[..], &time[..]].concat()).await, run(&[&by_cert[..], &time[..]].concat()).await];
+        let after_no = (cas_files() == untouched, out.exists());
+        let said = run(&[&revoke[..], &time[..], &["--yes"]].concat()).await;
+        let over = run(&[&revoke[..], &time[..], &["--yes"]].concat()).await;
+        // Another node, which has a newer key: its earlier one is ended by one command, and nobody is asked.
+        let other = ["tls", "issue", "--ca-dir", &ca_dir, "--node", "127.0.0.1:9101", "--out", &issued, "--format", "json"];
+        assert!(run(&other).await.status.success());
+        let replaced: Value = serde_json::from_str(&stdout(&run(&[&other[..], &["--force"]].concat()).await)).unwrap();
+        let older_file = dir.join("older.pem").display().to_string();
+        let older = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", "127.0.0.1:9101", "--key", replaced["replaced_key"].as_str().unwrap(), "--out", &older_file];
+        let older = run(&[&older[..], &time[..]].concat()).await;
         let before = listed().await;
         let carried = run(&[&["identity", "carry", &file], &gateway[..]].concat()).await;
         let after = listed().await;
@@ -1155,6 +1173,12 @@ mod identity {
         let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(no_time.status.code() == Some(2) && err(&no_time).contains("neither has a default") && err(&no_time).contains("too late"), "{}", err(&no_time));
         let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
+        for o in &asked {
+            let text = err(o);
+            assert!(o.status.code() == Some(2) && stdout(o).is_empty() && text.contains(&format!("THE NEWEST KEY on the CA's list for {node}")) && text.contains("nothing was changed") && text.contains("--yes"), "{text}");
+        }
+        assert_eq!(after_no, (true, false), "AFTER A NO: (the CA's files as they were, a revocation written)");
+        assert!(older.status.success() && !err(&older).contains("NEWEST") && err(&older).contains("has not been restarted with it yet"), "AN OLDER KEY: {}", err(&older));
         // The key was made a moment ago, so the time given is raised to that, and the command says so.
         assert!(err(&said).contains("cannot have been stolen or replaced before"), "{}", err(&said));
         let (said, mut carried) = (json(&said), json(&carried));
