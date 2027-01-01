@@ -244,6 +244,7 @@ the notice.
 | 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election`'s `FirstLook`, `RivalWatch`, `ClockWatch`, `settle`, `has_peers` or `first_by_text` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
+| 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13940,3 +13941,64 @@ export it on 2.x, write it on 3.0. Keep the old directories until you have.
 
 - ***Check:*** a 3.0 node on a 2.x directory ends with `… is of a release before 3.0 …`, and the files are as they were.
 - **Code:** `mycelium-core/src/frames.rs`, `mycelium-core/src/persistence.rs` (`refuse_another_release`, `replay`).
+
+## 305. An external effect needs its history, and 2.x's is imported (3.0.0)
+
+An effect outside the fleet is carried out once because its operation is remembered: in the ledger of a `Reconciler`, or beside the business rows of a
+`SqliteDestination`. Both used to begin an empty memory where none was there. So a lost file, or an upgrade that left it behind, had every effect of the past carried out
+again. Now that is refused.
+
+| Before | Now |
+|---|---|
+| `Reconciler::open` made a ledger where none was | `ExternalRefusal::NoHistory`; `mycelium effects new <ledger>` or `effects::history::declare_new` begins one, once |
+| a 2.x ledger | refused, by name; `mycelium effects import <2.x ledger> <new ledger>` brings it over |
+| `SqliteDestination::open` made a database, or the table in it, and answered a `rusqlite::Error` | `OpenError::NoHistory`; `SqliteDestination::declare_new` begins one, once |
+| a 2.x database | refused, by name; `SqliteDestination::import_2_x` marks it, in place |
+| a database deleted under a running destination was made anew | each apply is refused |
+
+**Before you stop the last 2.x node.** 3.0 starts with an empty KV, so what was remembered there is gone. Go through these:
+
+1. **The tuple space: the queue must be empty.** An effect that was committed under 2.x is not recognised: its operation was `tuple/{ns}/{stage}/{number}`, and is now
+   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* `GET /gateway/tuple/depth`, or
+   `depth()`, shows nothing queued and nothing in flight at any stage.
+2. **Commitments: none may be open.** An award is in the KV, so a requirement announced again in 3.0 is awarded again. *Done when* each requirement with an award has its report
+   (`reports`), and the rest are closed (`close`). Write down what was awarded and not reported: whoever did it must say whether it was done.
+3. **Schedules: which slot has run.** The record of the last run is in the KV, so a 3.0 holder runs the slot that is due when it starts. Its operation is the same as in 2.x,
+   `sched/{id}/{slot}`, so work that goes through a history imported below is not done twice. For other work, stop 2.x just before a slot is due and start 3.0 after it was, or accept one
+   run more. *The slot due now* is `(seconds since 1970 − phase_secs) / period_secs`, rounded down. *Has it run?* Look for its operation at the destination.
+4. **What your application remembers in the KV**, such as a key that says that something was done: export it, and write it into 3.0 before the application starts.
+5. **Stop the applications that carry out effects, then the nodes.** Copy each ledger; a file is enough. Copy each database **with every connection closed, through SQLite's backup**
+   (`sqlite3 orders.sqlite ".backup copy.sqlite"`), or with its `-wal` beside it: what stands in the `-wal` alone is missing from the file, and would be carried out again. The import warns
+   where it may be.
+
+**Then, for each ledger and each database:**
+
+```text
+mycelium effects import effects-2.x.journal effects.journal --dry-run
+mycelium effects import effects-2.x.journal effects.journal
+
+cargo install --git https://github.com/RichardTathata/mycelium --tag v3.0.0 --example import_2_x mycelium-effects
+import_2_x orders.sqlite
+import_2_x orders.sqlite --write
+```
+
+- Run them as the node's user, in a directory it may write to: what they write is that user's alone.
+- **Point the application at the new ledger.** The old path is refused. A database keeps its path.
+
+- Each says how many records and operations it read. One that it cannot read whole it refuses, and writes nothing. Run again it changes nothing. The 2.x ledger stays as it was.
+- **It lists the operations of unknown outcome**: sent, with no answer on record. 3.0 never sends them as new. Probe each (`Reconciler::probe`), or ask the destination yourself. The time
+  that a probe may take, `max_age_ms`, counts from the import; the probes that 2.x made still count.
+- A ledger that ends inside a record is refused: open it once with 2.x, which repairs it.
+
+**What no import can tell you.**
+
+- **An older copy, or a second import after 3.0 has worked, forgets what was done since**, and that is done again. Ask the destination what it has before you put a copy in place.
+- A ledger that holds records, and none of the destination that opens it, is refused. One with no record yet does not say whose it is.
+- A database file that is replaced under a running destination is taken as it is: an operation that it does not hold is carried out.
+
+**Not yours to do:** a grant of 2.x does not verify in a 3.0 fleet, so nothing runs under one again; whoever needs it asks again. An `[[activation]]` runs its command again on the new directory, as it does on every new host.
+
+**Will the compiler tell me?** For `SqliteDestination::open`, whose error is `OpenError` now. For a program that relied on a ledger being made, no: its open is refused.
+
+- ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
+- **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.

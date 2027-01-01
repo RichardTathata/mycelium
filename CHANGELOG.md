@@ -314,6 +314,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused by its place, where it was read as it stood. A 2.x `wal.bin` or `snapshot.bin` is never read, moved or emptied, whatever
   `on_unreadable` says. What a power loss left of writes that were never synced is cut and told, in the log and in the audit. ***Check:*** start 3.0 on an
   empty data directory; `docs/operations/deployment.md` has what to do where every node refuses its files.
+- **An external effect needs its history** (`deprecations.md` §305): a `Reconciler` or a `SqliteDestination` whose ledger or database is not there, or does not say where
+  its history begins, is refused, where an empty one was begun and every effect of the past would have been carried out again. `mycelium effects import` and
+  `SqliteDestination::import_2_x` bring over what a 2.x node did; `mycelium effects new` and `declare_new` say once that there is none. ***Check:*** go through §305's list
+  before the last 2.x node stops.
 - **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
   directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects

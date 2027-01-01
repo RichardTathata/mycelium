@@ -25,7 +25,9 @@ seams for the external-effect reconciler, which belongs to the [side-effect cont
 
 - [`EffectDestination`](../../mycelium-effects/src/lib.rs): the trait — `apply`, and `apply_composed`, which refuses
   an effect whose attribution or authority leg fails, at the destination.
-- [`SqliteDestination`](../../mycelium-effects/src/sqlite.rs): the reference destination; `open` it on a file.
+- [`SqliteDestination`](../../mycelium-effects/src/sqlite.rs): the reference destination. `open` refuses a database that does not say where
+  its history begins, and makes none: say once with `declare_new` that no operation was ever committed there. From 2.x, run
+  [`import_2_x`](../../mycelium-effects/examples/import_2_x.rs) on the same database; the application's tables are not touched.
 - [`apply_within`](../../mycelium-effects/src/lib.rs): apply with a deadline, an overrun answered `DeliveryUnknown`;
   `apply` alone waits for the destination.
 - [`TupleConsumer`](../../mycelium-effects/src/tuple_consumer.rs): under `tuple-space`, a worker that dies between the

@@ -121,6 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=============================================================\n");
 
     // ── 1. A first apply is Fresh, and the ledger moves ──────────────────────────────────────
+    // Said once, by whoever knows it: this depot never took a collection before. An open of a database that is not there is refused.
+    SqliteDestination::declare_new(&db)?;
     let depot = SqliteDestination::open(&db, "depot/southwark", recording_handler())?;
     let receipt = depot.apply(&effect("collection-4471", 1, "180"))?;
     println!("1. first apply        → {:?}, depot holds {} kg", receipt.dedup, depot_total(&depot));

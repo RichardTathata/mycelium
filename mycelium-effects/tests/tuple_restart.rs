@@ -93,6 +93,7 @@ async fn first_life(persist: bool, wal: &Path, destination: &Arc<SqliteDestinati
 async fn new_work_after_a_transient_restart_is_fresh_not_replayed() {
     let dir = scratch("same-payload");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(false, &dir.join("unused.wal"), &destination, b"credit 5").await;
     assert_eq!(business_rows(&db), 1);
@@ -112,6 +113,7 @@ async fn new_work_after_a_transient_restart_is_fresh_not_replayed() {
 async fn changed_work_after_a_transient_restart_is_not_a_conflict() {
     let dir = scratch("changed-payload");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(false, &dir.join("unused.wal"), &destination, b"credit 5").await;
 
@@ -135,6 +137,7 @@ async fn a_deleted_wal_does_not_recycle_effect_ids() {
     let dir = scratch("deleted-wal");
     let wal = dir.join("orders.wal");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     first_life(true, &wal, &destination, b"credit 5").await;
     std::fs::remove_dir_all(&wal).expect("the WAL is removed between runs");
@@ -156,6 +159,7 @@ async fn a_retained_wal_redelivery_is_still_replayed() {
     let dir = scratch("retained-wal");
     let wal = dir.join("orders.wal");
     let db = dir.join("ledger.sqlite");
+    SqliteDestination::declare_new(&db).unwrap();
     let destination = Arc::new(SqliteDestination::open(&db, "ledger", ledger_handler()).unwrap());
     let taken_id;
     {
