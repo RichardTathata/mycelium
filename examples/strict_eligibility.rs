@@ -54,6 +54,7 @@ use mycelium::mandate::eligibility::{eligible_strict, ready, NotReadyStrict, Rul
 use mycelium::mandate::handover::{eligible, EntryKind, HandoverJournal, IncumbencyRules, Ineligible, JournalEntry, Successor, TermRecord};
 use mycelium::mandate::history_source::{history_from_appointment_stream, AppointmentStream, StreamOrigin};
 use mycelium::mandate::{PrincipalId, TermId};
+use mycelium::sig::{FleetId, SecretKey};
 use mycelium::NodeId;
 use std::collections::{HashMap, HashSet};
 
@@ -80,9 +81,11 @@ fn tid(n: u64) -> TermId {
     TermId::new(format!("term-{n}")).expect("a term id")
 }
 
-fn sign(sk: &SigningKey, bytes: &[u8]) -> Vec<u8> {
-    mycelium_core::tls::sign_bytes(sk, bytes).to_vec()
-}
+/// The co-op's fleet. A node has its own from its CA certificate (`GossipAgent::fleet_id`); no node runs here.
+const FLEET: FleetId = match FleetId::from_bytes([1; 32]) {
+    Some(fleet) => fleet,
+    None => panic!("not zero"),
+};
 
 /// Who held term `n` (terms 1..=6).
 fn holder(n: u64) -> &'static str {
@@ -126,6 +129,7 @@ impl Assembly {
         let keys = MemberKeys {
             retained: vec![self.first_key.verifying_key().to_bytes(), self.second_key.verifying_key().to_bytes()],
             revoked: revoked.iter().map(|k| k.verifying_key().to_bytes()).collect::<HashSet<_>>(),
+            retired: HashMap::new(), // no node here has said when it replaced a key
         };
         HashMap::from([(self.node.clone(), keys)])
     }
@@ -148,8 +152,10 @@ impl Assembly {
                 seq: n,
                 prev: heads.last().map(|h| h.head.digest()),
             };
-            heads.push(SignedHead { signature: sign(sk, &head.canonical_bytes()), head });
-            records.push(SignedRecord { signature: sign(sk, &record.canonical_bytes()), record });
+            // As the assembly's node signs its own: `GossipAgent::sign_knowledge_head`, `sign_knowledge_record`.
+            let key = SecretKey::ed25519(sk);
+            heads.push(SignedHead::sign(head, &key, Some(FLEET)).expect("signs"));
+            records.push(SignedRecord::sign(record, &key, Some(FLEET)).expect("signs"));
         }
         Published { records, heads }
     }
@@ -170,7 +176,7 @@ impl MemberNode {
     fn receive_records<'a>(&mut self, a: &Assembly, records: impl IntoIterator<Item = &'a SignedRecord>) {
         let keys = a.key_view(&[]);
         for r in records {
-            let at = self.store.put_signed(r.clone(), &keys, &TrustedExternalIssuers::new());
+            let at = self.store.put_signed(r.clone(), Some(FLEET), &keys, &TrustedExternalIssuers::new());
             assert!(at.is_ok(), "the assembly's record verifies: {at:?}");
         }
     }
@@ -179,7 +185,7 @@ impl MemberNode {
     fn receive_heads(&mut self, a: &Assembly, heads: &[SignedHead]) {
         let keys = a.key_view(&[]);
         for h in heads {
-            let v = self.reader.offer(h, heads, &keys, &TrustedExternalIssuers::new());
+            let v = self.reader.offer(h, heads, Some(FLEET), &keys, &TrustedExternalIssuers::new());
             assert!(matches!(v, HeadVerdict::Advanced { .. }), "the reader advances: {v:?}");
         }
     }
@@ -201,6 +207,7 @@ impl MemberNode {
             &stream,
             presented,
             |id| self.appointment(id),
+            Some(FLEET),
             keys,
             &TrustedExternalIssuers::new(),
             StreamOrigin::Unknown,

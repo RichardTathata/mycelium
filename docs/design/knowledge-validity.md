@@ -22,7 +22,7 @@ through `KnowledgeRecord::new`: its id might not match its content, and a foreig
 **Decision.**
 - **`SignedRecord { record, signature }`** is the travelling form. The signature is not part of the record or its
   id: identity stays content-derived.
-- **`KnowledgeStore::put_signed(signed, members, external)`** checks two things before storing:
+- **`KnowledgeStore::put_signed(signed, fleet, members, external)`** checks two things before storing:
   1. **integrity:** the id is the content's digest, and the record satisfies `new`'s rules (no foreign retraction,
      no self-link, a non-empty subject);
   2. **attribution:** through P1's two admissible paths, with the key taken from the reader's own view.
@@ -33,7 +33,8 @@ through `KnowledgeRecord::new`: its id might not match its content, and a foreig
   `Unverifiable(reason)`, and `refusal_counts()` reports them by stable label.
 - **A record signed under a since-revoked key is stored**, as authentic history, flagged `revoked_at_storage`.
   Refusing it would erase attribution, and attribution outlives authority.
-- **Idempotent.** A record already verified keeps its first attribution. An `Unchecked` record is upgraded by a
+- **Idempotent.** A record already verified keeps its first attribution, unless the signature it was stored with no longer counts and
+  the one presented does (2026-12-27): its issuer signed it again after its key was stolen, and the new signature is kept. An `Unchecked` record is upgraded by a
   later `put_signed`, and a verified one is never downgraded by a later `put`.
 
 **Deviation from the plan, recorded.** Plan §11 listed "`KnowledgeStore::put` returns `Result`" as a breaking
@@ -95,9 +96,8 @@ had no ancestry, so a higher `seq` from a different history passed.
 - **Format.** `Head` gains `prev: Option<[u8; 32]>`: the digest of the previous head in the stream, or `None` for
   the first. It has its own tagged `canonical_bytes`, so a head signature can never authenticate a record, and a
   `digest`. `SignedHead { head, signature }` is the travelling form.
-- **Authentication.** Heads are verified through P1's two paths (`verify_signed_by`, the byte-level form P1 now
-  exposes). A head signed under a revoked key is refused (`SignedUnderRevokedKey`): a head is a present-tense claim.
-- **`HeadCheckpoints::offer(offered, intermediates, members, external) -> HeadVerdict`:**
+- **Authentication.** Heads are verified through P1's two paths (`SignedHead::authenticity`). A head signed under a revoked key is refused (`SignedUnderRevokedKey`): a head is a present-tense claim.
+- **`HeadCheckpoints::offer(offered, intermediates, fleet, members, external) -> HeadVerdict`:**
   - lower `seq` → `StaleHead`;
   - same `seq`: the same head → `AlreadyHeld`, a different one → `ForkedStream`;
   - higher `seq`: walk `prev` back through authenticated intermediates, and then:
@@ -105,7 +105,13 @@ had no ancestry, so a higher `seq` from a different history passed.
     - a missing or unauthenticated link, or a non-descending chain → `ContinuityUnavailable`, and the checkpoint
       stays;
     - passing the checkpoint's height without meeting it, or reaching a genesis head above it → `ForkedStream`.
-  - Forks are retained (`forks()`) and never resolved.
+  - Forks are retained (`forks()`) and never resolved, but for one case.
+  - **A checkpoint names the key that signed it** (2026-12-27). When the issuer calls that key stolen, a head under its present key that
+    does not extend the checkpoint replaces it (`ReplacedAfterTheft`, counted). **What it replaced is kept for good** (`replaced`: which head, under
+    which key, when), and a fork noted there is marked `before_theft`: the issuer can do this to its own stream, and a checkpoint protects
+    the reader from the issuer too. The mandate history source takes nothing from such a stream until the walk passes the
+    earlier checkpoint or reaches a baseline. Without the replacement a thief that moved a
+    stream to `u64::MAX` before the theft was known would have blocked it at that reader for good.
 - **Durability as a contract.** A `CheckpointStore` trait:
   - `open` **loads** state and **refuses** unreadable state (`OpenError::Unreadable`), rather than starting empty
     and silently resetting rollback protection;
@@ -125,9 +131,9 @@ had no ancestry, so a higher `seq` from a different history passed.
   present decision and K2 refuses a revoked head as a present-tense claim. The mandate history source takes a
   third position, consistent with §3 of the issuer-binding record (*attribution outlives authority*): the head
   it starts from must be under a current key, and every **older** head it reaches through `prev` digests need
-  only be attributable, because the current-key head's signature already fixes them by hash. It does not
-  change K2: the reader still refuses revoked intermediates when advancing, so the relaxation helps only a
-  reader already past the revocation.
+  only be attributable, because the current-key head's signature already fixes them by hash. K2's
+  reader follows the same rule since 2026-12-27: the head offered must be under the issuer's present key, and the links below it
+  need only be attributable.
 - `BodyUnavailable` (a head whose record cannot be fetched) belongs to K3's transport. `is_resolvable` already
   reports it locally.
 
@@ -144,7 +150,7 @@ protection: a reader that has forgotten its checkpoint accepts a rolled-back hea
   never gossiped, already admitted by the seam gate).
   - They add **no filesystem call**, so no seam-baseline site, and **no lock**.
   - Each has its own replay stream: `knowledge/records` and `knowledge/heads`.
-- **Persist, then apply.** The in-memory cores were split into two phases (`KnowledgeStore::verify_signed` /
+- **Persist, then apply.** The in-memory cores were split into two phases (`KnowledgeStore::decide` /
   `insert_verified`; `HeadCheckpoints::evaluate` / `apply`).
   - A decision is appended and **awaited until fsynced**, and only then applied.
   - A journal that refuses, fails or loses its acknowledgement leaves memory unchanged, and the caller gets
@@ -153,7 +159,8 @@ protection: a reader that has forgotten its checkpoint accepts a rolled-back hea
     verified.
 - **Reopening fails closed.**
   - An entry that does not decode, or carries an unknown version, refuses the open (`DurableOpenError::Unreadable`),
-    rather than yielding partial or empty state.
+    rather than yielding partial or empty state. A record journal of 2.x is refused by name (`Release2x`): its signatures are of a
+    form nothing reads. So is a checkpoint journal of 2.x, which did not say what key had signed a checkpoint.
   - A missing journal is a fresh reader.
 - **Records are restored with the attribution they were verified under.** Authenticity is historical, and K1b
   re-derives present eligibility at every read. A node that restarts before relearning its peers' keys therefore

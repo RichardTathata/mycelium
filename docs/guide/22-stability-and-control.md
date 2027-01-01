@@ -145,7 +145,8 @@ or a reconcile that timed out.
 
 ```rust
 pub enum LedgerRefusal {
-    NotDurable(JournalError),              // "not recorded, so not done"
+    NotDurable(JournalError),              // not known to be on disk
+    Unsettled,                             // an earlier change is in doubt: open the ledger again
     Duplicate { holder, term },            // a term is allocated ONCE
     Unknown { holder, term },
     Rejected { requested, available },
@@ -153,8 +154,10 @@ pub enum LedgerRefusal {
 }
 ```
 
-1. **Persisted before acting.** `NotDurable` means nothing happened, and it carries the journal's own
-   reason — including *unknown*, which is a different claim from failure.
+1. **Persisted before acting.** On `NotDurable` the ledger's view does not change, and the refusal carries the journal's own
+   reason. After `Saturated` nothing was written: try again. After any other reason the change may be on disk all the same, so
+   do not give its units to anybody else. The ledger refuses every further change of rights as `Unsettled`: drop it and
+   `RightsLedger::open` it again, which reads what is there. Then decide.
 2. **Never reclaimed because an owner vanished from discovery.** Going quiet is not releasing.
 3. **A rejected admission is a recorded outcome.** `admit` writes the rejection *before* it refuses,
    because a rejection nobody recorded is a silence, and a silence is indistinguishable from work

@@ -880,6 +880,17 @@ impl Journal {
         Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), which: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
     }
 
+    /// A journal whose queue has no room, so every append ends as [`Saturated`](JournalError::Saturated).
+    pub(crate) fn full(stream: &'static str) -> Arc<Self> {
+        let j = Self::stalled(stream);
+        let (tx, rx) = mpsc::channel::<Msg>(1);
+        // Kept, and never read: one message fills it.
+        std::mem::forget(rx);
+        let (ack, _) = oneshot::channel();
+        let _ = tx.try_send(Msg::Append { bytes: Vec::new(), ack, owner: None });
+        Arc::new(Self { tx, ..Arc::into_inner(j).expect("just made") })
+    }
+
     /// **A journal whose disk is never slow** (#926): its writer keeps each record in memory and
     /// acknowledges it at once, in order, with the next sequence number — no file, no fsync. A
     /// rewrite is answered [`RewriteOutcome::Unchanged`].

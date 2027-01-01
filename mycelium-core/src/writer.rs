@@ -312,6 +312,9 @@ pub struct PeerLink {
     /// The gap the last failed dial set, for the tests.
     #[cfg(test)]
     gap_ms:  AtomicU64,
+    /// Connections this writer has made, for the tests: a second one is a session that ended.
+    #[cfg(any(test, feature = "test-support"))]
+    made:    AtomicU64,
 }
 
 impl PeerLink {
@@ -327,6 +330,13 @@ impl PeerLink {
     #[doc(hidden)]
     pub fn set_found_gone(&self, v: bool) {
         self.gone.store(v, Ordering::Release);
+    }
+
+    /// For tests outside this crate: how many connections this writer has made.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn connections_made(&self) -> u64 {
+        self.made.load(Ordering::Acquire)
     }
 }
 
@@ -920,6 +930,8 @@ pub async fn run_peer_writer(
                     // 16 KB buffer coalesces a full burst of small gossip frames into
                     // one or two kernel write calls; explicit flush sends after drain.
                     conn = Some(BufWriter::with_capacity(16_384, crate::stall::StallGuard::new(gs)));
+                    #[cfg(any(test, feature = "test-support"))]
+                    link.made.fetch_add(1, Ordering::AcqRel);
                     connected.set(true);
                     connected_at = crate::sim_seam::mono_now_ns();
                     last_fail = None;

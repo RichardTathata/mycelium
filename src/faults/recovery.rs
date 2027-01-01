@@ -625,6 +625,8 @@ mod tests {
         let a = crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", crate::test_util::alloc_port()).expect("id"), crate::config::GossipConfig::default());
         let ev: Arc<dyn crate::ActionEvaluator> = Arc::new(crate::ReferenceEvaluator::new("t"));
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        // Never the default: with one subscriber alone another test's thread can switch a log line off for all (test_util's `Warnings`).
+        let _second = tracing::Dispatch::new(Capture(Arc::default()));
         let attached = tracing::subscriber::with_default(Capture(Arc::clone(&seen)), || attach(&a, ev, &journal_path(&dir, 0)));
         assert!(attached.is_ok(), "{:?}", attached.err());
         let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();

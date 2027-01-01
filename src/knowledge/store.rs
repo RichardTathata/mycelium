@@ -34,10 +34,11 @@
 //! than refusing the head — refusing would make discovery depend on having already discovered.
 
 use super::issuer::{
-    verify_issuer, Authenticity, IssuerPath, MemberKeySource, TrustedExternalIssuers,
+    verify_issuer, Authenticity, IssuerPath, Issued, MemberKeySource, SignIssuedError, TrustedExternalIssuers,
     UnverifiableReason,
 };
 use super::{IssuerId, KnowledgeRecord, LinkKind, RecordError, RecordId};
+use mycelium_core::sig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -67,7 +68,7 @@ pub struct Head {
 }
 
 impl Head {
-    /// The exact bytes a head's signature covers and its digest hashes.
+    /// The exact bytes a head's signature covers, as the payload of the signing envelope, and its digest hashes.
     ///
     /// Begins with its own tag, so a head signature can never authenticate a record, and the reverse.
     /// Length-prefixed throughout, as the records are.
@@ -154,7 +155,8 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// A record together with its issuer's signature over [`KnowledgeRecord::canonical_bytes`].
+/// A record together with its issuer's signature over [`KnowledgeRecord::canonical_bytes`]: for the member's fleet, or, by an
+/// outside issuer, for none (`docs/reference/signatures.md`).
 ///
 /// The signature is **not** part of the record or its id: a record's identity is its content, and
 /// the same content signed twice is the same record. This is the form a record travels in, and the
@@ -163,8 +165,17 @@ impl std::error::Error for StoreError {}
 pub struct SignedRecord {
     /// The record.
     pub record: KnowledgeRecord,
-    /// Its issuer's Ed25519 signature over the record's canonical bytes.
-    pub signature: Vec<u8>,
+    /// Its issuer's signature. One base64 string in JSON.
+    pub signature: sig::Signature,
+}
+
+impl SignedRecord {
+    /// `record`, signed with `key` as its issuer's: for `fleet` if the issuer is a member, for no fleet otherwise. A node signs
+    /// its own with `GossipAgent::sign_knowledge_record`; this is for an outside issuer, which passes `None`.
+    pub fn sign(record: KnowledgeRecord, key: &sig::SecretKey, fleet: Option<sig::FleetId>) -> Result<Self, SignIssuedError> {
+        let signature = Issued::Record.sign(record.issuer(), &record.canonical_bytes(), key, fleet)?;
+        Ok(Self { record, signature })
+    }
 }
 
 /// How a stored record came to be attributed to its issuer (Boundary H item K1).
@@ -231,6 +242,7 @@ impl PutRefusal {
             Self::Unverifiable(UnverifiableReason::UntrustedExternal) => "untrusted_external",
             Self::Unverifiable(UnverifiableReason::BadSignature) => "bad_signature",
             Self::Unverifiable(UnverifiableReason::NoFleet) => "no_fleet",
+            Self::Unverifiable(UnverifiableReason::AfterKeyEnded { .. }) => "after_key_ended",
             Self::NotPersisted(_) => "not_persisted",
         }
     }
@@ -274,6 +286,14 @@ fn check_integrity(record: &KnowledgeRecord) -> Result<(), PutRefusal> {
     Ok(())
 }
 
+/// What [`KnowledgeStore::decide`] found.
+pub(crate) enum Decided {
+    /// The record is held as verified, and stays as it is.
+    Held(Attribution),
+    /// It is new, or its issuer signed it again: to be stored with this.
+    Store(Attribution),
+}
+
 /// Records, and the heads that point into them.
 ///
 /// In-memory here. Durability is [`DurableKnowledgeStore`](super::durable::DurableKnowledgeStore); a
@@ -288,7 +308,7 @@ pub struct KnowledgeStore {
     attributions: HashMap<RecordId, Attribution>,
     /// The signature a verified record was stored with, retained so present eligibility can be
     /// re-derived later against the reader's then-current key view (plan item K1b).
-    signatures: HashMap<RecordId, Vec<u8>>,
+    signatures: HashMap<RecordId, sig::Signature>,
     /// Refusals by [`PutRefusal::label`]. Nothing is refused silently.
     refusals: BTreeMap<&'static str, u64>,
 }
@@ -322,16 +342,25 @@ impl KnowledgeStore {
     /// is retained. A match under a since-revoked key is **stored**, as authentic history, and
     /// flagged `revoked_at_storage`. Everything else is refused, counted, and not stored.
     ///
-    /// Idempotent. Re-storing a record already verified keeps its first attribution. A record
-    /// previously stored unchecked is upgraded.
+    /// Idempotent. Re-storing a record already verified keeps its first attribution, unless the signature held no longer counts
+    /// and the one presented does: **its issuer signed the record again**, as it must after its key was stolen. A
+    /// record previously stored unchecked is upgraded.
+    ///
+    /// **`Ok` for a record already held says that it is held, not that it counts now**: its key may have ended since.
+    /// [`classify_eligible`](super::resolution::classify_eligible) asks that of each record.
     pub fn put_signed(
         &mut self,
         signed: SignedRecord,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Result<Attribution, PutRefusal> {
-        match self.verify_signed(&signed, members, external) {
-            Ok(attribution) => Ok(self.insert_verified(signed, attribution)),
+        match self.decide(&signed, fleet, members, external) {
+            Ok(Decided::Held(attribution)) => Ok(attribution),
+            Ok(Decided::Store(attribution)) => {
+                self.insert_verified(signed, attribution.clone());
+                Ok(attribution)
+            }
             Err(refusal) => {
                 self.note_refusal(&refusal);
                 Err(refusal)
@@ -339,44 +368,63 @@ impl KnowledgeStore {
         }
     }
 
-    /// **Decide what [`put_signed`](Self::put_signed) would store, without storing it** — for a
-    /// durable wrapper that must persist before it inserts (Boundary H item K3a). No side effects.
+    /// **The attribution [`put_signed`](Self::put_signed) would answer with, without storing anything.**
     ///
-    /// A record already held as verified returns its existing attribution.
+    /// A record already held as verified answers with the attribution held, unless this signature would replace it.
     pub fn verify_signed(
         &self,
         signed: &SignedRecord,
+        fleet: Option<sig::FleetId>,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> Result<Attribution, PutRefusal> {
-        let record = &signed.record;
-        check_integrity(record)?;
-        if let Some(existing @ Attribution::Verified { .. }) = self.attributions.get(record.id()) {
-            return Ok(existing.clone());
-        }
-        match verify_issuer(record, &signed.signature, members, external) {
-            Authenticity::Current { path, key } => {
-                Ok(Attribution::Verified { path, key, revoked_at_storage: false })
-            }
-            Authenticity::Revoked { path, key } => {
-                Ok(Attribution::Verified { path, key, revoked_at_storage: true })
-            }
-            Authenticity::Unverifiable(reason) => Err(PutRefusal::Unverifiable(reason)),
-        }
+        self.decide(signed, fleet, members, external).map(|d| match d {
+            Decided::Held(a) | Decided::Store(a) => a,
+        })
     }
 
-    /// Insert a record [`verify_signed`](Self::verify_signed) accepted. Idempotent: a record already
-    /// verified keeps its first attribution, which is returned.
-    pub(crate) fn insert_verified(&mut self, signed: SignedRecord, attribution: Attribution) -> Attribution {
+    /// What [`put_signed`](Self::put_signed) would do, not done — for a durable wrapper that must persist before it inserts
+    /// (Boundary H item K3a). No side effects.
+    pub(crate) fn decide(
+        &self,
+        signed: &SignedRecord,
+        fleet: Option<sig::FleetId>,
+        members: &impl MemberKeySource,
+        external: &TrustedExternalIssuers,
+    ) -> Result<Decided, PutRefusal> {
+        let record = &signed.record;
+        check_integrity(record)?;
+        let held = self.attributions.get(record.id()).filter(|a| a.is_verified()).zip(self.signatures.get(record.id()));
+        if let Some((attribution, _)) = held.filter(|(_, signature)| **signature == signed.signature) {
+            return Ok(Decided::Held(attribution.clone()));
+        }
+        let judged = match verify_issuer(record, &signed.signature, fleet, members, external) {
+            Authenticity::Current { path, key } => Ok(Attribution::Verified { path, key, revoked_at_storage: false }),
+            Authenticity::Revoked { path, key } => Ok(Attribution::Verified { path, key, revoked_at_storage: true }),
+            // `verify_issuer` has judged a replaced key's record by its date already.
+            Authenticity::Retired { until_ms, .. } => Err(PutRefusal::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms })),
+            Authenticity::Unverifiable(reason) => Err(PutRefusal::Unverifiable(reason)),
+        };
+        let Some((attribution, signature)) = held else { return judged.map(Decided::Store) };
+        // Held already, and the record is the same. Only a signature that counts now, for one that does not, changes anything. One under the
+        // present key does not take the place of one under a replaced key that still counts: if the present key is called stolen later,
+        // the earlier signature is what keeps the record, a warning as well as a support.
+        if matches!(judged, Ok(Attribution::Verified { revoked_at_storage: false, .. }))
+            && (matches!(attribution, Attribution::Verified { revoked_at_storage: true, .. })
+                || !verify_issuer(record, signature, fleet, members, external).is_current())
+        {
+            return judged.map(Decided::Store);
+        }
+        Ok(Decided::Held(attribution.clone()))
+    }
+
+    /// Keep a record [`decide`](Self::decide) said to store, in the place of what was held of it.
+    pub(crate) fn insert_verified(&mut self, signed: SignedRecord, attribution: Attribution) {
         let SignedRecord { record, signature } = signed;
         let id = record.id().clone();
-        if let Some(existing @ Attribution::Verified { .. }) = self.attributions.get(&id) {
-            return existing.clone();
-        }
         self.records.insert(id.clone(), record);
         self.signatures.insert(id.clone(), signature);
-        self.attributions.insert(id, attribution.clone());
-        attribution
+        self.attributions.insert(id, attribution);
     }
 
     /// Count a refusal.
@@ -390,8 +438,8 @@ impl KnowledgeStore {
     }
 
     /// The signature a verified record was stored with. `None` for an unchecked record.
-    pub fn signature(&self, id: &RecordId) -> Option<&[u8]> {
-        self.signatures.get(id).map(Vec::as_slice)
+    pub fn signature(&self, id: &RecordId) -> Option<&sig::Signature> {
+        self.signatures.get(id)
     }
 
     /// Refusals by [`PutRefusal::label`], since this store was created.
@@ -518,6 +566,7 @@ mod tests {
         use super::*;
         use crate::knowledge::issuer::MemberKeys;
         use crate::knowledge::Link;
+        use crate::mandate::test_sign::FLEET;
         use crate::node_id::NodeId;
         use ed25519_dalek::SigningKey;
         use std::collections::HashMap;
@@ -545,12 +594,11 @@ mod tests {
         }
 
         fn signed(sk: &SigningKey, r: KnowledgeRecord) -> SignedRecord {
-            let signature = mycelium_core::tls::sign_bytes(sk, &r.canonical_bytes()).to_vec();
-            SignedRecord { record: r, signature }
+            SignedRecord::sign(r, &sig::SecretKey::ed25519(sk), Some(FLEET)).unwrap()
         }
 
         fn view(n: &NodeId, retained: Vec<[u8; 32]>, revoked: Vec<[u8; 32]>) -> HashMap<NodeId, MemberKeys> {
-            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect() })])
+            HashMap::from([(n.clone(), MemberKeys { retained, revoked: revoked.into_iter().collect(), ..Default::default() })])
         }
 
         /// A member's signed record is stored, attributed to the member, with its signature kept.
@@ -561,7 +609,7 @@ mod tests {
             let r = member_rec(&a, 1_000);
             let mut s = KnowledgeStore::new();
 
-            let got = s.put_signed(signed(&sk, r.clone()), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
+            let got = s.put_signed(signed(&sk, r.clone()), Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new());
             let want = Attribution::Verified { path: IssuerPath::Member(a), key: pk, revoked_at_storage: false };
             assert_eq!(got, Ok(want.clone()));
             assert_eq!(s.attribution(r.id()), Some(&want));
@@ -579,11 +627,65 @@ mod tests {
             let mut s = KnowledgeStore::new();
 
             assert_eq!(
-                s.put_signed(signed(&sk_b, r.clone()), &view(&a, vec![pk_a], vec![]), &TrustedExternalIssuers::new()),
+                s.put_signed(signed(&sk_b, r.clone()), Some(FLEET), &view(&a, vec![pk_a], vec![]), &TrustedExternalIssuers::new()),
                 Err(PutRefusal::Unverifiable(UnverifiableReason::BadSignature))
             );
             assert!(s.get(r.id()).is_none(), "a refused record is not stored");
             assert_eq!(s.refusal_counts().get("bad_signature"), Some(&1));
+        }
+
+        /// **A record its issuer signed again counts again.** The key that signed it was stolen, so it stopped counting. Signed
+        /// under the new key it is the same record, and the new signature takes the old one's place. Nothing puts the old one
+        /// back, and a signature that does not count takes no place.
+        #[test]
+        fn a_record_signed_again_takes_the_new_signature_and_no_worse_one() {
+            let ((old_sk, old_pk), (new_sk, new_pk)) = (keypair(1), keypair(2));
+            let a = node(7101);
+            let r = member_rec(&a, 1_000);
+            let none = TrustedExternalIssuers::new();
+            let (before, after) = (view(&a, vec![old_pk], vec![]), view(&a, vec![new_pk, old_pk], vec![old_pk]));
+            let by = |key, revoked_at_storage| Attribution::Verified { path: IssuerPath::Member(a.clone()), key, revoked_at_storage };
+            let (old, new, forged) = (signed(&old_sk, r.clone()), signed(&new_sk, r.clone()), signed(&keypair(3).0, r.clone()));
+
+            // Held since before the theft, and held since after it.
+            for first_seen in [&before, &after] {
+                let mut s = KnowledgeStore::new();
+                let first = s.put_signed(old.clone(), Some(FLEET), first_seen, &none).unwrap();
+                assert_eq!(first, by(old_pk, std::ptr::eq(first_seen, &after)));
+                assert_eq!(s.put_signed(forged.clone(), Some(FLEET), &after, &none), Ok(first), "a forged one changes nothing");
+                assert_eq!(s.signature(r.id()), Some(&old.signature));
+
+                assert_eq!(s.put_signed(new.clone(), Some(FLEET), &after, &none), Ok(by(new_pk, false)));
+                assert_eq!((s.attribution(r.id()), s.signature(r.id())), (Some(&by(new_pk, false)), Some(&new.signature)));
+                assert_eq!(s.put_signed(old.clone(), Some(FLEET), &after, &none), Ok(by(new_pk, false)), "the old one does not come back");
+                assert_eq!(s.signature(r.id()), Some(&new.signature));
+                assert_eq!(s.len(), 1);
+            }
+
+            // Two stolen keys: neither signature counts, and the first one held stays.
+            let neither = view(&a, vec![new_pk, old_pk], vec![new_pk, old_pk]);
+            let mut s = KnowledgeStore::new();
+            s.put_signed(old.clone(), Some(FLEET), &neither, &none).unwrap();
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &neither, &none), Ok(by(old_pk, true)));
+
+            // Put away as revoked, a record is never counted by its first signature, also at a reader for whom that key counts later. A
+            // second one brings it back.
+            let both = view(&a, vec![new_pk, old_pk], vec![]);
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &both, &none), Ok(by(new_pk, false)));
+
+            // Under a key that was only replaced a signature counts still, and stays. If the present key is stolen later, it is what is left.
+            let mut replaced = view(&a, vec![new_pk, old_pk], vec![]);
+            replaced.get_mut(&a).unwrap().retired.insert(old_pk, 9_000);
+            let mut s = KnowledgeStore::new();
+            s.put_signed(old.clone(), Some(FLEET), &replaced, &none).unwrap();
+            assert_eq!(s.put_signed(new.clone(), Some(FLEET), &replaced, &none), Ok(by(old_pk, false)));
+            assert_eq!(s.signature(r.id()), Some(&old.signature));
+
+            // While the first signature counts, it stays: a second good one is not news.
+            let mut s = KnowledgeStore::new();
+            s.put_signed(old.clone(), Some(FLEET), &both, &none).unwrap();
+            assert_eq!(s.put_signed(new, Some(FLEET), &both, &none), Ok(by(old_pk, false)));
+            assert_eq!(s.signature(r.id()), Some(&old.signature));
         }
 
         /// An invented issuer name gets nothing: refused as untrusted, not stored.
@@ -594,7 +696,7 @@ mod tests {
             let mut s = KnowledgeStore::new();
             let empty: HashMap<NodeId, MemberKeys> = HashMap::new();
             assert_eq!(
-                s.put_signed(signed(&sk, r), &empty, &TrustedExternalIssuers::new()),
+                s.put_signed(signed(&sk, r), Some(FLEET), &empty, &TrustedExternalIssuers::new()),
                 Err(PutRefusal::Unverifiable(UnverifiableReason::UntrustedExternal))
             );
             assert_eq!(s.refusal_counts().get("untrusted_external"), Some(&1));
@@ -610,7 +712,7 @@ mod tests {
             let a = node(7101);
             let r = member_rec(&a, 1_000);
             let mut s = KnowledgeStore::new();
-            let got = s.put_signed(signed(&old_sk, r.clone()), &view(&a, vec![new_pk, old_pk], vec![old_pk]), &TrustedExternalIssuers::new());
+            let got = s.put_signed(signed(&old_sk, r.clone()), Some(FLEET), &view(&a, vec![new_pk, old_pk], vec![old_pk]), &TrustedExternalIssuers::new());
             assert_eq!(got, Ok(Attribution::Verified { path: IssuerPath::Member(a), key: old_pk, revoked_at_storage: true }));
             assert!(s.get(r.id()).is_some());
         }
@@ -627,7 +729,7 @@ mod tests {
             let tampered: KnowledgeRecord = serde_json::from_value(v).unwrap();
             let mut s = KnowledgeStore::new();
             assert_eq!(
-                s.put_signed(signed(&sk, tampered), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()),
+                s.put_signed(signed(&sk, tampered), Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()),
                 Err(PutRefusal::IdMismatch)
             );
             assert_eq!(s.refusal_counts().get("id_mismatch"), Some(&1));
@@ -655,7 +757,7 @@ mod tests {
             smuggled.id.digest = smuggled.content_digest();
             let mut s = KnowledgeStore::new();
             assert!(matches!(
-                s.put_signed(signed(&sk, smuggled), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()),
+                s.put_signed(signed(&sk, smuggled), Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()),
                 Err(PutRefusal::Malformed(RecordError::ForeignRetraction { .. }))
             ));
         }
@@ -673,7 +775,7 @@ mod tests {
             assert_eq!(s.attribution(r.id()), Some(&Attribution::Unchecked));
             assert!(s.signature(r.id()).is_none());
 
-            s.put_signed(signed(&sk, r.clone()), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
+            s.put_signed(signed(&sk, r.clone()), Some(FLEET), &view(&a, vec![pk], vec![]), &TrustedExternalIssuers::new()).unwrap();
             assert!(s.attribution(r.id()).unwrap().is_verified());
 
             s.put(r.clone());

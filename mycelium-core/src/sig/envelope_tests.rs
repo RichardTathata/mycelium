@@ -707,6 +707,10 @@ fn a_signature_has_one_text_and_one_binary_form() {
     let json = serde_json::to_string(&signed).unwrap();
     assert_eq!(json, format!("\"{}\"", signed.to_base64()));
     assert_eq!(serde_json::from_str::<Signature>(&json).unwrap(), signed);
+    // As 2.x wrote one: named, not "invalid type".
+    let said = serde_json::from_str::<Signature>("[1, 2, 3]").unwrap_err().to_string();
+    assert!(said.contains("2.x") && said.contains("signed again"), "{said}");
+    assert!(serde_json::from_str::<Signature>("7").is_err());
     let binary = crate::serde_fixint::to_vec(&signed).unwrap();
     assert_eq!(crate::serde_fixint::from_slice::<Signature>(&binary).unwrap(), signed);
     let text = signed.to_base64();
