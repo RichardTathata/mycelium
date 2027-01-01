@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as R from './viz/microgrid.js';
-import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget } from './flow-player.js';
+import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget, ownKey } from './flow-player.js';
 
 let failures = 0;
 function test(name, fn) {
@@ -166,6 +166,13 @@ test('time going backwards is refused', () => {
   assert.throws(() => parseTrace('{"format":"mycelium-flow-trace","version":1}\n{"t":5}\n{"t":3}\n'), /backwards/);
 });
 
+test('the browser keeps its keys, and a link and a disclosure keep theirs', () => {
+  const on = (match) => ({ closest: (s) => (match && s.split(', ').includes(match) ? {} : null) });
+  assert.ok(ownKey({ target: on(null) }));
+  for (const k of ['altKey', 'ctrlKey', 'metaKey']) assert.ok(!ownKey({ target: on(null), [k]: true }), k);
+  for (const tag of ['a', 'summary']) assert.ok(!ownKey({ target: on(tag) }), tag);
+});
+
 test('the label names the commit', () => {
   assert.equal(provenanceLabel(trace.header), 'Recorded illustration of one run; not a replay. (commit abcdef1)');
   assert.equal(provenanceLabel({}), 'Recorded illustration of one run; not a replay. (commit unknown)');
@@ -177,6 +184,9 @@ test('a step link finds its player by the fragment, whether its href is relative
   // What the theme leaves in the DOM under instant navigation: the same link, made absolute.
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/#microgrid-flow', page), 'microgrid-flow');
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/', page), '');
+  // The same page under its other name.
+  assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/index.html#microgrid-flow', page), 'microgrid-flow');
+  assert.equal(stepLinkTarget('#microgrid-flow', page + 'index.html'), 'microgrid-flow');
   // A step link to another page navigates there; it does not jump this page's player of the same id.
   assert.equal(stepLinkTarget('../other/#microgrid-flow', page), '');
   assert.equal(stepLinkTarget('https://elsewhere.org/mycelium/examples/microgrid/#microgrid-flow', page), '');
