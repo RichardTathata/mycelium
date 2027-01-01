@@ -464,6 +464,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Many who want one lock or one leadership at the same moment no longer block each other.** A node with `[persistence]` writes each promise and vote to disk before it answers, so a ballot outlasted the random
+  pause between two tries, at most 50 ms, and all could run out of tries. The pause is up to 250 ms now (`ConsensusConfig::ballot_retry_jitter_ms`). Rushes of 3 to 12 callers that ended with no winner, measured on disk: for a leadership 5 of 72 before and 0 of 168 now; for a lock by a single try
+  (`try_lock`) 14 of 96 before and 2 of 96 now. `lock` with a wait always had one.
+  Nothing waits after the last ballot, nor a proposal that wins its first.
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
 - **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
@@ -525,7 +529,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   took the other's ballot, and when none had one left every call was told `Indeterminate` with every seat free. A claim waits for the
   others now, up to 2 s in all: of 90 free seats, twelve calls at once on a loaded machine took 80, where they took 64. All can still be
   refused where the machine stands still; trying again is right then. A seat's lease is longer by the same: one whose holder crashed
-  stays held for the window and about 21 s, where it was 19 s. Never more calls than seats in one window, as before.
+  stays held for the window and about 25 s, where it was 19 s. Between its tries a claim pauses up to a second, where it was 50 ms: with `[persistence]` a ballot lasts longer than that. Never more calls than seats in one window, as before.
 - **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292): three members, each of which forwards to it for a limited time.
   `inbound_route` on `GET /stats` says so. It happened in two ways:
   - **With SWIM, a seed that every node names** could end up in no node's forwarding set. It received no fleet-wide signal and no consensus proposal.

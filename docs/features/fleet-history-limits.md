@@ -72,7 +72,7 @@ has no row for this feature. The end-to-end runs are tests in
 - **Calls at the same moment, under the exact scope:** they compete for the same seat, and each of the nodes writes its promise and its vote to disk before it answers. A call that loses a ballot stands back for the one
   that is ahead, waits up to a second and tries again, four times in all; one that then has no seat is refused as *not established*, which admits too few and never too many. Measured with a limit of three, with all nodes on one busy
   laptop, whose disk took 10 to 31 ms a write and whose other work went on, 6 bursts each at 3 and at 5 gateways (nobody has measured it on servers; the time follows the disk's): of 12 calls at once every seat was taken, of 24 at
-  once 33 of the 36, of 48 at once 29 of 36, and one of those twelve bursts ended with nobody admitted. A burst is answered in one and a half to three seconds. Where more than that come at the same moment,
+  once 33 of the 36, of 48 at once 29 of 36, and one of the twelve bursts of 48 ended with nobody admitted. A burst is decided in one and a half to three seconds. Where more than that come at the same moment,
   limit them at one gateway, or use the tally.
 - **Bounds:** at most `MAX_FLEET_SEATS` (1 024) and a window of at most `MAX_FLEET_WINDOW_MS` (24 hours), in
   [`action_evaluator.rs`](../../src/agent/action_evaluator.rs); outside them the rule is refused, not clamped
