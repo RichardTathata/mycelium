@@ -261,6 +261,8 @@ mod client_sig_tests;
 mod grant_test_signer;
 #[cfg(all(test, feature = "compliance"))]
 mod client_grant_tests;
+#[cfg(test)]
+mod seen_set_tests;
 #[cfg(all(test, feature = "tls"))]
 mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
@@ -1003,6 +1005,10 @@ pub struct SystemStats {
     /// [`inbound_connections_timed_out`](Self::inbound_connections_timed_out), which is silence
     /// between frames. Rising with a healthy peer means the link is slower than the floor.
     pub inbound_frames_stalled: u64,
+
+    /// Times an inbound connection was left unread for a while, because this node held all the nonces it may: the one that brings most first. Above 0 a
+    /// member floods, or the fleet brings more than some 40,000 new frames a second.
+    pub seen_set_waits: u64,
 
     /// Cumulative inbound connections refused because their source address was already at
     /// `max_connections_per_source` (opt-in; always 0 when it is 0). Keys exact IPs.

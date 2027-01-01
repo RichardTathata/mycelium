@@ -1832,7 +1832,11 @@ impl GossipAgent {
     }
 
     fn start_gc_task(&self) {
-        self.spawn_task(run_gc_task(super::tasks::GcContext {
+        self.spawn_task(run_gc_task(self.gc_context()));
+    }
+
+    pub(super) fn gc_context(&self) -> super::tasks::GcContext {
+        super::tasks::GcContext {
             node_id:         self.node_id.clone(),
             kv_state:        Arc::clone(&self.kv_state),
             live_entries:    Arc::clone(&self.live_entries),
@@ -1847,7 +1851,7 @@ impl GossipAgent {
             intern_max_keys:    self.config.intern_max_keys,
             shutdown_tx: Arc::clone(&self.shutdown_tx),
             gc_alive:    Arc::clone(&self.gc_alive),
-        }));
+        }
     }
 
     /// Seeds `signal_handlers.sender_log` from `sys/quorum/` Layer I entries written

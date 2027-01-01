@@ -301,7 +301,7 @@ pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms
 /// `to`: the process it is for, on every road; 0 for a call, which the shard names if it leaves by relays (`hint`).
 fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint, to: u64) -> bool {
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
-    let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),
@@ -350,7 +350,7 @@ pub fn emit_signal_control(
 ) -> crate::control_lane::ControlSend {
     use crate::control_lane::{LaneVerdict, CONTROL_LANE_MAX_FRAME_BYTES};
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
-    let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     let scope = SignalScope::Individual(target.clone());
     let sig = Signal {
@@ -481,7 +481,7 @@ pub async fn emit_request(
         return RequestSend::Local;
     }
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
-    let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     // What `emit_signal` does before its dispatch, unchanged: the interceptor, then local delivery (which, for a frame
     // addressed elsewhere, only records the boundary's refusal).
@@ -569,7 +569,7 @@ pub fn emit_signal_ordered(
     payload: Bytes,
 ) -> bool {
     let nonce   = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
-    let ts      = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    let ts      = crate::seen::now_ms();
     let hlc_seq = ctx.hlc.tick();
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
@@ -609,7 +609,7 @@ pub async fn emit_signal_async(
     payload: Bytes,
 ) -> bool {
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
-    let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
         kind: Arc::clone(&kind), scope: scope.clone(),

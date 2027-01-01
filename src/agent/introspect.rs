@@ -272,6 +272,7 @@ impl super::TaskCtx {
                 self.transport_bounds.gateway_open.load(Ordering::Relaxed),
             inbound_frames_stalled:
                 self.transport_bounds.inbound_frames_stalled.load(Ordering::Relaxed),
+            seen_set_waits: self.transport_bounds.seen_set_waits.load(Ordering::Relaxed),
             inbound_per_source_refused:
                 self.transport_bounds.per_source_refused.load(Ordering::Relaxed),
             outbound_stalls:

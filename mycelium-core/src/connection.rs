@@ -619,6 +619,9 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
+    let (mut frames_read, mut brought) = (0u64, crate::seen::Brought::default());
+    // The node whose `Ping` came here last.
+    let mut pinged_by: Option<NodeId> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
     // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
     let mut greeted = false;
@@ -687,6 +690,23 @@ pub async fn handle_connection(
             _ = shutdown_rx.wait_for(|v| *v) => break,
         }
         socket.get_mut().arm(None);
+
+        // The nonces this node holds have a bound (`seen`). Past it this connection is not read until there is room, and its peer waits.
+        frames_read += 1;
+        if frames_read.is_multiple_of(crate::seen::LOOK_EVERY) {
+            let full = |brought: &mut crate::seen::Brought, more| seen.must_wait(crate::seen::now_ms(), brought, more, task_ctx.config.max_seen_entries);
+            let mut waits = full(&mut brought, crate::seen::LOOK_EVERY);
+            if waits { task_ctx.transport_bounds.count_seen_set_wait(&peer_addr); }
+            while waits && !*shutdown_rx.borrow() {
+                // It is this node that does not listen: its peer, perhaps a relay that only passes a flood on, is not silent, and not taken out of the peers for it.
+                if let Some(peer) = &pinged_by {
+                    peers.pin().update(peer.clone(), |_| crate::sim_seam::mono_instant());
+                    stamp_alive(&task_ctx, peer.id_hash());
+                }
+                crate::sim_seam::sleep_ms("connection/seen-set-room", 100).await;
+                waits = full(&mut brought, 0);
+            }
+        }
 
         #[cfg(feature = "tls")]
         if let (Some(t), Some((judged_at, der))) = (tls.as_ref(), session.as_mut())
@@ -773,12 +793,7 @@ pub async fn handle_connection(
                 recv_buf[NONCE_OFFSET..NONCE_OFFSET + 8].try_into()
                     .expect("NONCE_OFFSET..NONCE_OFFSET+8 is always 8 bytes; length checked above"),
             );
-            // Seen-set TTL eviction is keyed by physical milliseconds — extract
-            // the high 48 bits of the packed HLC so the "age" math the seen-set
-            // does internally still maps to real time.
-            // C11: a decision that fails closed on a frozen clock (entries age slower, so the node
-            // remembers nonces longer, never shorter); kept on the atomic load for the hot path.
-            if seen.mark_and_check(nonce, crate::hlc::physical_ms(hlc.current())) {
+            if seen.mark_and_check(nonce, crate::seen::now_ms()) {
                 continue;
             }
         }
@@ -805,6 +820,7 @@ pub async fn handle_connection(
                     task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Ping);
                     continue;
                 }
+                pinged_by = Some(sender.clone());
                 let now = std::time::Instant::now();
                 let sender_is_new = {
                     let guard = peers.pin();
@@ -1161,7 +1177,7 @@ pub async fn handle_connection(
                 }
                 // #917's detector: a member forwards to this node (counted before the seen-set).
                 signal_handlers.count_inbound_frame();
-                let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
+                let ts = crate::seen::now_ms();
                 // RG5 step 1: the seen-set entry also records the clamped budget a first copy is passed on with
                 // (none for a frame addressed to this node: its route ends here, #162), so a later copy carrying more
                 // hops is counted — once per nonce — before it is dropped as before. Detection only: no forward and no
@@ -1495,7 +1511,7 @@ pub async fn handle_connection(
                     continue;
                 }
                 // Dedup by nonce (no early fast-path — SignedData has a non-zero variant tag).
-                let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
+                let ts = crate::seen::now_ms();
                 #[cfg(not(feature = "tls"))]
                 if seen.mark_and_check(update.nonce, ts) {
                     continue;

@@ -664,9 +664,15 @@ the seen-set fills at rate `N × F × propagation_window_secs` entries.  At
 100 nodes × 1 signal/s × 60 s = 6 000 entries — well within the 100 000 default.
 At 1 000 nodes × 10 signals/s × 180 s = 1 800 000 entries — raise `max_seen_entries`.
 
-When the seen-set is full, graduated eviction removes the oldest entries.  This
-does not cause ringing but can allow duplicate processing of very old re-delivered
-frames.
+When more than `max_seen_entries` are held, the older ones go first, but none within 60 s of its last
+copy. At twice `max_seen_entries`, and never below 4,194,304 (some 300 MB), no more frames are read until
+there is room: the senders wait and nothing is dropped (`seen_set_waits` on `/stats`). From half of that the
+connection that brings most waits first.
+
+**What a flood of more than 40,000 new frames a second does to a fleet:** nodes read their loudest connections late, for up to a
+minute at a time, and so learn of writes, revocations and votes that come by those connections late; a write still comes by another
+peer or by anti-entropy, and a consensus round can time out and be tried again. Nobody is taken for dead by it, and the
+[control lane](../design/control-lane.md), a connection of its own, is read on until the memory is full.
 
 ---
 

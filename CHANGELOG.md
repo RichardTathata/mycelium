@@ -372,6 +372,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
+  quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
+  small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
+  `max_seen_entries`, a connection is not read until there is room, the one that brings most first (`/stats` `seen_set_waits`). **Source break:** `SystemStats` literals.
 - **`GET /stats` serves every field of `SystemStats`.** Thirty-one were missing, `dead_shards`, `gc_alive` and `health_monitor_alive` among
   them, and some that the pages said were there. Those three are also on `GET /health`, as `loops`, and on `/metrics`, as
   `gossip_loops_dead{loop}`. A loop the runtime has not started yet no longer reads as dead.

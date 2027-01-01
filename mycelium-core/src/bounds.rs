@@ -40,6 +40,8 @@ pub struct TransportBounds {
     /// `peer_read_stall_timeout_ms`, or below `peer_min_rate_bytes_per_sec` (#602's review, finding 1) —
     /// counted apart from `inbound_timed_out`, which is silence between frames.
     pub inbound_frames_stalled: AtomicU64,
+    /// Times an inbound connection was not read for a while because too many nonces were held ([`seen`](crate::seen)).
+    pub seen_set_waits: AtomicU64,
     /// Outbound writer connections failed because the peer accepted no byte for
     /// `peer_write_stall_timeout_ms` (#602's re-review, finding 9). See `SystemStats::outbound_stalls`.
     pub outbound_stalls: Arc<AtomicU64>,
@@ -652,6 +654,14 @@ impl TransportBounds {
         self.inbound_frames_stalled.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_inbound_frames_stalled_total").increment(1);
+    }
+
+    /// Counts one wait of the connection of `peer` for room in the seen-set.
+    pub(crate) fn count_seen_set_wait(&self, peer: &std::net::SocketAddr) {
+        let n = self.seen_set_waits.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_seen_set_waits_total").increment(1);
+        if n.is_multiple_of(256) { tracing::warn!(%peer, waits = n + 1, "the memory of frames already taken is full: a connection is not read until there is room"); }
     }
 
     /// Counts one gateway connection closed by its handshake or preface deadline.

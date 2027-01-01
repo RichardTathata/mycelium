@@ -1826,20 +1826,8 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
                     }
                 }
 
-                let half_window = wall_ts.saturating_sub(
-                    (default_ttl as u64)
-                        .saturating_mul(propagation_window)
-                        .saturating_mul(2)
-                        .saturating_mul(1_000),
-                );
-                let seen_cutoff = wall_ts.saturating_sub(
-                    (default_ttl as u64)
-                        .saturating_mul(propagation_window)
-                        .saturating_mul(4)
-                        .saturating_mul(1_000),
-                );
-                if seen.evict(max_seen_entries, seen_cutoff, half_window) {
-                    seen.emergency_trim(wall_ts.saturating_sub(60_000));
+                let window_ms = u64::from(default_ttl).saturating_mul(propagation_window).saturating_mul(4_000);
+                if seen.collect(mycelium_core::seen::now_ms(), max_seen_entries, window_ms) {
                     warn!("Seen-set emergency trim; {} entries remain", seen.len());
                 }
 
