@@ -104,6 +104,7 @@ may also name [a schema version](logs-and-schemas.md#say-which-version-a-service
 | an answer | the provider answered. A refusal is an answer as well: read it | |
 | `NotSent` | nothing left this node, so nothing ran | try again |
 | `Timeout` | nobody knows. It may have run | try again only if a repeat does no harm |
+| `CalleeRestarted` | nobody knows, and you hear it sooner. The provider has started again since; before that, it may have run the call | the same |
 | `ContextTooLarge` | the call carried [a mandate](../guide/21-mandates.md) and became too large. Nothing was sent | send less |
 
 ### Ask many at once
@@ -156,6 +157,8 @@ keeps the data and sends only a short note that says where it is. The provider f
 
 ## Examples that show this
 
+- [Ask one library or all of them, and know when you do not know](../examples/seed-exchange-calls.md): one call, many at once, a large
+  payload, the nearest first, and a provider that stops in the middle.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-4): a node finds a provider by name, calls it, and
   checks the answer.
 - [`hello_capability`](../../examples/hello_capability.rs): two nodes. One offers `math/double`; the other finds it

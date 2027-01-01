@@ -105,6 +105,8 @@ directory for the state; the three nodes of the run keep nothing on disk, and th
 
 **What it does not exercise.**
 
+- **Limitation:** a node that takes the advice. No node changes its setting in this run
+  ([tuning and scaling](../operate/tuning-and-scaling.md)).
 - **Limitation:** a signal from another node. If the battery turns one of those down, its record says nothing about it; it
   holds only refusals of signals that the node sent itself
   ([signals: what is guaranteed](../features/signal-mesh.md#what-it-guarantees-and-what-it-does-not)).
@@ -138,7 +140,7 @@ for id in ["persist.configured", "mesh.tls", "audit.chain"] {
 }
 ```
 
-`enforced` means that the protection works. `not_configured` means that a setting is missing, and the full report names it.
+`enforced` means that a node with this file has the protection in force. `not_configured` means that a setting is missing, and the full report names it.
 `not_applicable` means that it does not concern a node like this one. A protection can also be `not_in_build`, if the
 program was compiled without it: the line before says what is in this one.
 
@@ -199,7 +201,7 @@ if i > 0 {
 let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port)?, config));
 let decisions = Arc::new(DecisionSink::new(SinkConfig::default()));
 agent.with_decision_trace(Arc::clone(&decisions));
-let trace = SpanCollector::new().with_decision_sink(decisions, 1024).map_err(|_| "one collector for each sink")?;
+let trace = SpanCollector::new().with_decision_sink(Arc::clone(&decisions), 1024).map_err(|_| "one collector for each sink")?;
 ```
 
 Every evening a program on the battery's node tells the group of batteries to charge. Last night nothing happened. The
@@ -212,14 +214,15 @@ let battery = &mut fleet[0];
 let _ = battery.agent.mesh().emit("grid/charge", SignalScope::Group("batteries".into()), "charge until noon");
 let limit = Instant::now() + Duration::from_secs(20);
 let decision = loop {
-    let found = battery.trace.collect()?.spans.into_iter().find(|s| s.rule == "signal.admission" && s.reason.as_deref() == Some("scope_not_admitted"));
-    if let Some(span) = found {
-        break span;
+    if let Some(record) = battery.decisions.snapshot().into_iter().find(|r| r.target.as_deref() == Some("grid/charge")) {
+        break record;
     }
     assert!(Instant::now() < limit, "the battery's own record says why it did not charge");
     tokio::time::sleep(Duration::from_millis(50)).await;
 };
-println!("[battery] did not charge: {} said {}", decision.rule, decision.reason.as_deref().unwrap_or("nothing"));
+assert_eq!((decision.rule.as_str(), decision.reason.as_str()), ("signal.admission", "scope_not_admitted"));
+assert!(battery.trace.collect()?.spans.contains(&RecordSpan::from_decision(&decision)), "a tracing system would be told the same");
+println!("[battery] did not charge: {} said {}", decision.rule, decision.reason);
 ```
 
 `scope_not_admitted` says that the signal was for a group that this node is not in. It needs `join_group("batteries")`,
