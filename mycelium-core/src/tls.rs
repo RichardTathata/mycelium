@@ -24,6 +24,12 @@ pub type OwnRecord = std::sync::Arc<dyn Fn() -> Option<bytes::Bytes> + Send + Sy
 #[cfg(feature = "tls")]
 pub type RecordJudge = std::sync::Arc<dyn Fn(&crate::node_id::NodeId) + Send + Sync>;
 
+/// The node whose revocation these bytes are, at this path, where **the record proves itself**: its two certificates are the fleet CA's and name that
+/// node, the key that signs was certified after the one that ends, and its signature is good. `None` for anything else. The last argument is asked
+/// before signatures are checked, and not for a record already known to be genuine; `false` refuses it ([`NodeTls::set_record_hooks`]).
+#[cfg(feature = "tls")]
+pub type RevocationProof = std::sync::Arc<dyn Fn(&str, &[u8], &mut dyn FnMut() -> bool) -> Option<crate::node_id::NodeId> + Send + Sync>;
+
 /// Told the stamp of each write this node signs, before the write leaves ([`NodeTls::set_signed_stamp_sink`]).
 #[cfg(feature = "tls")]
 pub type SignedStampSink = std::sync::Arc<dyn Fn(u64) + Send + Sync>;
@@ -73,6 +79,8 @@ pub struct NodeTls {
     own_record: std::sync::OnceLock<OwnRecord>,
     #[cfg(feature = "tls")]
     record_judge: std::sync::OnceLock<RecordJudge>,
+    #[cfg(feature = "tls")]
+    revocation_proof: std::sync::OnceLock<RevocationProof>,
     /// This node's current certificate record: its certificate and the CA's endorsement of its key pair ([`NodeRecord`]),
     /// published at `sys/identity-cert/{node}/{key}`. Rotates with the identity.
     #[cfg(feature = "tls")]
@@ -179,10 +187,15 @@ impl NodeTls {
         let _ = self.peer_anchor_sink.set(sink);
     }
 
-    /// Install what gives this node's own certificate record and what judges its peers'. Set once at start.
+    /// Install what gives this node's own certificate record, what judges its peers', and what checks a revocation by itself. Set once at start.
     #[cfg(feature = "tls")]
-    pub fn set_record_hooks(&self, own: OwnRecord, judge: RecordJudge) {
-        let _ = (self.own_record.set(own), self.record_judge.set(judge));
+    pub fn set_record_hooks(&self, own: OwnRecord, judge: RecordJudge, proof: RevocationProof) {
+        let _ = (self.own_record.set(own), self.record_judge.set(judge), self.revocation_proof.set(proof));
+    }
+
+    #[cfg(feature = "tls")]
+    pub(crate) fn revocation_proof(&self) -> Option<&RevocationProof> {
+        self.revocation_proof.get()
     }
 
     /// The frame with this node's certificate record, for a peer it has just connected to.
@@ -2474,6 +2487,7 @@ mod imp {
             peer_anchor_sink: std::sync::OnceLock::new(),
             own_record: std::sync::OnceLock::new(),
             record_judge: std::sync::OnceLock::new(),
+            revocation_proof: std::sync::OnceLock::new(),
             node_record: arc_swap::ArcSwap::from_pointee(node_record),
             cert_verifier: arc_swap::ArcSwap::from_pointee(super::MemberCheck::new(cert_verifier, &roots)),
             roots: arc_swap::ArcSwap::from_pointee(roots),

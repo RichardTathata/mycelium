@@ -9,6 +9,8 @@ pub struct ShardedSeen {
     shards: Box<[papaya::HashMap<u64, SeenEntry>]>,
     /// `n_shards - 1`; shard selection is `nonce & mask` (cheap bitwise AND).
     mask: usize,
+    /// Where a proven write's nonce is kept ([`Self::mark_proven`]): drawn at start, so nobody else can tell.
+    proven: std::hash::RandomState,
 }
 
 /// One seen-set entry: the receive timestamp eviction reads, and for a signal the hop budget its first copy was passed
@@ -54,7 +56,26 @@ impl ShardedSeen {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             mask: n - 1,
+            // Not through the replay seam: it says where an entry lies, and no outcome differs by it.
+            proven: std::hash::RandomState::new(),
         }
+    }
+
+    /// The entry of a write that has shown who made it. A nonce is no secret: whoever passes a write on reads it, and could send a frame of its
+    /// own under it first. So such a write is not looked up under its nonce, which any frame marks, but under one only this process can work out.
+    fn proven_entry(&self, nonce: u64) -> u64 {
+        std::hash::BuildHasher::hash_one(&self.proven, nonce)
+    }
+
+    /// [`Self::mark_and_check`] for a write whose signature, or whose record's own proof, has been checked. Never for another.
+    pub fn mark_proven(&self, nonce: u64, ts: u64) -> bool {
+        self.mark_and_check(self.proven_entry(nonce), ts)
+    }
+
+    /// Whether a proven write with `nonce` came before: a copy of it needs no check.
+    pub fn holds_proven(&self, nonce: u64) -> bool {
+        let entry = self.proven_entry(nonce);
+        self.shard(entry).pin().contains_key(&entry)
     }
 
     #[inline]
@@ -105,9 +126,8 @@ impl ShardedSeen {
         self.shard(nonce).pin().get(&nonce).and_then(|e| e.first_budget)
     }
 
-    /// Whether `nonce` is held, read without marking it. The `SignedData` reader arm (`connection`) marks a frame's nonce
-    /// before it checks its signature, unless it holds no key it trusts for the signer: that frame may come again. Also a
-    /// test's receipt that a frame reached this node's reader (#1084).
+    /// Whether `nonce` is held, read without marking it: a test's receipt that a frame reached this node's reader (#1084). The reader of a
+    /// node with `[tls]` notes every write's nonce for that, in test builds only, and decides nothing by it ([`Self::holds_proven`] does).
     pub fn contains(&self, nonce: u64) -> bool {
         self.shard(nonce).pin().contains_key(&nonce)
     }

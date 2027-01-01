@@ -461,6 +461,31 @@ fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &
     }
 }
 
+/// The node whose revocation `update` carries, where the record **proves itself** ([`crate::tls::RevocationProof`]) and the frame is that node's own: the
+/// one kind of write taken from a frame whose signature this node cannot check. A node says that its old key has ended under its new one, and a
+/// peer that lacks the new key's certificate could otherwise not read it: it would go on trusting the old key until its next state pull.
+#[cfg(feature = "tls")]
+fn revocation_proves_itself(ctx: &CoreCtx, update: &GossipUpdate, allowance: &mut crate::bounds::ProofAllowance) -> Option<NodeId> {
+    if update.is_tombstone || !update.key.starts_with(crate::signal::kv_ns::REVOCATION) {
+        return None;
+    }
+    let proof = ctx.tls.get()?.revocation_proof()?;
+    proof(&update.key, &update.value, &mut || allowance.take(crate::sim_seam::mono_now_ns())).filter(|node| node.id_hash() == update.sender)
+}
+
+/// Judge the node of a revocation that came so and is now in the store, before the reader reads on: the record carries the new key's certificate, so
+/// what the node signed with that key behind it is taken too. Once for each record, as with a certificate record.
+#[cfg(feature = "tls")]
+fn judge_applied_revocation(ctx: &CoreCtx, node: &NodeId, update: &GossipUpdate) {
+    let Some(tls) = ctx.tls.get() else { return };
+    if stored(ctx, &update.key).as_ref() == Some(&update.value)
+        && let Some(judge) = tls.record_judge()
+        && ctx.key_standing.judge_again(crate::tls::sha256(&update.value), tls.roots_generation())
+    {
+        judge(node);
+    }
+}
+
 /// Another connection may be judging this node's record now: wait for the outcome, a moment away. For at most 200 ms, so a
 /// judging that hangs holds up no reader. Whoever calls this has let go of its own [`KeyStanding::judging`], or two readers
 /// would wait for each other.
@@ -582,6 +607,7 @@ pub async fn handle_connection(
     // Its own gate (#624's review, finding 4): a 2.32 peer's stream of bare signatures must not use up the
     // minute's warning a signer mismatch or a revoked key would have had.
     #[cfg(feature = "tls")]
+    let mut proof_allowance = crate::bounds::ProofAllowance::default();
     #[cfg(feature = "tls")]
     let mut unjudged_warn = crate::bounds::WarnGate::default();
     let node_id_str = node_id.to_string();
@@ -758,14 +784,15 @@ pub async fn handle_connection(
         // encoding for Data frames (tag DATA_TAG = [0,0,0,0] LE).
         // Under TTL=5, ~80% of inbound Data frames are duplicates; this saves
         // a full decode + two heap allocations (Arc<str> key, Bytes value) on
-        // every duplicate. A malformed frame whose first 12 bytes look like a
-        // valid Data header may poison that nonce in the seen-set; since nonces
-        // are random u64s the collision probability is negligible (< 1 in 2^64).
+        // every duplicate. Without `[tls]` a frame whose first bytes look like a
+        // valid Data header marks that nonce, whoever made it.
         //
         // Non-Data variants fall through with no logging — that's intentional.
         // Signal, Ping, StateRequest, and StateResponse have variable-length
         // payloads ahead of any nonce, so we let the full decoder below handle
         // their dedup and dispatch. Logging here would be noisy on every Ping.
+        #[cfg(feature = "tls")]
+        let mut data_ts = 0;
         if recv_buf.len() >= NONCE_OFFSET + 8
             && recv_buf[..4] == DATA_TAG
         {
@@ -778,7 +805,18 @@ pub async fn handle_connection(
             // does internally still maps to real time.
             // C11: a decision that fails closed on a frozen clock (entries age slower, so the node
             // remembers nonces longer, never shorter); kept on the atomic load for the hot path.
-            if seen.mark_and_check(nonce, crate::hlc::physical_ms(hlc.current())) {
+            let ts = crate::hlc::physical_ms(hlc.current());
+            #[cfg(feature = "tls")]
+            { data_ts = ts; }
+            // **A node with `[tls]` marks only what has proved itself** (the `Data` and `SignedData` arms): whoever passes a write on knows its
+            // nonce, and could have the write itself dropped as a copy of some other frame.
+            #[cfg(feature = "tls")]
+            let (proving, held) = (tls.is_some(), tls.is_some() && seen.holds_proven(nonce));
+            #[cfg(not(feature = "tls"))]
+            let (proving, held) = (false, false);
+            #[cfg(any(test, feature = "test-support"))]
+            if proving { seen.mark_and_check(nonce, ts); }
+            if held || (!proving && seen.mark_and_check(nonce, ts)) {
                 continue;
             }
         }
@@ -1373,6 +1411,9 @@ pub async fn handle_connection(
                 }
                 #[cfg(feature = "tls")]
                 if identity_frame == IdentityFrame::Exempt {
+                    if seen.mark_proven(update.nonce, data_ts) {
+                        continue;
+                    }
                     // The one exemption: a sealed identity record that proves itself. Counted, and
                     // said at most once a minute per connection, so a replay or a probe is visible.
                     task_ctx.transport_bounds.kv_identity_exempt.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1496,11 +1537,15 @@ pub async fn handle_connection(
                     continue;
                 }
 
-                // Signature verification: the signer's key must be known (fail-closed below).
+                // Signature verification: the signer's key must be known, or the write must be a revocation that proves itself.
+                #[cfg(feature = "tls")]
+                let mut by_own_proof: Option<NodeId> = None;
                 #[cfg(feature = "tls")]
                 {
-                    if seen.contains(update.nonce) {
-                        seen.mark_and_check(update.nonce, ts);
+                    #[cfg(any(test, feature = "test-support"))]
+                    seen.mark_and_check(update.nonce, ts);
+                    if seen.holds_proven(update.nonce) {
+                        seen.mark_proven(update.nonce, ts);
                         continue;
                     }
                     // Retained key set per node (WS5): try every published key so a
@@ -1515,29 +1560,34 @@ pub async fn handle_connection(
                         let trusted = task_ctx.trusted_keys(&node);
                         Some((node, held, trusted))
                     };
+                    let (lo, hi)  = &signature;
+                    let mut sig_bytes = [0u8; 64];
+                    sig_bytes[..32].copy_from_slice(lo);
+                    sig_bytes[32..].copy_from_slice(hi);
+                    // The tagged message only (`kv_signing_message`): no other form of a KV signature is read.
+                    let tagged = crate::framing::kv_signing_message(&canonical_sign_bytes(&update));
+                    let signed_by = |k: &[u8; 32]| crate::tls::verify_bytes(k, &tagged, &sig_bytes);
                     let mut found = look();
-                    let known = |found: &Option<(_, _, Vec<[u8; 32]>)>| found.as_ref().is_some_and(|(_, _, trusted)| !trusted.is_empty());
-                    if !known(&found) {
+                    let mut good = found.as_ref().is_some_and(|(_, _, trusted)| trusted.iter().any(signed_by));
+                    if !good {
+                        // The certificate of the key may be there and not judged yet, on another connection: at most 200 ms, and this reader holds
+                        // no other frame meanwhile.
                         judged_elsewhere(&task_ctx, signer).await;
+                        let before = found.take();
                         found = look();
+                        let new = |k: &&[u8; 32]| !before.as_ref().is_some_and(|(_, _, trusted)| trusted.contains(k));
+                        good = found.as_ref().is_some_and(|(_, _, trusted)| trusted.iter().filter(new).any(signed_by));
                     }
-                    // **Marked as seen only once the signer has a trusted key**, or the key that signed it is found revoked:
-                    // a frame refused because its signer is not known yet is no duplicate when it comes by another path.
-                    if known(&found) && seen.mark_and_check(update.nonce, ts) {
-                        continue;
+                    if !good {
+                        by_own_proof = revocation_proves_itself(&task_ctx, &update, &mut proof_allowance);
                     }
-                    if let Some((signer_node, mut held, pub_key_set)) = found {
-                        if let Some(standing) = task_ctx.key_standing.get(&signer_node) {
-                            held.extend(standing.anchored.iter().flatten().copied());
-                        }
-                        let canonical = canonical_sign_bytes(&update);
-                        let (lo, hi)  = &signature;
-                        let mut sig_bytes = [0u8; 64];
-                        sig_bytes[..32].copy_from_slice(lo);
-                        sig_bytes[32..].copy_from_slice(hi);
-                        // The tagged message only (`kv_signing_message`): no other form of a KV signature is read.
-                        let tagged = crate::framing::kv_signing_message(&canonical);
-                        if !pub_key_set.iter().any(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes)) {
+                    // Refused, and **not marked as seen**: the same write may come again by another path, when its key is trusted or from
+                    // somebody who did not change it.
+                    if !good && by_own_proof.is_none() {
+                        if let Some((signer_node, mut held, pub_key_set)) = found {
+                            if let Some(standing) = task_ctx.key_standing.get(&signer_node) {
+                                held.extend(standing.anchored.iter().flatten().copied());
+                            }
                             // Row Q: say so when the signature is good under a key the node has
                             // revoked — a compromised key still in use, counted for the operator.
                             // Only on this failure path; a valid frame pays nothing for it. A key held and
@@ -1546,9 +1596,8 @@ pub async fn handle_connection(
                             // identity record, which any member can write, is no answer.
                             let signed_by = held.iter()
                                 .filter(|k| !pub_key_set.contains(k))
-                                .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes));
+                                .find(|k| signed_by(k));
                             if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
-                                seen.mark_and_check(update.nonce, ts);
                                 let retired = signed_by.is_some_and(|k| task_ctx.is_key_retired(&signer_node, k));
                                 count_ended_key(&task_ctx, retired);
                                 if !retired && let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
@@ -1570,24 +1619,25 @@ pub async fn handle_connection(
                                     peer_addr, signer
                                 );
                             }
-                            continue;
+                        } else {
+                            // Unknown signer → fail-closed. Accepting unverifiable frames during the bootstrap
+                            // window would defeat the purpose of signed writes. The value can come back only by
+                            // anti-entropy: this node's health monitor pulls on a resync window
+                            // (`health_check_interval_secs × peer_eviction_intervals`; under SWIM from every
+                            // forwarding member, without it from one in turn — `mycelium::agent::tasks::
+                            // run_health_monitor`, #927). It arrives about a window after a pull that is answered
+                            // by a member that holds it, not at once, and not as this frame: the `StateResponse`
+                            // arm applies entries unverified (`Origin::Unknown`), with no signature. A reader of a
+                            // security-bearing record verifies it at read under the owner-signed rule
+                            // (`docs/wiki/dev/owner-signed-records.md`); this transport check does not repeat.
+                            warn!(
+                                "SignedData from unknown signer {:#x} via {}, dropping (identity not yet received)",
+                                signer, peer_addr
+                            );
                         }
+                        continue;
                     }
-                    // Unknown signer → fail-closed. Accepting unverifiable frames during the bootstrap
-                    // window would defeat the purpose of signed writes. The value can come back only by
-                    // anti-entropy: this node's health monitor pulls on a resync window
-                    // (`health_check_interval_secs × peer_eviction_intervals`; under SWIM from every
-                    // forwarding member, without it from one in turn — `mycelium::agent::tasks::
-                    // run_health_monitor`, #927). It arrives about a window after a pull that is answered
-                    // by a member that holds it, not at once, and not as this frame: the `StateResponse`
-                    // arm applies entries unverified (`Origin::Unknown`), with no signature. A reader of a
-                    // security-bearing record verifies it at read under the owner-signed rule
-                    // (`docs/wiki/dev/owner-signed-records.md`); this transport check does not repeat.
-                    else {
-                        warn!(
-                            "SignedData from unknown signer {:#x} via {}, dropping (identity not yet received)",
-                            signer, peer_addr
-                        );
+                    if seen.mark_proven(update.nonce, ts) {
                         continue;
                     }
                 }
@@ -1600,8 +1650,19 @@ pub async fn handle_connection(
                 if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
                 // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                 // invariant 1). A gossip frame carries its originator's hash.
-                stamp_alive(&task_ctx, update.sender);
+                // A record that proves itself says nothing of who sent the frame, or when: whoever holds the record can send it.
+                #[cfg(feature = "tls")]
+                let judging = by_own_proof.as_ref().map(|node| task_ctx.key_standing.judging(node.id_hash()));
+                #[cfg(feature = "tls")]
+                let proven_sender = by_own_proof.is_none();
+                #[cfg(not(feature = "tls"))]
+                let proven_sender = true;
+                if proven_sender { stamp_alive(&task_ctx, update.sender); }
                 apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
+                #[cfg(feature = "tls")]
+                if let Some(node) = &by_own_proof { judge_applied_revocation(&task_ctx, node, &update); }
+                #[cfg(feature = "tls")]
+                drop(judging);
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_messages_received_total").increment(1);
 

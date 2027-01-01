@@ -369,6 +369,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The end of a key counts at a peer that has not the new key's certificate yet.** A node says under its new key that the old one has ended. A peer without
+  the certificate of the new key dropped that, and trusted the old key until its next state pull: 1 to 10 s in six runs at the default settings, and longer without SWIM. The record
+  proves itself, and is taken for that. [What `propagation` must cover](docs/operations/cert-rotation.md#what-propagation-must-cover) is written down, and after a
+  theft it should be short.
+- **A write counts as seen only once its signature is good.** A frame of somebody else's under the same number made a receiver drop the write itself, and a write that came
+  before its key's certificate was dropped again when it came by another path. Both came back with the next state pull. **Source break:**
+  `NodeTls::set_record_hooks` takes a third argument.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

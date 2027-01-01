@@ -75,7 +75,7 @@ use super::revocation_record::{Ending, RevocationKind, SignedRevocation, MAX_REV
 use super::TaskCtx;
 
 /// KV namespace owned by the revocation log: `sys/revocation/{node}/{revoked-key-hex}[/{revoker-hex}]`.
-pub const REVOCATION_PREFIX: &str = "sys/revocation/";
+pub const REVOCATION_PREFIX: &str = mycelium_core::signal::kv_ns::REVOCATION;
 /// KV namespace of certificate records: `sys/identity-cert/{node}/{key-hex}`.
 pub const CERT_PREFIX: &str = mycelium_core::signal::kv_ns::IDENTITY_CERT;
 
@@ -1392,6 +1392,34 @@ fn check_record(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate,
     };
     let (revoker_first, revoked_first) = (first(&c.signed.revoker_record), first(&c.signed.revoked_record));
     Verdict { generation, again_ms, said: Some(Checked { revoker_first, revoked_first }) }
+}
+
+/// **Whether the revocation at `path` proves itself**, and whose it is ([`mycelium_core::tls::RevocationProof`]): every check a fold makes of a record
+/// before it counts it, from the record alone. What the CA has said of the key that signs is not looked at: the fold that follows does. What is found
+/// genuine is remembered for that fold, which then does not set it behind whatever others have written there.
+pub(crate) fn proves_itself(ctx: &TaskCtx, path: &str, bytes: &[u8], may_check: &mut dyn FnMut() -> bool) -> Option<NodeId> {
+    let node: NodeId = path.strip_prefix(REVOCATION_PREFIX)?.split('/').next()?.parse().ok()?;
+    let tls = ctx.tls.get()?;
+    if ctx.removed.is_node_removed(&node) {
+        return None;
+    }
+    let c = candidate(&node, path, bytes)?;
+    let ledger = &ctx.identity_ledger;
+    let digest = sha256(&[path.as_bytes(), &[0], bytes].concat());
+    let known = ledger.judged_records.known(&node, &digest).filter(|v| v.holds(tls.roots_generation(), mycelium_core::sim_seam::wall_now_ms()));
+    let verdict = match known {
+        Some(v) => v,
+        None if may_check() => check_record(ctx, tls, &c, false, &ledger.endorsed.pass(&node)),
+        None => return None,
+    };
+    let Checked { revoker_first, revoked_first } = verdict.said?;
+    if revoker_first? <= revoked_first? {
+        return None;
+    }
+    if known.is_none() {
+        ledger.judged_records.pass(&node).learn(digest, verdict);
+    }
+    Some(node)
 }
 
 /// One node's fold: its anchored keys (with first issuance) and the revocations that count.

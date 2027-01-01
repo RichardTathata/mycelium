@@ -1778,6 +1778,9 @@ pub mod kv_ns {
     /// per key, so two facts never share an LWW slot. Self-authenticating (the CA signed it), so it is
     /// exempt from the unsigned-frame refusal like the sealed identity record.
     pub const IDENTITY_CERT: &str = "sys/identity-cert/";
+    /// A node's revocation of one of its own keys: `sys/revocation/{node}/{revoked}/{revoker}/{kind}`. It carries the certificate records of both keys,
+    /// so it proves itself, and is taken from a frame whose signature cannot be checked where its own can.
+    pub const REVOCATION: &str = "sys/revocation/";
 
     /// **This node's acceptor record, so a restart cannot make it equivocate.**
     ///

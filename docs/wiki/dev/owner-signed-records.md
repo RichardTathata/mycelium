@@ -17,13 +17,15 @@ is **Partly** or **Does not hold**.
 The posture is **detection, not prevention** ([runtime-invariants](architecture/runtime-invariants.md) § *Layer III
 posture: detection, not prevention*; [principle 4](../../philosophy.md#principle-detection)): any
 admitted fleet member can write any key, a tombstone included, and LWW accepts it. That is kept deliberately
-(`src/lib.rs` — *"Ownership is promise-strength, not mechanism-strength"*). Four facts of the transport follow, and
+(`src/lib.rs` — *"Ownership is promise-strength, not mechanism-strength"*). Five facts of the transport follow, and
 every row below depends on them:
 
 - **A frame's signature names its sender, not the key's owner.** A live KV write under `[tls]` is signed by its
   writer, and a receiver checks only that the signer is the frame's sender
   (`mycelium-core/src/connection.rs:1239`). Nothing compares the signer with the node segment of the key: a member
   writes `cap/{victim}/…` under its own valid key and the frame verifies.
+- **One kind of record needs no good frame: a key's revocation.** It proves itself (`revocation::proves_itself`), so it is taken from a frame whose signature this
+  node cannot check, as the certificate record is taken unsigned. A revocation goes out under the new key, which a peer may not know yet.
 - **An anti-entropy entry names no writer.** `SyncEntry` is `key, value, timestamp, is_tombstone`
   (`mycelium-core/src/framing.rs:220`); a `StateResponse` entry is applied by LWW with `Origin::Unknown`
   (`mycelium-core/src/connection.rs:942`). The store keeps no writer and no signature at rest

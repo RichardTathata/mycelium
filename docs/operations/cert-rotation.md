@@ -29,10 +29,24 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
 let new_vk = agent.rotate_identity(std::time::Duration::from_secs(10)).await?;
 ```
 
-Pick `propagation` ≥ a few gossip rounds (your `health_check_interval_secs` ×
-2–3) so peers learn the new key before the cutover. Over-shooting is harmless;
-under-shooting just means a brief window where peers catch up via anti-entropy
-(verification still converges — see §3).
+### What `propagation` must cover
+
+**The way of one record to your slowest peer:** the new key's certificate goes from node to node, and each checks it before it passes it on. On
+connected, healthy nodes that is well under a second. What makes it longer is a peer that has a pile of frames to read first, a slow machine, or more
+hops. 10 s leaves room for that.
+
+| Chosen | What happens |
+|---|---|
+| long enough | every connected peer takes what the node signs with its new key from the first frame |
+| too short | a peer without the certificate drops those writes. They come again by another path, or with its next state pull: every `health_check_interval_secs`, 10 s at the defaults, from one peer in turn. Without SWIM (`swim_failure_detector = false`) every `peer_eviction_intervals` of those, 30 s |
+| too long | nothing, in a planned rotation. **After a theft it is time given away:** until the change-over every peer still trusts the old key, the thief's too |
+
+**The end of the old key does not wait for it.** The record that retires the key, or calls it stolen, carries the new key's certificate and is taken by what
+it proves itself. A peer that never had the certificate reads it, stops trusting the old key, and trusts the new one from then on. So after a theft choose a short
+`propagation`, a second or two.
+
+No `propagation` covers a peer that is away. It learns all of it, the end of the old key too, with its first state pull once it is back. Until then it trusts the
+old key.
 
 ---
 
@@ -583,6 +597,6 @@ Expectations during/after rotation:
 | Symptom | Cause | Fix |
 |---|---|---|
 | `rotate_identity` → `InvalidField { field: "tls" }` | node has no `GossipConfig::tls`, or no cluster CA on disk | enable tls; rotation requires an established CA (`ca-cert.pem` + `ca-key.pem` in `auto_cert_dir`) |
-| peers briefly reject the node's new-key frames | cutover happened before the new key gossiped | increase `propagation`; verification self-heals via anti-entropy once the key arrives |
+| peers briefly reject the node's new-key frames | the change-over came before the new key's certificate | a longer `propagation` ([what it must cover](#what-propagation-must-cover)). They take them once the certificate is there, and what they dropped comes with their next state pull |
 | `sys/identity/{node}` entry growing over time | by design — the full key history is retained (32 B/rotation) so old signatures verify | none needed; rotations are rare. If ever a concern, prune keys older than your audit-retention horizon |
 | rotating away from a compromised key, old signatures still verify | retained-key design (option B) | remove the member (§ Removing a member) or, as the heavier fallback, re-issue the CA / rebuild trust), not just rotation |
