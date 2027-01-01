@@ -300,6 +300,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A cancel of a call stands against what a member writes** (#1225): the gateway writes it at two keys and keeps both, and forwards what it
   had cancelled again after a restart; a provider begins no call where anything stands at the second key. ***Check:*** `barred` is a new
   cause beside `revoked`, and `CancelRefusal::NotStanding` a new refusal (`deprecations.md` §299).
+- **An external effect needs its history** (`deprecations.md` §305): a `Reconciler` or a `SqliteDestination` whose ledger or database is not there, or does not say where
+  its history begins, is refused, where an empty one was begun and every effect of the past would have been carried out again. `mycelium effects import` and
+  `SqliteDestination::import_2_x` bring over what a 2.x node did; `mycelium effects new` and `declare_new` say once that there is none. ***Check:*** go through §305's list
+  before the last 2.x node stops.
 - **What a node keeps on disk is its own user's alone to read**, where the platform has modes: its files are 0600 and its own
   directory 0700, whatever the umask, and what an earlier release left open under `<base_path>/<node>/` is closed at the start. The KV's log and
   snapshot, the lock files, the journals, the ledgers, and the logs of the tuple space and the blackboard; the reasoning blobs; a new effects

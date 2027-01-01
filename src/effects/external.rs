@@ -22,6 +22,9 @@
 //! probe go through the replay kernel's `Input` seam, so a recording of a run that reached the
 //! destination **replays without reaching it again**.
 //!
+//! **A ledger that is not there is refused, and never begun by itself** ([`history`](super::history)): a lost one would take each operation of the past for a new
+//! one. [`declare_new`](super::history::declare_new) says once that there is no history, and [`import_2_x`](super::history::import_2_x) brings over that of a 2.x ledger.
+//!
 //! What this is not: a reversal. A compensation is an effect of its own, authorised like any other and
 //! recorded with the compensated record's hash as its parent (X4), so the closure reader shows both.
 //! And it is not a real provider: the reference destinations are `mycelium-effects`' SQLite one and an HTTP
@@ -288,6 +291,9 @@ pub enum ExternalRefusal {
     NotRecorded,
     /// The ledger itself failed; the move was not made.
     Ledger(String),
+    /// There is no history at the ledger's path: no file, an empty one, or one that does not say where its history begins. Opened all the same, it
+    /// would take every operation of the past for a new one. What is there, and what to do.
+    NoHistory(String),
 }
 
 impl ExternalRefusal {
@@ -309,6 +315,7 @@ impl ExternalRefusal {
             Self::DeclarationMismatch { .. } => "declaration_mismatch",
             Self::NotRecorded => "not_recorded",
             Self::Ledger(_) => "ledger",
+            Self::NoHistory(_) => "no_history",
         }
     }
 }
@@ -331,6 +338,7 @@ impl fmt::Display for ExternalRefusal {
             Self::DeclarationMismatch { what, recorded, presented } => write!(f, "the record was prepared with {what} {recorded:?}; this effect presents {presented:?}"),
             Self::NotRecorded => f.write_str("the ledger holds no record for this operation"),
             Self::Ledger(e) => write!(f, "the ledger failed: {e}"),
+            Self::NoHistory(why) => write!(f, "no history of external effects: {why}"),
         }
     }
 }
@@ -417,14 +425,14 @@ struct Ledger {
 
 /// One record as the journal stores it: the whole row, so a reader needs no history to fold it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Stored {
-    operation_id: String,
+pub(super) struct Stored {
+    pub(super) operation_id: String,
     dedup_scope: String,
     class: String,
     compensation: Option<String>,
     content_hash: u64,
     attempt_id: String,
-    state: String,
+    pub(super) state: String,
     probes: u32,
     retries: u32,
     first_unknown_at_ms: Option<u64>,
@@ -445,6 +453,11 @@ struct Stored {
 }
 
 impl Stored {
+    /// Whether its class and its state are ones this contract knows, so that nothing is read as another thing.
+    pub(super) fn is_known(&self) -> bool {
+        EffectClass::parse(&self.class, self.compensation.clone()).is_some() && EffectState::parse(&self.state).is_some()
+    }
+
     fn record(&self) -> LedgerRecord {
         LedgerRecord {
             operation_id: OperationId::new(self.operation_id.clone()),
@@ -488,7 +501,7 @@ impl Stored {
 
     /// Whether this record's outcome is not known — prepared and unanswered, unknown, or escalated unresolved: what an
     /// unresolved closure holds (adopter-surface Y5). An unreadable state reads as unresolved, the safest reading.
-    fn outcome_unknown(&self) -> bool {
+    pub(super) fn outcome_unknown(&self) -> bool {
         matches!(EffectState::parse(&self.state).unwrap_or(EffectState::Unresolved), EffectState::Prepared | EffectState::Unknown | EffectState::Unresolved)
     }
 }
@@ -497,9 +510,12 @@ impl Ledger {
     /// Open the ledger at `path`: the journal first (ownership, then the torn-tail repair), then the fold. The
     /// journal's writer is spawned on the current tokio runtime, so a reconciler is opened where it will run.
     fn open(path: &Path) -> Result<Self, ExternalRefusal> {
+        super::history::there(path)?;
         let journal = Journal::open(path, "effects/ledger").map_err(|e| ExternalRefusal::Ledger(format!("open {}: {e}", path.display())))?;
         let mut records = HashMap::new();
-        for (i, frame) in read_journal(path).map_err(|e| ExternalRefusal::Ledger(format!("read {}: {e}", path.display())))?.iter().enumerate() {
+        let frames = read_journal(path).map_err(|e| ExternalRefusal::Ledger(format!("read {}: {e}", path.display())))?;
+        super::history::begins(path, frames.first())?;
+        for (i, frame) in frames.iter().enumerate().skip(1) {
             // A frame this ledger cannot read is a record it would forget — and a forgotten record is an effect sent
             // again. The fold fails closed by name, as the node's WAL does (`on_unreadable = refuse`); nothing else
             // writes this journal (#677's review, finding 1).
@@ -878,9 +894,9 @@ impl<D: ExternalDestination + 'static> crate::agent::exposure::ExposureSource fo
 }
 
 impl<D: ExternalDestination> Reconciler<D> {
-    /// Open (or create) the ledger at `ledger_path` for `destination`, under `egress`.
     /// Open a reconciler over the ledger at `ledger_path` (a journal file of this reconciler's own; a second
-    /// owner is refused by name, and a frame the ledger cannot read refuses the open), for one destination,
+    /// owner is refused by name, a frame the ledger cannot read refuses the open, and so does a ledger that is not there:
+    /// [`declare_new`](super::history::declare_new)), for one destination,
     /// under one egress policy. **Needs a tokio runtime**: the ledger's writer is spawned there, so a reconciler is
     /// opened where it will run — and re-opened after that runtime is gone, as a restarted node re-opens its WAL.
     pub fn open(ledger_path: impl AsRef<Path>, destination: Arc<D>, egress: EgressPolicy) -> Result<Self, ExternalRefusal> {
@@ -1446,6 +1462,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("mycelium-effects-ledger-{tag}-{}.journal", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(format!("{}.lock", p.display()));
+        crate::effects::history::declare_new(&p).unwrap();
         p
     }
 
@@ -1465,7 +1482,7 @@ mod tests {
             j.append(b"{\"not\": \"a record\"}".to_vec()).await.unwrap();
         }
         match Reconciler::open(&path, Arc::new(Nowhere), EgressPolicy::default()) {
-            Err(ExternalRefusal::Ledger(why)) => assert!(why.contains("does not decode") && why.contains("frame 0"), "{why}"),
+            Err(ExternalRefusal::Ledger(why)) => assert!(why.contains("does not decode") && why.contains("frame 1"), "{why}"),
             Ok(_) => panic!("a ledger with a frame it cannot read opened, and would re-send the record's effect"),
             Err(e) => panic!("refused for another reason: {e}"),
         }

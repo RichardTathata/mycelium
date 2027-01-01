@@ -264,6 +264,8 @@ use mycelium::{AttemptId, OperationId};
 
 // The destination: one SQLite file (yours to back up), a dedup table keyed by operation id,
 // and the handler that performs the effect inside the same transaction as the dedup insert.
+// Once, by hand, when the destination is new: `SqliteDestination::declare_new(path)`. An open never
+// makes a database: an empty one in the place of a lost one would do all of its work again.
 let dest = Arc::new(SqliteDestination::open(path, "billing-writer", handler)?);
 
 // `agent` is your running GossipAgent; `node_id()` returns `&NodeId`.

@@ -704,6 +704,8 @@ jobs:
       # The example is the crate's decisive demonstration (guide 18 § Rung 4); the catalogue said it
       # ran in CI and it did not (2026-09-27).
       - run: scripts/example-case.sh cargo run -p mycelium-effects --example destination_commit
+      # An operator runs it on his own database before a 3.0 node does; with no argument it makes one.
+      - run: scripts/example-case.sh cargo run -p mycelium-effects --example import_2_x
 
   commitment:
     # v3 §6.9 CN1 — the commitment companion: the contract net as five records on the public API.

@@ -17,6 +17,7 @@ fn ledger_path(tag: &str) -> std::path::PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!("mycelium-x5-{tag}-{}-{}.sqlite", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_file(&p);
+    mycelium::effects::history::declare_new(&p).unwrap();
     p
 }
 
@@ -277,7 +278,10 @@ async fn a_failed_effect_starts_clean_and_a_conflict_is_named() {
 async fn the_sqlite_destination_answers_probes_from_its_dedup_row() {
     use mycelium_effects::{ExternalDestination, IdempotencyKey, SqliteDestination};
     let handler: mycelium_effects::sqlite::Handler = Arc::new(|_, _| Ok(()));
-    let dest = Arc::new(SqliteDestination::open(ledger_path("sqlite-dest"), "ledger", handler).unwrap());
+    let db = ledger_path("sqlite-dest").with_extension("db");
+    let _ = std::fs::remove_file(&db);
+    SqliteDestination::declare_new(&db).unwrap();
+    let dest = Arc::new(SqliteDestination::open(&db, "ledger", handler).unwrap());
     let r = Reconciler::open(ledger_path("sqlite-rec"), Arc::clone(&dest), {
         let mut egress = EgressPolicy::default();
         egress.allow_hosts = vec!["nothing".into()];

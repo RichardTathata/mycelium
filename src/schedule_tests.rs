@@ -246,6 +246,7 @@ async fn two_holders_under_a_partition_give_one_effect_at_the_destination() {
     let ledger = Arc::new(Ledger::default());
     let mut handles = Vec::new();
     for (i, ag) in agents.iter().enumerate() {
+        crate::effects::history::declare_new(dir.join(format!("ledger-{i}.journal"))).unwrap();
         let rec = Arc::new(Reconciler::open(dir.join(format!("ledger-{i}.journal")), Arc::clone(&ledger), crate::EgressPolicy::default()).unwrap());
         handles.push(ag.run_schedule(&decl("close", 1, MissedRunPolicy::Skip), effect_work(rec)).unwrap());
     }

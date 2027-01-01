@@ -33,6 +33,11 @@ This feature is turned on in code.
   its own — append-only, fsynced, folded at open — the rung-1 checkpoint), one destination, one egress policy. The
   contract lives in the substrate since adopter-surface X9, so the published binary can run it
   (`mycelium test --faults recovery`); `mycelium-effects` re-exports it unchanged.
+- **Begin its history once.** A ledger that is not there, is empty, or does not say where its history begins is refused (`NoHistory`): a lost one would take every effect of
+  the past for a new one. `mycelium effects new <ledger>`, or [`history::declare_new`](../../src/effects/history.rs), says that there is none. Do not put
+  that call in front of every open: it would say so on the day the ledger was lost, too. Back the ledger up as you do a database.
+- **From 2.x**, `mycelium effects import <2.x ledger> <new ledger>` brings over what was done. It reads the old ledger whole or writes nothing, and lists the operations of
+  unknown outcome: probe those, or settle them by hand. `--dry-run` shows it first ([the checklist](../guide/deprecations.md#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)).
 - `ExternalEffect` and `EffectClass` in the same file: the effect with its declared class, probe budget and, when
   composed, its attribution and authority. `apply_caused` carries X4's two fields onto the record (a dependent
   effect names the record it depends on); `leave` is the irreversible class's recovery verb.

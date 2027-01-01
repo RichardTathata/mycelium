@@ -240,6 +240,7 @@ the notice.
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13761,3 +13762,50 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 305. An external effect needs its history, and 2.x's is imported (3.0.0)
+
+An effect outside the fleet is carried out once because its operation is remembered: in the ledger of a `Reconciler`, or beside the business rows of a
+`SqliteDestination`. Both used to begin an empty memory where none was there. So a lost file, or an upgrade that left it behind, had every effect of the past carried out
+again. Now that is refused.
+
+| Before | Now |
+|---|---|
+| `Reconciler::open` made a ledger where none was | `ExternalRefusal::NoHistory`; `mycelium effects new <ledger>` or `effects::history::declare_new` begins one, once |
+| a 2.x ledger | refused, by name; `mycelium effects import <2.x ledger> <new ledger>` brings it over |
+| `SqliteDestination::open` made a database, or the table in it, and answered a `rusqlite::Error` | `OpenError::NoHistory`; `SqliteDestination::declare_new` begins one, once |
+| a 2.x database | refused, by name; `SqliteDestination::import_2_x` marks it, in place |
+| a database deleted under a running destination was made anew | each apply is refused |
+
+**Before you stop the last 2.x node.** 3.0 starts with an empty KV, so what was remembered there is gone. Go through these:
+
+1. **The tuple space: the queue must be empty.** An effect that was committed under 2.x is not recognised: its operation was `tuple/{ns}/{stage}/{number}`, and is now
+   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* `depth()` shows nothing queued
+   and nothing in flight at any stage.
+2. **Commitments: none may be open.** An award is in the KV, so a requirement announced again in 3.0 is awarded again. *Done when* each requirement with an award has its report
+   (`reports`), and the rest are closed (`close`). Write down what was awarded and not reported: whoever did it must say whether it was done.
+3. **Schedules: which slot has run.** The record of the last run is in the KV, so a 3.0 holder runs the slot that is due when it starts. Its operation is the same as in 2.x,
+   `sched/{id}/{slot}`, so work that goes through a history imported below is not done twice. For other work, stop 2.x just before a slot is due and start 3.0 after it was, or accept one
+   run more. *The slot due now* is `(seconds since 1970 − phase_secs) / period_secs`, rounded down. *Has it run?* Look for its operation at the destination.
+4. **What your application remembers in the KV**, such as a key that says that something was done: export it, and write it into 3.0 before the application starts.
+5. **Stop the applications that carry out effects, then the nodes.** Copy each ledger and each database.
+
+**Then, for each ledger and each database:**
+
+```text
+mycelium effects import effects-2.x.journal effects.journal --dry-run
+mycelium effects import effects-2.x.journal effects.journal
+cargo run -p mycelium-effects --example import_2_x -- orders.sqlite
+cargo run -p mycelium-effects --example import_2_x -- orders.sqlite --write
+```
+
+- Each says how many records and operations it read. One that it cannot read whole it refuses, and writes nothing. Run again it changes nothing. The 2.x ledger stays as it was.
+- **It lists the operations of unknown outcome**: sent, with no answer on record. 3.0 never sends them as new. Probe each (`Reconciler::probe`), or ask the destination yourself.
+- A ledger that ends inside a record is refused: open it once with 2.x, which repairs it.
+
+**Not yours to do:** a grant of 2.x does not verify in a 3.0 fleet, so nothing runs under one again; whoever needs it asks again. An `[[activation]]` runs its command again on the new directory, as it does on every new host.
+
+**Will the compiler tell me?** For `SqliteDestination::open`, whose error is `OpenError` now. For a program that relied on a ledger being made, no: its open is refused.
+
+- ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
+- **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.

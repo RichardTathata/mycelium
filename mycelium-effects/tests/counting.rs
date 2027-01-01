@@ -26,6 +26,7 @@ fn destination(tag: &str) -> SqliteDestination {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!("mycelium-counting-{tag}-{}-{}.sqlite", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_file(&path);
+    SqliteDestination::declare_new(&path).unwrap();
     SqliteDestination::open(&path, "depot-ledger", ledger_handler()).unwrap()
 }
 
