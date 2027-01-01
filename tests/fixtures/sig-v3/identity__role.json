@@ -23,7 +23,7 @@
  "cases": [
   {
    "name": "another domain",
-   "domain": "audit/record",
+   "domain": "identity/process",
    "expect": "signature"
   },
   {

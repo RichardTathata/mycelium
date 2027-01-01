@@ -33,12 +33,30 @@ nav:
       - Installation: docs/guide/installation.md
   - The journey:
       - Ten chapters: docs/journey/README.md
+      - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
+      - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
+      - Signal · A pool keeps its size: docs/examples/elastic-intent.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
+      - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
+      - Grow · Install after the library is gone: docs/examples/catalog.md
+      - Grow · An agent asks two others for help: docs/examples/community.md
+      - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
+      - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
+      - Govern · Hand over a job: docs/examples/curator-handover.md
+      - Govern · Which limits hold: docs/examples/guardrail-fleet.md
+      - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
+      - Operate · Which card an agent runs under: docs/examples/card-feed.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
+      - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
+      - Extend · Answers from a wiki: docs/examples/wiki-chat.md
+      - Extend · A conversation moves: docs/examples/langgraph.md
+      - Extend · Several agents, one plan: docs/examples/strands-fleet.md
+      - Extend · A tool from elsewhere: docs/examples/eve-weather.md
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md
+      - Twenty-three things a fleet does: docs/examples/patterns.md
       - Food-Rescue Co-op: examples/coop/README.md
       - Interactive chat: examples/chat/README.md
       - Community skills: examples/community/README.md
@@ -161,6 +179,7 @@ nav:
       - Research guide: docs/publications/research-guide.md
       - Papers and decks: docs/publications/README.md
   - Reference:
+      - Every capability: docs/reference/capabilities.md
       - Glossary: docs/guide/00-concepts.md
       - Configuration: docs/reference/configuration.md
       - Unit files: docs/reference/unit-file.md

@@ -64,6 +64,8 @@ the evidence).
    answered in the PR.
 5. **A feature's page changes with the feature.** A PR that adds or changes a feature adds or updates its page
    under `docs/features/` and its entry in `docs/features/registry.toml`, and the independent reviewer checks both.
+   A limit on the page is a present-tense **Limitation** that links its `what-is-proven.md` row; the plan rows that
+   bear on the feature go in the entry's `plans` key, never on the page.
    Exceptions, stated in the PR: a change that leaves the page true (the PR says why); an entry at `page = "todo"`
    that predates F3's close (`docs/plans/feature-pages.md`) needs only its entry — after F3, a new feature lands with
    its page. `scripts/check-feature-pages.py` (in `make check`) sees only its seven id sources (glossary, guarantee
@@ -137,9 +139,10 @@ the suite. Scale suites: `make test-scale` (100 nodes), `test-scale-resilience`,
   recurring race family, rules + reference impls in
   [lock-free-and-atomics](docs/wiki/dev/concurrency/lock-free-and-atomics.md).
 - **Individual-scope forwarding is unconditional** (flood fallback); only *admission* is
-  scoped. Do not "optimize" it away. Two carve-outs, neither precedent: a frame addressed
-  to *this* node terminates here (routing at the terminal, #162), and a removed member's frames
-  are dropped at the connection (origin-keyed membership admission, closure plan C5) —
+  scoped. Do not "optimize" it away. Three carve-outs, none a precedent: a frame addressed
+  to *this* node terminates here (routing at the terminal, #162), a removed member's frames
+  are dropped at the connection (origin-keyed membership admission, closure plan C5), and a
+  relay ends a frame to one node that names no process (#1221, `deprecations.md` §297) —
   [runtime-invariants](docs/wiki/dev/architecture/runtime-invariants.md).
 - **Detection, not prevention:** never teach Layer I a higher-layer law (no prefix write
   guards in `apply_and_notify`) — tripwires + counters instead.

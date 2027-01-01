@@ -37,9 +37,9 @@ CI's wire-check reads, declares the group.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`elastic_intent`](../../examples/README.md#the-capability-matrix): an operator keeps `rush-pool` in `[2, 3]` depots,
-goes offline, and a member is killed; the governors self-elect and heal the count. CI runs it.
+[Keep two or three depots on the morning rush](../examples/elastic-intent.md) shows it as a moving
+diagram and walks through the code of [`elastic_intent`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
 
 ## What it guarantees, and what it does not
 

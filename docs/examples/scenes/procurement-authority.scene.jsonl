@@ -1,0 +1,21 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"An agent buys for the kitchen, and a gateway decides what it may do","descr":"A buying agent asks a gateway for four things in turn with a steward: one purchase is allowed, one is over the limit and denied, one is covered by no rule and refused for that reason. A denied purchase that ran by another way shows up in the records, and a wrong record is corrected and kept.","patterns":["P14","P17"],"anchors":["src/rules.rs","src/agent/action_evaluator.rs","examples/coop/src/bin/procurement_authority.rs"],"example":"procurement_authority","crate":"mycelium-coop-examples","concepts":[{"tag":"gateway","name":"action evaluator","gloss":"decides whether a call may go through, by rules you write"},{"tag":"audit","name":"evidence journal","gloss":"what was decided and what came of it, in a file that only grows"}],"run":"cargo run -p mycelium-coop-examples --bin procurement_authority","duration_ms":17300,"components":[{"id":"b","kind":"client","label":"buying agent","layer":"gateway","x":0.1,"y":0.3,"x2":0.2,"y2":0.08},{"id":"s","kind":"client","label":"steward","layer":"gateway","x":0.1,"y":0.78,"x2":0.8,"y2":0.08},{"id":"g","kind":"gateway","label":"gateway","layer":"gateway","x":0.46,"y":0.5,"x2":0.5,"y2":0.4},{"id":"p","kind":"client","label":"supplier","layer":"gateway","x":0.84,"y":0.3,"x2":0.2,"y2":0.7},{"id":"j","kind":"store","label":"evidence journal","layer":"audit","x":0.76,"y":0.8,"x2":0.72,"y2":0.78,"durable":true,"decorations":[{"deco":"chain","length":0}]}],"edges":[{"id":"b-g","from":"b","to":"g"},{"id":"g-p","from":"g","to":"p"},{"id":"s-g","from":"s","to":"g"},{"id":"b-p","from":"b","to":"p"},{"id":"g-j","from":"g","to":"j"}],"steps":[{"n":1,"label":"within the limit","t":0,"at":"g","alt":"The agent wants to buy for 200 pounds. A rule allows it to buy, and the amount is under the limit, so the gateway lets it through (ae.preflight: permit)."},{"n":2,"label":"over the limit","t":3100,"at":"g","alt":"The agent wants to buy for 2,500 pounds. A rule forbids it, whoever asks. The gateway says no (ae.preflight: deny)."},{"n":3,"label":"no rule","t":5400,"at":"g","alt":"The agent wants to sell equipment. No rule speaks of that. The gateway refuses it too, and says why: nobody has decided this (ae.preflight: indeterminate). That is not a denial."},{"n":4,"label":"the steward","t":7700,"at":"s","alt":"A steward stops all buying. That is another person with another rule, and it is allowed."},{"n":5,"label":"another way in","t":10000,"at":"j","alt":"Suppose the supplier can also be reached without the gateway. The purchase that was denied takes place. The journal holds both: it was denied, and it was done."},{"n":6,"label":"a correction","t":14050,"at":"j","alt":"The first purchase was reported as done, and it had failed. A new record says so and names the one it corrects. The first record stays."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"b","to":"g","rule":"ae.preflight"}
+{"t":950,"seq":3,"ev":"msg","kind":"call","from":"g","to":"p"}
+{"t":3100,"seq":4,"ev":"step","n":2}
+{"t":3250,"seq":5,"ev":"msg","kind":"call","from":"b","to":"g","outcome":"refused","rule":"ae.preflight","reason":"deny"}
+{"t":5400,"seq":6,"ev":"step","n":3}
+{"t":5550,"seq":7,"ev":"msg","kind":"call","from":"b","to":"g","outcome":"refused","rule":"ae.preflight","reason":"indeterminate"}
+{"t":7700,"seq":8,"ev":"step","n":4}
+{"t":7850,"seq":9,"ev":"msg","kind":"call","from":"s","to":"g","rule":"ae.preflight"}
+{"t":10000,"seq":10,"ev":"step","n":5}
+{"t":10150,"seq":11,"ev":"msg","kind":"call","from":"b","to":"p"}
+{"t":10950,"seq":12,"ev":"msg","kind":"seal","from":"g","to":"j"}
+{"t":11750,"seq":13,"ev":"state","on":"j","deco":"chain","set":{"length":1}}
+{"t":11850,"seq":14,"ev":"msg","kind":"seal","from":"g","to":"j"}
+{"t":12650,"seq":15,"ev":"state","on":"j","deco":"chain","set":{"length":2}}
+{"t":14050,"seq":16,"ev":"step","n":6}
+{"t":14200,"seq":17,"ev":"msg","kind":"seal","from":"g","to":"j"}
+{"t":15000,"seq":18,"ev":"state","on":"j","deco":"chain","set":{"length":3}}
+{"t":15100,"seq":19,"ev":"msg","kind":"seal","from":"g","to":"j"}
+{"t":15900,"seq":20,"ev":"state","on":"j","deco":"chain","set":{"length":4}}

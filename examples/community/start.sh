@@ -4,7 +4,7 @@
 # Prerequisites:
 #   cargo build --bin skillrunner
 #   ollama pull llama3.2
-#   ollama pull llama3.1:8b   # verifier uses a separate model for better precision
+#   ollama pull llama3.1:8b   # only if you call the verifier: it uses a model of its own
 #
 # Usage:
 #   cd examples/community
@@ -59,6 +59,6 @@ echo "Community started. Logs: $LOG_DIR/"
 echo "Wait ~3 s for gossip to converge, then:"
 echo "  ./invoke.sh \"your topic here\""
 echo ""
-echo "Pipeline: researcher → writer → verifier (claims check)"
+echo "Pipeline: researcher → writer (the verifier waits for a caller of your own)"
 echo ""
 echo "Stop with: ./stop.sh"

@@ -90,12 +90,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let publisher_pub = publisher_key.id();
 
     let optimizer_wasm = std::fs::read(OPTIMIZER_WASM_PATH)?; // runtime read — no include_bytes!
+    // ANCHOR: publish
     let library = Arc::new(FsLibrarySource::open(&lib_dir)?);
     let artifact_id = library.store(&optimizer_wasm)?;
     let entry = InstallableEntry::new(Capability::new("route", "optimize"), artifact_id)
         .with_cost(optimizer_wasm.len() as u64, 1)
         .valid_for_days(365).signed_by(&publisher_key).unwrap();
     Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE))?;
+    // ANCHOR_END: publish
     println!("[ci] stored the optimizer in the library + wrote the signed manifest (no node yet)");
 
     // ── librarian: serve the library + advertise + sync manifest → catalogue ─────
@@ -104,11 +106,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         zone: "hub".into(), bootstrap: vec![], cert_dir: cert_dir.clone(), health_secs: Some(2),
     }).await?;
     let seed = librarian.gossip_port;
+    // ANCHOR: librarian
     let librarian_role = spawn_librarian(
         Arc::clone(&librarian.agent),
         Arc::clone(&library) as Arc<_>,
         LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), publisher_pub, Duration::from_millis(500)),
     );
+    // ANCHOR_END: librarian
     println!("[librarian] serving the library + advertising artifact/librarian + syncing the manifest");
 
     // ── installer + caller ────────────────────────────────────────────────────────
@@ -135,7 +139,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).is_some()
     }).await;
     assert!(seen, "the installer discovers the signed entry via the gossiped catalogue (no registry server)");
+    // ANCHOR: choose
     let entry = trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
+    // ANCHOR_END: choose
     println!("[installer] found route/optimize in the catalogue (synced from the library's manifest)");
 
     // ── Phase 2 — provenance was verified by the choice; pull via a *discovered* holder ──
@@ -145,8 +151,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[installer] provenance verified (signed into the library by CI)");
 
     // No node-id anywhere: the holder is resolved through the capability ring.
+    // ANCHOR: pull
     let mesh_source = Arc::new(MeshArtifactSource::resolving(
         Arc::clone(&installer.agent), librarian_filter(), Duration::from_secs(3)));
+    // ANCHOR_END: pull
     // Retry the fetch: the artifact.fetch RPC can race peer-path establishment (the same
     // Individual-frame-vs-peering timing the mailbox lesson covers). prefetch is idempotent.
     let mut pulled = false;
@@ -167,10 +175,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         installer.agent.kv(), installer.agent.mesh())
         .with_protected_kinds(installer.agent.config().protected_rpc_kinds.iter().cloned());
     // Instantiation runs the guest's start-up code: off the runtime's workers, like every call.
+    // ANCHOR: install
     let (src, id) = (Arc::clone(&mesh_source), entry.artifact);
     let instance = tokio::task::spawn_blocking(move || host.provision(&*src, &id, state))
         .await?
         .expect("provision (fetch from cache + verify + instantiate)");
+    // ANCHOR_END: install
 
     let invoke_kind: Arc<str> = Arc::from(cap_invoke_kind("route", "optimize").as_str());
     let mut rx = installer.agent.service().rpc_rx(Arc::clone(&invoke_kind));
@@ -196,10 +206,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The installer also joins the byte-serving tier: its verified cache is as good as the
     // library (content addressing makes holders interchangeable), so it serves + advertises.
+    // ANCHOR: serve-copy
     let _peer_serve = serve_artifacts(
         Arc::clone(&installer.agent), Arc::clone(&mesh_source) as Arc<_>);
     let _peer_cap = installer.agent.capabilities().advertise_capability(
         Capability::new(LIBRARIAN_NS, LIBRARIAN_NAME), Duration::from_secs(5));
+    // ANCHOR_END: serve-copy
     println!("[installer] re-serving its verified cache as a peer holder");
 
     // ── Phase 4 — the caller invokes the catalogue-installed capability ──────────
@@ -207,10 +219,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         !caller.agent.capabilities().resolve(&filter).is_empty()
     }).await;
     assert!(visible, "the provisioned capability advertises cluster-wide");
+    // ANCHOR: call
     let (provider, _) = caller.agent.capabilities().resolve(&filter).into_iter().next().unwrap();
     let reply = caller.agent.service()
         .rpc_call(provider, Arc::clone(&invoke_kind), b"optimize-this-route".to_vec(), Duration::from_secs(5))
         .await?;
+    // ANCHOR_END: call
     println!("[caller] invoked route/optimize → {}", String::from_utf8_lossy(&reply));
     assert_eq!(reply.as_ref(), b"optimize-this-route", "the catalogue-installed component runs");
 
@@ -218,9 +232,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The origin tier is gone entirely: no serving node, no durable store. The catalogue
     // entry survives (it is ordinary KV), and the installer's verified cache still holds
     // the bytes.
+    // ANCHOR: origin-gone
     drop(librarian_role);          // retracts artifact/librarian + stops serve/sync
     librarian.shutdown().await;
     std::fs::remove_dir_all(&lib_dir)?;
+    // ANCHOR_END: origin-gone
     assert!(!lib_dir.exists(), "the durable library directory is deleted");
     println!("[cluster] librarian dead + library deleted — origin tier is gone");
 
@@ -240,8 +256,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let late_entry = trusted_line(&late.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
     assert!(late_entry.verify_provenance(&[publisher_pub]));
 
+    // ANCHOR: late
     let late_source = MeshArtifactSource::resolving(
         Arc::clone(&late.agent), librarian_filter(), Duration::from_secs(3));
+    // ANCHOR_END: late
     let mut late_pulled = false;
     for _ in 0..40 {
         if late_source.prefetch(&late_entry.artifact).await {

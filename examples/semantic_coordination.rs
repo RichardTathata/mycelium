@@ -211,6 +211,8 @@ async fn main() {
         payload: Bytes::from_static(b"summarise https://example.com/doc"),
         sender:  sender.clone(),
         nonce:   fastrand::u64(1..),
+        process: 0,
+        named:   0,
     };
 
     let from_orchestrator = make_task_signal(&orchestrator);

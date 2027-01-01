@@ -75,6 +75,7 @@ fn section(body: &str) -> Section {
 
 /// A store as one curator sees it: their name on the commits, and the appointment they believe
 /// they hold.
+// ANCHOR: store
 fn store_for(dir: &Path, curator: &str, expected_mandate: &str) -> GitStore {
     let mut cfg = GitStoreConfig::for_group(dir, COUNCIL);
     cfg.author_name = curator.to_string();
@@ -84,6 +85,7 @@ fn store_for(dir: &Path, curator: &str, expected_mandate: &str) -> GitStore {
     });
     GitStore::open(cfg).expect("the store opens")
 }
+// ANCHOR_END: store
 
 fn main() {
     let dir = std::env::temp_dir().join(format!("curator-handover-{}", std::process::id()));
@@ -105,22 +107,23 @@ fn main() {
         .write_page("minutes", &[section("Council formed.")], &BTreeMap::new())
         .expect("the page is bootstrapped");
     let appointment_a = git(&dir, &["rev-parse", "HEAD"]);
+    // ANCHOR: appoint
     git(&dir, &["update-ref", MANDATE_REF, &appointment_a]);
+    // ANCHOR_END: appoint
     note(format!("{MANDATE_REF} -> {}", &appointment_a[..12.min(appointment_a.len())]));
     note("An appointment nobody can forge is an object id in the same repository the writes go to.");
     note("That matters for the next step: the check and the write can then be one transaction.");
 
     // ── 2. The appointed curator writes ───────────────────────────────────────────────────────
     step(2, "curator A writes — the appointment verified and the content committed, together");
+    // ANCHOR: first-write
     let curator_a = store_for(&dir, "Curator A", &appointment_a);
     let v = current_version(&curator_a);
-    match curator_a.write_section("minutes", &section("Agreed: repair café on Saturdays."), v) {
-        Ok(_) => {
-            note("write accepted.");
-            note(format!("content now: {:?}", read_body(&dir)));
-        }
-        Err(e) => note(format!("unexpected refusal: {e:?}")),
-    }
+    curator_a.write_section("minutes", &section("Agreed: repair café on Saturdays."), v).expect("the appointed curator writes");
+    // ANCHOR_END: first-write
+    note("write accepted.");
+    note(format!("content now: {:?}", read_body(&dir)));
+    assert_eq!(read_body(&dir), "Agreed: repair café on Saturdays.");
     note("One `git update-ref --stdin` transaction: `verify <mandate-ref> <expected>` beside");
     note("`update <content-ref> <new> <old>`, then prepare and commit. Both, or neither.");
 
@@ -155,15 +158,21 @@ fn main() {
     let partial = TermHistory::from_chain(vec![term(1, "Curator B", None)], Origin::Genesis, &tid("term-2"));
     let early = eligible_strict(&rules, &partial, &pid("Curator B"), 100);
     note(format!("eligibility on the history the council holds: {:?}", early.verdict()));
+    // ANCHOR: not-ready
     let verdict = ready(&successor, &journal, &early);
+    assert!(verdict.is_err(), "not ready: the history has a hole, and nothing was read");
+    // ANCHOR_END: not-ready
     note(format!("is curator B ready? {:?}", verdict.map_err(|e| e.to_string())));
     note("Two reasons, each enough: the history stops short of term 2, so B's eligibility is unknown —");
     note("never assumed — and B has read nothing A left. The appointment is withheld.");
     let curator_b_early = store_for(&dir, "Curator B", &appointment_b);
-    match curator_b_early.write_section("minutes", &section("B, before the appointment."), current_version(&curator_b_early)) {
-        Ok(_) => note("UNEXPECTED: an unappointed curator's write was accepted"),
-        Err(e) => note(format!("B writes anyway — refused at the resource: {e}")),
-    }
+    // ANCHOR: too-early
+    let refused = curator_b_early
+        .write_section("minutes", &section("B, before the appointment."), current_version(&curator_b_early))
+        .expect_err("a curator who is not appointed yet does not write");
+    assert!(refused.as_mandate_revoked().is_some(), "refused by the appointment, and for no other reason: {refused}");
+    // ANCHOR_END: too-early
+    note(format!("B writes anyway — refused at the resource: {refused}"));
     // The record arrives; B reads what A left.
     let whole = TermHistory::from_chain(
         vec![term(1, "Curator B", None), term(2, "Curator A", Some("term-1"))],
@@ -177,7 +186,9 @@ fn main() {
     for inherited in journal.inherit() {
         note(format!("  · {}", inherited.render()));
     }
+    // ANCHOR: reappoint
     git(&dir, &["update-ref", MANDATE_REF, &appointment_b]);
+    // ANCHOR_END: reappoint
     note(format!("{MANDATE_REF} -> {}", &appointment_b[..12.min(appointment_b.len())]));
     note("Curator A still holds a store configured with the old appointment. Nothing told it.");
 
@@ -188,45 +199,40 @@ fn main() {
     // The *current* CAS token, so a version conflict cannot be mistaken for the fence: this write
     // is correct in every way except the appointment behind it.
     let v = current_version(&curator_a);
-    match curator_a.write_section("minutes", &section("Agreed: sell the hall."), v) {
-        Ok(_) => note("UNEXPECTED: a revoked curator's write was accepted"),
-        Err(e) => {
-            match e.as_mandate_revoked() {
-                Some(r) => {
-                    note(format!("refused: {r}"));
-                    note("");
-                    note("Read the refusal, not just the failure. It says **revoked**, not *conflict* —");
-                    note("and the difference is the remedy. A conflict means another writer landed first:");
-                    note("re-read, re-apply, and you will succeed. A revocation means you are no longer the");
-                    note("curator: re-applying refuses forever, and the right move is to stop and find out");
-                    note("who holds the appointment. Until 2026-09-19 this said \"re-read and retry\", which");
-                    note("is exactly the fix that does not help — found by building this demonstration.");
-                }
-                None => note(format!("refused, but not as a revocation: {e}")),
-            }
-            note("");
-            note("The refusal is the point, but so is what it left behind:");
-            note(format!("  content before : {before:?}"));
-            note(format!("  content after  : {:?}", read_body(&dir)));
-            note(format!("  HEAD before    : {}", &head_before[..12.min(head_before.len())]));
-            let head_after = git(&dir, &["rev-parse", "HEAD"]);
-            note(format!("  HEAD after     : {}", &head_after[..12.min(head_after.len())]));
-            note("Not a rolled-back write — a write that never happened. git aborted the whole");
-            note("transaction at `prepare`, because the appointment it was told to verify had moved.");
-        }
-    }
+    // ANCHOR: refused
+    let e = curator_a
+        .write_section("minutes", &section("Agreed: sell the hall."), v)
+        .expect_err("a curator whose appointment has moved does not write");
+    let revoked = e.as_mandate_revoked().expect("refused as a revocation, not as a conflict");
+    // ANCHOR_END: refused
+    note(format!("refused: {revoked}"));
+    note("");
+    note("Read the refusal, not just the failure. It says **revoked**, not *conflict* —");
+    note("and the difference is the remedy. A conflict means another writer landed first:");
+    note("re-read, re-apply, and you will succeed. A revocation means you are no longer the");
+    note("curator: re-applying refuses forever, and the right move is to stop and find out");
+    note("who holds the appointment.");
+    note("");
+    note("The refusal is the point, but so is what it left behind:");
+    let head_after = git(&dir, &["rev-parse", "HEAD"]);
+    note(format!("  content before : {before:?}"));
+    note(format!("  content after  : {:?}", read_body(&dir)));
+    note(format!("  HEAD before    : {}", &head_before[..12.min(head_before.len())]));
+    note(format!("  HEAD after     : {}", &head_after[..12.min(head_after.len())]));
+    // ANCHOR: nothing-left
+    assert_eq!((read_body(&dir), head_after), (before, head_before), "a refused write leaves nothing behind");
+    // ANCHOR_END: nothing-left
+    note("Not a rolled-back write — a write that never happened. git aborted the whole");
+    note("transaction at `prepare`, because the appointment it was told to verify had moved.");
 
     // ── 5. The new curator ────────────────────────────────────────────────────────────────────
     step(5, "curator B writes under the current appointment");
     let curator_b = store_for(&dir, "Curator B", &appointment_b);
     let v = current_version(&curator_b);
-    match curator_b.write_section("minutes", &section("Agreed: repair café, and a seed library."), v) {
-        Ok(_) => {
-            note("write accepted.");
-            note(format!("content now: {:?}", read_body(&dir)));
-        }
-        Err(e) => note(format!("unexpected refusal: {e:?}")),
-    }
+    curator_b.write_section("minutes", &section("Agreed: repair café, and a seed library."), v).expect("the new curator writes");
+    note("write accepted.");
+    note(format!("content now: {:?}", read_body(&dir)));
+    assert_eq!(read_body(&dir), "Agreed: repair café, and a seed library.");
 
     // ── 6. Attribution survives the handover ──────────────────────────────────────────────────
     step(6, "attribution survives — the record says who wrote what, across the handover");
@@ -234,6 +240,10 @@ fn main() {
     for line in log.lines() {
         note(line);
     }
+    // ANCHOR: authors
+    let authors: Vec<&str> = log.lines().filter_map(|l| l.split(" — ").next()).collect();
+    assert_eq!(authors, ["Curator B", "Curator A", "Council"], "each accepted write keeps its author");
+    // ANCHOR_END: authors
     note("");
     note("A handover is not a rewrite. The previous curator's accepted work keeps their name on");
     note("it; what changed is who may write *next*. Authority moved; history did not.");
@@ -247,7 +257,7 @@ fn main() {
     note("  honestly needs a second repository");
     note("· expiry by wall-clock: a `Mandate`'s window and `ResourceAuthority::check` are in-memory");
     note("  decisions with their own tests; this example is about the resource's atomic boundary");
-    println!();
+    println!("\nAll assertions passed.");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

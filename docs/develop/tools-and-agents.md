@@ -77,7 +77,7 @@ answering, its tools disappear until it answers again. A name that this node alr
 A node that can reach a model offers it as a prompt skill. This needs a build with `llm`. The example uses a stand-in for the
 model, which returns what it gets:
 
-<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#prompt-skill -->
+<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#skill -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
 let template = PromptTemplate {
     system: "You are the co-op's food-routing assistant.".into(),
@@ -101,16 +101,15 @@ same from files in your project ([declare](../features/declare.md)).
 A plain call takes one of the nodes that offer the model and does not ask how busy it is. If you want the free one, and another one
 when the first does not answer, use the router from `mycelium-reason`:
 
-<!-- snippet: mycelium-reason/examples/fleet_reasoning.rs#route -->
+<!-- snippet: mycelium-reason/examples/fleet_reasoning.rs#router -->
 ```rust title="mycelium-reason/examples/fleet_reasoning.rs"
 let router = InferenceRouter::new(
     Arc::clone(&coord),
     { let mut router_cfg = RouterConfig::default(); router_cfg.call_timeout = Duration::from_secs(3); router_cfg },
 );
-let q = ModelQuery::new("fable-mini");
 ```
 
-`router.call(&q, question, …)` then leaves out nodes that are gone or overloaded, prefers the least busy, and goes to the next one
+`router.call(&query, question, …)`, with `ModelQuery::new("fable-mini")` as the query, leaves out nodes that are gone or overloaded, prefers the least busy, and goes to the next one
 on a failure. Programs that speak the OpenAI protocol use the same router by changing their base address to
 `http://<node>/gateway/reason/v1` ([the router](../features/reason-router.md)). The `mycelium` program does not contain it; a node
 of your own mounts it.
@@ -154,6 +153,8 @@ the same policy decides which tools may run over `/mcp`: [authorising actions](.
 
 ## Limitations
 
+- **Limitation:** rules that you attach at a gateway hold only for calls that come in through that gateway. A call from another node
+  goes past them, unless the provider checks for itself ([provider enforcement](../features/provider-enforcement.md)).
 - **Limitation:** a description is a claim. Nothing checks that a tool does what it says
   ([MCP tools](../features/mcp-tools.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** without a policy, every tool is open to everybody who may use `/mcp`

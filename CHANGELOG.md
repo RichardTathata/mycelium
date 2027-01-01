@@ -199,8 +199,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leading pages at three widths in both schemes; it publishes to GitHub Pages once that is switched on. Example pages and
   theme pages have templates and a gate, code on a page is copied from a program CI runs (`scripts/sync-snippets.py`), and
   `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
-  page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
+  page that explains it, and writes the static figure from the same scene; 23 patterns show what a fleet does, one each. First page in this form: `redistribution_cn`,
   six food pickups shared out with no dispatcher.
+- **Every capability in one list**, `docs/reference/capabilities.md`: 130, each with its feature page and the example
+  that shows it. A gate holds it against the features, the subcommands, the programs, the gateway's routes and both SDKs.
 
 ### Changed
 
@@ -371,6 +373,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   3.0 changes in one is §268's.
 - **Diagrams draw audit and evidence in pink; red is for a refusal or a failure only** (#1153): the live dashboards'
   concept tags, and the examples' layer matrix.
+
+- **Breaking: a call to one node runs in one process of it, also over a restart** (2026-12-27, `deprecations.md` §297). A call that
+  leaves by relays names the process it is for, and another refuses it; the caller hears `CalleeRestarted`, unknown as a timeout is (`504
+  callee_restarted`; `CalleeRestartedError` in both SDKs). Before, about one relayed call in ten around a restart ran twice on `main`. Signals to a
+  group or to all name nobody and can still reach a restarted member twice. **Source breaks:** `Signal` literals, a full match on `BulkError`.
 
 ### Fixed
 

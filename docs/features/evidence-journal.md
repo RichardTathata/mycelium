@@ -39,8 +39,10 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 
 ## See it work
 
-No runnable example exists: the [example index](../../examples/README.md#the-capability-matrix) has no row for the
-journal on its own; the examples that attach one do so beside an evaluator. The end-to-end run is a test in
+The [example index](../../examples/README.md#the-capability-matrix) lists
+[`procurement_authority`](../examples/procurement-authority.md): it opens a journal, writes its decisions to it, reads them
+back from the disk, and finds a call that was denied and ran all the same. CI runs it. No node is attached there; the
+end-to-end run is a test in
 [`src/agent/http/ae_seam_tests.rs`](../../src/agent/http/ae_seam_tests.rs):
 `evidence_goes_to_the_journal_and_only_a_reference_gossips`, which reads the journal and the gossiped chain after a
 gateway call. Reading one record back by its hash is

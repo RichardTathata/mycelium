@@ -11,6 +11,8 @@
 //   - first-stem-fleet, motion allowed: exactly one diagram visible (the player has drawn; the Mermaid figure is
 //     clipped to 1 px), and the "Text description" disclosure is closed;
 //   - first-stem-fleet, reduced motion: the Mermaid figure is visible and the disclosure is open;
+//   - no page sends a request to another host;
+//   - printed, first-stem-fleet shows its static figure, and the text of every step is open;
 //   - microgrid (the canvas player), motion allowed: it paints, and its Mermaid figure is clipped. Its trace is
 //     recorded in CI; where the build has none, this check says so and is left out.
 // --self-test also serves the site with a fault planted in each renderer (generic.js's toSVG, microgrid.js's render
@@ -29,8 +31,8 @@ const SITE = resolve(siteArg);
 const SELF_TEST = flags.includes('--self-test');
 const SHOTS = flags.includes('--shots') ? resolve(flags[flags.indexOf('--shots') + 1]) : null;
 const ALL = readdirSync(SITE, { recursive: true }).map(String).filter((f) => /(^|\/)index\.html$/.test(f)).map((f) => f.slice(0, -'index.html'.length)).sort();
-const LOOKED_AT = ['', 'start-here/', 'journey/', 'examples/redistribution-cn/', 'examples/first-stem-fleet/', 'examples/microgrid/',
-  'examples/reading-the-diagrams/', 'develop/', 'operate/', 'secure/', 'audit/', 'develop/sharing-state/', 'reference/configuration/', 'repo/examples/'];
+const LOOKED_AT = ['', 'start-here/', 'journey/', ...ALL.filter((p) => p.startsWith('examples/')), 'develop/', 'operate/', 'secure/', 'audit/',
+  'develop/sharing-state/', 'reference/configuration/', 'repo/examples/'];
 const WIDTHS = [360, 768, 1280];
 const PLAYER_PAGE = 'examples/first-stem-fleet/';   // the scene player (an SVG stage)
 const CANVAS_PAGE = 'examples/microgrid/';         // the recorded-trace player (a canvas)
@@ -137,14 +139,18 @@ async function open(b, origin, page, motion, { width = WIDTH, scheme = 'light', 
   await wait(quick ? 60 : 400);
 }
 
-const failures = [];
+const failures = [], elsewhere = new Set();
 const check = (ok, what, got) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${got === undefined ? '' : `: ${JSON.stringify(got)}`}`); if (!ok) failures.push(what); };
 
 const server = await serve(SITE);
 const origin = `http://127.0.0.1:${server.address().port}`;
 const b = await browser();
 try {
-  await b.send('Page.enable'); await b.send('Runtime.enable');
+  await b.send('Page.enable'); await b.send('Runtime.enable'); await b.send('Network.enable');
+  b.on((e) => {
+    const url = e.method === 'Network.requestWillBeSent' ? e.params.request.url : '';
+    if (/^(https?|wss?):/.test(url) && new URL(url).origin !== origin) elsewhere.add(new URL(url).host);
+  });
   let bad = 0;
   for (const page of ALL) {
     await open(b, origin, page, 'reduce', { quick: true });
@@ -175,6 +181,7 @@ try {
     }
     check(!wrong.length, `${page || 'home'} at ${WIDTHS.join(', ')} px, light and dark`, wrong.length ? wrong : undefined);
   }
+  check(!elsewhere.size, 'no page asks another host for anything', elsewhere.size ? [...elsewhere] : undefined);
   await open(b, origin, PLAYER_PAGE, 'no-preference');
   let d = await b.evaluate(DIAGRAMS);
   check(d.stageDrawn && d.stageWidth > 100 && d.mermaid[0] <= 1, 'motion allowed: exactly one diagram visible (the player)', d);
@@ -184,6 +191,15 @@ try {
   d = await b.evaluate(DIAGRAMS);
   check(d.mermaid[0] > 100, 'reduced motion: the Mermaid figure is visible', d.mermaid);
   check(d.details === true, 'reduced motion: the text description is open', d.details);
+  await open(b, origin, PLAYER_PAGE, 'no-preference');
+  await b.evaluate(DIAGRAMS);
+  await b.send('Emulation.setEmulatedMedia', { media: 'print' });
+  await b.evaluate("window.dispatchEvent(new Event('beforeprint'))");
+  const paper = await b.evaluate(`(() => { const m = document.querySelector('.mermaid').getBoundingClientRect(), v = document.querySelector('.flow-player__stage').getBoundingClientRect();
+    return { figure: Math.round(m.width), player: Math.round(v.width), text: document.querySelector('.flow-player__text').open }; })()`);
+  check(paper.figure > 100 && paper.player === 0 && paper.text, 'printed: the static figure, the text, and no player', paper);
+  await b.evaluate("window.dispatchEvent(new Event('afterprint'))");
+  await b.send('Emulation.setEmulatedMedia', { media: '' });
   await open(b, origin, CANVAS_PAGE, 'no-preference');
   d = await b.evaluate(DIAGRAMS);
   const recorded = existsSync(join(SITE, 'examples/traces/microgrid.jsonl'));

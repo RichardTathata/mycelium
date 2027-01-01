@@ -110,7 +110,6 @@ The operator describes the group:
 
 <!-- snippet: examples/coop/src/bin/elastic_intent.rs#group -->
 ```rust title="examples/coop/src/bin/elastic_intent.rs"
-// The operator owns the group definition (it gossips to every candidate).
 let _grp = operator.agent.capabilities().define_capability_group(
     GROUP,
     CapabilityGroupDef {
@@ -125,7 +124,7 @@ let _grp = operator.agent.capabilities().define_capability_group(
 
 and says how many it wants:
 
-<!-- snippet: examples/coop/src/bin/elastic_intent.rs#intent -->
+<!-- snippet: examples/coop/src/bin/elastic_intent.rs#band -->
 ```rust title="examples/coop/src/bin/elastic_intent.rs"
 let _ = operator.agent
     .publish_membership_intent(MembershipIntent::new(GROUP, MIN, Some(MAX)));

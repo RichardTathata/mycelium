@@ -35,10 +35,11 @@ This feature is turned on in code; the governor that reads each intent must run 
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`elastic_intent`](../../examples/README.md#the-capability-matrix): an operator publishes a band for `rush-pool`, goes
-offline, and the band still holds. CI runs it. [`diagnostics`](../../examples/README.md#the-capability-matrix) shows a
-node naming an intent-versus-reality mismatch from its own view.
+[Keep two or three depots on the morning rush](../examples/elastic-intent.md) shows it as a moving
+diagram and walks through the code of [`elastic_intent`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
+[Ask any node what is wrong](../examples/diagnostics.md) shows a node that names a wish and a count that do not fit,
+from its own view.
 
 ## What it guarantees, and what it does not
 

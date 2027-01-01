@@ -112,7 +112,7 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
 - **A kind the caller names is never the substrate's own.** Ten doors take a signal kind from the request: the two
   signal streams, the serve stream, the mailbox stream and the six raw send routes. Each refuses the consensus
   protocol's kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`), the node-to-node
-  `sys.explain` and `sys.replica-sync.v1`, `sys.call-cancel.v1`, the bulk transport's ticket `invoke.bulk`, and any kind starting
+  `sys.explain` and `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, the bulk transport's ticket `invoke.bulk`, and any kind starting
   `consensus.` or `sys.` — **403** `protected_kind`, for every token. The send routes and the mailbox stream
   refuse the reply kinds `rpc.result` and `bulk.result`; and the signal streams, the mailbox stream and the send
   routes refuse a hosted capability's `cap.invoke/…`, which is called as a tool through `/mcp` (a capability in
@@ -154,7 +154,7 @@ Scopes: `kv:read` for the GET, `kv:write` for both POSTs; `mesh:read` for the tw
 that names a kind — `emit`, `rpc_call` / `rpcCall`, `deliver_event` / `deliverEvent`, `emit_reliable` /
 `emitReliable`, `rpc_serve` / `rpcServe`, `on_signal` / `onSignal` and `mailbox`. The gateway answers it for protected work
 (`mcp.invoke`, `skill.invoke`, `llm.invoke`, `protected_rpc_kinds`), for **the substrate's own kinds** — the four
-`consensus.*` kinds, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `invoke.bulk` and anything starting `consensus.` or
+`consensus.*` kinds, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk` and anything starting `consensus.` or
 `sys.` — at every one of those doors, for the reply kinds `rpc.result` and `bulk.result` (answer a served request
 with `rpc_respond` / `rpcRespond`), and for a hosted capability's `cap.invoke/…` on the signal and mailbox
 streams and the send verbs (call a component as a tool through `/mcp`). No scope opens them. These cases are stub-tested in both SDKs; no

@@ -345,6 +345,7 @@ pub mod egress_credentials;
 pub(crate) use bulk::BulkTransport;
 #[allow(unused_imports)]
 pub(crate) use capability_ops::FilterOpacityRegistry;
+#[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal;
 #[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal_async;
@@ -409,6 +410,8 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.replica-sync.v1",
     "sys.call-cancel.v1",
     "sys.audit-head.v1",
+    "sys.process-ask.v1",
+    "sys.process-is.v1",
     "invoke.bulk",
 ];
 
@@ -2073,7 +2076,9 @@ impl GossipAgent {
         // (Layer III) where `rpc_call` registers and awaits oneshots.
         let rpc_pending: RpcPending = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let rpc_reply_sender_mismatches = Arc::new(AtomicU64::new(0));
+        let names: Arc<mycelium_core::process::Names> = Arc::default();
         let core_ctx = Arc::new(CoreCtx {
+            names: Arc::clone(&names),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id:         node_id.clone(),
@@ -2117,6 +2122,7 @@ impl GossipAgent {
             reply_interceptor: Some({
                 let rp = Arc::clone(&rpc_pending);
                 let mismatches = Arc::clone(&rpc_reply_sender_mismatches);
+                let names = Arc::clone(&names);
                 Arc::new(move |sig: &Signal| -> bool {
                     // Claim correlated rpc.result / bulk.result: the nonce is the
                     // first 8 LE bytes of the payload. On hit, fire the oneshot and
@@ -2131,13 +2137,21 @@ impl GossipAgent {
                     // forger that writes the target's id as its sender.
                     if sig.payload.len() >= 8
                         && (sig.kind.as_ref() == signal_kind::RPC_RESULT
-                            || sig.kind.as_ref() == signal_kind::BULK_RESULT)
+                            || sig.kind.as_ref() == signal_kind::BULK_RESULT
+                            || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS)
                     {
                         let call_nonce = u64::from_le_bytes(
                             sig.payload[..8].try_into()
                                 .expect("RPC/bulk result nonce occupies first 8 bytes; payload length checked"),
                         );
                         let mut pending = rp.lock().unwrap_or_else(|e| e.into_inner());
+                        // A refusal of a call that waits says who is there now: known before the caller is told, so that its next call names it.
+                        if sig.kind.as_ref() == mycelium_core::process::PROCESS_IS
+                            && pending.get(&call_nonce).is_some_and(|(expected, ..)| *expected == sig.sender)
+                            && let Some(started) = mycelium_core::process::answered_start(&sig.payload)
+                        {
+                            names.answered(&sig.sender, sig.process, started);
+                        }
                         match pending.get(&call_nonce) {
                             Some((expected, ReplyTo::Every(tx), _)) if *expected == sig.sender => {
                                 let _ = tx.try_send(sig.clone());

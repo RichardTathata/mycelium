@@ -35,7 +35,7 @@ ungrounded_claims = { type = "array",  items = { type = "string" }, description 
 
 [capability.policy]
 max_concurrent = 2
-authorized_callers = []   # orchestrator calls this after writer returns
+authorized_callers = []   # open to any caller; the orchestrator does not list it in its tools
 
 [skill]
 prompt = """

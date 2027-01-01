@@ -44,6 +44,7 @@ const ENFORCEMENT_POINT: &str = "coop-gateway";
 /// unreviewed purchase as a policy violation.
 fn deployed_policy() -> Arc<dyn ActionEvaluator> {
     Arc::new(
+        // ANCHOR: policy
         ReferenceEvaluator::new(POLICY_REVISION)
             .allow(Rule::new(BUYER, "tools/call", PURCHASE).requiring_scopes(["mcp:invoke"]))
             .allow(Rule::new(STEWARD, "tools/call", HALT).requiring_scopes(["mcp:invoke"]))
@@ -52,6 +53,7 @@ fn deployed_policy() -> Arc<dyn ActionEvaluator> {
                 "over_ceiling",
                 serde_json::Value::Bool(true),
             )),
+        // ANCHOR_END: policy
     )
 }
 
@@ -119,20 +121,26 @@ async fn main() {
     let now = 2_000;
 
     // ── 1. within the remit ───────────────────────────────────────────────────────────────────
+    // ANCHOR: within
     let within = purchase("a-1", 20_000, ceiling);
     let (o1, d1) = ae_contract::outcome_of(&policy, &within, now);
     say("1. a £200.00 order, inside the approved ceiling", &o1, d1.as_ref());
     assert_eq!(o1, Expected::Admitted);
+    // ANCHOR_END: within
 
     // ── 2. over the ceiling ───────────────────────────────────────────────────────────────────
+    // ANCHOR: over
     let over = purchase("a-2", 250_000, ceiling);
     let (o2, d2) = ae_contract::outcome_of(&policy, &over, now);
     say("2. a £2,500.00 order, over the ceiling", &o2, d2.as_ref());
     assert_eq!(o2, Expected::Denied, "a ceiling is a prohibition: an authority decided no");
+    // ANCHOR_END: over
 
     // ── 3. nobody wrote a rule ────────────────────────────────────────────────────────────────
+    // ANCHOR: no-rule
     let unruled = envelope(BUYER, "tool:sell_asset@procurement", "op-sell", "a-3");
     let (o3, d3) = ae_contract::outcome_of(&policy, &unruled, now);
+    // ANCHOR_END: no-rule
     say("3. selling an asset — no rule covers it", &o3, d3.as_ref());
     assert_eq!(
         o3,
@@ -143,8 +151,10 @@ async fn main() {
     println!("        this as a policy violation would be reporting drift that never happened.\n");
 
     // ── 4. the steward intervenes ─────────────────────────────────────────────────────────────
+    // ANCHOR: steward
     let halt = envelope(STEWARD, HALT, "op-intervene", "i-1");
     let (o4, d4) = ae_contract::outcome_of(&policy, &halt, now);
+    // ANCHOR_END: steward
     say("4. the steward halts purchasing — a different principal", &o4, d4.as_ref());
     assert_eq!(o4, Expected::Admitted);
 
@@ -159,10 +169,12 @@ async fn main() {
 
     // The misconfigured route: denied here, and it happened anyway because something reached the
     // supplier without passing this gateway.
+    // ANCHOR: gap
     let mut gap_decided = AeEvidence::for_decision(&over, &denial, Execution::None, ENFORCEMENT_POINT);
     gap_decided.kind = RecordKind::Decided;
     let mut gap_ran = AeEvidence::for_decision(&over, &denial, Execution::Completed, ENFORCEMENT_POINT);
     gap_ran.kind = RecordKind::Execution;
+    // ANCHOR_END: gap
 
     // The corrected observation: first reported completed, later established failed.
     let mut first = AeEvidence::for_decision(&within, &permit, Execution::Completed, ENFORCEMENT_POINT);
@@ -171,10 +183,12 @@ async fn main() {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(serde_json::to_vec(&first).expect("encode")))
     };
+    // ANCHOR: correct
     let mut corrected =
         AeEvidence::for_decision(&within, &permit, Execution::Failed, ENFORCEMENT_POINT);
     corrected.kind = RecordKind::Execution;
     let corrected = corrected.correcting(&first_hash);
+    // ANCHOR_END: correct
 
     {
         let journal = EvidenceJournal::open(&path, EvidenceProfile::Strict).expect("open");
@@ -220,7 +234,9 @@ async fn main() {
 
     // ── the conformance check an operator runs ────────────────────────────────────────────────
     println!("── checking the evaluator against the contract ────────────────────────\n");
+    // ANCHOR: contract
     let report = ae_contract::run(&ReferenceUnderTest);
+    // ANCHOR_END: contract
     println!("  {}", report.summary());
     println!("  conformant: {}", report.conformant());
     println!();

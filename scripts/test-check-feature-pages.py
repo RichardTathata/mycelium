@@ -2,7 +2,9 @@
 """Mutation checks: each fault planted in the repository's own text must fail the feature-pages gate, and the
 unmutated repository must pass it. A planted page (one with a real example) exercises the example branch, which no
 page in the repository takes yet. --list: its cases."""
+import concurrent.futures
 import importlib.util
+import multiprocessing
 import sys
 import tempfile
 from pathlib import Path
@@ -26,6 +28,7 @@ CASES = ['baseline', 'example-baseline',
          'unknown-registry-key', 'unknown-top-level-key', 'list-key-not-a-list', 'name-not-a-string',
          'watch-not-a-list', 'id-not-a-string', 'reason-not-a-string',
          'feature-without-page', 'todo-page', 'todo-page-with-planned', 'planned-key',
+         'plans-not-a-list', 'plan-absent', 'plan-anchor-absent', 'plan-row-absent',
          # (b) pages and the registry
          'page-not-in-registry', 'registry-page-missing', 'two-features-one-page', 'subdirectory',
          # (c) sections
@@ -62,7 +65,10 @@ if sys.argv[1:] == ['--list']:
 def case(name):
     assert name in CASES, name
     print(f'@@case@@ {SUITE}::{name}', flush=True)
+    RUNNING[:] = [name]
 
+
+RUNNING = ['']
 
 spec = importlib.util.spec_from_file_location('feature_pages', Path(__file__).with_name('check-feature-pages.py'))
 module = importlib.util.module_from_spec(spec)
@@ -140,14 +146,28 @@ def run(edits=None, pages=None, dirs=()):
         return module.check(ROOT)
 
 
+# Each case reads the whole tree again and none reads another's, so they run beside each other. The workers are forked, so that they
+# have `run` and the gate as they stand here; `settle` at the end asks every one.
+POOL = concurrent.futures.ProcessPoolExecutor(mp_context=multiprocessing.get_context('fork'))
+PENDING = []
+
+
 def fails(expected, edits=None, pages=None, dirs=()):
-    errors = run(edits, pages, dirs)
-    assert any(expected in error for error in errors), (expected, errors)
+    PENDING.append((RUNNING[0], POOL.submit(run, edits, pages, dirs), expected))
 
 
 def passes(edits=None, pages=None):
-    errors = run(edits, pages)
-    assert errors == [], errors
+    PENDING.append((RUNNING[0], POOL.submit(run, edits, pages), None))
+
+
+def settle():
+    for name, pending, expected in PENDING:
+        errors = pending.result()
+        if expected is None:
+            assert errors == [], (name, errors)
+        else:
+            assert any(expected in error for error in errors), (name, expected, errors)
+    POOL.shutdown()
 
 
 def with_example(page_edits=(), reg_edits=(), other=None):
@@ -323,6 +343,14 @@ fails('unknown top-level key `planted`', {REG: [('# The feature registry', 'plan
 case('list-key-not-a-list')
 fails('feature "Published node": `links` must be a list of strings',
       {REG: [('name = "Published node"\npage = "published-node.md"\n', 'name = "Published node"\npage = "published-node.md"\nlinks = "concept:planted"\n')]})
+case('plans-not-a-list')
+fails('`plans` must be a list of strings', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = "docs/plans/adopter-surface.md X2"')]})
+case('plan-absent')
+fails('which is no plan', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/planted.md"]')]})
+case('plan-anchor-absent')
+fails('docs/plans/adopter-surface.md has no anchor `planted`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md#planted"]')]})
+case('plan-row-absent')
+fails('docs/plans/adopter-surface.md has no row `X99`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md X99"]')]})
 case('name-not-a-string')
 fails('`name` must be a string',
       {REG: [('name = "Published node"\n', 'name = 1\n')]})
@@ -609,6 +637,7 @@ fails('"The pages" has no row for skills.md',
 case('parser-guard-front-page')
 fails('no "## The pages" section', {'docs/features/README.md': [('\n## The pages\n', '\n## Pages\n')]})
 
+settle()
 POSITIVE = {'baseline', 'example-baseline', 'executed-baseline', 'bin-test-executed', 'fenced-unit-heading', 'fenced-page-heading',
             'glob-workspace-member', 'descriptor-in-comment',
             'external-link', 'descriptor-in-test-file', 'nested-test-module', 'turn-on-name-without-file',

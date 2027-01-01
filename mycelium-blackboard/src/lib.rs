@@ -175,6 +175,9 @@ pub enum BlackboardError {
     Backpressure { available: u64, high_watermark: u64 },
     /// Transport error talking to the board primary (later phases).
     Rpc(String),
+    /// The primary restarted while the call was under way: **unknown**, its last process may have carried it out
+    /// ([`RpcError::CalleeRestarted`](mycelium::RpcError::CalleeRestarted)). `504 callee_restarted` over HTTP.
+    CalleeRestarted,
     /// WAL I/O error (persistent boards).
     Io(std::io::Error),
     /// Refused at the claim door (adopter-surface Y11): an exposure rule selected the claim, and the action evaluator
@@ -192,6 +195,13 @@ pub enum BlackboardError {
     AttributesTooLong { what: &'static str, size: usize, limit: usize },
 }
 
+fn rpc_err(e: mycelium::RpcError) -> BlackboardError {
+    match e {
+        mycelium::RpcError::CalleeRestarted => BlackboardError::CalleeRestarted,
+        other => BlackboardError::Rpc(other.to_string()),
+    }
+}
+
 impl std::fmt::Display for BlackboardError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -202,6 +212,7 @@ impl std::fmt::Display for BlackboardError {
                 "post refused at admission: {available} facts available, high watermark {high_watermark}"
             ),
             BlackboardError::Rpc(s) => write!(f, "rpc error: {s}"),
+            BlackboardError::CalleeRestarted => write!(f, "the primary restarted; its last process may have carried the call out"),
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
             BlackboardError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
@@ -224,7 +235,7 @@ pub(crate) fn claim_outcome(claimed: &Result<Option<Fact>, BlackboardError>) -> 
     use mycelium::door::DoorOutcome;
     match claimed {
         Ok(Some(_)) => DoorOutcome::Completed,
-        Err(BlackboardError::Rpc(_)) => DoorOutcome::Unknown,
+        Err(BlackboardError::Rpc(_) | BlackboardError::CalleeRestarted) => DoorOutcome::Unknown,
         _ => DoorOutcome::Nothing,
     }
 }
@@ -1105,7 +1116,7 @@ impl Blackboard {
                 .service()
                 .rpc_call(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
                 .await
-                .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+                .map_err(rpc_err)?;
             if self.apply_page(&mut sync, &resp)? {
                 return Ok(sync.repaired);
             }
@@ -1314,7 +1325,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "post"), rpc::enc_post_req(&attributes, &payload), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_id_resp(&resp)
     }
 
@@ -1330,7 +1341,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "read"), rpc::enc_predicate_req(predicate), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_facts_resp(&resp)
     }
 
@@ -1346,7 +1357,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "claim"), rpc::enc_predicate_req(predicate), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_opt_fact_resp(&resp)
     }
 
@@ -1379,7 +1390,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "ack"), rpc::enc_id_req(id), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_unit_resp(&resp)
     }
 
@@ -1394,7 +1405,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "release"), rpc::enc_id_req(id), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_unit_resp(&resp)
     }
 
@@ -1409,7 +1420,7 @@ impl Blackboard {
             .service()
             .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "depth"), Bytes::new(), Duration::from_secs(10))
             .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            .map_err(rpc_err)?;
         rpc::dec_depth_resp(&resp)
     }
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Mutation checks for the documentation site's gates: build-docs-site.py (its stage and links), sync-snippets.py,
-check-example-pages.py, check-coverage-map.py and scene-to-mermaid.mjs. Each planted fault must be named; the repository
+check-example-pages.py, check-coverage-map.py, check-capabilities.py and scene-to-mermaid.mjs. Each planted fault must be named; the repository
 itself must pass. The last one needs Node. --list: the cases."""
 import contextlib
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,8 @@ def module(name):
     return m
 
 
-site, snippets, pages, coverage = (module(n) for n in ('build-docs-site', 'sync-snippets', 'check-example-pages', 'check-coverage-map'))
+site, snippets, pages, coverage, capabilities = (module(n) for n in (
+    'build-docs-site', 'sync-snippets', 'check-example-pages', 'check-coverage-map', 'check-capabilities'))
 CASES = {}
 
 
@@ -104,6 +106,32 @@ def a_missing_anchor_fails():
 
 
 @case
+def links_in_every_spelling_are_read():
+    for text, say in [("[x](missing.md 'title')", 'missing.md: no such file'), ('[x](missing.md (title))', 'missing.md: no such file'),
+                      ('[x]( missing.md )', 'missing.md: no such file'), ('[x](/missing.md)', 'a link from the root'),
+                      ('<a href=missing.md>x</a>', 'missing.md: no such file'), ('<!-- a note --> [x](missing.md)', 'missing.md: no such file'),
+                      ('[x][nope]', 'no line defines that name'), ('[nope][]', 'no line defines that name'),
+                      ('[x][it]\n\n[it]: missing.md', 'missing.md: no such file'), ('[x](../../CHANGELOG.md#no-such)', '#no-such: no such anchor'),
+                      ('[x](../../src/lib.rs#L9)', 'the file has no such line')]:
+        has(stage(text + '\n', **{'CHANGELOG.md': '# Changes\n'})[0], say)
+    fine = "[x](../README.md 'title') <a href=../README.md>x</a> [y][it] <!-- [z](no.md) --> [w](../../CHANGELOG.md#changes) [v](../../src/lib.rs#L1)\n\n[it]: ../README.md\n"
+    problems, out = stage(fine, **{'CHANGELOG.md': '# Changes\n', 'src/lib.rs': 'x\n'})
+    assert not problems, problems
+    assert 'href="../../documentation-map/"' in out['docs/guide/one.md'] and '[it]: ../documentation-map.md' in out['docs/guide/one.md']
+
+
+@case
+def a_link_baseline_added_with_the_link_does_not_excuse_it():
+    with repo({**SITE, 'docs/guide/one.md': '[x](no.md)\n'}, commit=True) as root:
+        (root / 'scripts').mkdir()
+        (root / site.BASELINE).write_text('docs/guide/one.md: no.md: no such file\n')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            assert site.main(['--root', str(root), '--stage-only']) == 0, out.getvalue()
+            assert site.main(['--root', str(root), '--stage-only', '--base', 'HEAD']) == 1
+        assert 'mend the link instead' in out.getvalue()
+
+
+@case
 def a_link_out_of_the_repository_fails():
     has(stage('[a](../../../etc/hosts)\n')[0], 'no such file')
 
@@ -154,6 +182,26 @@ def another_directory_is_never_removed():
             assert 'was not made by this script' in str(e) and (root / 'out/mine.txt').exists()
         else:
             raise AssertionError('it was replaced')
+
+
+@case
+def a_run_that_was_killed_does_not_block_the_next():
+    with repo(SITE) as root:
+        out = root / 'out'
+        site.fresh(out)
+        (out / 'docs').mkdir()
+        (out / 'docs/half.md').write_text('x')
+        real = shutil.rmtree
+        try:
+            shutil.rmtree = lambda p, *a, **k: (_ for _ in ()).throw(KeyboardInterrupt)  # killed while it clears
+            try:
+                site.fresh(out)
+            except KeyboardInterrupt:
+                pass
+        finally:
+            shutil.rmtree = real
+        site.build_stage(root, out, 'REF', '')
+        assert not (out / 'docs/half.md').exists()
 
 
 @case
@@ -209,6 +257,17 @@ def a_source_ci_does_not_run_fails():
 
 
 @case
+def a_file_of_an_example_that_is_a_directory_may_be_quoted():
+    row = ROW.format('✓').replace('(a.rs)', '(suite)')
+    page = SNIP['docs/p.md'].replace('examples/a.rs', 'examples/suite/x.toml')
+    marked = '# ANCHOR: one\nlet x = 1;\n# ANCHOR_END: one\n'
+    with repo({'examples/README.md': row, 'docs/p.md': page, 'examples/suite/x.toml': marked}) as root:
+        assert not snippets.sync(root, ['docs/p.md'])[0], snippets.sync(root, ['docs/p.md'])[0]
+    with repo({'examples/README.md': row, 'docs/p.md': page.replace('suite/', 'suite-two/'), 'examples/suite-two/x.toml': marked}) as root:
+        has(snippets.sync(root, ['docs/p.md'])[0], 'CI does not run this file')
+
+
+@case
 def every_snippet_in_the_repository_is_its_source():
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = snippets.main(['--check'])
@@ -227,7 +286,7 @@ def page_problems(old=None, new='', extra=None):
         root = Path(d).resolve()
         for part in ('docs/examples/scenes', 'docs/features'):
             shutil.copytree(ROOT / part, root / part)
-        for f in ('examples/README.md', 'mycelium-commitment/examples/redistribution_cn.rs'):
+        for f in ('examples/README.md', 'docs/examples/capabilities.toml', 'mycelium-commitment/examples/redistribution_cn.rs'):
             (root / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / f, root / f)
         (root / PAGE).write_text(text if old is None else text.replace(old, new), encoding='utf-8')
@@ -248,9 +307,14 @@ FAULTS = {
     'a-step-without-a-heading': ('### ⑤ A second', '### A second', 'the walkthrough\'s headings are'),
     'a-step-without-a-link': ('id="step-4"', 'id="x"', 'no link that shows step 4'),
     'another-ci-cell': ('ci: "✓"', 'ci: "·"', 'ci is'),
-    'an-unknown-feature': ('features: [contract-net]', 'features: [magic]', 'feature magic has no page'),
+    'an-unknown-capability': ('capabilities: [AG7]', 'capabilities: [AG7, ZZ9]', 'capability ZZ9 is not in'),
+    'a-capability-of-another-program': ('capabilities: [AG7]', 'capabilities: [AG7, AG1]', 'does not give AG1 to redistribution_cn'),
+    'a-capability-left-out': ('capabilities: [AG7]', 'capabilities: []', 'gives it AG7'),
+    'printed-output-without-a-mark': ('<!-- output: examples::redistribution_cn -->\n', '', 'a printed block has no output mark'),
+    'code-without-its-snippet-line': ('## Tested by', '```rust\nfn invented() {}\n```\n\n## Tested by', 'a rust block has no snippet line'),
     'an-unknown-theme': ('themes: [develop, ', 'themes: [marketing, ', 'theme marketing is not one of'),
     'a-theme-without-its-link': ('(../audit/README.md)', '(../develop/README.md)', 'does not link the audit hub'),
+    'an-unknown-pattern': ('patterns: [P21]', 'patterns: [P21, P24]', 'pattern P24 has no scene'),
     'other-patterns': ('patterns: [P21]', 'patterns: [P20]', 'the scene\'s patterns are'),
 }
 for _name, (_old, _new, _say) in FAULTS.items():
@@ -260,6 +324,28 @@ for _name, (_old, _new, _say) in FAULTS.items():
 @case
 def the_example_page_passes():
     assert not page_problems(), page_problems()
+
+
+LOG = ('2027-01-01T10:00:00.0000000Z @@case@@ examples::a\n2027-01-01T10:00:00.0000000Z \x1b[1m  Running\x1b[0m a\n'
+       '2027-01-01T10:00:01.0000000Z one: 7 crates\n2027-01-01T10:00:01.0000000Z two\n2027-01-01T10:00:01.0000000Z three\n'
+       '2027-01-01T10:00:02.0000000Z ##[group]next step\n2027-01-01T10:00:02.0000000Z late\n')
+
+
+def compared(block, log=LOG, mark='<!-- output: examples::a -->'):
+    with repo({'docs/examples/a.md': f'# A\n\n{mark}\n```text\n{block}\n```\n', 'logs/job.txt': log}) as root:
+        return pages.check_executed(root, root / 'logs')
+
+
+@case
+def printed_output_is_what_the_run_printed():
+    for block in ('one: 7 crates\ntwo\nthree', 'one: … crates\ntwo', 'one: 7 crates\n…\nthree', 'two\n\nthree'):
+        assert not compared(block)[0], (block, compared(block)[0])
+    for block, say in [('one: 9 crates\ntwo', 'one: 9 crates'), ('one: 7 crates\nthree', 'three'), ('three\n…\none: 7 crates', 'one: 7 crates'),
+                       ('two\nlate', 'late'), ('one: 7', 'one: 7')]:
+        has(compared(block)[0], f'did not print, where it should stand: {say}')
+    has(compared('two', mark='<!-- output: examples::b -->')[0], 'no job of this run printed @@case@@ examples::b')
+    problems, n, left = compared('anything', mark='<!-- output: not compared: it needs a model -->')
+    assert not problems and not n and left == ['docs/examples/a.md: not compared: it needs a model'], (problems, n, left)
 
 
 @case
@@ -282,7 +368,7 @@ def a_theme_page_is_held_to_its_template():
 @case
 def the_page_baseline_only_shrinks():
     page = (ROOT / PAGE).read_text(encoding='utf-8').replace('## Tested by', '## Tests')
-    files = {'examples/README.md': (ROOT / 'examples/README.md').read_text(encoding='utf-8'), PAGE: page, pages.BASELINE: '# none\n'}
+    files = {**{f: (ROOT / f).read_text(encoding='utf-8') for f in ('examples/README.md', 'docs/examples/capabilities.toml')}, PAGE: page, pages.BASELINE: '# none\n'}
     with repo(files, commit=True) as root:
         found, _ = pages.check(root)
         (root / pages.BASELINE).write_text('\n'.join(found) + '\n', encoding='utf-8')
@@ -371,7 +457,15 @@ def a_merged_page_may_go_and_its_row_stays():
 def a_page_outside_the_nav_says_why():
     nav = MAPPED['mkdocs.yml'].replace('  - A: docs/guide/a.md\n', '')
     has(map_problems(mkdocs_dot_yml=nav), 'docs/guide/a.md: is not in mkdocs.yml\'s nav')
-    assert not map_problems([('fate = "kept" }', 'fate = "kept", off_site = "why" }')], mkdocs_dot_yml=nav)
+    has(map_problems([('fate = "kept" }', 'fate = "kept", off_site = "x" }')], mkdocs_dot_yml=nav), 'off_site gives no reason')
+    assert not map_problems([('fate = "kept" }', 'fate = "kept", off_site = "read in the repository" }')], mkdocs_dot_yml=nav)
+
+
+@case
+def a_refreshed_page_does_not_go_back_without_a_reason():
+    row = ('"docs/guide/a.md" = { state = "refreshed", fate = "kept" }', '"docs/guide/a.md" = { state = "old", fate = "kept" }')
+    has(map_problems([row], base='HEAD'), 'was refreshed at HEAD and is old now')
+    assert not map_problems([(row[0], row[1].replace(' }', ', reopened = "the feature changed shape" }'))], base='HEAD')
 
 
 @case
@@ -386,9 +480,93 @@ def the_map_of_the_repository_is_true():
     assert not problems, problems
 
 
+# ── check-capabilities ───────────────────────────────────────────────────────────────────────────────────────────
+CAPS = (ROOT / 'docs/examples/capabilities.toml').read_text(encoding='utf-8')
+
+
+def caps_problems(old=None, new='', final=False, **files):
+    """The gate over a copy of what it reads, with one replacement in the list, or one file changed by a function."""
+    assert old is None or old in CAPS, old
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d).resolve()
+        wanted = ['examples/README.md', 'docs/features/registry.toml', 'docs/reference/capabilities.md', 'Cargo.toml', 'src/main.rs',
+                  'mycelium-py/src/mycelium/agent.py', 'mycelium-ts/src/agent.ts']
+        wanted += [p.relative_to(ROOT).as_posix() for g in ('src/agent/http/**/*.rs', 'mycelium-*/Cargo.toml', 'mycelium-*/src/http.rs', 'docs/examples/*.md')
+                   for p in ROOT.glob(g)]
+        wanted += [p.relative_to(ROOT).as_posix() for p in ROOT.glob('mycelium-*/src/**/*.rs') if re.search(r'\.(?:route|gated|public)\(', p.read_text(encoding='utf-8'))]
+        for f in dict.fromkeys(wanted):
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / f, root / f)
+        for f, change in files.items():
+            p = root / f.replace('__', '/').replace('_dot_', '.').replace('_dash_', '-')
+            before = p.read_text(encoding='utf-8')
+            after = change(before)
+            assert after != before, f
+            p.write_text(after, encoding='utf-8')
+        (root / 'docs/examples/capabilities.toml').write_text(CAPS if old is None else CAPS.replace(old, new), encoding='utf-8')
+        return capabilities.check(root, final)[0]
+
+
+@case
+def the_capability_list_is_complete():
+    assert not caps_problems(), caps_problems()
+
+
+@case
+def a_new_subcommand_route_or_method_needs_a_row():
+    has(caps_problems(src__main_dot_rs=lambda t: t.replace('Some("rules")', 'Some("planted") | Some("rules")')), 'cli:planted is on no row')
+    has(caps_problems(src__agent__http__mod_dot_rs=lambda t: t.replace('.route("/mcp/provide",', '.route("/planted", get(x))\n        .route("/mcp/provide",')), 'route:/gateway/planted is on no row')
+    has(caps_problems(**{'mycelium_dash_py__src__mycelium__agent_dot_py': lambda t: t.replace('    def resolve_capability(', '    def planted(self): ...\n    def resolve_capability(')}), 'py:planted is on no row')
+    has(caps_problems(**{'mycelium_dash_ts__src__agent_dot_ts': lambda t: t.replace('  async health(', '  async planted(): Promise<void> {}\n  async health(')}), 'ts:planted is on no row')
+
+
+@case
+def a_feature_without_a_row_fails():
+    has(caps_problems(', features = ["contract-net"]'), 'feature contract-net is on no row')
+
+
+@case
+def a_surface_that_matches_nothing_or_two_rows_fails():
+    has(caps_problems('"cli:init"', '"cli:start"'), 'ST3: cli:start matches nothing')
+    has(caps_problems('"cli:init"', '"cli:init", "cli:doctor"'), 'cli:doctor is on ST3 too')
+
+
+@case
+def an_example_that_does_not_exist_fails():
+    has(caps_problems('examples = ["redistribution_cn"]', 'examples = ["planted"]'), 'example planted is neither')
+    has(caps_problems('examples = ["redistribution_cn"]', 'examples = []'), 'AG7: names an example, or says why')
+
+
+@case
+def a_planned_example_that_exists_or_shows_nothing_fails():
+    has(caps_problems('[planned]\n', '[planned]\nredistribution_cn = "x"\n'), '[planned] redistribution_cn exists')
+    has(caps_problems('[planned]\n', '[planned]\nnobody = "x"\n'), '[planned] nobody shows nothing')
+
+
+@case
+def the_capability_page_is_made_from_the_list():
+    has(caps_problems('The contract net: announce', 'Offers: announce'), 'run python3 scripts/check-capabilities.py --write')
+
+
+@case
+def final_wants_every_capability_on_a_page():
+    has(caps_problems(final=True), 'EX1: no example page shows it')
+    has(caps_problems(final=True), 'first_fleet is not written')
+
+
 # ── scene-to-mermaid ─────────────────────────────────────────────────────────────────────────────────────────────
 def figure(*args):
     return subprocess.run(['node', str(ROOT / 'scripts/scene-to-mermaid.mjs'), *args], capture_output=True, text=True)
+
+
+@case
+def the_scene_helper_writes_a_scene():
+    text = subprocess.run([sys.executable, str(ROOT / 'docs/templates/scene.py')], capture_output=True, text=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / 'x.scene.jsonl'
+        p.write_text(text, encoding='utf-8')
+        r = subprocess.run(['node', str(ROOT / 'docs/assets/viz/generic.test.mjs'), str(p)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
 
 
 @case

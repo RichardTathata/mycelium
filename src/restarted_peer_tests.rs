@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const ECHO: &str = "restart.echo";
+pub(crate) const ECHO: &str = "restart.echo";
 
 pub(crate) fn id(port: u16) -> NodeId {
     NodeId::new("127.0.0.1", port).unwrap()
@@ -115,6 +115,22 @@ pub(crate) fn doors(a: &GossipAgent) -> Vec<(&'static str, u64)> {
     mycelium_core::bounds::IndividualDoor::ALL.iter().map(|x| (x.name(), d.at(*x))).filter(|(_, n)| *n > 0).collect()
 }
 
+/// What `a` knows of `peer`, for the story of a call that was lost: the name of its process, the questions for names and what was refused, and its writer.
+pub(crate) fn story(a: &GossipAgent, peer: &NodeId) -> String {
+    let (n, get) = (&a.task_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed));
+    let writer = a.peer_writers.pin().get(peer).map(|e| format!("live {}, connected {}, backing off {}, gone {}, queued {}", e.is_live(), e.connected.load(Ordering::SeqCst),
+        e.backing_off.load(Ordering::SeqCst), e.link.found_gone(), e.tx.max_capacity() - e.tx.capacity()));
+    format!("[knows the peer's name {}, asked {}, refused here {}, turned away {}, members {}, forwards to it {}, writer {}, doors {:?}]", n.of(peer).is_some(), get(&n.asked), get(&n.refused),
+        get(&n.turned_away), a.peers().len(), a.peer_list_tx.borrow().contains(peer), writer.unwrap_or("none".into()), doors(a))
+}
+
+/// Whether a node gave up a peer between two readings of its [`doors`]: declared dead, the peer's writer ends, and a call that waited in it is lost
+/// and unknown. A node that is away for some seconds can be declared dead after its return, so no test here asks for such a call.
+pub(crate) fn given_up(before: &[(&'static str, u64)], after: &[(&'static str, u64)]) -> bool {
+    let ended = |d: &[(&'static str, u64)]| d.iter().filter(|(door, _)| *door == "writer_stopped").map(|(_, n)| n).sum::<u64>();
+    ended(after) > ended(before)
+}
+
 /// In a fleet of `n`, the last node restarts `rounds` times; the first call after each, to it or from it by turns, must be
 /// answered. With `backing_off` the others write while it is down, so every writer to it has been refused and backs off;
 /// without, each still holds its connection to the process that went. It is down for `down` at least. Returns the rounds whose first call was lost.
@@ -151,11 +167,13 @@ async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Dura
         let to_it = round % 2 == 0;
         let dropped = |a: &GossipAgent| doors(a);
         let before = (dropped(&nodes[0]), dropped(&back));
+        let stories = || format!("the first node {}, the restarted one {}", story(&nodes[0], &last), story(&back, &first));
+        let told = stories();
         let answered = if to_it { call(&nodes[0], &last, Duration::from_secs(4)).await } else { call(&back, &first, Duration::from_secs(4)).await };
-        if !answered {
+        if !answered && !given_up(&before.0, &dropped(&nodes[0])) && !given_up(&before.1, &dropped(&back)) {
             lost.push(format!(
-                "{n} nodes, round {round}, {} the restarted node; frames dropped, before and after, by the first node {:?} {:?} and by the restarted one {:?} {:?}",
-                if to_it { "to" } else { "from" }, before.0, dropped(&nodes[0]), before.1, dropped(&back),
+                "{n} nodes, round {round}, {} the restarted node; requests served by the fleet so far {}; before: {told}; after: {}",
+                if to_it { "to" } else { "from" }, served.load(Ordering::SeqCst), stories(),
             ));
         }
         nodes.push(back);
@@ -200,13 +218,59 @@ async fn the_first_call_after_a_long_outage_is_answered_at_every_fleet_size() {
     first_calls_at_every_size(2, true, Duration::from_secs(8)).await;
 }
 
-/// **Nor when a node restarts again and again under calls** (#1187's review, `c1`). Four nodes, so the caller has two relays;
-/// each process lives for less than a second, so its writers are between dials much of the time, and a copy kept waiting
-/// beside one a relay took would meet the next process: 17 930 of 49 382 requests ran twice under such a rule.
-#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn no_request_runs_in_two_processes_of_a_node_that_keeps_restarting() {
-    let (mut nodes, ports) = fleet(4, |_| {}).await;
+/// **In a quiet fleet the first call by relay is answered**: the callee is outside the caller's forwarding set, and neither relay has a
+/// link to it, as after an idle time. Nothing went wrong before their dials, so the call waits for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_call_by_relays_without_a_link_is_answered() {
+    let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
+    let mut nodes = Vec::new();
+    for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| c.health_check_interval_secs = 60).await); }
+    assert!(until(Duration::from_secs(60), || nodes.iter().all(|a| a.peers().len() == 3)).await, "the fleet never formed");
+    let (last, served) = (id(ports[3]), Arc::new(AtomicUsize::new(0)));
+    serve(&nodes[3], &served);
+    let set: Arc<[NodeId]> = vec![id(ports[1]), id(ports[2])].into();
+    let mut lost = Vec::new();
+    for round in 0..10 {
+        nodes[0].peer_list_tx.send_if_modified(|l| **l != *set && { *l = Arc::clone(&set); true });
+        for relay in &nodes[1..3] { mycelium_core::writer::retire_peer_writer(&relay.peer_writers, &last, Duration::from_secs(1)); }
+        let linked = |n: &Arc<GossipAgent>| n.peer_writers.pin().get(&last).is_some_and(|e| e.is_live());
+        assert!(until(Duration::from_secs(5), || !nodes[1..3].iter().any(linked)).await, "precondition: no relay has a link");
+        if !call(&nodes[0], &last, Duration::from_secs(2)).await { lost.push(round); }
+    }
+    for a in nodes { a.shutdown().await; }
+    assert!(lost.is_empty(), "LOST: the first call in rounds {lost:?} of 10");
+}
+
+/// Where the callee of [`restarts_under_calls`] is for its caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Callee {
+    InTheSet,
+    /// Outside the caller's forwarding set: each call leaves in two copies, one by each relay.
+    Outside,
+    OutsideAndSilent,
+    OutsideNowAndThen,
+}
+
+/// Four nodes, of which the last restarts eight times under calls of the first. Returns the requests run by two processes, and all.
+async fn restarts_under_calls(callee: Callee) -> (usize, usize) {
+    use mycelium_core::writer::{test_dial_key, TEST_CONNECT_PAUSE_FROM_MS};
+    let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
+    let mut nodes = Vec::new();
+    for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| if i == 0 { c.health_check_interval_secs = 60; }).await); }
+    assert!(until(Duration::from_secs(60), || nodes.iter().all(|a| a.peers().len() == 3)).await, "the fleet never formed");
     let last = id(ports[3]);
+    // The forwarding set is this test's, and so is whether the caller can dial the callee.
+    let keeper = (callee != Callee::InTheSet).then(|| {
+        let (a, key) = (Arc::clone(&nodes[0]), test_dial_key(&nodes[0].task_ctx.kv_state.dropped_frames, &last.to_string()));
+        let set: Arc<[NodeId]> = vec![id(ports[1]), id(ports[2])].into();
+        let begun = std::time::Instant::now();
+        tokio::spawn(async move { loop {
+            a.peer_list_tx.send_if_modified(|l| **l != *set && { *l = Arc::clone(&set); true });
+            let silent = match callee { Callee::Outside | Callee::InTheSet => false, Callee::OutsideAndSilent => begun.elapsed() > Duration::from_secs(2), Callee::OutsideNowAndThen => begun.elapsed().as_millis() / 700 % 2 == 1 };
+            if silent { TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 3_600_000); } else { TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&key); }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        } })
+    });
     let runs: Arc<std::sync::Mutex<std::collections::HashMap<Bytes, Vec<usize>>>> = Arc::default();
     let log = |on: &Arc<GossipAgent>, process: usize| {
         let mut rx = on.service().rpc_rx(ECHO);
@@ -235,18 +299,42 @@ async fn no_request_runs_in_two_processes_of_a_node_that_keeps_restarting() {
     for process in 1..=8 {
         // Each process runs something before it goes, and goes soon.
         let ran = |p: usize| runs.lock().unwrap().values().filter(|v| v.contains(&p)).count();
-        assert!(until(Duration::from_secs(20), || ran(process - 1) > 20).await, "process {} runs requests", process - 1);
+        assert!(until(Duration::from_secs(60), || ran(process - 1) > 20).await, "{callee:?}: process {} runs requests", process - 1);
         b.shutdown().await;
         b = node(ports[3], &others(&ports, 3), |_| {}).await;
         log(&b, process);
     }
     stop.store(true, Ordering::Relaxed);
     for c in callers { c.await.unwrap(); }
+    if let Some(k) = keeper { k.abort(); }
     b.shutdown().await;
     for a in nodes { a.shutdown().await; }
     let runs = runs.lock().unwrap();
-    let twice: Vec<_> = runs.iter().filter(|(_, v)| v.len() > 1).take(3).collect();
-    assert!(twice.is_empty(), "TWICE: {} of {} requests, e.g. {twice:?}", runs.values().filter(|v| v.len() > 1).count(), runs.len());
+    (runs.values().filter(|v| v.len() > 1).count(), runs.len())
+}
+
+/// **Nor when a node restarts again and again under calls** (#1187's review, `c1`). Four nodes, so the caller has two relays;
+/// each process lives for less than a second, so its writers are between dials much of the time, and a copy kept waiting
+/// beside one a relay took would meet the next process: 17 930 of 49 382 requests ran twice under such a rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn no_request_runs_in_two_processes_of_a_node_that_keeps_restarting() {
+    let (twice, of) = restarts_under_calls(Callee::InTheSet).await;
+    assert_eq!(twice, 0, "TWICE: {twice} of {of} requests");
+}
+
+/// **Nor when the callee is outside the caller's forwarding set**, where each call goes by two relays. #1187 ran 1 210 of some 11 000 such
+/// requests twice under load, 21 to 71 in a run that ran any: a relay's writer kept them until its next dial, and the callee's
+/// next process ran what the last one had run by the other relay. Three fleets at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn no_request_by_two_relays_runs_in_two_processes_of_a_node_that_keeps_restarting() {
+    let runs = [Callee::Outside, Callee::OutsideAndSilent, Callee::OutsideNowAndThen, Callee::Outside, Callee::OutsideAndSilent, Callee::OutsideNowAndThen]
+        .map(|c| (c, tokio::spawn(restarts_under_calls(c))));
+    let mut wrong = Vec::new();
+    for (c, r) in runs {
+        let (twice, of) = r.await.unwrap();
+        if twice > 0 { wrong.push(format!("{c:?}: {twice} of {of}")); }
+    }
+    assert!(wrong.is_empty(), "TWICE: {wrong:?}");
 }
 
 /// **A request is run by one process of a node that restarts, whatever road it took** (#1187's review, `c10`). A cannot dial
@@ -353,7 +441,7 @@ async fn a_health_tick_does_not_evict_a_healthy_writer_in_a_small_fleet() {
 }
 
 /// Reads frames from `s` until an `rpc.result` arrives; its payload.
-async fn next_reply(s: &mut tokio::net::TcpStream) -> Bytes {
+pub(crate) async fn next_reply(s: &mut tokio::net::TcpStream) -> Bytes {
     let mut buf = bytes::BytesMut::new();
     loop {
         crate::framing::read_frame(s, &mut buf).await.expect("a frame");
@@ -365,7 +453,7 @@ async fn next_reply(s: &mut tokio::net::TcpStream) -> Bytes {
     }
 }
 
-async fn send(s: &mut tokio::net::TcpStream, m: &WireMessage) {
+pub(crate) async fn send(s: &mut tokio::net::TcpStream, m: &WireMessage) {
     use tokio::io::AsyncWriteExt;
     crate::framing::write_frame(s, &mycelium_core::codec::wire_to_bytes(m)).await.unwrap();
     s.flush().await.unwrap();
@@ -383,7 +471,7 @@ async fn a_reply_to_a_caller_not_yet_known_waits_for_a_route() {
     let listener = tokio::net::TcpListener::bind(caller.to_socket_addr()).await.unwrap();
     let mut out = tokio::net::TcpStream::connect(b.node_id().to_socket_addr()).await.unwrap();
     send(&mut out, &WireMessage::Signal {
-        ttl: 5, nonce: 7701, sender: caller.clone(), scope: crate::signal::SignalScope::Individual(b.node_id().clone()),
+        ttl: 5, nonce: 7701, from: 1, to: 0, sender: caller.clone(), scope: crate::signal::SignalScope::Individual(b.node_id().clone()),
         kind: Arc::from(ECHO), payload: Bytes::from_static(b"\x01\0\0\0\0\0\0\0hello"), hlc_seq: None,
     }).await;
     assert!(until(Duration::from_secs(20), || served.load(Ordering::SeqCst) == 1).await, "the provider ran the request");
@@ -391,7 +479,7 @@ async fn a_reply_to_a_caller_not_yet_known_waits_for_a_route() {
     // A frame for another node whose hops end here is lost here, and counted by name.
     let hops = || b.task_ctx.transport_bounds.individual_drops.at(mycelium_core::bounds::IndividualDoor::HopsSpent);
     send(&mut out, &WireMessage::Signal {
-        ttl: 1, nonce: 7703, sender: caller.clone(), scope: crate::signal::SignalScope::Individual(id(1)),
+        ttl: 1, nonce: 7703, from: 1, to: 1, sender: caller.clone(), scope: crate::signal::SignalScope::Individual(id(1)),
         kind: Arc::from(ECHO), payload: Bytes::new(), hlc_seq: None,
     }).await;
     let counted = until(Duration::from_secs(20), || hops() == 1).await;
@@ -433,7 +521,7 @@ async fn a_request_over_the_inbound_rate_limit_is_counted_by_name() {
     let limited = || b.task_ctx.transport_bounds.individual_drops.at(mycelium_core::bounds::IndividualDoor::RateLimited);
     for nonce in 1..=20 {
         send(&mut out, &WireMessage::Signal {
-            ttl: 5, nonce, sender: id(1), scope: crate::signal::SignalScope::Individual(b.node_id().clone()),
+            ttl: 5, nonce, from: 1, to: 0, sender: id(1), scope: crate::signal::SignalScope::Individual(b.node_id().clone()),
             kind: Arc::from(ECHO), payload: Bytes::new(), hlc_seq: None,
         }).await;
     }

@@ -77,7 +77,7 @@ That protects the node, but the sender does not know. With `manage_opacity` a no
 in the shared state that other nodes can look at before they send it work. This is called [opacity](../guide/00-concepts.md#opacity). In this example each depot watches its
 own queue:
 
-<!-- snippet: examples/coop/src/bin/stigmergy.rs#govern -->
+<!-- snippet: examples/coop/src/bin/stigmergy.rs#worker -->
 ```rust title="examples/coop/src/bin/stigmergy.rs"
 // Hold an (undrained) queue for WORK so flooding it raises the fill ratio.
 let work_rx = depot.agent.mesh().signal_rx_with_capacity(WORK, QUEUE_CAP);
@@ -90,10 +90,8 @@ let _advert = depot.agent.capabilities()
 
 The node that hands out work reads the marks in its own copy and asks nobody:
 
-<!-- snippet: examples/coop/src/bin/stigmergy.rs#route-around -->
+<!-- snippet: examples/coop/src/bin/stigmergy.rs#eligible -->
 ```rust title="examples/coop/src/bin/stigmergy.rs"
-/// Dispatch's view of who can take intake right now: providers of `depot/intake` whose pheromone
-/// is *not* opaque. Pure read of the medium — no agent is asked anything.
 fn eligible(dispatch: &Arc<GossipAgent>, candidates: &[NodeId]) -> Vec<NodeId> {
     let providers = dispatch.capabilities().resolve(&CapFilter::new("depot", "intake"));
     let provider_ids: Vec<NodeId> = providers.into_iter().map(|(id, _)| id).collect();
@@ -150,11 +148,10 @@ listens to or has asked about.
 A mailbox is a queue for one node, kept in the shared state. An event waits there while the node is away. Events that
 are there come out in the order in which they were written; one that arrives late comes late.
 
-<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#deliver -->
+<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#ask -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
-// Deliver N donations to triage's mailbox — each an event addressed by NodeId + kind only.
-for id in 1..=N_DONATIONS {
-    let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
+for (id, items) in (1..).zip(ITEMS) {
+    let donation = Donation::new(id, "borough-market", items, "southwark");
     let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
     println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
 }
@@ -162,7 +159,7 @@ for id in 1..=N_DONATIONS {
 
 The other side opens it once and reads:
 
-<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#open -->
+<!-- snippet: examples/coop/src/bin/mailbox_llm.rs#actor -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
 let (_ask_mbox, mut ask_rx) = triage.agent.service().open_mailbox("triage.ask", 64);
 let triage_agent = Arc::clone(&triage.agent);

@@ -61,11 +61,11 @@ adapter ([knowledge layer](knowledge-layer.md)).
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`fleet_reasoning`](../../examples/README.md#the-capability-matrix): a three-node co-op where a coordinator's model calls
-are routed and failed over, its reasoning traced and replayed, and a model dependency awaited. CI runs it against a
-mock engine. [`reason_node`](../../examples/README.md#the-capability-matrix) and
-[`reheal_node`](../../examples/README.md#the-capability-matrix) keep a gateway up for the Python side.
+[Ask for a model, and not for a machine](../examples/fleet-reasoning.md) shows it as a moving diagram and walks through
+the code of [`fleet_reasoning`](../../examples/README.md#the-capability-matrix), which CI runs on every change with
+an echo in place of a model. [`reason_node`](../../examples/README.md#the-capability-matrix) and
+[`reheal_node`](../../examples/README.md#the-capability-matrix) keep a gateway up for the Python side
+([Carry on with a conversation on another machine](../examples/langgraph.md)).
 
 ## What it guarantees, and what it does not
 

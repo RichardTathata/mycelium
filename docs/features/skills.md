@@ -33,6 +33,8 @@ is a minimal manifest.
   (the prompt, `tools`, and `[skill.llm]` with the endpoint and model)
   ([give agents tools, and let agents call each other](../develop/tools-and-agents.md#make-an-agent-a-node)).
 - Call it from any node with `rpc_call(provider, "skill.invoke", …)` after resolving its capability, or through `/a2a`.
+- `[capability.policy] authorized_callers`: who may call the skill; an empty list is everybody. The node that is called
+  checks it **only in a build with `compliance`**; in any other build the list is read and not enforced there.
 - `[capability.policy] max_concurrent`: the calls this node runs at once; omitted, **no limit**; `0` or a value above
   tokio's `Semaphore::MAX_PERMITS` is refused when the manifest loads, naming the field, and the limit is built before
   the skill is advertised (engineering review ER48; `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
@@ -44,10 +46,10 @@ is a minimal manifest.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`community`](../../examples/README.md#the-capability-matrix): orchestrator, researcher, verifier and writer skills that
-compose by name; CI runs it against a deterministic mock model in its demo-smoke job, whose assertions guard four
-regressions a live run once found.
+[Let one agent ask two others for help, by name](../examples/community.md) shows it as a moving
+diagram and walks through the code of [`community`](../../examples/README.md#the-capability-matrix), which CI
+runs on every change.
+In CI the model is a stand-in.
 
 ## What it guarantees, and what it does not
 

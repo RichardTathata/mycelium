@@ -11,8 +11,9 @@ On the page, right before the fence:        <!-- snippet: mycelium-commitment/ex
 
 The code is in the Markdown, so GitHub shows it. The region loses its common indentation and any marker inside it.
 A source may be quoted when it is an example whose *CI* cell in examples/README.md is ✓ or ✓ᵖ (the cell is tied to the
-workflows by scripts/check-example-matrix.py), or a file under a `tests/` directory; that such a test ran is not
-checked here. No third-party packages.
+workflows by scripts/check-example-matrix.py), a file under such a row's
+directory, or one under a `tests/` directory. That CI runs that one file is not checked for the last two: the page says
+which job uses it. No third-party packages.
 """
 import re
 import subprocess
@@ -76,7 +77,7 @@ def sync(root, pages):
                 except (OSError, ValueError) as e:
                     problems.append(f'{page}: {src}: {e}')
                     cache[src] = {}
-            if src not in ran and '/tests/' not in f'/{src}':
+            if not any(src == r or src.startswith(f'{r}/') for r in ran) and '/tests/' not in f'/{src}':
                 problems.append(f'{where}: CI does not run this file (examples/README.md, the CI column)')
             quoted.add((src, name))
             code = cache[src].get(name)

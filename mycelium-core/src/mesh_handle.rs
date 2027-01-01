@@ -411,7 +411,7 @@ mod tests {
         let sender_b = NodeId::new("127.0.0.1", 1002).unwrap();
         let sig = |sender: NodeId, nonce: u64| Signal {
             kind: Arc::clone(&kind), scope: SignalScope::Cluster,
-            payload: Bytes::new(), sender, nonce,
+            payload: Bytes::new(), sender, nonce, process: 0, named: 0
         };
         handlers.deliver(&sig(sender_a.clone(), 1));
         handlers.deliver(&sig(sender_a.clone(), 2));

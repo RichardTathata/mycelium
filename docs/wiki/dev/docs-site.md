@@ -15,6 +15,7 @@ builds and the browser are in [`docs-site.yml`](../../../.github/workflows/docs-
 | Every link and anchor of a site page resolves | `build-docs-site.py --stage-only` |
 | Code on a page is a marked region (`ANCHOR:`) of a program CI runs | `sync-snippets.py` |
 | An example page or theme page has its template's shape ([templates](../../templates/)) | `check-example-pages.py`; its baseline only shrinks |
+| Everything a reader can reach (features, subcommands, programs, routes, SDK methods) is a row of [`docs/examples/capabilities.toml`](../../examples/capabilities.toml), with the examples that show it | `check-capabilities.py`, which also makes `docs/reference/capabilities.md` |
 | Every reader page has one row with its destination and state | `check-coverage-map.py` over [`docs/coverage-map.toml`](../../coverage-map.toml) |
 | A `refreshed` page has no history, over the whole file | the same, with `check-no-history.py`'s rules and its scope (`kind()`) |
 | Every name a diagram shows is in the code | `check-scene-names.py` |
@@ -23,7 +24,9 @@ builds and the browser are in [`docs-site.yml`](../../../.github/workflows/docs-
 | No sideways scrolling, 11 px text, 16 px glyphs, 40 px buttons, both schemes | `check-docs-site.mjs`, which also keeps pictures |
 
 **A diagram** is a scene: JSON lines in [the trace format](../../examples/traces/FORMAT.md), drawn by one renderer
-(`docs/assets/viz/generic.js`) from closed lists. A new mark needs its place in the legend's scenes
+(`docs/assets/viz/generic.js`) from closed lists. The 23 patterns
+(`docs/examples/scenes/p*`, the page `docs/examples/patterns.md`) are what an example's scene is composed from, and
+[`docs/templates/scene.py`](../../templates/scene.py) writes one without counting milliseconds. A new mark needs its place in the legend's scenes
 (`docs/examples/scenes/legend-*`), or the renderer's test fails.
 
 **Lessons.**

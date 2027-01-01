@@ -7,7 +7,7 @@
 //!   Terminal 2: cargo run --example invoke_skill
 //!
 //! Environment overrides (used by examples/community/invoke.sh to drive the
-//! researcher → writer → verifier pipeline through the same caller):
+//! researcher → writer pipeline through the same caller):
 //!   SKILL_CALLER_PORT  caller's own gossip port            (default 7970)
 //!   SKILL_NODE_PORT    bootstrap peer's gossip port        (default 7950)
 //!   SKILL_CAP          capability to resolve, "ns/name"    (default "llm/hello")
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         skill_id,
         "skill.invoke",
         Bytes::from(payload),
-        Duration::from_secs(180),   // LLM pipelines (research → write → verify) can be slow
+        Duration::from_secs(180),   // LLM pipelines (research → write) can be slow
     ).await?;
 
     let json: serde_json::Value = serde_json::from_slice(&result)

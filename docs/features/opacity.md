@@ -34,10 +34,8 @@ This feature is turned on in code.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`stigmergy`](../../examples/README.md#the-capability-matrix): three depots run opacity governors over their intake, a
-dispatcher reads the trail and routes around the busy one, and the depot rejoins when its queue drains. CI runs it;
-[`stigmergy_viz`](../../examples/README.md#the-capability-matrix) is the browser view.
+[Pass over a depot that is full, without asking it](../examples/stigmergy.md) shows it as a moving diagram and walks
+through the code of [`stigmergy`](../../examples/README.md#the-capability-matrix), which CI runs on every change.
 
 ## What it guarantees, and what it does not
 

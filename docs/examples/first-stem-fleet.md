@@ -5,7 +5,7 @@ recorded_from: mycelium-wasm-host/examples/first_stem_fleet.rs
 chapter: 1
 spine: 1
 themes: [develop, operate, secure]
-features: [stem, demand-provisioning, presence-bands, signed-catalogue]
+capabilities: [GC3, GC4, GC5, GC7]
 patterns: [P12, P13]
 ci: "✓"
 ---
@@ -82,11 +82,14 @@ python3 scripts/build-docs-site.py --serve
 
 The [trace format](traces/FORMAT.md) (version 2) describes what the recorder writes.
 
-**You should see**, after the declaration it prints (the node addresses vary from run to run):
+**You should see**, after the declaration it prints (the node addresses vary from run to run;
+`…` is a line that only a run with an export path prints):
 
+<!-- output: examples::first_stem_fleet -->
 ```text
 PASS: two generic hosts installed demo/echo; one remains available
 PASS: discovered provider echoed hello stem
+…
 PASS: observed providers map to units that declare WASM hosting
 PASS: remaining hosts restored the declared floor after graceful removal
 ```

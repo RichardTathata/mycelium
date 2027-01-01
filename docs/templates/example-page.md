@@ -3,7 +3,7 @@ source: examples/<name>.rs
 scene: docs/examples/scenes/<slug>.scene.jsonl
 chapter: 4
 themes: [develop, operate]
-features: [<feature-page>]
+capabilities: [<id>]
 patterns: [P21]
 ci: "✓"
 ---
@@ -12,9 +12,10 @@ ci: "✓"
 
 <!-- scripts/check-example-pages.py holds these sections, in this order, and no other. docs/examples/redistribution-cn.md
 is the page to copy. The front matter: `source` is the program, `members` (optional) are more programs this page
-carries, `chapter` is 1 to 10, `themes` are the hubs, `features` are pages of docs/features/, `patterns` are the
-scene's, and `ci` is the cell of the example's row in examples/README.md. Write for somebody who has not read any
-other page: short sentences, no history, no plan or issue numbers. -->
+carries, `chapter` is 1 to 10, `themes` are the hubs, `capabilities` are the rows of docs/examples/capabilities.toml that
+name this program, `patterns` are the scene's (docs/examples/patterns.md; docs/templates/scene.py helps to write one),
+and `ci` is the cell of the example's row in examples/README.md. Write for somebody who has not read any other page:
+short sentences, no history, no plan or issue numbers. -->
 
 ## In brief
 
@@ -35,7 +36,9 @@ In this example you will:
 
 ## Run it
 
-<!-- What you need, one command, and "**You should see**" with the real output: take it from the CI job's log. -->
+<!-- What you need, one command, and "**You should see**" with the real output: take it from the CI job's log, and write before the
+fence `<!-- output: <case> -->`, with the case as the log prints it after @@case@@. CI compares the block with its own run;
+`…` stands for what varies. -->
 
 ## What this run shows, and what it does not
 

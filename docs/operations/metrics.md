@@ -96,7 +96,8 @@ The hot-path layer-I/II counters and gauges from `mycelium-core`. The
 | `gossip_frames_dropped_total` | counter | — | outbound frames a peer data writer accepted and that never left: taken during its reconnect backoff, held through a failed connect or connect timeout, oversize `FrameTooLarge`, or queued when it stopped | sustained growth = raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning and scaling](../operate/tuning-and-scaling.md)), or a peer that is down; `/stats` `dropped_frames` holds these plus what this metric does not count: the shard and writer `Full` drops, a write refused by a dead shard (local or a received write's forward), and a shard copy no writer took or a respawned writer closed at once |
 | `gossip_frames_fate_unknown_total` | counter | — | frames of a peer data writer's batch whose write failed (I/O error, the write stall) or was interrupted by an eviction or shutdown: some may have reached the peer, so they are **neither delivered nor dropped**, and not in `gossip_frames_dropped_total` (#867; mirrors `/stats` `frames_fate_unknown`, per writer `WriterEntry::fate_unknown`) | rising beside `gossip_outbound_stalls_total` = a peer that stops reading; alone = connections reset under writes |
 | `gossip_frames_dropped_on_evict_total` | counter | — | frames that never left a peer data writer because it stopped — evicted (a member SWIM calls dead, C5 removal, a peer gone silent), shut down, idled out as a frame was accepted, lost its spawn race, or past its time to finish after it left the forwarding set; also in `gossip_frames_dropped_total` (mirrors `/stats` `frames_dropped_on_evict`) | rising as members die is expected; rising on a quiet fleet = writers evicted while busy |
-| `gossip_individual_frames_dropped_total` | counter | `door` | copies of `Individual` frames — requests, replies, votes — this node dropped, by where: `no_route` (its own, held for a peer to give it to), `relay_no_route` (another node's, nobody further to pass it to), `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown` (its write failed: it may have arrived), `hops_spent`, `oversize`, `rate_limited`, `relay_late` (another node's, waiting here as its target restarted), `left_to_relays` (not handed to a writer that is backing off: relays have it, and the peer may be alive) (mirrors `/stats` `individual_frames_dropped`) | a frame none of whose copies arrived is a timeout at its sender. `dial_failed` and `backoff` = a peer that is down; `writer_full` or `shard_full` = more traffic than the queues hold; `no_route` = this node knows no one; each door logs a warning at most every 10 s, with the number since the last. **Not here:** a frame the peer never read off a connection it closed (`gossip_connections_closed_by_peer_total`), and one a handler's full queue refused (`gossip_signal_handler_drops_total` at the target) |
+| `gossip_individual_frames_dropped_total` | counter | `door` | copies of `Individual` frames — requests, replies, votes — this node dropped, by where: `no_route` (its own, held for a peer to give it to), `relay_no_route` (another node's, nobody further to pass it to), `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown` (its write failed: it may have arrived), `hops_spent`, `oversize`, `rate_limited`, `unnamed` (its own, held ten seconds for the name of the target's process, which never came; or another node's that names none, which no honest node sends), `question` (the question for the name of a peer's process, or its answer, lost at any of the other doors: nobody's work, and asked again), `left_to_relays` (not handed to a writer that is backing off: relays have it, and the peer may be alive) (mirrors `/stats` `individual_frames_dropped`) | a frame none of whose copies arrived is a timeout at its sender. `dial_failed` and `backoff` = a peer that is down; `writer_full` or `shard_full` = more traffic than the queues hold; `no_route` = this node knows no one; each door logs a warning at most every 10 s, with the number since the last. **Not here:** a frame the peer never read off a connection it closed (`gossip_connections_closed_by_peer_total`), and one a handler's full queue refused (`gossip_signal_handler_drops_total` at the target) |
+| `gossip_other_process_refused_total` | counter | — | signals to this node that were for another process of it, or, under `[tls]`, that a relay brought with no name: not run, and answered with this process's name (mirrors `/stats` `process_names.refused`) | some after a restart, as the callers learn the new name. Without a restart: a second node at the same address, or a relay that changes frames |
 | `gossip_connections_closed_by_peer_total` | counter | — | connections of this node's peer writers that the peer closed: it stopped, restarted or refused this node (mirrors `/stats` `connections_closed_by_peer`) | what was written just before may not have been read, and this node cannot tell; a few when a peer restarts, steady = a peer that keeps closing them |
 | `gossip_electorate_routes` | gauge | — | electorate routes this node holds: direct routes to the proposers of `Group(g)` proposals its consensus listener admitted, with `g` ≤ its resolved fan-out `k` (mirrors `/stats` `electorate_routes`, `SystemStats::electorate_routes`). Set when a route opens or is removed (released at the health tick, or replaced by a new route), so the series is **absent** until the first route opens, and reads `0` only after routes have drained. At most `k`, `k` as resolved when each entry opened; it does not shrink when `k` falls, it drains as entries release. **Process-global** like the other `set`-style gauges | absent while this node votes in small groups = no route opened yet: no proposer admitted, every group larger than `k`, or every proposer already a forwarding target or pinned (no route needed); `0` = routes opened and all released since; held at `k` = the set is full and new routes are refused unless an entry is replaceable — read `gossip_electorate_route_floods_total` beside it |
 | `gossip_electorate_route_floods_total` | counter | — | `Individual` frames (votes, promises, refusals, RPC) to a peer with an electorate route that flooded because the route's writer was not connected — dialling, backing off or gone; for a peer that is also a forwarding target or pinned, its writer backing off (mirrors `/stats` `electorate_route_floods`, `SystemStats::electorate_route_floods`). Each is also counted in `/stats` `individual_flood_fallbacks`; the frame still reaches the proposer through relays | a few as each route warms (the promise races the dial) are expected; **a sustained rise beside `individual_flood_fallbacks` = the routes are not holding**: proposers this node cannot dial, or that refuse it at `max_connections` / `max_connections_per_source` — [tuning.md](../features/consensus-electorates.md#electorate-routes) |
@@ -340,8 +341,8 @@ so these generalise across environments. The `_peers_heard`/`_peers_known` gauge
 an alert by the observer's own view health (the same caveat, in PromQL). In the JSON
 (`/stats`, `/gateway/fleet`) the same caveat is `view_confidence.staleness_known`: when `false`, no peer was
 heard inside the window and `max_staleness_ms` is a placeholder `0` — read it as *unknown*, never as fresh. On
-`/metrics` the same node exports **no** `mycelium_emergent_max_staleness_ms` sample at all
-(); `mycelium_emergent_peers_heard == 0` is the alert for it.
+`/metrics` the same node exports **no** `mycelium_emergent_max_staleness_ms` sample at all:
+`mycelium_emergent_peers_heard == 0` is the alert for it.
 
 ```yaml
 groups:
@@ -448,8 +449,12 @@ one of them is partitioned.
 `GET /stats` on a node's gateway answers JSON about that node alone, with no credential. Its numbers start at 0 when the
 node starts. Besides the ones below it has `node_id`, `cluster_name` and `peers`.
 
-- `gc_alive`, `health_monitor_alive`, `dead_shards` — `true`, `true` and 0 on a running node. With any other value a part of
-  the node has stopped: restart it, and report it.
+Three more facts are in `GossipAgent::system_stats()` only, for a program that holds the node: `gc_alive` and
+`health_monitor_alive`, which are `true` on a running node, and `dead_shards`, which is 0. With any other value a part of the
+node has stopped: restart it, and report it.
+
+These are in `system_stats()` too, and not in `/stats`:
+
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out. Above 1 = this node, or its path to a peer, is slow (CPU starvation, a
   blocked runtime, a slow or lossy path), and it is discounting its own evidence; a peer really gone is then declared
@@ -460,6 +465,9 @@ node starts. Besides the ones below it has `node_id`, `cluster_name` and `peers`
 - `swim_gossiped_dead_held` — `Dead` facts gossiped by another member that this node took as its own suspicion,
   because it had accepted a frame from the member within its own window. Rising = members disagree about a peer:
   one of them (often a starved one) cannot hear what this node still hears.
+
+In `/stats`:
+
 - `store_entries` — live KV keys. Steady within an order of magnitude of your
   working set; unbounded growth means a writer is looping. Tombstones are not entries:
   `store_tombstones` counts them beside it, and growth the GC sweep never brings down means
@@ -480,10 +488,14 @@ node starts. Besides the ones below it has `node_id`, `cluster_name` and `peers`
   peer that stops reading.
 - `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
   `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
-  `oversize`, `rate_limited`, `relay_late`, `left_to_relays`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  `oversize`, `rate_limited`, `unnamed`, `left_to_relays`, `question`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
   the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
   one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
   or `signal_handler_drops` when the handler's queue was full.
+- `process_names` — calls that name a process ([service calls](../features/service-calls.md)): `refused`, here, for another process of this node;
+  `turned_away`, this node's calls that a peer refused so, each answered `callee_restarted`; `asked`, questions sent for a name this node did not
+  know; `records_refused`, records of a name that their node had not signed (`[tls]`), read as absent. All stand still in a fleet where
+  nothing restarts; `records_refused` that rises steadily is a member that writes another's record.
 - `connections_closed_by_peer` — connections the peer closed under this node's writers. What was written just before may not
   have been read; this node cannot tell, so no frame is counted lost. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
