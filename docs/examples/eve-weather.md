@@ -98,7 +98,7 @@ refused, and an approval still counts after a restart.
 agent's model would.
 
 **What was in force.** The nodes talk over TLS, and each caller has a password of its own. The nodes are built with the
-`compliance` feature. Without it a gateway does not check what a password is good for. The loader reads one version of
+`compliance` feature. Without it a node with such passwords does not start. The loader reads one version of
 Eve, 0.80.0, and refuses others.
 
 **What it does not exercise.**

@@ -85,7 +85,7 @@ All assertions passed: the council decided, and the battery checked.
 
 **What it asserts.** The run stops with an error unless each of these holds. Before the council exists, the lock is
 refused. All three members accept the list. The kitchen is told the same dispatcher as the roof. While the roof holds the
-lock, the bakery does not get it, and the next holder has a higher number. The battery refuses the older number. The
+lock, the bakery is told that somebody else has it, and the next holder has a higher number. The battery refuses the older number. The
 kitchen reads the limit that the roof set. Both feeders agree. With the kitchen off, one more value is decided.
 
 **What is a stand-in.** The three nodes run in one process, each with its own port and its own directory on disk. The
@@ -96,6 +96,8 @@ Persistence is on, as a member of a council must not forget its votes. The nodes
 
 **What it does not exercise.**
 
+- **Limitation:** a dispatcher with power. The battery obeys whoever holds the lock, leader or not. The run chooses a leader and
+  does not use it for the battery ([choose a leader](../develop/agreeing.md#choose-a-leader)).
 - **Limitation:** a proof of who voted how. The record of a decision carries no votes, and a member of the fleet could
   write a false one ([agreement: what it guarantees](../features/consensus-electorates.md#what-it-guarantees-and-what-it-does-not)).
   The battery's own check is what protects it.
@@ -159,8 +161,8 @@ println!("[council] {} members, and the list is fixed", council.members.len());
 
 <!-- snippet: examples/battery_dispatch.rs#leader -->
 ```rust title="examples/battery_dispatch.rs"
-let chosen = roof.consensus().elect_leader_receipt(COUNCIL).await?;
-let seen = kitchen.consensus().elect_leader_receipt(COUNCIL).await?;
+let chosen = leader(roof).await?;
+let seen = leader(kitchen).await?;
 assert_eq!((&chosen.leader, chosen.basis), (roof.node_id(), LeadershipBasis::Decided));
 assert_eq!(seen.leader, chosen.leader, "the kitchen asks later and is told the same name");
 println!("[council] the roof steers the battery, and the kitchen knows it");
@@ -199,9 +201,14 @@ A lock comes with a number, and each later holder gets a higher one. The holder 
 <!-- snippet: examples/battery_dispatch.rs#lock -->
 ```rust title="examples/battery_dispatch.rs"
 let locks = roof.consensus().locks();
-let first = locks.lock("battery", Duration::from_secs(20), Duration::from_secs(20)).await?;
-let second = bakery.consensus().distributed_lock("battery", Duration::from_secs(20)).await;
-assert!(second.is_err(), "the roof has the lock, so the bakery does not");
+let first = locks.lock("battery", Duration::from_secs(60), Duration::from_secs(20)).await?;
+let second = loop {
+    match bakery.consensus().distributed_lock("battery", Duration::from_secs(20)).await {
+        Err(ConsistencyError::Timeout { .. }) => continue, // nobody knows: ask again
+        other => break other,
+    }
+};
+assert!(matches!(second, Err(ConsistencyError::Superseded)), "the roof has the lock, so the bakery does not");
 let old = first.token;
 battery.order(old, "charge")?;
 first.release();

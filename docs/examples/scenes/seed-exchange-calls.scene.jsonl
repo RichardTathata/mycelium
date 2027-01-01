@@ -1,0 +1,27 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Ask the nearest library, ask all, and learn what you do not know","descr":"A garden finds three seed libraries, the nearest first. It asks one, then all of them, and sends one a catalogue. The last library stops before it has answered, and the garden does not know whether its loan was noted. It asks again, and the library recognises the loan.","patterns":["P1"],"anchors":["src/agent/rpc.rs","src/agent/scatter.rs","src/agent/bulk.rs","src/agent/service_handle.rs","src/agent/capability_handle.rs","examples/seed_exchange_calls.rs"],"example":"seed_exchange_calls","crate":"mycelium","concepts":[{"tag":"II","name":"call","gloss":"a question to one node, with an answer or without"}],"run":"cargo run --example seed_exchange_calls","duration_ms":18840,"components":[{"id":"g","kind":"node","label":"garden","layer":"I","x":0.14,"y":0.5,"x2":0.5,"y2":0.12},{"id":"n","kind":"node","label":"north","layer":"I","x":0.56,"y":0.16,"x2":0.18,"y2":0.5},{"id":"s","kind":"node","label":"south","layer":"I","x":0.56,"y":0.5,"x2":0.5,"y2":0.5},{"id":"h","kind":"node","label":"harbour","layer":"I","x":0.56,"y":0.84,"x2":0.82,"y2":0.5},{"id":"b","kind":"store","label":"book","layer":"I","x":0.88,"y":0.84,"x2":0.82,"y2":0.86}],"edges":[{"id":"n-g","from":"n","to":"g"},{"id":"s-g","from":"s","to":"g"},{"id":"h-g","from":"h","to":"g"},{"id":"h-b","from":"h","to":"b"}],"steps":[{"n":1,"label":"the nearest first","t":0,"at":"g","alt":"Each library has said where it is. The garden sorts them by how much of its own address they share: two parts, one part, none."},{"n":2,"label":"ask one","t":2500,"at":"n","alt":"The garden asks the library in the north how many packets of beans it has, and gets an answer."},{"n":3,"label":"ask all","t":5600,"at":"g","alt":"Now it asks all three. The harbour does not answer this question. Two answers are enough when two were asked for. When three are needed, it is an error."},{"n":4,"label":"move a catalogue","t":8940,"at":"n","alt":"The catalogue is too large for a message. The garden sends a short note, and the library fetches the catalogue over HTTP."},{"n":5,"label":"no answer","t":12040,"at":"g","alt":"The harbour notes a loan in its book and stops before it has answered. The garden gets no answer, and that is all it knows: the loan may be noted, or not."},{"n":6,"label":"ask again","t":15490,"at":"h","alt":"The harbour is back at the same address. The garden asks again, with the same number. The library finds the number in its book and notes nothing twice."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"gossip","from":"n","to":"g"}
+{"t":250,"seq":3,"ev":"msg","kind":"gossip","from":"s","to":"g"}
+{"t":350,"seq":4,"ev":"msg","kind":"gossip","from":"h","to":"g"}
+{"t":2500,"seq":5,"ev":"step","n":2}
+{"t":2650,"seq":6,"ev":"msg","kind":"call","from":"g","to":"n"}
+{"t":3450,"seq":7,"ev":"msg","kind":"receipt","from":"n","to":"g"}
+{"t":5600,"seq":8,"ev":"step","n":3}
+{"t":5750,"seq":9,"ev":"msg","kind":"call","from":"g","to":"n"}
+{"t":5830,"seq":10,"ev":"msg","kind":"call","from":"g","to":"s"}
+{"t":5910,"seq":11,"ev":"msg","kind":"call","from":"g","to":"h","outcome":"timeout"}
+{"t":6710,"seq":12,"ev":"msg","kind":"receipt","from":"n","to":"g"}
+{"t":6790,"seq":13,"ev":"msg","kind":"receipt","from":"s","to":"g"}
+{"t":8940,"seq":14,"ev":"step","n":4}
+{"t":9090,"seq":15,"ev":"msg","kind":"call","from":"g","to":"n","label":"bulk_call"}
+{"t":9890,"seq":16,"ev":"msg","kind":"receipt","from":"n","to":"g"}
+{"t":12040,"seq":17,"ev":"step","n":5}
+{"t":12190,"seq":18,"ev":"msg","kind":"call","from":"g","to":"h"}
+{"t":12990,"seq":19,"ev":"msg","kind":"deposit","from":"h","to":"b","layer":"I"}
+{"t":13790,"seq":20,"ev":"state","on":"h","set":{"dead":true}}
+{"t":14090,"seq":21,"ev":"state","on":"g","set":{"value":"?"}}
+{"t":15490,"seq":22,"ev":"step","n":6}
+{"t":15640,"seq":23,"ev":"state","on":"h","set":{"dead":false}}
+{"t":15840,"seq":24,"ev":"msg","kind":"call","from":"g","to":"h"}
+{"t":16640,"seq":25,"ev":"msg","kind":"receipt","from":"h","to":"g"}
+{"t":17440,"seq":26,"ev":"state","on":"g","set":{"value":"ok"}}
