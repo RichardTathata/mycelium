@@ -36,7 +36,7 @@ as the matrix's *CI* column says.
 ## Learning path
 
 The developer's five steps — the same five as the root README's *Build a fleet* route and the
-[developer guide](../docs/guide/README.md) ([`docs/positioning.md`](../docs/positioning.md)):
+[Developer pages](../docs/develop/README.md) ([`docs/positioning.md`](../docs/positioning.md)):
 
 <!-- path:start -->
 1. **[`hello_mesh`](hello_mesh.rs)** — two embedded agents share state by gossip: 30 seconds, no setup.
@@ -56,7 +56,7 @@ grant and the selective-recovery demonstrations the adopter-surface plan named a
 example binaries — their feature pages say so ([grants](../docs/features/grants.md),
 [selective recovery](../docs/features/selective-recovery.md)).
 
-**Learn the newer surfaces:** [six developer tutorials](../docs/guide/tutorials/README.md) — stem fleets,
+**Learn the newer surfaces:** [seven lessons](../docs/develop/README.md#lessons-in-order) — stem fleets,
 declarations, shadow acceptance, authority boundaries, replay, and declared versus observed.
 
 ## Recommended paths

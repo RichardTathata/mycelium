@@ -78,7 +78,6 @@ nav:
       - The trace format: docs/examples/traces/FORMAT.md
   - Developer:
       - Build on the library: docs/develop/README.md
-      - The developer guide: docs/guide/README.md
       - Share state:
           - Share state: docs/develop/sharing-state.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
@@ -95,7 +94,6 @@ nav:
           - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
       - Grow capabilities:
           - A fleet that grows: docs/develop/a-fleet-that-grows.md
-          - Tutorials: docs/guide/tutorials/README.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
           - Declaring a fleet: docs/operate/declaring-a-fleet.md
           - The stem host: mycelium-wasm-host/README.md
@@ -119,12 +117,12 @@ nav:
           - Contributing: CONTRIBUTING.md
   - Operations:
       - Run a fleet: docs/operate/README.md
-      - The operations runbooks: docs/operations/README.md
       - Bring it up:
           - How a fleet runs: docs/operate/how-a-fleet-runs.md
           - Get a node and start it: docs/operate/get-and-start-a-node.md
           - Membership and topology: docs/operate/membership-and-topology.md
           - Deployment: docs/operations/deployment.md
+          - Persistence and recovery: docs/operate/persistence-and-recovery.md
           - Before go-live: docs/operate/before-go-live.md
           - Kubernetes: deploy/kubernetes/README.md
           - Terraform: deploy/terraform/README.md
