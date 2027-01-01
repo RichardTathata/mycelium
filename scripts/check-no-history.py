@@ -64,6 +64,7 @@ EXEMPT_PREFIXES = {
     'docs/analysis/': 'self-audits, dated by nature',
     'docs/publications/': 'papers (all but the research guide, which is in scope)',
     '.claude/': 'agent commands',
+    'docs/templates/': 'what an author copies to start a page; scripts/check-example-pages.py holds the pages',
 }
 EXEMPT_DIRS = {  # top-level directories whose READMEs are not reader pages
     'mycelium-gateway-free-tests': 'a test-only crate', 'mycelium-tls-free-tests': 'a test-only crate',
@@ -71,7 +72,7 @@ EXEMPT_DIRS = {  # top-level directories whose READMEs are not reader pages
     'fuzz': 'fuzz targets', 'benches': 'benchmarks', 'docker': 'test images', 'dashboards': 'Grafana JSON',
 }
 SCOPE_PREFIXES = ('docs/guide/', 'docs/operations/', 'docs/features/', 'docs/reference/', 'docs/examples/',
-                  'docs/themes/')
+                  'docs/journey/', 'docs/develop/', 'docs/operate/', 'docs/secure/', 'docs/audit/', 'docs/brand/')
 SCOPE_FILES = {'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'AGENTS.md', 'templates/README.md',
                'docs/publications/research-guide.md'}
 COMPANION_READMES = {'langgraph-checkpoint-mycelium', 'strands-session-mycelium'}  # plus every mycelium-*/

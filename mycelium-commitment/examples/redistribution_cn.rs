@@ -16,6 +16,7 @@
 //!   the auditor's key and under no other; an unsigned assessment never verifies;
 //! - a signature is for one fleet, the node's own: the same award does not verify in another.
 //!
+//! Docs page: docs/examples/redistribution-cn.md, which quotes the regions between the `ANCHOR` comments.
 //! Single node, several participants — the model, not the topology, is what this example is about.
 //! Run: `cargo run -p mycelium-commitment --example redistribution_cn`. Exits 0 on success.
 
@@ -84,16 +85,19 @@ async fn main() {
     // ── Announce: the hub declares each pickup — terms, a deadline for offers, what satisfies it.
     let t0 = now_ms();
     let pickups: Vec<String> = (0..PICKUPS).map(|i| format!("pickup-{i}")).collect();
+    // ANCHOR: announce
     // Signed, and kept: every record that follows answers one of these texts.
     let announced: Vec<_> = pickups.iter().enumerate().map(|(i, p)| {
         let terms = format!("{} crates from donor {i}", 1 + i % 3);
         hub.announce_signed(p, terms, "delivered to the pantry before close", t0 + WINDOW_MS, Some(&hub_key), t0).expect("announced")
     }).collect();
+    // ANCHOR_END: announce
     println!("hub: announced {PICKUPS} pickups");
 
     // ── Offer: each driver offers on the pickups it can reach. Pickup 0 is contested by every driver;
     //    the rest go to one driver each — nobody is assigned anything.
     let mut offers = 0;
+    // ANCHOR: offer
     for (d, driver) in drivers.iter().enumerate() {
         for (i, announcement) in announced.iter().enumerate() {
             if i == 0 || i % drivers.len() == d {
@@ -104,23 +108,28 @@ async fn main() {
             }
         }
     }
+    // ANCHOR_END: offer
     println!("drivers: {offers} offers made");
 
     // ── Close: once its own clock passes the deadline, the hub says which offers arrived in time — every
     //    offer it holds, by log position and digest. No stamp a driver writes decides lateness.
+    // ANCHOR: close
     wait_for(t0 + WINDOW_MS).await;
     for announcement in &announced {
         let close = hub.close(announcement, Some(&hub_key), now_ms()).expect("the hub closes at or after the deadline");
         assert!(!close.offers.is_empty(), "every pickup had an offer by its close");
     }
+    // ANCHOR_END: close
     println!("hub: closed {PICKUPS} pickups after the deadline");
 
     // ── Award: one per pickup, by the rule over the offers the close names, each a receipt-bearing write.
     let mut awards = Vec::new();
     for p in &pickups {
+        // ANCHOR: award
         let awarded = hub.award(p, AwardRule::LowestParticipant, now_ms()).await.expect("every pickup had an offer");
         assert_eq!(awarded.receipt.application, LocalApplication::Applied, "the award is a receipt, not a hopeful write");
         assert_eq!(awarded.receipt.operation_id.as_str(), format!("cn/{p}/award"));
+        // ANCHOR_END: award
         println!("hub: awarded {p} → {} (receipt {}, durability {:?})",
             awarded.award.participant, awarded.receipt.attempt_id, awarded.receipt.local_durability);
         awards.push(awarded.award);
@@ -129,23 +138,29 @@ async fn main() {
     for (i, a) in awards.iter().enumerate().skip(1) {
         assert_eq!(a.participant, drivers[i % drivers.len()].me(), "an uncontested pickup goes to its only offerer");
     }
+    // ANCHOR: second-award
     match hub.award(&pickups[0], AwardRule::LowestParticipant, now_ms()).await {
         Err(CommitmentRefusal::AlreadyAwarded(existing)) => {
             println!("hub: a second award of {} refused — it stands with {}", pickups[0], existing.participant);
         }
         other => panic!("a second award must be refused, got {other:?}"),
     }
+    // ANCHOR_END: second-award
 
     // ── Report: each awardee reports against its award's operation id.
+    // ANCHOR: report
     for a in &awards {
         let driver = drivers.iter().find(|d| d.me() == a.participant).unwrap();
         let key = &driver_keys[drivers.iter().position(|d| d.me() == a.participant).unwrap()];
         driver.report(a, Outcome::Fulfilled, Some(key), now_ms()).expect("signed");
     }
+    // ANCHOR_END: report
+    // ANCHOR: assess
     // ── Assess: the auditor, not the hub, signs off — and one unsigned view for contrast.
     for announcement in &announced {
         auditor.assess(announcement, true, "pantry confirmed receipt", Some(&auditor_key), now_ms()).expect("signed");
     }
+    // ANCHOR_END: assess
     hub.assess(&announced[0], true, "the hub's own, unsigned view", None, now_ms()).expect("written");
 
     let public = auditor_key.verifying_key().to_bytes();
@@ -174,6 +189,7 @@ async fn main() {
     let market = hub.announce_signed(contested, "4 crates from the market", "delivered to the pantry before close", t1 + WINDOW_MS, Some(&hub_key), t1)
         .expect("announced");
     drivers[1].offer_signed(&market, "6 km", Some(&driver_keys[1]), now_ms()).expect("announced");
+    // ANCHOR: forged
     let forged = Offer {
         requirement: contested.to_string(),
         announcement_sha256: market.sha256(),
@@ -184,6 +200,7 @@ async fn main() {
     }
     .signed(fleet, &SigningKey::from_bytes(&[99u8; 32]));
     agent.kv().append(&format!("cn/{contested}/offers"), serde_json::to_vec(&forged).unwrap());
+    // ANCHOR_END: forged
     // The hub closes this one **signed**, so a checker can hold the close to the hub's key.
     wait_for(t1 + WINDOW_MS).await;
     let close = hub.close(&market, Some(&hub_key), now_ms()).expect("the hub closes; the forgery arrived in time, so it is named");
@@ -193,10 +210,12 @@ async fn main() {
     assert_eq!(unchecked.participant, "driver-a", "unchecked, the forged offer wins");
     // The checked path: the close must verify under the hub's key, and only offers their participants
     // signed are candidates.
+    // ANCHOR: checked
     let checked = hub
         .plan_award_verified(&market, AwardRule::LowestParticipant, now_ms(), "hub", resolve_with_hub)
         .expect("plans on the checked path");
     assert_eq!(checked.participant, "driver-b", "checked, only an offer its participant signed is a candidate");
+    // ANCHOR_END: checked
     assert_eq!(checked.close_sha256, close.sha256(), "and the award names the close it was chosen from");
     let awarded = hub.commit_award(checked.signed(fleet, &hub_key)).await.expect("commits");
     assert!(verify_award(&awarded.award, fleet, &hub_key.verifying_key().to_bytes()), "and the award proves which declarer made it");

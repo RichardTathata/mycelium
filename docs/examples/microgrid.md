@@ -1,8 +1,10 @@
 ---
 source: mycelium-blackboard/examples/microgrid.rs
 recorded_from: mycelium-blackboard/examples/microgrid_viz.rs
-themes: [developer, operations, security, audit]
+chapter: 10
+themes: [develop, operate, secure, audit]
 features: [blackboard]
+patterns: [P20]
 ci: "✓"
 ---
 
@@ -31,7 +33,7 @@ In this example you will:
 <p>On the documentation site, a recorded run of this example plays here. The diagram below shows the same flow.</p>
 </div>
 
-<p class="flow-honesty">Recorded illustration of one run; not a replay. Playing it back shows what one run of the example's agents did; it re-runs nothing. Mycelium's replay of a recorded run is a separate check: <a href="https://github.com/RichardTathata/mycelium/blob/main/docs/guide/19-replay-and-simulation.md">replay and simulation</a>.</p>
+<p class="flow-honesty">Recorded illustration of one run; not a replay. Playing it back shows what one run of the example's agents did; it re-runs nothing. Mycelium's replay of a recorded run is a separate check: <a href="../guide/19-replay-and-simulation.md">replay and simulation</a>.</p>
 
 ```mermaid
 flowchart LR
@@ -66,7 +68,7 @@ it here, record a run, then build and serve the site:
 ```bash
 cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
 pip install -r docs/requirements-docs.txt
-mkdocs serve
+python3 scripts/build-docs-site.py --serve
 ```
 
 The recorder uses a fixed seed and simulated time, so the same command records the same sequence of posts,
@@ -74,14 +76,15 @@ reads, claims and acks. The fact ids differ from run to run: the board makes eac
 random part, so the ids in the snapshots and in the step notes change. The [trace format](traces/FORMAT.md)
 describes what it writes.
 
-From the first command you should see (the split between the two executors varies from run to run):
+From the first command you should see (`…` stands for what varies from run to run: which executor ends first, and how they split the facts):
 
+<!-- output: mycelium-blackboard/ci_smoke.sh::microgrid -->
 ```text
 inverter: posted 12 surplus facts on feeder 4
 forecaster: sees 12 surplus facts (shared, non-destructive)
 tariff agent: sees 12 surplus facts (same facts, concurrently)
-executor ev-charger: charged from 5 surplus facts
-executor community-battery: charged from 7 surplus facts
+executor …: charged from … surplus facts
+executor …: charged from … surplus facts
 microgrid: all 12 surplus facts consumed exactly once (rd shared, in competitive)
 ```
 
@@ -99,33 +102,45 @@ The example's tests feed these checks runs that go wrong, so each check is shown
 executors are tasks sharing one board, so no message crosses a network. The board keeps its facts in
 memory only (`persist` is off). Charging is a comment, and the energy values are made up. In the recording,
 time is simulated in ticks and a fixed seed picks which executor asks first; the board still serialises
-the two claims under its lock. Enforcement is off: claims use `claim`, not the claim door `claim_in`, so
+the two claims under its lock.
+
+**What was in force.** Enforcement is off: claims use `claim`, not the claim door `claim_in`, so
 no exposure rule or authority check runs; the node uses the default development settings, with no TLS, no
 CA admission and no audit trail.
 
 **What it does not exercise.**
 
 - **Limitation:** durability. Nothing is written to disk, so a restart loses the pool. A persisted board
-  is a separate claim ([what is proven: persisted state](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged)).
+  is a separate claim ([what is proven: persisted state](../operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged)).
 - **Limitation:** failure or partition. There is no second node and no secondary board, and no abandoned
   claim is re-queued; a promoted board's handling of acked facts is shown elsewhere
-  ([what is proven: board failover](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#board-failover-retires-acked)).
+  ([what is proven: board failover](../operations/what-is-proven.md#board-failover-retires-acked)).
 - **Limitation:** scale. Twelve facts here, under a hundred in the recording
-  ([what is proven: the nightly scale runner](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#v1-nightly-scale-runner)).
+  ([what is proven: the nightly scale runner](../operations/what-is-proven.md#v1-nightly-scale-runner)).
 - **Limitation:** deployment. One process on loopback
-  ([what is proven: deployments](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#named-third-party-production-deployment)).
+  ([what is proven: deployments](../operations/what-is-proven.md#named-third-party-production-deployment)).
 
 ## Walkthrough
 
 ### 1. The inverter posts surplus
 
-<a class="flow-step" href="#microgrid-flow" data-flow-step="1">▶ show this step</a>
+<a class="flow-step" id="step-1" href="#microgrid-flow" data-flow-step="1">▶ Show this step</a>
 
 Each unit of surplus is a fact: a set of string attributes the board can match on, and an opaque payload.
 Posting adds it to the pool that every agent on the board shares.
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#post -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:post"
+// ── The inverter posts finite surplus facts (gossiped to all readers). ──
+for i in 0..SURPLUS_FACTS {
+    let attrs = BTreeMap::from([
+        ("kind".to_string(), "surplus".to_string()),
+        ("feeder".to_string(), "4".to_string()),
+        ("kwh".to_string(), format!("{:.1}", 1.0 + i as f64 * 0.3)),
+    ]);
+    bb.post(attrs, Bytes::from(format!("surplus-{i}"))).await.unwrap();
+}
+println!("inverter: posted {SURPLUS_FACTS} surplus facts on feeder 4");
 ```
 
 1. The attributes are what a predicate matches: here `kind`, `feeder` and `kwh`.
@@ -133,13 +148,21 @@ Posting adds it to the pool that every agent on the board shares.
 
 ### 2. Two readers see the same pool
 
-<a class="flow-step" href="#microgrid-flow" data-flow-step="2">▶ show this step</a>
+<a class="flow-step" id="step-2" href="#microgrid-flow" data-flow-step="2">▶ Show this step</a>
 
 The forecaster and the tariff agent both read every surplus fact. A read (`rd`) is non-destructive, so
 both see all twelve, and the pool is unchanged afterwards.
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#read -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:read"
+// ── Non-destructive readers (rd): forecaster + tariff agent both see the pool. ──
+let surplus = Predicate::new().eq("kind", "surplus");
+let forecaster = bb.read(&surplus).await.unwrap().len();
+let tariff = bb.read(&surplus).await.unwrap().len();
+assert_eq!(forecaster, SURPLUS_FACTS as usize);
+assert_eq!(tariff, SURPLUS_FACTS as usize);
+println!("forecaster: sees {forecaster} surplus facts (shared, non-destructive)");
+println!("tariff agent: sees {tariff} surplus facts (same facts, concurrently)");
 ```
 
 1. A `Predicate` selects facts by attribute; this one matches every surplus fact.
@@ -147,14 +170,24 @@ both see all twelve, and the pool is unchanged afterwards.
 
 ### 3. Two executors claim, competitively
 
-<a class="flow-step" href="#microgrid-flow" data-flow-step="3">▶ show this step</a>
+<a class="flow-step" id="step-3" href="#microgrid-flow" data-flow-step="3">▶ Show this step</a>
 
 The community battery and the EV charger each loop on `claim`. A claim (`in`) takes the oldest matching
 fact out of the pool under one lock, so when both ask at once, each fact goes to exactly one of them and
 the other gets the next fact, or none.
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#claim -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:claim"
+// ── Two storage executors compete (in): each surplus claimed by exactly one. ──
+let claimed_ids: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+let mut handles = Vec::new();
+for name in ["community-battery", "ev-charger"] {
+    let (bb2, ids, pred) = (Arc::clone(&bb), Arc::clone(&claimed_ids), surplus.clone());
+    handles.push(tokio::spawn(async move {
+        let mut mine = 0u64;
+        let mut empties = 0;
+        loop {
+            match bb2.claim(&pred).await.unwrap() {
 ```
 
 1. Both executors run the same loop on the same predicate; there is no dispatcher choosing between them.
@@ -162,13 +195,20 @@ the other gets the next fact, or none.
 
 ### 4. The winner acks: consumed once
 
-<a class="flow-step" href="#microgrid-flow" data-flow-step="4">▶ show this step</a>
+<a class="flow-step" id="step-4" href="#microgrid-flow" data-flow-step="4">▶ Show this step</a>
 
 The executor that won a fact uses it, then acks it. The ack is terminal: the board never hands that fact
 out again, and a second ack of the same id is refused rather than counted twice.
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#ack -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:ack"
+Some(fact) => {
+    // ... charge against the finite surplus ...
+    ids.lock().await.push(fact.id);
+    bb2.ack(fact.id).await.unwrap(); // consumed exactly once
+    mine += 1;
+    empties = 0;
+}
 ```
 
 1. The id the claim returned is the handle the ack names.
@@ -176,17 +216,35 @@ out again, and a second ack of the same id is refused rather than counted twice.
 
 ### 5. The pool drains, and the count checks out
 
-<a class="flow-step" href="#microgrid-flow" data-flow-step="5">▶ show this step</a>
+<a class="flow-step" id="step-5" href="#microgrid-flow" data-flow-step="5">▶ Show this step</a>
 
 When a claim finds nothing three times in a row, the executor stops. The example then checks the
 exactly-once property directly: every posted fact was consumed, and no id appears twice.
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#drain -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:drain"
+None => {
+    empties += 1;
+    if empties >= 3 {
+        break; // pool drained
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+}
 ```
 
+<!-- snippet: mycelium-blackboard/examples/microgrid.rs#verify -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
---8<-- "mycelium-blackboard/examples/microgrid.rs:verify"
+// ── Verify the exactly-once invariant. ──
+let mut ids = Arc::try_unwrap(claimed_ids).unwrap().into_inner();
+ids.sort_unstable();
+let unique = {
+    let mut u = ids.clone();
+    u.dedup();
+    u.len()
+};
+assert_eq!(total, SURPLUS_FACTS, "every surplus fact is consumed");
+assert_eq!(unique, ids.len(), "no surplus fact is claimed twice");
+assert_eq!(ids.len(), SURPLUS_FACTS as usize, "exactly the posted facts, once each");
 ```
 
 1. `total` sums what each executor reports; `ids` is every id either of them claimed.
@@ -203,12 +261,12 @@ exactly-once property directly: every posted fact was consumed, and no id appear
 
 ## Where this matters
 
-- [Developer](../themes/developer.md): coordinating work through shared state, with no coordinator.
-- [Operations](../themes/operations.md): the live dashboard and its Ops Console link, for watching a
+- [Developer](../develop/README.md): coordinating work through shared state, with no coordinator.
+- [Operations](../operate/README.md): the live dashboard and its Ops Console link, for watching a
   pool fill and drain.
-- [Security](../themes/security.md): who may claim. A claim can go through the claim door
+- [Security](../secure/README.md): who may claim. A claim can go through the claim door
   (`claim_in`), which decides it under a configured exposure rule before the fact moves.
-- [Audit](../themes/audit.md): the claim door's decision record, and the exactly-once check this
+- [Audit](../audit/README.md): the claim door's decision record, and the exactly-once check this
   example asserts.
 
 ## Tested by
@@ -216,5 +274,5 @@ exactly-once property directly: every posted fact was consumed, and no id appear
 - The CI job **Blackboard** runs `mycelium-blackboard/ci_smoke.sh`, which runs this example and checks
   its final line, on every change (✓).
 - The CI job **Blackboard** also records the run with `microgrid_viz --record` and runs the recorder's tests
-  (`cargo test --example microgrid_viz`), on every change (✓). The `docs-prototype` workflow records the
+  (`cargo test --example microgrid_viz`), on every change (✓). The `docs-site` workflow records the
   animation at the top of this page the same way. Either fails if a check in "What this run shows" fails.
