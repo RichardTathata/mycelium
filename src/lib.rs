@@ -925,6 +925,10 @@ mod lib_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ed25519_golden_tests;
 
+/// A federated call over two real gateways.
+#[cfg(all(test, feature = "a2a", feature = "compliance"))]
+mod federation_call_tests;
+
 #[cfg(test)]
 mod resource_bounds_tests;
 

@@ -314,6 +314,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
+  §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
+  stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
+  `ClientError::OutcomeUnknown` now, recorded `unknown` and answered `delivery: "unknown"`; so is a code or an HTTP status
+  this release does not know, and a refusal after an earlier gateway went silent. **Source breaks:** `ClientError::Egress`,
+  `ClientError::Transport` and `TlsRefusal::PinMismatch` carry `attempted_via`.
+- **A skill that is stopped while it runs is answered `cancelled`, not its own text** (`deprecations.md` §296). A
+  `skill.invoke` whose authority lapsed before its reply read as a completed task holding `stopped: authority lapsed`, here
+  and across domains. So for `mcp.invoke` and `llm.invoke` that an application serves itself. The gateway records a stopped
+  call `unknown` at `/a2a`, `/mcp`, the LLM doors and a companion's door, not `failed`.
+- **A proxy's status is no refusal.** The federation edge names its own refusals with a `reason`; a bare 403, 413 or 429 may
+  come from a proxy that has passed the call on.
+- **An egress refusal or a pin mismatch at the first gateway tried says that nothing was sent**, for a repeatable call too
+  (#880), and the answer names the gateways tried. Both SDKs read only a plain `false` as *nothing was sent*, and a
+  `delivery` they do not know as `unknown`.
+- **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
+  after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`

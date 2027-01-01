@@ -293,7 +293,8 @@ this. Provider enforcement **fails closed without an evaluator**: attaching none
 
 **Work already running.** When a mandate expires, is revoked or is superseded, admitted work is
 cancelled by a sweeper within its class's bound; a cooperative skill races
-`req.authority_lapsed()` against its own work in a `select!` (`src/agent/rpc.rs`) and stops on its own. `cargo run --example authority_drain --features
+`req.authority_lapsed()` against its own work in a `select!` (`src/agent/rpc.rs`) and stops on its own; its caller is
+answered `cancelled`, whatever the skill replies then. `cargo run --example authority_drain --features
 compliance` measures the stop against the bound; it runs in CI.
 
 **Doors.** The raw routes (`rpc/call`, `scatter`, `signal/emit`, `mailbox/deliver`, `shard/emit`,

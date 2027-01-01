@@ -812,6 +812,39 @@ pub(crate) fn assess_answer(ctx: &TaskCtx, request: &RpcRequest) {
     ctx.rpc_rx_late_answers.pin().update_or_insert(kind, |n| n + 1, 1);
 }
 
+/// **What the requester is answered once the authority has asked the call's work to stop**: the refusal `cancelled`, in place
+/// of the receiver's own reply. A skill's reply is raw output, and the text it stops with (`stopped: authority lapsed`) reads
+/// as the result of a call that completed.
+///
+/// So work that ended just after the lapse is answered `cancelled` too: nobody can tell the two apart here, and `cancelled`
+/// says that the work may have been done. A lapse the authority has not yet noticed (its sweep) changes nothing. Only the
+/// kinds whose readers know the refusal are answered so ([`cancelled_answer`]); any other keeps its own reply.
+pub(crate) fn answer_or_cancelled(request: &RpcRequest, reply: bytes::Bytes) -> bytes::Bytes {
+    if !request.admission().is_some_and(Admission::is_lapsed) {
+        return reply;
+    }
+    cancelled_answer(request.kind(), &request.payload()).unwrap_or(reply)
+}
+
+/// The refusal `cancelled` in the form the readers of `kind` take: `skill.invoke`, `mcp.invoke` (under the request's own id)
+/// and `llm.invoke`. `None` for a kind whose replies have a form of their own: a hosted capability's, a registered door
+/// kind's, an application's.
+fn cancelled_answer(kind: &str, payload: &[u8]) -> Option<bytes::Bytes> {
+    use crate::signal::signal_kind::{LLM_INVOKE, MCP_INVOKE};
+    let refusal = ProviderRefusal {
+        reason: "cancelled".into(),
+        message: "cancelled: the call's authority lapsed while it ran; some or all of its work may have been done".into(),
+        code: -32603,
+        data: json!({ "reason": "cancelled" }),
+    };
+    Some(match kind {
+        "skill.invoke" => refusal.rpc_body().into(),
+        MCP_INVOKE => refusal.jsonrpc_body(&serde_json::from_slice::<Value>(payload).unwrap_or_default()["id"]).into(),
+        LLM_INVOKE => json!({ "error": refusal.reason, "detail": refusal.message, "code": refusal.code, "data": refusal.data }).to_string().into(),
+        _ => return None,
+    })
+}
+
 /// **Was this answer late for a receiver that promised to stop?** `promised`: the receiver declared it stops on a
 /// lapse; `asked`: when the authority asked the call's work to stop. Late is more than [`LAPSE_ANSWER_GRACE_MS`]
 /// after that request — the one measure both doors that assess a declared receiver use (`rpc_rx` here, the SDK serve
@@ -1336,5 +1369,26 @@ mod tests {
 
         agent.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cancelled_answer_tests {
+    use super::*;
+
+    /// **The refusal `cancelled` is read as one by each kind's own reader**, under the request's id where it has one; a kind whose
+    /// replies are its own is left alone.
+    #[test]
+    fn each_protected_kind_is_cancelled_in_the_form_its_reader_takes() {
+        let answer = |kind: &str, payload: &[u8]| cancelled_answer(kind, payload).map(|b| serde_json::from_slice::<Value>(&b).unwrap());
+        let skill = answer("skill.invoke", b"go").unwrap();
+        assert_eq!((skill.as_object().unwrap().len(), &skill["reason"]), (3, &json!("cancelled")), "{skill}");
+        let tool = answer("mcp.invoke", br#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#).unwrap();
+        assert_eq!((&tool["id"], &tool["error"]["data"]["reason"]), (&json!(7), &json!("cancelled")), "{tool}");
+        let prompt = answer("llm.invoke", b"{}").unwrap();
+        assert_eq!((&prompt["error"], &prompt["data"]["reason"]), (&json!("cancelled"), &json!("cancelled")), "{prompt}");
+        for kind in ["cap.invoke/units/convert", "tuple.demo.take", "an.application"] {
+            assert_eq!(answer(kind, b"{}"), None, "{kind}");
+        }
     }
 }

@@ -14314,6 +14314,7 @@ mod federation_transport {
         let v: serde_json::Value = post().await.unwrap().json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
         assert!(v["error"]["message"].as_str().unwrap().contains("replayed"), "{v}");
+        assert_eq!(v["error"]["data"]["reason"], "replayed", "{v}");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "the replay reached no provider");
         assert_eq!(edge.replays_refused(), (1, 0));
         let stats: serde_json::Value = raw.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
@@ -14404,6 +14405,7 @@ mod federation_transport {
         let v: serde_json::Value = post().await.unwrap().json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
         assert!(v["error"]["message"].as_str().unwrap().contains("already_answered"), "a refused credential stays spent: {v}");
+        assert_eq!(v["error"]["data"]["reason"], "already_answered", "{v}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "never served");
         assert_eq!((edge.replays_refused(), edge.already_answered()), ((0, 0), 1), "not counted as a replay");
 
@@ -14807,7 +14809,7 @@ mod federation_transport {
             let as_expected = match &answer {
                 Err(ClientError::Catalogue(CatalogRefusal::Unsigned)) => says == "catalogue",
                 Err(ClientError::Refused { status: 401, message, .. }) => says == "refused" && message == "not trusted",
-                Err(ClientError::Transport(_)) => says == "transport",
+                Err(ClientError::Transport { .. }) => says == "transport",
                 _ => false,
             };
             if !as_expected || client.link_state() != LinkState::Down {
@@ -15859,6 +15861,50 @@ mod federation_transport {
     }
 
 
+    /// **A pin mismatch after a failover is no word on the gateway before it.** The first gateway runs the call and never
+    /// answers; the second presents a key that is not pinned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pin_mismatch_after_a_failover_names_the_gateway_that_may_have_run_the_call() {
+        let (alpha, beta) = (DomainId::new("alpha.example").unwrap(), DomainId::new("beta.example").unwrap());
+        let (beta_sk, beta_vk) = keypair(21);
+        let (alpha_sk, alpha_vk) = keypair(22);
+        let edge = Arc::new(FederationEdge::new(
+            alpha.clone(),
+            alpha_sk,
+            ["demo/whoami"],
+            DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
+            TrustBundle::trusting([(beta.clone(), beta_vk)]),
+            CallPolicy::default(),
+        ));
+        let (gw1, http1, dir1) = https_gateway("silent", Arc::clone(&edge)).await;
+        let (gw2, http2, dir2) = https_gateway("unpinned", Arc::clone(&edge)).await;
+        let mut bundle = TrustBundle::trusting([(alpha.clone(), alpha_vk)]);
+        bundle.pin_tls(&alpha, pin_of(&gw1));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _reg = gw1.capabilities().advertise_capability(whoami(), Duration::from_secs(5));
+        let mut rx = gw1.service().rpc_rx("skill.invoke");
+        let n = Arc::clone(&calls);
+        tokio::spawn(async move { while rx.recv().await.is_some() { n.fetch_add(1, Ordering::SeqCst); } });
+        let cap_key = format!("cap/{}/demo/whoami", gw1.node_id());
+        poll_until(|| gw1.kv().get(&cap_key).is_some(), 5_000).await;
+        let ep = |id: &str, port: u16| GatewayEndpoint { id: id.into(), base_url: format!("https://127.0.0.1:{port}") };
+        let client = FederationClient::new(beta, "svc", beta_sk, bundle.partners[0].clone(), vec![ep("gw-1", http1), ep("gw-2", http2)], 1, Duration::from_secs(30)).unwrap()
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
+        client.connect().await.unwrap();
+        let after = client.call("demo/whoami", "?", Repeatability::Repeatable).await;
+        client.retire_gateway("gw-1");
+        let first = client.call("demo/whoami", "?", Repeatability::Repeatable).await;
+        gw1.shutdown().await;
+        gw2.shutdown().await;
+        let _ = (std::fs::remove_dir_all(dir1), std::fs::remove_dir_all(dir2));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the silent gateway ran it");
+        let tried = |r: &Result<String, ClientError>| match r {
+            Err(ClientError::Tls(TlsRefusal::PinMismatch { attempted_via, .. })) => attempted_via.join(" "),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((tried(&after), tried(&first)), ("gw-1 gw-2".into(), "gw-2".into()));
+    }
+
     /// **The federation edge over TLS, anchored on a pin rather than a CA (item 2 row 11).**
     ///
     /// Two gateways, both up, both running the *same* federation edge — same domain, same policy,
@@ -15945,7 +15991,8 @@ mod federation_transport {
         assert!(client.retire_gateway("gw-1"));
         let refused = client.call("demo/whoami", "?", Repeatability::AtMostOnce).await;
         match &refused {
-            Err(ClientError::Tls(TlsRefusal::PinMismatch { gateway, presented })) => {
+            Err(ClientError::Tls(TlsRefusal::PinMismatch { gateway, presented, attempted_via })) => {
+                assert_eq!(*attempted_via, [gateway.as_str()]);
                 assert_eq!(gateway, "gw-2");
                 let expected = presented.as_deref().expect("the refusal names the key that arrived");
                 assert_eq!(expected.len(), 64, "a sha256 in hex");
@@ -18089,8 +18136,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
 /// `call_as` makes before any request leaves — here `link`: the partner's link is down, the client never connected —
 /// ran nothing, so the use is released and the same grant presented again reaches the same refusal, not `policy`
 /// (the grant used at this door). Which refusals count is `refused_before_any_send`'s table, checked below: an egress
-/// refusal or a pin mismatch only for an at-most-once call (a repeatable one may meet them after failing over from a
-/// gateway that went silent), and never the partner's answer, an unknown delivery or an unreadable reply. Seen failing
+/// refusal or a pin mismatch only at the first gateway tried (before a later one, another went silent), and never the partner's answer, an unknown delivery or an unreadable reply. Seen failing
 /// first: with the door releasing nothing, the second call was refused `policy`.
 #[cfg(feature = "compliance")]
 #[tokio::test]
@@ -18098,7 +18144,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::agent::gateway_authority::{arguments_digest, possession_request, ExecutionAuthority, PresentedMandate};
     use crate::config::{GatewayNamedToken, TlsConfig};
     use crate::federation::client::{ClientError, FederationClient, GatewayEndpoint, TlsRefusal};
-    use crate::federation::gateway::{CallOutcome, Repeatability};
+    use crate::federation::gateway::CallOutcome;
     use crate::federation::DomainId;
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
@@ -18110,47 +18156,42 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
     use crate::{ReferenceEvaluator, Rule};
     use ed25519_dalek::SigningKey;
 
-    // The table first: what counts as refused before any send.
-    let refused = crate::agent::refused_before_any_send;
-    let (once, again) = (Repeatability::AtMostOnce, Repeatability::Repeatable);
-    let pin = || ClientError::Tls(TlsRefusal::PinMismatch { gateway: "g".into(), presented: None });
-    let egress = || ClientError::Egress { gateway: "g".into(), base_url: "https://g".into() };
-    assert_eq!(refused(&ClientError::Principal("empty".into()), again), Some("principal"));
-    assert_eq!(refused(&ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway: "g".into(), base_url: "http://g".into() }), again), Some("tls"));
-    assert_eq!(refused(&ClientError::Outcome(CallOutcome::NoCapacity { partner: DomainId::new("b.example").unwrap(), slots_per_partner: 1 }), again), Some("capacity"));
-    assert_eq!((refused(&pin(), once), refused(&pin(), again)), (Some("tls"), None), "a pin mismatch: after a failover something may have run");
-    assert_eq!((refused(&egress(), once), refused(&egress(), again)), (Some("egress"), None), "an egress refusal: likewise");
-    for spent in [
-        ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via: vec!["g".into()], reason: "silent".into() }),
-        ClientError::Refused { status: 502, code: None, message: "no".into() },
-        ClientError::Transport("not a task".into()),
-    ] {
-        assert_eq!((refused(&spent, once), refused(&spent, again)), (None, None), "{spent}: the use stays spent");
-    }
-    // The evidence and the answer say the same (the review's M3): a repeatable call's egress refusal or pin mismatch
-    // may follow a failover from a silent gateway, so it is `unknown` and `sent: true` — never a negative; at an
-    // at-most-once call, and at a connect, `none` and `sent: false`.
+    // The table first: what counts as refused before any send. An egress refusal and a pin mismatch do at the first gateway
+    // tried, however the call was declared; after another went silent they are unknown, in the evidence and in the answer.
     {
         use crate::agent::action_evaluator::Execution;
-        let executed = |e: ClientError, r| crate::agent::federated_execution(&Err(e), r);
-        assert_eq!((executed(pin(), once), executed(pin(), again)), (Execution::None, Execution::Unknown), "a pin mismatch's evidence");
-        assert_eq!((executed(egress(), once), executed(egress(), again)), (Execution::None, Execution::Unknown), "an egress refusal's evidence");
-        assert_eq!(executed(ClientError::Principal("empty".into()), again), Execution::None);
-        assert_eq!(executed(ClientError::Refused { status: 502, code: None, message: "no".into() }, again), Execution::Failed);
-        assert_eq!(crate::agent::federated_execution(&Ok("r".into()), again), Execution::Completed);
-        let answered = |e: ClientError, r: Option<Repeatability>| async move {
-            let resp = crate::agent::call_refusal(&e, r);
-            let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
-            (body["sent"].as_bool(), body["delivery"].as_str().map(str::to_string))
-        };
-        let negative = (Some(false), Some("none".to_string()));
-        let unknown = (Some(true), Some("unknown".to_string()));
-        assert_eq!(answered(egress(), Some(again)).await, unknown, "AFTER A FAILOVER: a repeatable call's egress refusal is not a negative");
-        assert_eq!(answered(pin(), Some(again)).await, unknown, "AFTER A FAILOVER: a repeatable call's pin mismatch is not a negative");
-        assert_eq!(answered(egress(), Some(once)).await, negative);
-        assert_eq!(answered(pin(), Some(once)).await, negative);
-        assert_eq!(answered(egress(), None).await, negative, "a connect sends no call");
-        assert_eq!(answered(ClientError::Principal("empty".into()), Some(again)).await, negative);
+        let refused = |e: &ClientError| crate::agent::refused_before_any_send(e);
+        let first = || vec!["g".to_string()];
+        let later = || vec!["silent".to_string(), "g".to_string()];
+        let pin = |attempted_via| ClientError::Tls(TlsRefusal::PinMismatch { gateway: "g".into(), presented: None, attempted_via });
+        let egress = |attempted_via| ClientError::Egress { gateway: "g".into(), base_url: "https://g".into(), attempted_via };
+        let table = [
+            (ClientError::Principal("empty".into()), Some("principal"), Execution::None, (false, "none")),
+            (ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway: "g".into(), base_url: "http://g".into() }), Some("tls"), Execution::None, (false, "none")),
+            (ClientError::Outcome(CallOutcome::NoCapacity { partner: DomainId::new("b.example").unwrap(), slots_per_partner: 1 }), Some("capacity"), Execution::None, (false, "none")),
+            (pin(first()), Some("tls"), Execution::None, (false, "none")),
+            (pin(later()), None, Execution::Unknown, (true, "unknown")),
+            (egress(first()), Some("egress"), Execution::None, (false, "none")),
+            (egress(later()), None, Execution::Unknown, (true, "unknown")),
+            (ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via: first(), reason: "silent".into() }), None, Execution::Unknown, (true, "unknown")),
+            (ClientError::OutcomeUnknown { status: 200, code: Some(-32603), message: "no".into(), attempted_via: first() }, None, Execution::Unknown, (true, "unknown")),
+            (ClientError::Refused { status: 401, code: None, message: "no".into() }, None, Execution::Failed, (true, "refused")),
+            (ClientError::Transport { message: "not a task".into(), attempted_via: first() }, None, Execution::Unknown, (true, "unknown")),
+        ];
+        for (e, before_any_send, execution, answer) in table {
+            assert_eq!(refused(&e), before_any_send, "{e}");
+            let body = crate::agent::call_refusal(&e).into_body();
+            let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+            assert_eq!((body["sent"].as_bool().unwrap(), body["delivery"].as_str().unwrap()), answer, "{e}");
+            let tried = match &e {
+                ClientError::Tls(TlsRefusal::PinMismatch { attempted_via, .. }) | ClientError::Egress { attempted_via, .. }
+                | ClientError::OutcomeUnknown { attempted_via, .. } | ClientError::Transport { attempted_via, .. } | ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via, .. }) => serde_json::json!(attempted_via),
+                _ => serde_json::Value::Null,
+            };
+            assert_eq!(body["attempted_via"], tried, "{e}");
+            assert_eq!(crate::agent::federated_execution(&Err(e)), execution);
+        }
+        assert_eq!(crate::agent::federated_execution(&Ok("r".into())), Execution::Completed);
     }
 
     // The door.
@@ -18954,7 +18995,8 @@ async fn test_c10_running_work_stops_when_its_authority_lapses() {
     let tool_reply: serde_json::Value = serde_json::from_slice(&tool_task.await.unwrap().expect("answered")).unwrap();
     assert!(tool_reply["error"]["message"].as_str().unwrap_or("").contains("authority lapsed"), "{tool_reply}");
     let skill_reply = skill_task.await.unwrap().expect("answered");
-    assert_eq!(&skill_reply[..], b"stopped: authority lapsed");
+    let skill_reply: serde_json::Value = serde_json::from_slice(&skill_reply).unwrap();
+    assert_eq!(skill_reply["reason"], "cancelled", "the node's word, not the skill's text: {skill_reply}");
 
     // 3. Both stops recorded, requested before confirmed.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

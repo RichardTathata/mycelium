@@ -53,6 +53,8 @@ pub(super) struct Opts {
     /// I4, PR 3: this node also serves `unstoppable` (30 s) with `register_mcp_tool_unstoppable`, and the A2A skill
     /// `depot/dispatch` through an `rpc_rx` receiver that declared it stops; the gateway mounts `/a2a`.
     pub(super) more_doors: bool,
+    /// The skill's receiver has not declared that it stops.
+    pub(super) no_promise: bool,
     /// I4, PR 3a (#799's review, M1): the provider in `pair` has an execution authority and **no** provider
     /// enforcement.
     pub(super) no_enforce: bool,
@@ -154,7 +156,7 @@ pub(super) async fn node(opts: Opts) -> N {
     ];
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
-    let a = if opts.more_doors { a.with_a2a() } else { a };
+    let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
     let a = Arc::new(a);
     // `Lenient` (#926): these tests are of minting, admission and cancellation, not of evidence durability, and none
     // reads the journal. Under `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the
@@ -206,7 +208,8 @@ pub(super) async fn node(opts: Opts) -> N {
         }));
         // The A2A skill, served by a receiver that declared it stops: it races `authority_lapsed()`.
         std::mem::forget(a.capabilities().advertise_capability(crate::capability::Capability::new("depot", "dispatch"), Duration::from_secs(60)));
-        let mut rx = a.service().rpc_rx("skill.invoke").stops_when_authority_lapses();
+        let rx = a.service().rpc_rx("skill.invoke");
+        let mut rx = if opts.no_promise { rx } else { rx.stops_when_authority_lapses() };
         let (a2, s, f) = (Arc::clone(&a), Arc::clone(&started), Arc::clone(&finished));
         tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
@@ -226,6 +229,15 @@ pub(super) async fn node(opts: Opts) -> N {
                             // the work to end when a re-sent forward arrives).
                             if req.payload().as_ref() == b"linger" {
                                 tokio::time::sleep(Duration::from_millis(800)).await;
+                            }
+                            // `slow to stop` takes longer than the provider waits for it.
+                            if req.payload().as_ref() == b"slow to stop" {
+                                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                            }
+                            // `deaf` goes on, and answers its result.
+                            if req.payload().as_ref() == b"deaf" {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                return a3.service().rpc_respond(&req, b"dispatched".to_vec());
                             }
                             a3.service().rpc_respond(&req, b"stopped: authority lapsed".to_vec())
                         }
@@ -341,12 +353,12 @@ pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathB
 }
 
 async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
-    let (plain, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
+    let (plain, no_promise, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.no_promise, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = test_dir(&format!("ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
+    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");

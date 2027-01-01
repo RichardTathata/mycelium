@@ -124,6 +124,10 @@ confirmed stop, checked against the class's bound. CI runs it.
   bridge hands an admitted tool call to its component inside the process, so `/mcp` → tool → component is decided
   once at the provider, as the client; no call "from this node" is exempt, and a frame that names the provider as
   its sender is decided as `node:{provider}`. A cohort budget counts these calls, with enforcement off too.
+- **What a stopped call is answered.** Once the authority has asked a running `skill.invoke`, `mcp.invoke` or `llm.invoke` to
+  stop, its caller is answered `cancelled`, whatever the receiver replies then, a result it finished meanwhile included; the
+  caller's gateway records `unknown`. The reply of a hosted capability (`cap.invoke/…`) and of a registered door kind passes
+  as it is, since its form is its own: it can read as a completed call although the authority had lapsed.
 - **Not established, for a hosted capability:** a JSON payload of exactly the shape `{"payload_b64": "<base64>"}`
   and the non-JSON bytes it encodes derive the same arguments, and JSON texts RFC 8785 writes alike (`1`, `1.0`
   and `1e0`; two key orders; two decimals that round to one double, `0.1` and `0.1000000000000000055`) share a digest by design while the component is handed the bytes as sent; the

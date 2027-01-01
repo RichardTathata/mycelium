@@ -845,6 +845,16 @@ fn read_answer(bytes: &[u8]) -> CancelClass {
     }
 }
 
+/// The end of an `/a2a` send, held while a cancel of its call decides.
+#[cfg(feature = "a2a")]
+#[derive(Clone, Debug)]
+pub(crate) enum Parked {
+    /// The skill's answer.
+    Answer(super::a2a::Task),
+    /// The provider's word that the call's authority lapsed while it ran.
+    Cancelled,
+}
+
 /// **A door's handle on one call it dispatches.** The dispatch fills in the term once the call's records are on disk;
 /// the door's cancel sets the flag and reads the term. Either order is caught: each side writes its half and then
 /// reads the other's, behind a sequentially consistent fence, so at least one sees both.
@@ -865,7 +875,7 @@ pub(crate) struct CallSink {
     /// The `/a2a` door's send answered while its cancel was being recorded: parked here, not in the task table, for
     /// the cancel to decide (#821's review, F1).
     #[cfg(feature = "a2a")]
-    parked: OnceLock<super::a2a::Task>,
+    parked: OnceLock<Parked>,
     /// How many `/a2a` cancels of this call are deciding the task's record now (ER26): a send whose answer arrives once
     /// a cancel has begun waits until none is, then answers what the record says. Counted by [`DecidingGuard`].
     #[cfg(feature = "a2a")]
@@ -890,17 +900,17 @@ impl CallSink {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    /// Park the send's answer while the cancel decides; `false` if one is parked already.
+    /// Park the end of the send of `task_id` while the cancel decides; `false` if one is parked already.
     #[cfg(feature = "a2a")]
-    pub(crate) fn park(&self, task: super::a2a::Task) -> bool {
+    pub(crate) fn park(&self, _task_id: &str, end: Parked) -> bool {
         #[cfg(test)]
-        test_hooks::PARKED_TASKS.pin().insert(task.id.clone());
-        self.parked.set(task).is_ok()
+        test_hooks::PARKED_TASKS.pin().insert(_task_id.to_string());
+        self.parked.set(end).is_ok()
     }
 
     /// The send's answer, if one was parked while the cancel ran.
     #[cfg(feature = "a2a")]
-    pub(crate) fn parked(&self) -> Option<&super::a2a::Task> {
+    pub(crate) fn parked(&self) -> Option<&Parked> {
         self.parked.get()
     }
 
