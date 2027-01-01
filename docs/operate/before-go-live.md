@@ -118,8 +118,8 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 
 **Running it**
 
-- [ ] `swim_failure_detector` has the same value on every node, and you chose it. It finds a dead node sooner, and past about 100
-      nodes you need it. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
+- [ ] `swim_failure_detector` has the same value on every node, and you chose it. It finds a dead node sooner, and we
+      advise it for more than about 100 nodes. Its messages are not authenticated, so have it on only where no machine but the fleet's can reach the port,
       and then give locks and leaders a [fixed group of voters](../develop/agreeing.md#fix-who-may-vote).
 - [ ] The sizes fit your number of nodes ([tuning and scaling](tuning-and-scaling.md)).
 - [ ] `max_inbound_frames_per_sec` has a limit, or has none on purpose.
