@@ -65,7 +65,7 @@ Without `gh`, the Release's `*.sigstore.json` bundles verify with `cosign verify
 `gh attestation verify --bundle … --custom-trusted-root …` ([`RELEASING.md` § 8](../../RELEASING.md#8-publish-the-github-release)).
 
 Inside a container the node binds every address for gossip (the image sets `GOSSIP_BIND_ADDRESS=0.0.0.0`), so it starts
-only when it is told the address the others reach it at, `GOSSIP_ADVERTISE_ADDRESS`, which is its name in the fleet, and with a certificate for that (`[tls]`, or the `GOSSIP_TLS_*` variables) or with `GOSSIP_ALLOW_PLAINTEXT_MESH=1` on a private
+only when it is told the address the others reach it at, `GOSSIP_ADVERTISE_ADDRESS`, which is its name in the fleet, and with a certificate for that (`[tls]`, or the `GOSSIP_TLS_*` variables, which hold the paths of the files inside the container; the image's user, 65532, must be able to read them) or with `GOSSIP_ALLOW_PLAINTEXT_MESH=1` on a private
 network; to reach the gateway, the configuration file sets `http_addr` and a credential — the run command with ports and a mounted
 file is in [deployment § Get the node](../operations/deployment.md#get-the-node).
 

@@ -16,6 +16,10 @@ That is three nodes on one machine, to see it work. For your own, before `setup`
 `mycelium -c node.toml` in it. Gossip is TCP on the port `nodes.conf` names, and UDP on the same port where the failure detector
 SWIM is on (`swim_failure_detector`). Open between the machines, and to nobody else, what you use.
 
+To run a node in the published image instead, mount its directory at `/var/lib/mycelium`, set `GOSSIP_ADVERTISE_ADDRESS` to the
+machine's address, and first give the directory to the image's user, since `setup` makes it readable for you alone:
+`sudo chown -R 65532:65532 fleet/<name>`.
+
 | File | What it holds |
 |---|---|
 | `nodes.conf` | the nodes: a name, an address and a port each |
