@@ -224,6 +224,7 @@ async fn soak_node(port: u16, http_port: u16, o: NodeOpts<'_>) -> Node {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateways = Some(vec![o.gateway.clone()]);
     cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()])];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = Arc::new(GossipAgent::new(id.clone(), cfg).with_a2a());
     // `Lenient` (#926): these tests are of cancellation, not of evidence durability, and none reads the journal. Under
     // `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the call as

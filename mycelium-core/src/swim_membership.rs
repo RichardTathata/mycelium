@@ -85,13 +85,32 @@ impl SwimMembership {
         Self { self_id, self_incarnation: 0, members: AHashMap::new() }
     }
 
+    /// How many others the table holds, the dead among them.
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty()
+    }
+
+    pub fn holds(&self, node: &NodeId) -> bool {
+        self.members.contains_key(node)
+    }
+
     pub fn self_incarnation(&self) -> u64 {
         self.self_incarnation
     }
 
     /// Merge one gossiped update, returning the side effect to apply. `now` is injected
     /// so the table stays pure/testable.
+    ///
+    /// **A rumour of a suspicion or a death at the highest incarnation there is, `u64::MAX`, is not taken**, about nobody: its victim could not outbid it. One at
+    /// `MAX - 1` it answers with `MAX`, and an `Alive` there is taken.
     pub fn apply(&mut self, u: &MemberUpdate, now: Instant) -> ApplyEffect {
+        if u.incarnation == u64::MAX && u.status != MemberStatus::Alive {
+            return ApplyEffect::None;
+        }
         // A rumour about ourselves: refute Suspect/Dead by out-incarnating it.
         if u.node == self.self_id {
             return match u.status {
@@ -403,24 +422,32 @@ mod tests {
             let _ = m.apply(&mine, now);    // self-refute at u64::MAX must saturate, not wrap/panic
             // A Suspect/Dead self-rumour refutes by bumping strictly PAST the rumour (or saturating at
             // the ceiling) — never wrapping to a low value. An Alive self-rumour never bumps.
-            if matches!(status, MemberStatus::Suspect | MemberStatus::Dead) {
-                proptest::prelude::prop_assert!(m.self_incarnation() > inc || m.self_incarnation() == u64::MAX);
+            if inc < u64::MAX && matches!(status, MemberStatus::Suspect | MemberStatus::Dead) {
+                proptest::prelude::prop_assert!(m.self_incarnation() > inc);
             }
         }
     }
 
     #[test]
-    fn regression_self_refute_saturates_at_max_incarnation_no_overflow() {
+    fn regression_a_rumour_at_the_highest_incarnation_is_not_taken_and_one_below_is_refuted() {
         // Audit 2026-07-15 (pass 2): a corrupted/forged unauthenticated SWIM datagram carrying a
         // self-rumour at incarnation u64::MAX must NOT `u.incarnation + 1` → panic (overflow-checks
         // build: kills the fire-and-forget listener task) or wrap to 0 (release: resets our
-        // refutation power and gets us evicted cluster-wide). Saturating pins us high — degraded but
-        // alive and non-panicking.
+        // refutation power and gets us evicted cluster-wide). Nobody takes it, so the victim stays what it was and the others keep it.
         let mut m = SwimMembership::new(id(1));
         let now = Instant::now();
-        let effect = m.apply(&suspect(1, u64::MAX), now); // must not panic
-        assert_eq!(effect, ApplyEffect::RefutedSelf(u64::MAX));
-        assert_eq!(m.self_incarnation(), u64::MAX, "must saturate, not wrap to 0");
+        let mut other = SwimMembership::new(id(2));
+        other.apply(&alive(1, 0), now);
+        for rumour in [suspect(1, u64::MAX), dead(1, u64::MAX)] {
+            assert_eq!(m.apply(&rumour, now), ApplyEffect::None, "must not panic");
+            assert_eq!(other.apply(&rumour, now), ApplyEffect::None);
+            assert!(other.alive_members().contains(&id(1)));
+        }
+        assert_eq!(m.self_incarnation(), 0);
+        // One below it takes, and refutes: its answer wins at the one that believed the rumour.
+        assert_eq!(other.apply(&dead(1, u64::MAX - 1), now), ApplyEffect::BecameDead(id(1)));
+        assert_eq!(m.apply(&dead(1, u64::MAX - 1), now), ApplyEffect::RefutedSelf(u64::MAX));
+        assert_eq!(other.apply(&alive(1, m.self_incarnation()), now), ApplyEffect::BecameAlive(id(1)));
     }
 
     #[test]

@@ -897,7 +897,8 @@ pub async fn run_peer_writer(
                 tls_connect(s, &peer, &tls).await.map_err(|e| {
                     cut.store(cut_off(e.kind()), std::sync::atomic::Ordering::Relaxed);
                     nobody.store(cut_off(e.kind()) && !cut_before, std::sync::atomic::Ordering::Relaxed);
-                    format!("TLS handshake to {peer} failed: {e}")
+                    let hint = if cut_off(e.kind()) { ". It closed the connection without an answer, as a node that is stopping does, or one without [tls]" } else { "" };
+                    format!("TLS handshake to {peer} failed: {e}{hint}")
                 })
             };
             // `None`: shutdown or eviction interrupted the connect, with the frame in hand never sent (row 7).

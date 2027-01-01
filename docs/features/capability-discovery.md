@@ -33,6 +33,8 @@ This feature is turned on in code, on the agent's [`capabilities`](../../src/age
   demand-driven provisioning can answer. Two requirements of one name on a node publish one record: it stays, with its
   opacity, until the last of them drops; with different filters it carries the newest one's, and a unit that gives
   one name two different filters is refused by a stem and by `units/declare` ([§137](../guide/deprecations.md)).
+- `authorized_callers` on an advertisement, in code or in `POST /gateway/capability/advertise`, decides who finds the capability and not who may call it: whoever knows the
+  provider can call it. The application that serves it checks its callers itself, as [`request_authorized`](../../src/agent/gateway_caller.rs) does for a provider in Rust.
 - A unit file's `[[capability]]` declares the same advertisement for `wire-check` and a stem.
 - `test_wsd_capability_authz_routes_around_unauthorized_advertiser`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a second node resolves both providers' advertisements across the mesh before a policy narrows them.

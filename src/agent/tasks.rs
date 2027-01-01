@@ -1891,8 +1891,19 @@ async fn serve_inbound(
     // The handshake is bounded (row B): before, a socket that connected and never completed TLS held
     // its permit for as long as it stayed open. A real-socket deadline, outside the replay kernel like
     // the socket (inventory §2.4).
-    let gs = match time::timeout(handshake, tls_accept(socket, &tls)).await {
-        Ok(Ok(gs)) => gs,
+    let speaks_tls = tls.is_some();
+    let accept = async {
+        // A TLS connection begins with a handshake record, type 22. A frame does not: its first byte is the highest of a length
+        // that no frame has.
+        let mut first = [0u8; 1];
+        if speaks_tls && socket.peek(&mut first).await? == 1 && first[0] != mycelium_core::connection::TLS_HANDSHAKE {
+            return Ok(None);
+        }
+        tls_accept(socket, &tls).await.map(Some)
+    };
+    let gs = match time::timeout(handshake, accept).await {
+        Ok(Ok(None)) => { ctx.task_ctx.transport_bounds.note_other_mode(peer_addr, false); return; }
+        Ok(Ok(Some(gs))) => gs,
         Ok(Err(e)) => { warn!("TLS accept from {}: {}", peer_addr, e); return; }
         Err(_) => {
             ctx.task_ctx.transport_bounds.count_inbound_timeout();

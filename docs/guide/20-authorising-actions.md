@@ -589,7 +589,7 @@ limit or a shorter window.
 scope and state — seats held, or the sum and its publishers — and an admitted call's seat (`slot`, seat number,
 fencing token, lease expiry).
 
-**An evaluator that wraps another** forwards `history_request`, `evaluate_with_history` and `fleet_counters` as well as
+**An evaluator that wraps another** forwards `history_request`, `evaluate_with_history`, `counts_at` and `fleet_counters` as well as
 `evaluate`; one that does not hides the inner request, and its limited rules decide `Indeterminate`.
 
 ## Deciding where data may go: inference routing as policy

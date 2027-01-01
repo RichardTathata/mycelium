@@ -34,6 +34,38 @@ async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
     cond()
 }
 
+/// Start a stem as the container `name`, on the demo's network, which is private: so it is told that gossip without certificates is meant there, as the
+/// compose file tells the others.
+fn run_stem(name: &str, ip: &str, docker: &[&str], stem: &[&str]) -> std::io::Result<()> {
+    let st = std::process::Command::new("docker")
+        .args(["run", "-d", "--name", name, "--network", "mycelium-stem-net", "--ip", ip, "-e", "GOSSIP_ALLOW_PLAINTEXT_MESH=1"])
+        .args(docker)
+        .arg("mycelium-stem:test")
+        .args(stem)
+        .args(["--host", ip, "-p", "57000", "--tick-ms", "300"])
+        .status()?;
+    assert!(st.success(), "docker run {name}");
+    Ok(())
+}
+
+/// [`wait_until`] for what the container `name` is to bring about. A container that has ended is not waited for, and if it does not come, its log says why.
+async fn wait_for_stem(name: &str, secs: u64, what: &str, mut cond: impl FnMut() -> bool) {
+    let ended = || {
+        let out = std::process::Command::new("docker").args(["inspect", "-f", "{{.State.Running}}", name]).output();
+        out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    while !cond() {
+        let gone = ended();
+        if gone || std::time::Instant::now() >= deadline {
+            println!("── the log of {name} ──");
+            let _ = std::process::Command::new("docker").args(["logs", "--tail", "60", name]).status();
+            panic!("{what}: {}", if gone { format!("{name} has ended") } else { format!("not within {secs} s") });
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 fn live_optimizers(agent: &GossipAgent) -> Vec<NodeId> {
     let mut ids: Vec<NodeId> = agent
         .capabilities()
@@ -67,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = std::env::var("STEM_DRIVER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port: u16 = std::env::var("STEM_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57000);
     let mut cfg = GossipConfig::default();
+    cfg.apply_env_overrides()?;
     cfg.bind_address = host.clone();
     cfg.bind_port = port;
     let agent = Arc::new(GossipAgent::new(NodeId::new(&host, port)?, cfg));
@@ -172,15 +205,10 @@ async fn wave3(
     let c_ip = std::env::var("STEM_PROVIDER_C_IP").unwrap_or_else(|_| "172.40.0.14".into());
     let c_node = NodeId::new(&c_ip, 57000)?;
     println!("[phase 4] incumbent(s): {}; provider-c comes online …", incumbents.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
-    let st = std::process::Command::new("docker")
-        .args(["run", "-d", "--name", "mycelium-stem-provider-c", "--network", "mycelium-stem-net", "--ip", &c_ip,
-               "-v", "mycelium-stem-lib:/lib", "mycelium-stem:test",
-               "--units", "/repo/examples/units/provisioning/provider-c.toml", "--library", "/lib",
-               "--host", &c_ip, "-p", "57000", "-r", &format!("{}:57000", std::env::var("STEM_DRIVER_HOST").unwrap_or_default()),
-               "--tick-ms", "300"])
-        .status()?;
-    assert!(st.success(), "docker run provider-c");
-    assert!(wait_until(60, || agent.peers().contains(&c_node)).await, "provider-c peers");
+    run_stem("mycelium-stem-provider-c", &c_ip, &["-v", "mycelium-stem-lib:/lib"],
+        &["--units", "/repo/examples/units/provisioning/provider-c.toml", "--library", "/lib",
+          "-r", &format!("{}:57000", std::env::var("STEM_DRIVER_HOST").unwrap_or_default())])?;
+    wait_for_stem("mycelium-stem-provider-c", 60, "provider-c peers", || agent.peers().contains(&c_node)).await;
 
     // The agent's proposal: the bytes into the library (blobs only — the manifest is the
     // operator's), the signed proposed line into the catalogue.
@@ -291,16 +319,12 @@ async fn catalog(agent: Arc<GossipAgent>) -> Result<(), Box<dyn std::error::Erro
     println!("[phase 4] killing the librarian ({librarian}); the installer's cache is the only holder left …");
     let st = std::process::Command::new("docker").args(["kill", &librarian]).status()?;
     assert!(st.success(), "docker kill {librarian}");
-    let st = std::process::Command::new("docker")
-        .args(["run", "-d", "--name", "mycelium-stem-late", "--network", "mycelium-stem-net", "--ip", &late_ip,
-               "mycelium-stem:test", "--units", "/repo/examples/units/catalog/late.toml",
-               "--host", &late_ip, "-p", "57000", "-r", &format!("{installer_ip}:57000"), "--tick-ms", "300"])
-        .status()?;
-    assert!(st.success(), "docker run the late stem");
+    run_stem("mycelium-stem-late", &late_ip, &[],
+        &["--units", "/repo/examples/units/catalog/late.toml", "-r", &format!("{installer_ip}:57000")])?;
     println!("[phase 5] a late stem joined at {late_ip}, wanting a second optimizer");
     let late_node = NodeId::new(&late_ip, 57000)?;
-    assert!(wait_until(120, || live_optimizers(&agent).contains(&late_node)).await,
-        "the late joiner must install route/optimize from the installer's peer cache");
+    wait_for_stem("mycelium-stem-late", 120, "the late joiner must install route/optimize from the installer's peer cache",
+        || live_optimizers(&agent).contains(&late_node)).await;
     let out = optimize(&agent, &late_node, Bytes::from_static(b"late route")).await?;
     assert_eq!(out.as_ref(), b"late route");
     println!("[late] joined after the origin died — installed from a peer cache and ran it");
@@ -437,15 +461,10 @@ async fn reheal_deploy(agent: Arc<GossipAgent>) -> Result<(), Box<dyn std::error
     println!("[app] the origin speaks: “{}”", first.output.trim());
 
     // The survivor joins late: the floor is met, so it idles.
-    let st = std::process::Command::new("docker")
-        .args(["run", "-d", "--name", "mycelium-stem-survivor", "--network", "mycelium-stem-net", "--ip", &survivor_ip,
-               "-v", "mycelium-stem-lib:/lib", "-e", "OLLAMA_HOST=http://172.40.0.56:11434", "mycelium-stem:test",
-               "--units", "/repo/examples/units/reheal_deploy/survivor.toml", "--library", "/lib",
-               "--host", &survivor_ip, "-p", "57000", "-r", &format!("{}:57000", std::env::var("STEM_DRIVER_HOST").unwrap_or_default()),
-               "--tick-ms", "300"])
-        .status()?;
-    assert!(st.success(), "docker run the survivor");
-    assert!(wait_until(60, || agent.peers().contains(&survivor)).await, "the survivor peers");
+    run_stem("mycelium-stem-survivor", &survivor_ip, &["-v", "mycelium-stem-lib:/lib", "-e", "OLLAMA_HOST=http://172.40.0.56:11434"],
+        &["--units", "/repo/examples/units/reheal_deploy/survivor.toml", "--library", "/lib",
+          "-r", &format!("{}:57000", std::env::var("STEM_DRIVER_HOST").unwrap_or_default())])?;
+    wait_for_stem("mycelium-stem-survivor", 60, "the survivor peers", || agent.peers().contains(&survivor)).await;
     println!("[app] the survivor joined and idles — one deployment is the floor, and the origin holds it");
 
     println!("[app] killing the origin ({origin_name}) …");

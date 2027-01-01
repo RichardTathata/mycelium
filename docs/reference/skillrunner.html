@@ -426,17 +426,19 @@ cargo run --example invoke_skill<div class="lang-tag">sh</div></pre>
       <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
       <tbody>
         <tr><td><code>bind_address</code></td><td>string</td><td><code>"127.0.0.1"</code></td><td>IP address to bind the gossip TCP port</td></tr>
+        <tr><td><code>advertise_address</code></td><td>string</td><td>—</td><td>The address the others reach this node at. Required where <code>bind_address</code> is <code>0.0.0.0</code></td></tr>
         <tr><td><code>bind_port</code></td><td>integer</td><td><span class="req">required</span></td><td>Gossip TCP port. Must be unique per process on a machine</td></tr>
         <tr><td><code>bootstrap_peers</code></td><td><code>["ip:port"]</code></td><td><code>[]</code></td><td>Known peers for initial cluster discovery. Empty = standalone node</td></tr>
         <tr><td><code>http_port</code></td><td>integer</td><td>—</td><td>Enables the embedded HTTP gateway (MCP bridge, SSE, KV API)</td></tr>
         <tr><td><code>[node.persistence]</code></td><td>section</td><td>—</td><td>Enables WAL + snapshot KV durability</td></tr>
-        <tr><td><code>[node.tls]</code></td><td>section</td><td>—</td><td>Enables mutual TLS. Auto-generates certs if paths omitted</td></tr>
+        <tr><td><code>[node.tls]</code></td><td>section</td><td>—</td><td>Enables mutual TLS. Auto-generates certs if paths omitted. Without it the runner starts only where <code>bind_address</code> and every bootstrap peer are on loopback</td></tr>
+        <tr><td><code>allow_plaintext_mesh</code></td><td>bool</td><td><code>false</code></td><td>Starts a mesh beyond this machine without <code>[node.tls]</code>, for a network that is itself the boundary</td></tr>
       </tbody>
     </table>
   </div>
 
   <pre><span class="toml-hdr">[node]</span>
-<span class="toml-key">bind_address</span>    = <span class="toml-str">"0.0.0.0"</span>
+<span class="toml-key">bind_address</span>    = <span class="toml-str">"10.0.0.3"</span>
 <span class="toml-key">bind_port</span>       = <span class="toml-num">7947</span>
 <span class="toml-key">bootstrap_peers</span> = [<span class="toml-str">"10.0.0.1:7946"</span>, <span class="toml-str">"10.0.0.2:7946"</span>]
 <span class="toml-key">http_port</span>       = <span class="toml-num">9000</span>  <span class="toml-cmt"># optional HTTP gateway</span>
@@ -501,7 +503,7 @@ cargo run --example invoke_skill<div class="lang-tag">sh</div></pre>
 
 <span class="toml-hdr">[capability.policy]</span>
 <span class="toml-key">max_concurrent</span>     = <span class="toml-num">2</span>               <span class="toml-cmt"># reject beyond this; "skill saturated"</span>
-<span class="toml-key">authorized_callers</span> = [<span class="toml-str">"orchestrator"</span>] <span class="toml-cmt"># empty = open; enforced under `compliance` (verified caller NodeId or role)</span>
+<span class="toml-key">authorized_callers</span> = [<span class="toml-str">"orchestrator"</span>] <span class="toml-cmt"># empty = open; a runner built without `compliance` refuses a list (verified caller NodeId or role)</span>
 
 <span class="toml-hdr">[capability.platform]</span>
 <span class="toml-key">requires</span> = [<span class="toml-str">"gpu"</span>]  <span class="toml-cmt"># advertised as attribute "requires.gpu = true"</span><div class="lang-tag">toml</div></pre>

@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(unix)]
         let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         tracing::info!(units = %units_path, "SIGHUP re-reads the unit file and applies each activation's egress hosts");
-        let node = NodeId::new(&config.bind_address, config.bind_port)?;
+        let node = config.node_id()?;
         let agent = Arc::new(GossipAgent::new(node, config));
         // A3: the gateway publish route, before start(), from the hosts table's trusted keys.
         #[cfg(feature = "gateway")]

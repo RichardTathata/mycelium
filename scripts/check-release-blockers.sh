@@ -283,7 +283,7 @@ PY
   local rb='cargo build --release --locked --bin mycelium --features "$NODE_FEATURES"'
   evade() {
     tree "$1"
-    plant_in "$1" Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+    plant_in "$1" Cargo.toml 'default = ["cli", "gateway", "consensus", "tls"]' 'default = ["cli", "gateway", "consensus", "tls"]
 shipped = ["provisional-consent-grade"]'
     plant_in "$1" .github/workflows/release.yml "$2" "$3"
     refused "$1" "$4"
@@ -311,7 +311,7 @@ shipped = ["provisional-consent-grade"]'
   evade sub-var "$rb" "B=build; cargo \$B $rs" "(3) the subcommand in a variable"
   evade args-var "$rb" 'ARGS="--features cli,shipped"; cargo build --release --locked --bin mycelium $ARGS' "(3) the flags in a variable"
   tree exec-form
-  plant_in exec-form Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+  plant_in exec-form Cargo.toml 'default = ["cli", "gateway", "consensus", "tls"]' 'default = ["cli", "gateway", "consensus", "tls"]
 shipped = ["provisional-consent-grade"]'
   plant_in exec-form docker/Dockerfile.node 'ARG TARGETARCH' 'ARG TARGETARCH
 RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,shipped"]'
@@ -349,12 +349,12 @@ RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,ship
   # The dev-dependency's features moved onto the normal dependency: no release file names it, the feature graph does.
   tree t-normal-dep; plant_in t-normal-dep Cargo.toml 'mycelium-core = { path = "mycelium-core" }' 'mycelium-core = { path = "mycelium-core", features = ["test-support"] }'; refused t-normal-dep "a normal dependency enabling mycelium-core/test-support"
   tree t-hidden
-  plant_in t-hidden Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+  plant_in t-hidden Cargo.toml 'default = ["cli", "gateway", "consensus", "tls"]' 'default = ["cli", "gateway", "consensus", "tls"]
 shipped = ["mycelium-core/test-support"]'
   plant_in t-hidden .github/workflows/release.yml "$rb" "${rb%\"}"',shipped"'
   refused t-hidden "a release build whose feature list adds a feature that reaches mycelium-core/test-support"
   tree t-core-default; plant_in t-core-default mycelium-core/Cargo.toml 'default = []' 'default = ["test-support"]'; refused t-core-default "a published crate's default enabling test-support"
-  tree t-root-default; plant_in t-root-default Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus", "fuzz-internals"]'; refused t-root-default "mycelium's default enabling fuzz-internals"
+  tree t-root-default; plant_in t-root-default Cargo.toml 'default = ["cli", "gateway", "consensus", "tls"]' 'default = ["cli", "gateway", "consensus", "tls", "fuzz-internals"]'; refused t-root-default "mycelium's default enabling fuzz-internals"
   tree t-model; plant_in t-model mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/model-internals", "dep:tracing-subscriber"'; refused t-model "a release feature that enables mycelium/model-internals"
   # mycelium-core carries its own docs.rs table (#1023): plant into it; a second table would be invalid TOML and "refuse" by crashing.
   tree t-docs-rs; plant_in t-docs-rs mycelium-core/Cargo.toml 'features = ["tls", "metrics", "compliance"]' 'features = ["tls", "metrics", "compliance", "test-support"]'; refused t-docs-rs "docs.rs building mycelium-core with test-support"

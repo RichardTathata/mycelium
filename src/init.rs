@@ -59,6 +59,18 @@ pub const TEMPLATES: &[Template] = &[
         ],
     },
     Template {
+        name: "lan-fleet",
+        about: "No program: the published node on several machines, each connection mutual TLS — a script makes the CA, \
+                a certificate for each node and its configuration from a list of addresses",
+        files: &[
+            file!("lan-fleet", ".gitignore"),
+            file!("lan-fleet", "README.md"),
+            file!("lan-fleet", "nodes.conf"),
+            file!("lan-fleet", "node.toml"),
+            file!("lan-fleet", "fleet.sh"),
+        ],
+    },
+    Template {
         name: "two-domains",
         about: "Rust: two fleets of two nodes, each its own domain under secure-multi-domain — certificates issued \
                 off-node, named tokens, egress lists naming the partner, a pinned key each way — calling each other \

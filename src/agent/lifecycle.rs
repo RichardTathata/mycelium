@@ -49,6 +49,10 @@ pub(crate) static TEST_AFTER_STATE_TAKEN: std::sync::LazyLock<papaya::HashMap<St
 pub(crate) static TEST_BEFORE_COMMIT: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// What a node keeps in its own directory, `<base_path>/<node>/`, by the directory's name: the KV's log and snapshot, and the journals of
+/// `audit`, `declared_authority`, `call_journal`, `grant_journals` and `own_heads`.
+const NODE_DIRS: &[&str] = &["kv", "audit", "authority", "calls", "grants", "knowledge"];
+
 /// What [`GossipAgent::start_prepare`] hands [`GossipAgent::start_commit`]: the bound ports, the WAL writer that passed
 /// its startup snapshot, the loaded identity and the bulk client — everything that could refuse, resolved.
 pub(super) struct Prepared {
@@ -226,7 +230,8 @@ impl GossipAgent {
         // parsed, validated and ignored, so a node with no positional token served every gateway
         // route to an anonymous caller — the 2.10.0–2.12.0 open gateway, reached by a build
         // instead of a predicate (doc-coverage run 18, 2026-10-02).
-        #[cfg(all(feature = "gateway", not(feature = "compliance")))]
+        // A build without the gateway too: its operator believes that somebody is kept out.
+        #[cfg(not(feature = "compliance"))]
         for (field, set) in [
             ("gateway_named_tokens", !self.config.gateway_named_tokens.is_empty()),
             ("gateway_scoped_tokens", !self.config.gateway_scoped_tokens.is_empty()),
@@ -503,6 +508,27 @@ impl GossipAgent {
         if self.config.tls.is_some() {
             super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
         }
+        // The directory under `base_path` that bears this node's name is the node's own, and the start closes all that is in it to
+        // others. One that holds things and nothing of a node's is somebody else's, named by a wrong `base_path`: refused before it
+        // is touched.
+        if let Some(p) = &self.config.persistence {
+            let own = p.base_path.join(self.node_id.to_string());
+            let found = mycelium_core::owner_only::anothers(&own, NODE_DIRS).map_err(|e| GossipError::InvalidField {
+                field: "persistence",
+                reason: format!("the node's directory {} cannot be read: {e}", own.display()),
+            })?;
+            if let Some(name) = found {
+                return Err(GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!(
+                        "{} is there, holds `{}` and nothing that a node writes, so it is not this node's directory, and the \
+                         node would close everything in it to others. Name another `base_path`, or empty the directory",
+                        own.display(),
+                        name.to_string_lossy()
+                    ),
+                });
+            }
+        }
         // A grant journal of Mycelium 2.x refuses here, before anything is opened or written: what it remembers is never
         // dropped quietly.
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -542,20 +568,142 @@ impl GossipAgent {
                 });
             }
         }
+        // Plaintext gossip has no identity and no authentication: whoever reaches the port is a member. On one machine
+        // that is a development node, and one line says it; beyond it the node is refused by name unless the
+        // configuration says it is meant.
+        match super::guarantee::mesh_exposure(&self.config) {
+            super::guarantee::MeshExposure::Refused(out) => {
+                return Err(GossipError::InvalidField {
+                    field: "tls",
+                    reason: format!(
+                        "this node's mesh would reach beyond this host in plaintext ({out}): whoever can reach the \
+                         gossip port would be a member, and would read and write what members do. {}, keep \
+                         `bind_address` and every bootstrap peer on loopback, or set `allow_plaintext_mesh = true` \
+                         (GOSSIP_ALLOW_PLAINTEXT_MESH=1) where the network itself is the boundary",
+                        if cfg!(feature = "tls") {
+                            "Make a CA with `mycelium tls ca` and a certificate for each node with `mycelium tls issue`, \
+                             and name the three files in [tls] (in a container: GOSSIP_TLS_CA_CERT_PEM, \
+                             GOSSIP_TLS_CERT_PEM and GOSSIP_TLS_KEY_PEM, and GOSSIP_TLS_AUTO_CERT_DIR for a directory \
+                             the node may write to)"
+                        } else {
+                            "Build with the `tls` feature, which this build lacks, and configure [tls]"
+                        },
+                    ),
+                });
+            }
+            super::guarantee::MeshExposure::Waived(out) => {
+                tracing::warn!(
+                    "start: allow_plaintext_mesh is set — gossip is plaintext and unauthenticated beyond this host \
+                     ({out}), so whoever can reach the gossip port is a member. Use this only where the network itself \
+                     is the boundary; configure [tls] to close it. A node that has [tls] is no member of this mesh: \
+                     each closes the other's connections."
+                );
+            }
+            super::guarantee::MeshExposure::Loopback => {
+                tracing::info!("start: no [tls] — gossip is plaintext and stays on this host (loopback only)");
+            }
+            super::guarantee::MeshExposure::Tls => {}
+        }
+        if let Some(why) = super::guarantee::may_need_memory(&self.task_ctx) {
+            tracing::warn!("start: {why}");
+        }
+        // The node's name: an address of its own, never every interface's.
+        let named = self.config.node_id()?;
+        if self.node_id != named {
+            return Err(GossipError::NodeIdMismatch { node_id: self.node_id.to_string(), bind_addr: named.to_string() });
+        }
+        // Known by a loopback address, every other machine would dial itself.
+        let reaches = |ip: IpAddr| !ip.to_canonical().is_loopback();
+        if self.config.advertise_address.is_some() && !reaches(named.to_socket_addr().ip()) {
+            let out = if !super::guarantee::binds_loopback_only(&self.config.bind_address) {
+                Some(format!("it listens on `{}`", self.config.bind_address))
+            } else {
+                self.config.bootstrap_peers.iter().find(|p| reaches(p.to_socket_addr().ip())).map(|p| format!("its bootstrap peer `{p}` is there"))
+            };
+            if let Some(out) = out {
+                return Err(GossipError::InvalidField {
+                    field: "advertise_address",
+                    reason: format!(
+                        "the node would be known as `{named}`, a loopback address, to nodes on other hosts ({out}), and each would dial \
+                         itself. Set it to the address the others reach this node at"
+                    ),
+                });
+            }
+        }
+        // The electorate settings bind a build that has consensus; on another they would be read and nothing would vote, lock or elect.
+        #[cfg(not(feature = "consensus"))]
+        for (field, set) in [("consensus_require_electorate", self.config.consensus_require_electorate), ("consensus_electorate", self.config.consensus_electorate.is_some())] {
+            if set {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: "it binds locks, elections and consistent writes, which only a build with the `consensus` feature has. \
+                             Build with it, or remove the setting"
+                        .into(),
+                });
+            }
+        }
+        // Settings of the provider's enforcement and of call mandates, which a build without `gateway` and `tls` does not have,
+        // and mandates, which a node without an identity cannot sign: each would be read and nothing would come of it.
+        #[cfg(not(all(feature = "gateway", feature = "tls")))]
+        for (field, set) in [("protected_rpc_kinds", !self.config.protected_rpc_kinds.is_empty()), ("gateway_mint_call_mandates", self.config.gateway_mint_call_mandates)] {
+            if set {
+                return Err(GossipError::InvalidField {
+                    field,
+                    reason: "a provider's checks and call mandates exist only in a build with the `gateway` and `tls` features; on \
+                             this one the work would run unchecked where it is done. Build with both, or remove the setting"
+                        .into(),
+                });
+            }
+        }
+        if self.config.gateway_mint_call_mandates && self.config.tls.is_none() {
+            return Err(GossipError::InvalidField {
+                field: "gateway_mint_call_mandates",
+                reason: "a call mandate is signed with the node's identity, and this node has no [tls]: no call would carry one, and \
+                         none could be cancelled by it. Configure [tls], or remove the setting"
+                    .into(),
+            });
+        }
+        // A node whose word others act on after it has restarted must remember what it said.
+        if let Some(why) = super::guarantee::needs_memory(&self.task_ctx) {
+            return Err(GossipError::InvalidField {
+                field: "persistence",
+                reason: format!(
+                    "this node needs [persistence]: {why}. Give it a directory of its own that outlives a restart: \
+                     `[persistence]` with `base_path = \"/var/lib/mycelium\"`"
+                ),
+            });
+        }
         // `/a2a` admits an absent bearer as anonymous and drops a present bearer's scopes, so a
         // configured token does not gate it; only an attached evaluator stands between an anonymous
         // caller and skill dispatch. Said here, at start, so attach order cannot make it spurious.
+        // Beyond loopback that is a door for anyone who can reach the port, so it is refused there, and only the open
+        // gateway's own waiver lets it through: a token does not close this route.
         #[cfg(feature = "a2a")]
-        for exposed in [self.a2a_dispatch_is_anonymous()] {
-            if exposed {
-                tracing::warn!(
-                    "start: /a2a is mounted with NO action evaluator. A gateway bearer does not gate \
-                     this route (an absent bearer is anonymous, a present one's scopes are dropped), \
-                     so an ANONYMOUS caller reaches skill dispatch. Attach an evaluator \
-                     (`[authority]`, or `with_action_evaluator` in code) or do not expose this node beyond a \
-                     trusted network."
-                );
+        if self.a2a_dispatch_is_anonymous() {
+            if self.config.http_port.is_some()
+                && !super::guarantee::binds_loopback_only(&self.config.http_addr)
+                && !self.config.gateway_allow_unauthenticated
+            {
+                return Err(GossipError::InvalidField {
+                    field: "gateway_a2a",
+                    reason: format!(
+                        "/a2a would be served on `{}`, which is not a loopback address, with no action evaluator: an \
+                         absent bearer is anonymous there and a present one's scopes are dropped, so a token does not \
+                         close it and anyone who can reach the port could run this node's skills. Attach an evaluator \
+                         before the start (`[authority]`, or `with_action_evaluator` in code), bind `http_addr` to \
+                         loopback, do not serve /a2a, or set `gateway_allow_unauthenticated = true` \
+                         (GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED=1) where something in front of the port is the boundary",
+                        self.config.http_addr,
+                    ),
+                });
             }
+            tracing::warn!(
+                "start: /a2a is mounted with NO action evaluator. A gateway bearer does not gate \
+                 this route (an absent bearer is anonymous, a present one's scopes are dropped), \
+                 so an ANONYMOUS caller reaches skill dispatch. Attach an evaluator \
+                 (`[authority]`, or `with_action_evaluator` in code) or do not expose this node beyond a \
+                 trusted network."
+            );
         }
         // An open gateway where it is reachable (plan `post-360-hardening.md` row P1). With no credential
         // model every gateway route answers an anonymous caller; on loopback that is a development node,
@@ -588,6 +736,25 @@ impl GossipAgent {
                 );
             }
             _ => {}
+        }
+        // What is no reason to refuse and is easily not seen: bearers that cross the network in the clear, and credentials on
+        // a node that may send them anywhere.
+        #[cfg(feature = "gateway")]
+        {
+            let c = &self.config;
+            if c.http_port.is_some() && c.gateway_tls.is_none() && !super::guarantee::binds_loopback_only(&c.http_addr) {
+                tracing::warn!(
+                    http_addr = %c.http_addr,
+                    "start: the gateway answers in plaintext HTTP beyond this host, so a bearer token can be read on the way. \
+                     Configure [gateway_tls], or put a proxy that ends TLS in front of it on this host."
+                );
+            }
+            if !c.egress_credentials.is_empty() && c.egress.allow_hosts.is_empty() {
+                tracing::warn!(
+                    "start: credentials are bound for outbound calls and `egress.allow_hosts` is empty, so this node may reach \
+                     any host. Name the hosts it needs."
+                );
+            }
         }
         // Adopter-surface Y5: a provider checks a protected kind under its own name, so a kind named as one of the
         // operations the exposure policy never holds would be exempt from it at the provider.
@@ -696,8 +863,8 @@ impl GossipAgent {
         if let Some(why) = super::gateway_caller::issuer_of_another_node(&self.config, &self.node_id) {
             tracing::warn!("start: {why}");
         }
-        // The bind address and the node id, checked with the rest of the configuration — before the state or the
-        // boundary is touched (#1069's review, finding 5).
+        // The bind address, checked with the rest of the configuration — before the state or the boundary is touched (#1069's
+        // review, finding 5). The node id was checked in `preflight()`.
         let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
             GossipError::InvalidField {
                 field:  "bind_address",
@@ -705,12 +872,6 @@ impl GossipAgent {
             }
         })?;
         let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
-        if self.node_id.to_socket_addr() != bind_addr {
-            return Err(GossipError::NodeIdMismatch {
-                node_id:   self.node_id.to_string(),
-                bind_addr: bind_addr.to_string(),
-            });
-        }
         // I5: a verifying node fetches its IdP's keys now, so they are held before the first exchanged token arrives —
         // here, not in `preflight()`, which `mycelium doctor` runs without starting the node (#759's confirm round, N2).
         #[cfg(feature = "compliance")]
@@ -1780,6 +1941,11 @@ impl GossipAgent {
         // Closure plan C5 on the UDP path: SWIM never probes, relays for or re-admits a removed
         // member (#801's review, F2).
         state.set_removed(Arc::clone(&self.task_ctx.removed));
+        // A datagram does not prove who sent it. With [tls], who is of the fleet is known by its certificate record.
+        if self.config.tls.is_some() {
+            let core = Arc::clone(&self.task_ctx.core);
+            state.set_member(move |node| !core.trusted_keys(node).is_empty());
+        }
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
         state.set_transport_bounds(Arc::clone(&self.task_ctx.transport_bounds));

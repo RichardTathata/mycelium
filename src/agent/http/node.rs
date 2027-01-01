@@ -682,13 +682,14 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { None }
     };
     // The acceptor's memory guard (`acceptor_guard`): persistence refusals, an empty store, forgotten promises.
-    let acceptor_guard: [Option<(&'static str, u64)>; 3] = {
+    let acceptor_guard: [Option<(&'static str, u64)>; 4] = {
         #[cfg(feature = "consensus")]
         { [Some(("electorate_persistence_refused", crate::electorate_persistence_refused())),
            Some(("acceptor_memory_empty_for_electorate", crate::acceptor_memory_empty_for_electorate())),
-           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten()))] }
+           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten())),
+           Some(("consensus_votes_without_persistence", crate::consensus_votes_without_persistence()))] }
         #[cfg(not(feature = "consensus"))]
-        { [None, None, None] }
+        { [None, None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
 }

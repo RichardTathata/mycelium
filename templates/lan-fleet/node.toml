@@ -1,0 +1,20 @@
+# One node of the fleet. `bash fleet.sh setup` fills in what stands between @ signs and writes one copy per node, beside
+# its certificate; the node runs in that directory. `mycelium doctor node.toml` there says what start() would do.
+bind_address = "@ADDRESS@"
+bind_port = @PORT@
+bootstrap_peers = [@PEERS@]
+# The HTTP gateway, for programs on the node's own machine: it stays on loopback, and a request shows the token.
+http_port = @HTTP_PORT@
+gateway_auth_token = "@TOKEN@"
+
+# Every connection is mutual TLS: a node is a member when this fleet's CA issued its certificate. Without this table a
+# node whose address is not loopback refuses to start. The CA's key is not here: it stays where setup ran.
+[tls]
+auto_cert_dir = "tls"
+cert_pem = "tls/@CERT@.cert.pem"
+key_pem = "tls/@CERT@.key.pem"
+
+# What the node has promised and what it holds outlive a restart. One directory for one node.
+[persistence]
+base_path = "data"
+sync_mode = "Flush"
