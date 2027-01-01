@@ -641,3 +641,40 @@ async fn a_node_that_cannot_renew_itself_says_why() {
     assert!(said[1][0].contains("could not") && said[1][0].contains("ca-key.pem") && !said[1][0].contains("tls renew"), "{}", said[1][0]);
     assert!(ends > now + 364 * DAY, "renewed once the key is back");
 }
+
+/// **A clock a year ahead for a while changes nothing at a node whose certificate was issued elsewhere.** It says that the certificate has ended, and
+/// keeps it. Once the clock is right the peer trusts it as before, and its writes arrive: there was nothing to renew.
+#[tokio::test]
+async fn an_issued_certificate_outlasts_a_clock_that_was_ahead() {
+    let dir = fresh("jump");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    let (ib, b) = started(config(alloc_port(), beside(&ca), vec![], None)).await;
+    let port = alloc_port();
+    let node = NodeId::new("127.0.0.1", port).unwrap();
+    let cfg = config(port, issued(&ca, &own, &node, wall_now_ms() + 365 * DAY), vec![ib], None);
+    let (_, n) = started(cfg).await;
+    let before = within(20, || trusts(&b, &n)).await;
+    let (path, record) = (revocation::cert_record_key(&node, &n.identity_public_key().unwrap()), n.task_ctx.tls.get().unwrap().node_record());
+    let file = std::fs::read(own.join("node.cert.pem")).unwrap();
+    let log = crate::test_util::Warnings::capture();
+    step(366 * DAY as i64);
+    renewal::round(&n.task_ctx);
+    let said = log.take();
+    let ahead = trusts(&b, &n);
+    step(0);
+    renewal::round(&n.task_ctx);
+    let after = log.take();
+    let trusted = within(20, || trusts(&b, &n)).await;
+    let _ = n.kv().set("jump/after".to_string(), b"v".to_vec());
+    let wrote = within(20, || b.kv().get("jump/after").is_some()).await;
+    let kept = n.task_ctx.tls.get().unwrap().node_record() == record && std::fs::read(own.join("node.cert.pem")).unwrap() == file;
+    let published = b.kv().get(&path).as_deref() == Some(&record[..]);
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before && !ahead, "setup: {before} {ahead}");
+    assert_eq!(said.iter().filter(|l| l.contains("THIS NODE'S CERTIFICATE ENDED") && l.contains("node.cert.pem")).count(), 1, "{said:?}");
+    assert!(!after.iter().any(|l| l.contains("CERTIFICATE END")), "{after:?}");
+    assert!(kept && published, "CHANGED: {kept} {published}");
+    assert!(trusted && wrote, "LOST after the clock came back: {trusted} {wrote}");
+}
