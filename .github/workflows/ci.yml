@@ -291,6 +291,12 @@ jobs:
       # demonstrates — which is the thing the gallery is a gate on. They are self-contained, take
       # seconds, and exit non-zero if a step panics.
       - run: scripts/example-case.sh cargo run --example receipt_ladder
+      # Signals at each scope, a confirmation that does not come, one order with one driver: each asserted.
+      - run: scripts/example-case.sh cargo run --example ride_share_signals
+      # A fixed list of voters, a leader, a lock and the fence at the resource, over three nodes.
+      - run: scripts/example-case.sh cargo run --example battery_dispatch
+      # The doctor, the nodes' own answers, the decision trace and two fault classes, read from a program.
+      - run: scripts/example-case.sh cargo run --example operators_morning --features tls,metrics
       # Coordination integrity (2026-09-24): the electorate rule, the leadership rung and the
       # fence, as one narrative. Each act asserts, so a regression fails the job rather than
       # printing a nice story about a substrate that no longer behaves that way.

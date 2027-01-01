@@ -135,6 +135,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`distributed_lock`](../docs/develop/agreeing.md#be-alone-with-something) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
 | [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
 | [`semantic_coordination`](../docs/develop/meaning-and-knowledge.md#examples-that-show-this) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
+| [`ride_share_signals`](../docs/examples/ride-share-signals.md) · [src](ride_share_signals.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | ✓ | [✓](units/ride_share_signals/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
 | [`llm_agent`](../docs/develop/a-fleet-that-grows.md#examples-that-show-this) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
 | [`coordinator_comparison`](../docs/plans/three_arm_workdist.md#outcome-metrics-decision-level-metrics-deliberately-absent) · [src](coordinator_comparison.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |
@@ -142,6 +143,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`three_node_demo`](chat/README.md#how-to-run) · [src](three_node_demo.rs) ★ | ● | ● | ● | ● | Adv | Web | real | · | · | ✓ | [✓](units/three_node_demo/) |
 | [`ops_console`](ops_console/README.md#how-to-run) · [src](ops_console) † | ○ | ○ | ○ | ○ | Adv | Web | · | · | · | · | · |
 | [`observed_fleet`](ops_console/README.md#how-to-run) · [src](observed_fleet.rs) | ● | · | · | ● | Adv | Web | · | · | ● | ✓ | · |
+| [`operators_morning`](../docs/examples/operators-morning.md) · [src](operators_morning.rs) | ○ | ○ | · | ● | Adv | CLI | · | · | ● | ✓ | [✓](units/operators_morning/) |
 | **The v3 contracts axis** — one decisive demonstration per item | | | | | | | | | | | |
 | [`receipt_ladder`](../docs/guide/18-contracts-and-receipts.md#run-the-ladder) · [src](receipt_ladder.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`replay_a_bundle`](../docs/guide/19-replay-and-simulation.md#run-it) · [src](../mycelium-sim/examples/replay_a_bundle.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
@@ -164,6 +166,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`eve_fleet_node`](../docs/examples/eve-weather.md) · [src](eve_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | **Coordination & identity integrity** | | | | | | | | | | | |
 | [`coordination_integrity`](../docs/develop/agreeing.md#choose-a-leader) · [src](coordination_integrity.rs) | · | · | ● | ○ | Adv | CLI | · | · | · | ✓ | · |
+| [`battery_dispatch`](../docs/examples/battery-dispatch.md) · [src](battery_dispatch.rs) | ○ | · | ● | · | Adv | CLI | · | · | · | ✓ | · |
 | [`coordinator_by_accretion`](../docs/examples/coordinator-by-accretion.md) · [src](coordinator_by_accretion.rs) | · | · | ○ | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) · [src](coordination_viz.rs) | · | · | ○ | ● | Adv | Web | · | · | ✓ | · | · |
 | [`identity_one_record`](../docs/guide/09-security.md#identity-proofs-on-by-default-and-what-turning-them-off-means) · [src](identity_one_record.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
