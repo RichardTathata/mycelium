@@ -1309,14 +1309,20 @@ mod tests {
                 assert!(matches!(c.verdict, Verdict::Rejected { .. }), "{kind:?}: disowned: {c:?}");
             }
             let basis = w.says(RecordKind::Observation, 1_000, LinkKind::Adopts, &target_id(&provider));
-            let withdrawal = w.says(RecordKind::Claim, 1_500, LinkKind::Retracts, basis.id());
-            for (link, out) in [(LinkKind::Supports, Some(Exclusion::WithdrawnUnderStolenKey { by: withdrawal.id().clone() })), (LinkKind::Challenges, None)] {
+            // What rests on a withdrawn basis goes with it; what rests on a replaced one does not, as with any replacement.
+            for (kind, link, stays_out) in [
+                (LinkKind::Retracts, LinkKind::Supports, true),
+                (LinkKind::Retracts, LinkKind::Challenges, false),
+                (LinkKind::Supersedes, LinkKind::Supports, false),
+            ] {
+                let withdrawal = w.says(RecordKind::Claim, 1_500, kind, basis.id());
+                let out = stays_out.then(|| Exclusion::WithdrawnUnderStolenKey { by: withdrawal.id().clone() });
                 let mut store = KnowledgeStore::new();
                 w.put(&mut store, 0, &basis, &w.before());
                 w.put(&mut store, 1, &withdrawal, &w.before());
                 let rests_on_it = SignedRecord::sign(lab(link, basis.id()), &sig::SecretKey::ed25519(&lab_key.0), None).unwrap();
                 store.put_signed(rests_on_it, None, &w.before(), &trusted).unwrap();
-                assert_eq!(read(&store, &provider).excluded.into_iter().map(|e| e.why).next(), out, "{link:?}");
+                assert_eq!(read(&store, &provider).excluded.into_iter().map(|e| e.why).next(), out, "{kind:?} {link:?}");
             }
         }
 
