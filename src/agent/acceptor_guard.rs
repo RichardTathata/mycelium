@@ -38,6 +38,11 @@
 //!    gone for good. `persist_acceptor` writes nothing for a withheld slot, so no answer in flight lands over the
 //!    merged record.
 //!
+//! 4. **Files set aside, no vote at all** ([`GossipAgent::votes_withheld`](crate::GossipAgent::votes_withheld)): under `on_unreadable =
+//!    "quarantine"` a start moves the snapshot and the log aside, and with them every promise and acceptance this node gave. It writes a mark
+//!    in its directory first (`mycelium_core::persistence::withhold_votes`), and while the mark is there it withholds **every** slot, and
+//!    reports no manifest to a successor electorate: its silence about a slot it accepted would read as "nothing accepted". Nothing ends it.
+//!
 //! **What this cannot see** (the limit, stated in §8.5 and `what-is-proven.md`): detection 3 needs the copy to arrive
 //! — a promise whose gossip reached no survivor is forgotten unseen; and it needs to arrive **before** the node answers
 //! a higher ballot for the slot — once the node has promised ballot `b+1` empty-handed, a copy carrying `b` is below
@@ -325,9 +330,19 @@ pub(crate) fn repair_own_record(ctx: &Arc<TaskCtx>, slot: &str, merged: &Accepto
     engine.wal_try(&upd);
 }
 
-/// Whether this node withholds every answer for `slot` (detection 3). Read on every prepare and proposal; empty-set
-/// fast path.
+/// What a node that set its files aside says of a vote.
+const NO_VOTE: &str = "this node takes part in no vote under its name, since a start set its files aside; retire it and take in a new node";
+
+/// Refuses what only a voter may do with an electorate, by name and before anything is sent (detection 4).
+pub(crate) fn may_vote(ctx: &TaskCtx) -> Result<(), super::electorate::ElectorateError> {
+    if ctx.votes_withheld.get().is_some() { return Err(super::electorate::ElectorateError::Refused(NO_VOTE.into())); }
+    Ok(())
+}
+
+/// Whether this node withholds every answer for `slot`: a forgotten promise was detected (detection 3), or the node votes no more at all
+/// (detection 4). Read on every prepare and proposal; empty-set fast path.
 pub(crate) fn withheld(ctx: &TaskCtx, slot: &str) -> bool {
+    if ctx.votes_withheld.get().is_some() { return true; }
     let set = ctx.acceptor_withheld.pin();
     !set.is_empty() && set.contains(slot)
 }
@@ -335,11 +350,15 @@ pub(crate) fn withheld(ctx: &TaskCtx, slot: &str) -> bool {
 /// A proposer's outcome on a withheld slot: a timeout labelled `acceptor_withheld`, nothing more sent. Checked at the
 /// door, at the top of every ballot and before the accept-phase claim (#605's review, finding 5), so a slot withheld
 /// mid-proposal ends it at the next step; `ballots_tried` says how far it got.
-pub(crate) fn withheld_timeout(slot: Arc<str>, ballots_tried: u32, quorum_required: usize) -> crate::consensus::ConsensusResult {
+pub(crate) fn withheld_timeout(ctx: &TaskCtx, slot: Arc<str>, ballots_tried: u32, quorum_required: usize) -> crate::consensus::ConsensusResult {
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_consensus_timeouts_total", "reason" => "acceptor_withheld").increment(1);
-    tracing::warn!(slot = %slot, ballots_tried, "consensus: not proposing — this node withholds every answer for the slot \
-        since a forgotten promise was detected; restart it over the repaired store");
+    if ctx.votes_withheld.get().is_some() {
+        tracing::warn!(slot = %slot, "consensus: not proposing — {NO_VOTE}");
+    } else {
+        tracing::warn!(slot = %slot, ballots_tried, "consensus: not proposing — this node withholds every answer for the slot \
+            since a forgotten promise was detected; restart it over the repaired store");
+    }
     crate::consensus::ConsensusResult::Timeout { slot, ballots_tried, votes_last_ballot: 0, quorum_required }
 }
 

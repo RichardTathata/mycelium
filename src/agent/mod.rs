@@ -1364,6 +1364,8 @@ pub(crate) struct TaskCtx {
     /// retirement and genesis slots, and the verified retirement.
     #[cfg(feature = "consensus")]
     pub(crate) electorate_fences: Arc<papaya::HashMap<Arc<str>, crate::consensus::FenceState>>,
+    /// Why this node takes part in no vote, if it does not ([`GossipAgent::votes_withheld`]). Set at the start, never taken back.
+    pub(crate) votes_withheld: std::sync::OnceLock<String>,
     /// Slots this node's acceptor **withholds every answer for** until the next start: an inbound copy of its own
     /// durable record held a promise or acceptance its memory did not (`acceptor_guard`, forgotten-promise detection).
     /// Lock-free; a pure insert, read on every prepare and proposal.
@@ -2307,6 +2309,7 @@ impl GossipAgent {
             electorate_refused: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
             electorate_fences: Arc::new(papaya::HashMap::new()),
+            votes_withheld: std::sync::OnceLock::new(),
             #[cfg(feature = "consensus")]
             acceptor_withheld: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]

@@ -256,6 +256,7 @@ fn spawn_handler_on(
         electorate_refused: Arc::new(papaya::HashSet::new()),
         #[cfg(feature = "consensus")]
         electorate_fences: Arc::new(papaya::HashMap::new()),
+        votes_withheld: std::sync::OnceLock::new(),
         #[cfg(feature = "consensus")]
         acceptor_withheld: Arc::new(papaya::HashSet::new()),
         #[cfg(feature = "consensus")]
@@ -5971,6 +5972,7 @@ async fn test_subscribe_notified_via_gossip() {
             electorate_refused: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
             electorate_fences: Arc::new(papaya::HashMap::new()),
+            votes_withheld: std::sync::OnceLock::new(),
             #[cfg(feature = "consensus")]
             acceptor_withheld: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
@@ -22012,6 +22014,249 @@ async fn a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided
     assert_eq!(a.consensus().consensus_get("work/x").as_deref(), Some(b"v1".as_slice()));
     assert_eq!(a.system_stats().commit_conflicts, 0, "one value was decided");
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **A node that set its files aside takes part in no vote, so the slot gets no second value** (#1246; `acceptor_guard`, detection 4). {A, B, C} are an
+/// electorate; A and B decide `work/x` = v1, which C never hears. B's snapshot is damaged and B starts again under `quarantine`; nobody tells it
+/// the decision, nor what it had said itself, so nothing else can hold it back. C proposes v2.
+///
+/// B answers nothing, proposes nothing, founds, retires, completes and reports nothing, and is the same after one more start under `refuse`, with
+/// the moved files cleaned up; it still serves the KV. Once C hears A again, v1 stands. Seen failing first: C's v2 was `Committed`.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_set_its_files_aside_takes_part_in_no_vote() {
+    use crate::config::OnUnreadable;
+    use crate::store::FrameView;
+    let (mut agents, mut listeners, _serial) = electorate_mesh(3, |_| {}).await;
+    for n in &agents { n.mesh().join_group("council"); }
+    roster_converges(&agents, "council", &[&agents[0], &agents[1], &agents[2]]).await;
+    declare(&agents[0], "council", false).await.expect("a genesis of three");
+    epoch_converges(&agents, "council", 1).await;
+    let (a_id, b_id, c_id) = (agents[0].node_id().clone(), agents[1].node_id().clone(), agents[2].node_id().clone());
+    let names_slot = |key: &str| key.contains("work/x") || key.contains("work%2Fx");
+    let ballot_key = format!("{}work/x", crate::consensus::consensus_ns::BALLOT);
+    let a_hash = a_id.id_hash();
+    agents[2].task_ctx.kv_state.frame_filter.pin().insert(1, Arc::new(move |v: &FrameView<'_>| match v {
+        FrameView::Kv { key, .. } => *key != ballot_key && names_slot(key),
+        FrameView::Signal { sender, .. } => *sender == a_hash,
+    }));
+    drop(listeners.remove(2));
+    let cfg = ConsensusConfig { phase1_timeout: Duration::from_millis(1500), max_ballots: 2, ..ConsensusConfig::default() };
+    let r = agents[0].consensus().group_propose("council", "work/x", Bytes::from_static(b"v1"), commit_cfg()).await;
+    assert!(matches!(r, ConsensusResult::Committed { .. }), "v1 decided by {{A, B}}: {r:?}");
+    poll_until(|| agents[1].task_ctx.consensus_accepted.pin().get("work/x").is_some_and(|s| s.accepted.is_some()), 20_000).await;
+    assert!(agents[1].task_ctx.consensus_accepted.pin().get("work/x").is_some_and(|s| s.accepted.is_some()), "precondition: B accepted v1");
+    listeners.push(agents[2].consensus().start_consensus_listener(ConsensusConfig::default()));
+
+    let kv = std::env::temp_dir().join(format!("mycelium-electorate-{}", b_id.to_socket_addr().port())).join(b_id.to_string()).join("kv");
+    drop(listeners.remove(1));
+    agents.remove(1).shutdown_with_timeout(Duration::from_secs(5)).await;
+    std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    let start_b = async |on_unreadable: OnUnreadable| {
+        let mut cfg = electorate_cfg(b_id.to_socket_addr().port(), vec![a_id.clone(), c_id.clone()], false);
+        cfg.persistence.as_mut().unwrap().on_unreadable = on_unreadable;
+        let b = GossipAgent::new(b_id.clone(), cfg);
+        b.task_ctx.kv_state.frame_filter.pin().insert(2, Arc::new(move |v: &FrameView<'_>| matches!(v, FrameView::Kv { key, .. } if names_slot(key))));
+        b.start().await.unwrap();
+        b.mesh().join_group("council");
+        b
+    };
+    for (round, setting) in [OnUnreadable::Quarantine, OnUnreadable::Refuse].into_iter().enumerate() {
+        let b = start_b(setting).await;
+        let lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+        agents.push(b);
+        let (a, c, b) = (&agents[0], &agents[1], &agents[2]);
+        roster_converges(&agents, "council", &[a, b, c]).await;
+        epoch_converges(std::slice::from_ref(b), "council", 1).await;
+        // C's second value, on the electorate; then a cluster's vote and a plain group's, where B alone would complete the quorum of two.
+        let r = c.consensus().group_propose("council", "work/x", Bytes::from_static(b"v2"), cfg.clone()).await;
+        assert!(!matches!(r, ConsensusResult::Committed { .. }), "TWICE: round {round}, a second value was decided with B's vote: {r:?}");
+        assert!(b.votes_withheld().is_some_and(|why| why.contains("snapshot.bin")), "round {round}: {:?}", b.votes_withheld());
+        // What the next start names: nothing, once people have cleaned up.
+        let aside = crate::persistence::files_set_aside(&kv);
+        assert_eq!(aside.iter().any(|f| f == "snapshot.bin.unreadable-1"), round == 0, "round {round}: {aside:?}");
+        assert!(b.task_ctx.consensus_accepted.pin().get("work/x").is_none(), "round {round}: B answered");
+        // B's own proposals, for every scope: no promise and no acceptance of its own.
+        let own = |slot: &str| b.task_ctx.consensus_accepted.pin().get(slot).is_some_and(|s| s.promised > 0 || s.accepted.is_some());
+        let r = b.consensus().cluster_propose("own/cluster", Bytes::from_static(b"x"), cfg.clone()).await;
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }) && !own("own/cluster"), "round {round}: {r:?}");
+        let r = b.consensus().group_propose("council", "own/group", Bytes::from_static(b"x"), cfg.clone()).await;
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }) && !own("own/group"), "round {round}: {r:?}");
+        // The electorate's own steps, refused by name before anything is sent.
+        let refused = |r: Result<(), crate::ElectorateError>, what: &str| assert!(matches!(&r, Err(crate::ElectorateError::Refused(w)) if w.contains("no vote")), "round {round}, {what}: {r:?}");
+        b.mesh().join_group("founding");
+        poll_until(|| !crate::agent::helpers::group_members_ctx(&b.task_ctx, "founding").is_empty(), 10_000).await;
+        refused(crate::agent::electorate::declare_outcome(&b.task_ctx, "founding", false, &Default::default()).await.map(|_| ()), "declare");
+        refused(crate::agent::electorate::retire_outcome(&b.task_ctx, "council", "next").await.map(|_| ()), "retire");
+        refused(crate::agent::electorate::drop_outcome(&b.task_ctx, "council", "before", false).await.map(|_| ()), "drop");
+        refused(crate::agent::migration::complete_outcome(&b.task_ctx, "council").await.map(|_| ()), "complete");
+        let engine = crate::agent::electorate::engine(&b.task_ctx);
+        assert!(!engine.close_for_carry(&b.electorate("council").unwrap()).await, "round {round}: B would report a manifest");
+        // It serves the rest.
+        let _ = a.kv().set(format!("served/{round}"), b"v".to_vec());
+        poll_until(|| b.kv().get(&format!("served/{round}")).is_some(), 30_000).await;
+        assert!(b.kv().get(&format!("served/{round}")).is_some(), "round {round}: B serves the KV");
+        drop(lb);
+        agents.remove(2).shutdown_with_timeout(Duration::from_secs(5)).await;
+        // People clean the moved files up; the mark is another file.
+        for f in std::fs::read_dir(&kv).unwrap().flatten() {
+            if f.file_name().to_string_lossy().contains(".unreadable-") { std::fs::remove_file(f.path()).unwrap(); }
+        }
+    }
+    let (a, c) = (&agents[0], &agents[1]);
+    c.task_ctx.kv_state.frame_filter.pin().remove(&1);
+    let _ = c.consensus().group_propose("council", "work/x", Bytes::from_static(b"v2"), commit_cfg()).await;
+    poll_until(|| c.consensus().consensus_get("work/x").as_deref() == Some(b"v1".as_slice()), 60_000).await;
+    assert_eq!(c.consensus().consensus_get("work/x").as_deref(), Some(b"v1".as_slice()), "v1 kept");
+    assert_eq!(a.system_stats().commit_conflicts, 0, "one value was decided");
+    for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **A mark that cannot be read or written refuses the start**, and nothing is moved then. A folder stands where the mark's file would be.
+#[tokio::test]
+async fn a_start_that_cannot_tell_whether_it_may_vote_is_refused() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-no-vote-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(dir.join(crate::persistence::VOTES_WITHHELD)).unwrap();
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(base.clone()));
+    for damaged in [false, true] {
+        if damaged { std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap(); }
+        cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        let e = a.start().await.expect_err("it cannot be told whether the node may vote");
+        assert!(e.to_string().contains(crate::persistence::VOTES_WITHHELD), "{e}");
+        assert!(!damaged || dir.join("snapshot.bin").exists(), "nothing was moved");
+        a.shutdown().await;
+    }
+    assert!(crate::persistence::withhold_votes(&dir, "why").is_err(), "nor can it be written");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **A start that sets files aside keeps what it could read, of both files**, and goes on from the highest stamp among it, so that what the node writes next is
+/// newer than what it wrote before, its clock set back or not. Seen failing first: with a damaged snapshot the log was not opened, however whole it was, and
+/// with a damaged log the clock went on from the wall's.
+#[tokio::test]
+async fn a_start_over_damaged_files_keeps_what_it_read_of_both_and_the_highest_stamp() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use std::io::Write as _;
+    for damaged in ["snapshot.bin", "wal.bin"] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-stamp-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        // A minute ahead, as a clock that is set back a minute afterwards would leave it. In the log alone: taken before the stop writes its snapshot.
+        let written = crate::hlc::pack(a.task_ctx.hlc.decision_now_ms() + 60_000, 0);
+        let entry = crate::framing::SyncEntry { key: "stamp/x".into(), value: Bytes::from_static(b"v"), timestamp: written, is_tombstone: false };
+        a.task_ctx.wal.get().unwrap().append_sync(entry).await.unwrap();
+        let kv = base.join(id.to_string()).join("kv");
+        let log = std::fs::read(kv.join("wal.bin")).unwrap();
+        a.shutdown().await;
+        std::fs::write(kv.join("wal.bin"), &log).unwrap();
+        if damaged == "wal.bin" {
+            let mut wal = std::fs::OpenOptions::new().append(true).open(kv.join("wal.bin")).unwrap();
+            wal.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
+        } else {
+            std::fs::write(kv.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+        }
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("the damaged files are set aside");
+        let (next, why, kept) = (b.task_ctx.hlc.tick(), b.votes_withheld().map(str::to_owned), b.kv().get("stamp/x"));
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(why.as_deref().is_some_and(|w| w.contains(damaged)), "precondition, {damaged}: {why:?}");
+        assert_eq!(kept.as_deref(), Some(&b"v"[..]), "LOST: an entry of a log that reads, {damaged} damaged");
+        assert!(next > written, "BACK: what the node writes next is stamped {next}, before what it wrote, {written}; {damaged} damaged");
+    }
+}
+
+/// **A startup snapshot that fails under `quarantine` leaves a node that votes no more**, whether its log is whole or torn: what it voted now could be lost with
+/// the next start. A folder stands where the snapshot would be written.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_without_its_snapshot_takes_part_in_no_vote() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    for torn in [false, true] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-no-snapshot-{port}"));
+        let kv = base.join(id.to_string()).join("kv");
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::auto();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+        cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+        let a = GossipAgent::new(id.clone(), cfg.clone());
+        a.start().await.unwrap();
+        a.shutdown().await;
+        if torn {
+            let whole = mycelium_core::frames::LOG.frame(&[1; 64]).unwrap();
+            std::fs::write(kv.join("wal.bin"), [std::fs::read(kv.join("wal.bin")).unwrap(), whole[..whole.len() / 2].to_vec()].concat()).unwrap();
+        }
+        let _ = std::fs::remove_file(kv.join("snapshot.tmp"));
+        std::fs::create_dir(kv.join("snapshot.tmp")).unwrap();
+        cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+        let b = GossipAgent::new(id, cfg);
+        b.start().await.expect("it starts without the repair");
+        let (said, marked) = (b.votes_withheld().map(str::to_owned), crate::persistence::votes_withheld(&kv).unwrap());
+        let quick = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_millis(300), ..ConsensusConfig::default() };
+        let r = b.consensus().cluster_propose("own/slot", Bytes::from_static(b"x"), quick).await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(said.is_some() && marked.is_some(), "VOTES: torn {torn}: {said:?}, in the directory {marked:?}");
+        assert!(matches!(r, ConsensusResult::Timeout { ballots_tried: 0, .. }), "VOTES: torn {torn}: {r:?}");
+    }
+}
+
+/// **Files that cannot be moved aside refuse the start, and nothing is written over them.** The folder takes no change (`0500`), but the mark and the lock
+/// are there already. Seen failing first: the failed move was passed over, and the node started.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_that_cannot_be_set_aside_refuse_the_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-not-moved-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    crate::persistence::withhold_votes(&dir, "before").unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        println!("SKIPPED: this user writes into a folder that forbids it (root)");
+        mode(0o700);
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(base.clone()));
+    cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+    let a = GossipAgent::new(id, cfg);
+    let started = a.start().await;
+    a.shutdown().await;
+    mode(0o700);
+    let kept = std::fs::read(dir.join("snapshot.bin")).ok();
+    let marked = crate::persistence::votes_withheld(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    let e = started.expect_err("the damaged snapshot is still in its place").to_string();
+    assert!(e.contains("snapshot.bin") && e.contains("aside"), "{e}");
+    assert_eq!(kept, Some(crate::test_util::damaged_snapshot()), "OVERWRITTEN: the damaged file");
+    assert_eq!(marked.as_deref(), Some("before"), "the mark stays");
 }
 
 /// **A forgotten promise repairs the disk, not only the slot** (#605's review, finding 1). B decided `work/x` alone and

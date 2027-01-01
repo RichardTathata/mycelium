@@ -1896,7 +1896,7 @@ impl ConsensusEngine {
         // This node's own promise and vote count toward the quorum below; on a slot whose forgotten promise was
         // detected they are withheld like any other answer (`acceptor_guard`).
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_size));
         }
         // Register for BOUNDARY_TRANSPARENT signals so we can re-evaluate quorum
         // mid-ballot when previously-opaque members become available.
@@ -1984,7 +1984,7 @@ impl ConsensusEngine {
             end.ballots = _attempt + 1;
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_size));
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
@@ -2091,7 +2091,7 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt + 1, quorum_size));
             }
             // Through the electorate's gate, inside the same `compute` as the claim (P2 round 2, finding 1): a
             // superseding genesis adopted here since the door ends this proposal, by name.
@@ -3119,6 +3119,8 @@ impl ConsensusEngine {
     /// did not reach the disk: the member then reports nothing.
     pub(crate) async fn close_for_carry(&self, d: &ElectorateDecl) -> bool {
         use crate::agent::electorate::{retire_cert_key, retire_slot};
+        // A node that forgot what it accepted reports nothing: an empty manifest would say that it accepted nothing (`acceptor_guard`, detection 4).
+        if crate::agent::acceptor_guard::may_vote(&self.task_ctx).is_err() { return false; }
         if self.retirement_view(&d.group).is_none() { return false; }
         let slot: Arc<str> = Arc::from(retire_slot(&d.group).as_str());
         let gate = Gate { group: Arc::from(d.group.as_str()), slot: Arc::clone(&slot), epoch: d.epoch, kind: GateKind::Retire };
@@ -3757,7 +3759,7 @@ impl ConsensusEngine {
             .sum();
 
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required));
+            return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, 0, quorum_required));
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3814,7 +3816,7 @@ impl ConsensusEngine {
         for _attempt in 0..config.max_ballots {
             end.ballots = _attempt + 1;
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
+                return Err(crate::agent::acceptor_guard::withheld_timeout(&self.task_ctx, slot, _attempt, quorum_required));
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 

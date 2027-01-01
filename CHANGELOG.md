@@ -431,6 +431,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
   `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
   see such a node as full for as long as it is (`deprecations.md` §307).
+- **A node that set unreadable files aside votes no more under its name** (#1246, `deprecations.md` §310). Under `on_unreadable = "quarantine"` it
+  started as a voter that had never voted, and a slot could be decided twice, for two values. It now serves everything else and takes part in no
+  vote, after later restarts too. `GET /stats` says so in `votes_withheld`. To have a voter in its place, take in a new node.
+- **Unreadable files that cannot be moved aside refuse the start** (#1246). The failed move was passed over, and the next snapshot would have been
+  written over the file.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

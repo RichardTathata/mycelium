@@ -387,6 +387,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     body["rpc_requests"] = ctx.agent_ctx.request_sends.to_json();
     // Calls that name a process (`mycelium_core::process`).
     let (names, n) = (&ctx.agent_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed));
+    body["votes_withheld"] = json!(ctx.agent_ctx.votes_withheld.get());
     body["process_names"] = json!({ "refused": n(&names.refused), "turned_away": n(&names.turned_away), "asked": n(&names.asked), "records_refused": n(&names.records_refused) });
     // Calls not run because their callee was full (`mycelium_core::busy`).
     let busy = &ctx.agent_ctx.busy;

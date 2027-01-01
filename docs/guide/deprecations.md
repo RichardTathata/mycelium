@@ -250,6 +250,7 @@ the notice.
 | 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
+| 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -14187,6 +14188,27 @@ data again with `sign_app`, or keep a copy of the old check, `ed25519_dalek::Ver
   test_wsf_public_identity_signing`; `cargo test -p mycelium-core --features tls --lib -- unenveloped`.
 - **Code:** `src/agent/mod.rs` (`sign_app`), `mycelium-core/src/unenveloped.rs`, `mycelium-core/src/sig.rs` (`verify_app`),
   `scripts/check-signature-sites.py`.
+
+## 310. A node that set its files aside votes no more (3.0.0)
+
+With `persistence.on_unreadable = "quarantine"` a node moves files that it cannot read aside and starts. What it had promised and accepted as a voter is in
+those files, so a slot could be decided twice, for two values, with its help.
+
+**What changes.** The node starts and serves the KV and everything else, and takes part in no vote under its name, now and after every restart, whatever the
+setting says then. It answers no proposer: one that needs its vote waits until its timeout, as for a node that is away. What the node itself is asked to
+propose (a lock, an election, a slot, an electorate's founding, retirement or completion) fails at once. So does a start that cannot repair its log under `quarantine`.
+
+**What ends it.** Nothing in the library. Retire the node from its groups and electorates and take in a new one under a new name.
+
+**Where it shows.** A warning at each start; `votes_withheld` on `GET /stats`; `GossipAgent::votes_withheld()`. The file `votes-withheld` in the node's KV
+directory keeps it so. If that file cannot be read or written, the node does not start.
+
+**Who is affected.** Nodes with `quarantine` in groups, electorates or cluster decisions. The default, `refuse`, sets nothing aside.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .votes_withheld`.
+- **Code:** `mycelium-core/src/persistence.rs` (`withhold_votes`, `votes_withheld`), `src/agent/lifecycle.rs`, `src/agent/acceptor_guard.rs`.
 
 ## 311. The decision trace says when a signal from another node was turned down (3.0.0)
 
