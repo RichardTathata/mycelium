@@ -2355,7 +2355,7 @@ fn emit_raw(from: &super::TaskCtx, to: &NodeId, nonce: u64, framed: &Bytes) {
     let mut buf = Vec::with_capacity(8 + framed.len());
     buf.extend_from_slice(&nonce.to_le_bytes());
     buf.extend_from_slice(framed);
-    super::emit_signal(from, Arc::from(CANCEL_RPC_KIND), crate::signal::SignalScope::Individual(to.clone()), Bytes::from(buf));
+    super::helpers::emit_signal(from, Arc::from(CANCEL_RPC_KIND), crate::signal::SignalScope::Individual(to.clone()), Bytes::from(buf));
 }
 
 /// **#869's review, M1: a frame the cancel's own check refuses does not occupy the exact-repeat set.** A member's own

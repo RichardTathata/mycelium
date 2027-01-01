@@ -2595,7 +2595,8 @@ async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: 
         if stored { break; }
     }
     assert!(stored, "A's bare identity record for C never reached B's store (A's losses: {})", a_loss_counts(a));
-    let held = eventually(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
+    // Short: most tests ask that it does not happen. The one that asks for it waits on.
+    let held = within_3s(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
     (a_sk, held)
 }
 
@@ -2715,9 +2716,9 @@ async fn a_double_rotation_keeps_the_original_key_in_the_published_history() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let k0 = c.identity_public_key().unwrap();
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let _ = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1))).await;
+    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1))).await;
     let k2 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let _ = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k2))).await;
+    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k2))).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let sealed = c.kv().get(&format!("sys/identity-signed/{nc}")).unwrap();
     let hist = crate::agent::helpers::parse_sealed_identity(&sealed).map(|(h, _)| crate::agent::helpers::parse_identity_keys(h)).unwrap_or_default();
@@ -2760,7 +2761,8 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
     };
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-optout", false, opt_out, opt_out).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
+    let (a_sk, _) = poison_identity(&a, &b, &c, &nc).await;
+    let held = eventually(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&a_sk.verifying_key().to_bytes()))).await;
     let in_history = b.task_ctx.history_keys(&nc).contains(&a_sk.verifying_key().to_bytes());
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
