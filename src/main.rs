@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (doctor, test) = (command.as_deref() == Some("doctor"), command.as_deref() == Some("test"));
     // `explain`, `declare` and `tls` with `--format json` (identity-and-lifecycle N3): stdout is the document, so the
     // logs go to stderr there too.
-    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
+    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity" | "authority")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
     let default = if test { tracing::Level::WARN } else { tracing::Level::INFO };
     let logs = tracing_subscriber::fmt().with_env_filter(log_filter(default, std::env::var("RUST_LOG").ok().as_deref()));
     if doctor || test || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
@@ -110,6 +110,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("identity") => std::process::exit(identity_cli(std::env::args().skip(2).collect())),
         #[cfg(not(feature = "gateway"))]
         Some("identity") => { eprintln!("identity talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
+        // `mycelium authority keygen | remove-member | capability-policy | sign-again | show | carry` — an authority's key and what
+        // it signs. All but `carry` work on files alone.
+        Some("authority") => std::process::exit(authority_cli(std::env::args().skip(2).collect())),
         Some("rules") => std::process::exit(rules_cli(std::env::args().skip(2).collect())),
         Some("test") => std::process::exit(test_cli(std::env::args().skip(2).collect())),
         Some("explain") => std::process::exit(explain_cli(std::env::args().skip(2).collect())),
@@ -380,6 +383,182 @@ fn wire_check_cli(args: Vec<String>) -> i32 {
         _ => print!("{}", report.render_text()),
     }
     report.exit_code()
+}
+
+/// `mycelium authority` ([`mycelium::authority`]).
+fn authority_cli(args: Vec<String>) -> i32 {
+    const USAGE: &str = "Usage: mycelium authority keygen --ca <ca-cert.pem> --out <dir> [--format text|json]
+       mycelium authority remove-member --authority <dir> --node <ip:port> --reason <text> [--cert <file>]... [--key <64 hex digits>]... --out <file>
+       mycelium authority capability-policy --authority <dir> --capability <namespace/name> (--role <role>... | --open) --reason <text> --out <file>
+       mycelium authority sign-again --authority <new dir> --from <old dir> --out <dir>
+       mycelium authority show <file>
+       mycelium authority carry <file> [--gateway <url>] [--token <bearer>]
+  keygen             make an authority's key, for the fleet of the CA, and print the line that every node's configuration needs
+  remove-member      sign that a node is no member any more. It cannot be undone. --cert, --key: keys the node is known to have had
+  capability-policy  sign which roles a node needs to provide a capability; --open: none, which lifts an earlier policy
+  sign-again         sign with a new key what an old one said that still stands; needs the old directory's list, not its key
+  show               what a file says, and whether its text and its record agree
+  carry              hand a file to the gateway's node, which takes it if its configuration lists the key, and spreads it
+All but `carry` work on files alone: keep the authority's directory where no node runs.";
+    let mut it = args.into_iter();
+    let verb = it.next().unwrap_or_default();
+    if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
+    if !matches!(verb.as_str(), "keygen" | "remove-member" | "capability-policy" | "sign-again" | "show" | "carry") { eprintln!("{USAGE}"); return 2; }
+    let (mut one, mut many): (std::collections::HashMap<String, String>, Vec<(String, String)>) = Default::default();
+    let (mut file, mut token, mut open, mut json) = (None, std::env::var("MYCELIUM_GATEWAY_TOKEN").ok(), false, false);
+    while let Some(a) = it.next() {
+        let takes: &[&str] = match verb.as_str() {
+            "keygen" => &["--ca", "--out"],
+            "remove-member" => &["--authority", "--node", "--reason", "--out"],
+            "capability-policy" => &["--authority", "--capability", "--reason", "--out"],
+            "sign-again" => &["--authority", "--from", "--out"],
+            "carry" => &["--gateway"],
+            _ => &[],
+        };
+        let repeats: &[&str] = match verb.as_str() { "remove-member" => &["--cert", "--key"], "capability-policy" => &["--role"], _ => &[] };
+        match a.as_str() {
+            "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--format" => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--open" if verb == "capability-policy" => open = true,
+            "--token" if verb == "carry" => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            flag if takes.contains(&flag) || repeats.contains(&flag) => match option_value(&mut it, flag) {
+                Ok(v) if repeats.contains(&flag) => many.push((flag.to_string(), v)),
+                Ok(v) => if one.insert(flag.to_string(), v).is_some() { eprintln!("{flag} is given twice\n{USAGE}"); return 2; },
+                Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; }
+            },
+            f if matches!(verb.as_str(), "show" | "carry") && file.is_none() && !f.starts_with("--") => file = Some(f.to_string()),
+            _ => { eprintln!("unknown argument `{a}` for `authority {verb}`\n{USAGE}"); return 2; }
+        }
+    }
+    #[cfg(feature = "tls")]
+    {
+        match authority_run(&verb, &one, &many, file, token, open, json) {
+            Ok(()) => 0,
+            Err(e) => { eprintln!("authority {verb}: {e}"); 2 }
+        }
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = (one, many, file, token, open, json);
+        eprintln!("mycelium authority needs a binary built with the `tls` feature");
+        2
+    }
+}
+
+#[cfg(feature = "tls")]
+fn authority_run(
+    verb: &str, one: &std::collections::HashMap<String, String>, many: &[(String, String)], file: Option<String>, token: Option<String>, open: bool, json: bool,
+) -> Result<(), String> {
+    use mycelium::authority::{document, record_json, sign_again, Authority};
+    use mycelium::{CapabilityPolicy, MemberRemoval, StandingRecord, Statement};
+    use std::path::Path;
+    let need = |flag: &str| one.get(flag).map(String::as_str).ok_or_else(|| format!("{flag} is required; see `mycelium authority --help`"));
+    let given = |flag: &str| many.iter().filter(|(f, _)| f == flag).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let not_yet = |file: &str| println!("NOT IN FORCE YET: read it, then hand it to any member with `mycelium authority carry {file} --gateway <url>`");
+    let written = |record: &StandingRecord, out: &str| {
+        if json {
+            let mut said = record_json(record);
+            said["file"] = out.into();
+            print_json(&document(verb, serde_json::json!({ "record": said })));
+        } else {
+            let text = record.to_text();
+            println!("{out}:\n{}", text[..text.find("-----BEGIN").unwrap_or(text.len())].trim_end());
+            println!();
+            not_yet(out);
+        }
+    };
+    match verb {
+        "keygen" => {
+            let dir = need("--out")?;
+            let made = Authority::make(Path::new(dir), Path::new(need("--ca")?))?;
+            if json {
+                print_json(&document(verb, serde_json::json!({ "directory": dir, "authority": made.line(), "fleet_id": made.fleet.to_string() })));
+            } else {
+                println!("{dir}: an authority over fleet {}", made.fleet);
+                println!("Every node needs one line, or both, and a restart:");
+                println!("  membership_authorities = [\"{}\"]   # it may remove members", made.line());
+                println!("  capability_authorities = [\"{}\"]   # it may say who provides a capability", made.line());
+                println!("Keep the directory where no node runs, with a copy: whoever has the key in it can remove any member for good.");
+            }
+        }
+        "remove-member" => {
+            let node: mycelium::NodeId = need("--node")?.parse().map_err(|e| format!("--node: {e}"))?;
+            let mut keys = Vec::new();
+            for hex in given("--key") {
+                let id = mycelium_core::sig::KeyId::from_hex(&hex.to_ascii_lowercase()).ok_or_else(|| format!("--key {hex}: it is 64 hex digits, the Ed25519 half of a key"))?;
+                keys.push(*id.as_bytes());
+            }
+            for path in given("--cert") {
+                let text = read_cert_file(Path::new(&path)).map_err(|e| format!("{path}: {e}"))?;
+                let record = mycelium_core::tls::node_record::from_pem(&text).map_err(|e| format!("{path}: {e}"))?;
+                keys.push(mycelium_core::tls::NodeRecord::parse(&record).map_err(|e| format!("{path}: {e}"))?.identity.key);
+            }
+            let out = need("--out")?;
+            let statement = Statement::Removal(MemberRemoval { node, keys, issued_at_ms: 0, reason: need("--reason")?.to_string() });
+            let record = Authority::open(Path::new(need("--authority")?))?.sign(statement, Path::new(out))?;
+            eprintln!("This removal cannot be undone once a member has it. The name joins this fleet never again.");
+            written(&record, out);
+        }
+        "capability-policy" => {
+            let (namespace, name) = need("--capability")?.split_once('/').ok_or("--capability: it is <namespace/name>")?;
+            let roles = given("--role");
+            if roles.is_empty() != open {
+                return Err("give the roles with --role, or --open to lift an earlier policy, and not both".into());
+            }
+            let out = need("--out")?;
+            let statement = Statement::Policy(CapabilityPolicy {
+                namespace: namespace.into(), name: name.into(), required_roles: roles, issued_at_ms: 0, reason: need("--reason")?.to_string(),
+            });
+            let record = Authority::open(Path::new(need("--authority")?))?.sign(statement, Path::new(out))?;
+            written(&record, out);
+        }
+        "sign-again" => {
+            let new = Authority::open(Path::new(need("--authority")?))?;
+            let made = sign_again(&new, Path::new(need("--from")?), Path::new(need("--out")?))?;
+            if json {
+                let records: Vec<_> = made.iter().map(|(file, r)| { let mut said = record_json(r); said["file"] = file.display().to_string().into(); said }).collect();
+                print_json(&document(verb, serde_json::json!({ "authority": new.line(), "records": records })));
+            } else {
+                for (file, r) in &made {
+                    println!("{}: {}", file.display(), r.to_text().lines().next().unwrap_or_default());
+                }
+                println!("{} signed by {}. Hand each to a member with `mycelium authority carry`; take the old key off the nodes' lists after that.", made.len(), new.line());
+            }
+        }
+        "show" => {
+            let path = file.ok_or("give the file")?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let record = StandingRecord::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
+            if json { print_json(&document(verb, serde_json::json!({ "record": record_json(&record) }))); }
+            else {
+                print!("{}", &text[..text.find("-----BEGIN").unwrap_or(text.len())]);
+                println!("The text is what the record says. Whether it counts, a node decides: by its list, and by the signature.");
+            }
+        }
+        _ => {
+            let path = file.ok_or("give the file")?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            StandingRecord::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
+            #[cfg(feature = "gateway")]
+            {
+                let gateway = one.get("--gateway").map_or("http://127.0.0.1:8300", String::as_str);
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+                let said = rt.block_on(mycelium::identity_cli::Gateway::new(gateway, token)?.carry_standing(text))?;
+                if json { print_json(&document(verb, serde_json::json!({ "record": said }))); }
+                else if said["in_force"] == false { println!("{path}: known at {gateway}, where a later record of the same key about the same stands"); }
+                else { println!("{path}: in force at {gateway}, and on its way to every member. See there that it arrived: `mycelium identity revocations --format json`, under `standing`"); }
+                if said["stored"] == false {
+                    eprintln!("{path}: **{gateway} could not put it in the shared store** (is it full?), so no other node learns of it from there: carry the file to each node");
+                }
+            }
+            #[cfg(not(feature = "gateway"))]
+            {
+                let _ = token;
+                return Err("it talks to a gateway, which only a build with the `gateway` feature has".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `mycelium identity revocations` and `mycelium identity revoke` ([`mycelium::identity_cli`]).
@@ -1330,11 +1509,7 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
             Ok(e) => e.unwrap_or_default(),
             Err(e) => { eprintln!("--revocations {e}"); return 2; }
         };
-        if ended.listed_at_ms > 0 {
-            let old = mycelium_core::sim_seam::wall_now_ms().saturating_sub(ended.listed_at_ms) / 60_000;
-            let age = match old { 0..=119 => format!("{old} minutes"), 120..=2_879 => format!("{} hours", old / 60), _ => format!("{} DAYS", old / 1_440) };
-            eprintln!("the list of what the fleet revoked was made {}, {age} ago; what it revoked since is not on it", utc(ended.listed_at_ms));
-        }
+        if !without { eprintln!("{}", ended.age(mycelium_core::sim_seam::wall_now_ms())); }
         if ended.unproven > 0 { eprintln!("warning: {} revocations in the file prove nothing under this CA and are passed over", ended.unproven); }
         let files = match certificates(std::path::Path::new(&path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
         if files.is_empty() { eprintln!("{path}: no certificate here to renew"); return 1; }
@@ -1831,7 +2006,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>… | revoke <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
+        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium authority keygen | remove-member | capability-policy | sign-again | show <file> | carry <file>  (who may remove a member, or say who provides a capability)\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>… | revoke <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
          \n\
          Options:\n\
          -c, --config <file>      Load configuration from a TOML file\n\

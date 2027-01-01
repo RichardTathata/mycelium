@@ -492,7 +492,7 @@ a plain `Error`.
 
 **`crossGroupPropose` proposes on application slots only (0.2.10; the gateway's `deprecations.md` §102).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),
-`clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/` —
+`clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/` —
 throws `ProtectedSlotError` ([Errors](#errors)) before anything is proposed; its message names the route to use
 (`distributedLock`, `electLeader` and `consistentSet` for the last three). Against an older gateway the proposal
 was made.
@@ -862,7 +862,7 @@ answer to a write is an `Error` naming the method, path, status and response bod
 | `ProtectedKindError` | `403 protected_kind` — `mcp.invoke`, `skill.invoke`, `llm.invoke` (and operator-listed kinds) on a raw mesh route; from the next mycelium MINOR (after v2.40.1) also the substrate's own kinds (`consensus.*`, `sys.*`) at every door that takes a kind, the reply kinds `rpc.result` / `bulk.result` when sent, and a hosted capability's `cap.invoke/…` ([deprecations §103](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)) — `onSignal` and `mailbox` throw it from 0.2.10 (they threw a generic SSE failure); also `invoke.bulk`, and a hosted capability's `cap.invoke/…` on the send verbs and `mailbox` (call a component as a tool through `/mcp`). Stub-tested, not in the live suite | `rpcCall`, `scatterGather`, `emit`, `deliverEvent`, `emitSharded`, `emitReliable`, `rpcServe`, `onSignal`, `mailbox` | `kind` |
 | `ProtectedKeyError` (0.2.2; reads since 0.2.10) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `setWithMinAcks`, `consistentSet`; `get`, `consistentGet`, `scanPrefix`, `keys` (a prefix inside a hidden namespace) | `key`, `status` |
 | `ProtectedStreamError` (0.2.2; reads since 0.2.10) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compactLog`; `scanLog`, `subscribeLog`, `subscribeLogGroup` (thrown before any entry) | `stream`, `status` |
-| `ProtectedSlotError` (0.2.10) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
+| `ProtectedSlotError` | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |
 | `SupersededError` (0.2.4) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistentSet`, `crossGroupPropose`, `distributedLock`, `electLeader` | `status` |
 
 ```typescript

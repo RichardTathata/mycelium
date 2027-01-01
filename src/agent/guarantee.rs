@@ -1143,6 +1143,27 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "tls"))]
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
+        g("id.removal_authority", 1, "identity", Node,
+          "a member is removed only by a record that a key on this node's list signed, and a node that has counted one keeps it over a restart and a deletion from the shared store",
+          "`tls`; `membership_authorities`; `[persistence]` for the restart",
+          &["standing::carry", "standing::start"], "docs/operations/cert-rotation.md",
+          always,
+          |c| {
+              if cfg!(not(feature = "tls")) { Resolution::NotInBuild { feature: "tls" } }
+              else if c.config.membership_authorities.is_empty() { Resolution::NotConfigured { missing: "membership_authorities: this node removes no member, whatever the shared store holds" } }
+              else if c.config.persistence.is_none() { Resolution::NotConfigured { missing: "[persistence]: after a restart this node knows of a removal only while the shared store holds it" } }
+              else { Resolution::Enforced }
+          }),
+        g("cap.provider_policy", 1, "authorization", Node,
+          "who may provide a capability is decided by the latest policy that a key on this node's list signed; where only a policy stands that none did, nobody qualifies",
+          "`compliance`; `capability_authorities`",
+          &["capability_ops::AuthzRead"], "docs/operations/rbac.md",
+          always,
+          |c| {
+              if cfg!(not(feature = "compliance")) { Resolution::NotInBuild { feature: "compliance" } }
+              else if c.config.capability_authorities.is_empty() { Resolution::NotConfigured { missing: "capability_authorities: this node ignores every policy, and counts those it meets (cap_authz_unsigned_policies)" } }
+              else { Resolution::Enforced }
+          }),
         g("id.revocation_authority", 1, "identity", Node,
           "a revocation of this node's keys counts only when a newer certificate the fleet CA issued for it signs it, and no one without the CA key can issue one",
           "`tls`; `[tls] cert_pem` + `key_pem` with a certificate naming the node by URI (`mycelium://<node>`, issued by `mycelium tls issue` since post-360 row Q); no `ca-key.pem` in this node's certificate directory",

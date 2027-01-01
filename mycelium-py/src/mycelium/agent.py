@@ -190,7 +190,7 @@ class ProtectedSlotError(_ProtectedWriteError):
 
     ``cross_group_propose`` proposes on application slots only (the substrate release after 2.40.0; this SDK's
     0.2.16). A slot in a family a component or one of the substrate's own verbs proposes in — ``cn/`` (a
-    commitment's award), ``clog/`` (a consumer group's claim), ``electorate/``, ``ae-seat/``, ``capauthz/``,
+    commitment's award), ``clog/`` (a consumer group's claim), ``electorate/``, ``ae-seat/``,
     ``lock/``, ``leader/``, ``consistent/`` — is refused before anything is proposed, and ``message`` names the
     route or the component that proposes in it (``distributed_lock``, ``elect_leader`` and ``consistent_set``
     for the last three). ``slot`` is the refused slot.
@@ -2114,7 +2114,7 @@ class MyceliumAgent:
 
         Application slots only: raises :class:`ProtectedSlotError` for a slot in a family a component or
         one of the substrate's own verbs proposes in (``cn/``, ``clog/``, ``electorate/``, ``ae-seat/``,
-        ``capauthz/``, ``lock/``, ``leader/``, ``consistent/``) — the gateway's ``403 protected_slot``,
+        ``lock/``, ``leader/``, ``consistent/``) — the gateway's ``403 protected_slot``,
         whose message names the route to use.
 
         ``groups`` is a list of dicts with keys ``group`` (str), ``quorum`` (float,
