@@ -30,5 +30,5 @@ Linux 6.7 or later with Landlock.
 Follow [the full tutorial](../../docs/guide/tutorials/01-first-stem-fleet.md) for
 an exercise, a trust refusal, cleanup and adaptation. An optional new output
 directory exports declarations and a real observation snapshot for
-[the consumer tutorial](../../docs/guide/tutorials/06-declared-versus-observed.md).
+[the page that compares them](../../docs/audit/declared-versus-observed.md).
 The embedded signing seed is a demo fixture. CI runs the example and consumer.

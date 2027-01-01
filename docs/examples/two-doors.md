@@ -3,7 +3,7 @@ source: examples/two_doors.rs
 scene: docs/examples/scenes/two-doors.scene.jsonl
 chapter: 6
 spine: 7
-themes: [secure, develop, operate]
+themes: [secure, develop, operate, audit]
 capabilities: [GC21, GA1, SE9, EX14]
 patterns: [P14]
 ci: "✓"
@@ -248,7 +248,8 @@ Use this where agents of your own and of others reach the same tools. If only yo
 to all of them, the scopes of a token are enough ([who may do what](../operations/rbac.md)). For security,
 [before you go live](../operate/before-go-live.md) has the checks for the door without a token, and
 [the Security pages](../secure/README.md) the rest. For developers, [tools and agents](../develop/tools-and-agents.md) and
-[the Developer pages](../develop/README.md). For operators, [the Operations pages](../operate/README.md).
+[the Developer pages](../develop/README.md). For operators, [the Operations pages](../operate/README.md). For
+auditors, [the Audit pages](../audit/README.md): each of these decisions [is kept](../audit/decisions-and-evidence.md).
 
 ## Tested by
 

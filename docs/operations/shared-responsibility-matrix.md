@@ -78,7 +78,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 | Data classification | **M** | L1/L2/L3 clearance in RBAC | Classify + assign |
 | Data isolation | **S** | Single cluster **isolated by construction** (no cross-cluster feature) | One cluster = one confidentiality/residency boundary; run per-tenant/region as needed |
 | Data residency | **D** | Isolation property + docs | **Where nodes run is yours** — placement, borders |
-| Right to erasure (GDPR) | **S** | `SubjectKeyRegistry` crypto-shred helper (WS-F ✅): per-subject DEK; erase = destroy the key → all ciphertext dead. Physical deletion isn't guaranteeable in a gossip+WAL mesh — this is the standards-recognised mechanism. → [data-erasure](data-erasure.md) | DEK custody (**KMS** for production), residency (node placement), keep PII out of audit/logs/labels, backup policy that honours destruction |
+| Right to erasure (GDPR) | **S** | `SubjectKeyRegistry` crypto-shred helper (WS-F ✅): per-subject DEK; erase = destroy the key → all ciphertext dead. Physical deletion isn't guaranteeable in a gossip+WAL mesh — this is the standards-recognised mechanism. → [data-erasure](../audit/export-retention-erasure.md#delete-a-persons-data) | DEK custody (**KMS** for production), residency (node placement), keep PII out of audit/logs/labels, backup policy that honours destruction |
 | Availability | **S** | AP design (partition-tolerant), epidemic redundancy, anti-entropy repair | Capacity, backups, multi-AZ, DR |
 | Egress control | **S** | `EgressPolicy` fail-closed allowlist (per node) | Set `allow_hosts`; network-layer enforcement |
 

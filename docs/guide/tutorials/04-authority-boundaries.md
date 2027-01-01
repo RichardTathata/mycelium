@@ -1,6 +1,6 @@
 # 4 · Authority at every boundary
 
-↑ [Lessons](../../develop/README.md#lessons-in-order) · Next: [Replay a decision](05-replay-a-decision.md)
+↑ [Lessons](../../develop/README.md#lessons-in-order) · Next: [Replay a decision](../../audit/replaying-a-decision.md)
 
 ## Objective
 

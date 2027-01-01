@@ -58,6 +58,6 @@ flowchart TB
 | Tokens, rights, single sign-on | [Roles and rights](../operations/rbac.md), [single sign-on](../operations/sso.md), [HTTPS at the gateway](../operations/gateway-tls.md) |
 | Agents you do not trust | [A confined fleet](../operations/confined-fleet.md) |
 | Encryption on disk, and where nodes may call | [Crown jewels](../operations/crown-jewel.md) |
-| The signed record, proof that a guardrail stopped an agent, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
+| The signed record, proof that a guardrail stopped an agent, and deleting personal data | [Audit](../audit/README.md), [erasure](../audit/export-retention-erasure.md#delete-a-persons-data) |
 | What you do, and what the library does | [Who is responsible for what](../operations/shared-responsibility-matrix.md) |
 | A first project with a customer | [Scope a pilot](../operations/customer-pilot.md), [the pilot kit](../operations/pilot-kit/README.md) |

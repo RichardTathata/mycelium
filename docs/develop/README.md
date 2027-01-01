@@ -79,8 +79,8 @@ first build of the component host takes a while.
 | [Declaring a fleet](../operate/declaring-a-fleet.md) | What can move out of the program into a file? |
 | [Capability lifecycle](../operate/capability-lifecycle.md) | When may new code do real work? |
 | [Authority at every boundary](../guide/tutorials/04-authority-boundaries.md) | If the gateway said yes, is that enough? |
-| [Replay a decision](../guide/tutorials/05-replay-a-decision.md) | What must be recorded so that it can be played again? |
-| [Declared versus observed](../guide/tutorials/06-declared-versus-observed.md) | Is the fleet what the files say? |
+| [Replay a decision](../audit/replaying-a-decision.md) | What must be recorded so that it can be played again? |
+| [Declared versus observed](../audit/declared-versus-observed.md) | Is the fleet what the files say? |
 | [The first hour](first-hour.md) | How far do I get without Rust? |
 
 What is shown by test, and what is not, stands in [what is proven](../operations/what-is-proven.md). If you write the program of

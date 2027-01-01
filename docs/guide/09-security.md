@@ -442,7 +442,7 @@ above, the Dev-facing controls and their Ops runbooks:
 | Compromise remediation | `rotate_identity_on_compromise` · `mycelium identity revoke --stolen-since` · `POST /gateway/identity/revoke` | [cert-rotation](../operations/cert-rotation.md) |
 | Authenticated identity (reject unsigned) | `require_identity_proofs` (`GOSSIP_REQUIRE_IDENTITY_PROOFS`) — **on by default** since post-360 row S, see below | [cert-rotation](../operations/cert-rotation.md) |
 | Sealed identity record (keys + proof in one entry) | `sys/identity-signed/{node}` — written automatically by every TLS node | [cert-rotation](../operations/cert-rotation.md) |
-| GDPR erasure (crypto-shred) | `SubjectKeyRegistry` (`encrypt_for`/`decrypt_for`/`destroy`) | [data-erasure](../operations/data-erasure.md) |
+| GDPR erasure (crypto-shred) | `SubjectKeyRegistry` (`encrypt_for`/`decrypt_for`/`destroy`) | [data-erasure](../audit/export-retention-erasure.md#delete-a-persons-data) |
 
 The adopter/auditor control map (what Mycelium provides vs. what you own) is the
 [shared-responsibility matrix](../operations/shared-responsibility-matrix.md).

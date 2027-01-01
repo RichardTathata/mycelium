@@ -49,7 +49,7 @@ This feature is turned on in code: the check is in the `mycelium` binary, and a 
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`compare_stem_observations`](../../examples/README.md#the-capability-matrix): [`first_stem_fleet`](../../examples/README.md#the-capability-matrix)'s exported
 wire-check report beside one observer's snapshot of who provides `demo/echo` — what would bind against what did. CI
-runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed.md) walks it.
+runs it, and [declared versus observed](../audit/declared-versus-observed.md) walks it.
 
 ## What it guarantees, and what it does not
 

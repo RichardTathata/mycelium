@@ -2,7 +2,7 @@
 
 **Status: SHIPPED (2026-07-22).** Reference helper `mycelium_core::erasure::SubjectKeyRegistry`
 (re-exported as `mycelium::SubjectKeyRegistry`, `tls` feature) + runbook
-[operations/data-erasure.md](../operations/data-erasure.md). SOC 2 audit-gap **WS-F** — see
+[operations/data-erasure.md](../audit/export-retention-erasure.md#delete-a-persons-data). SOC 2 audit-gap **WS-F** — see
 [soc2-audit-gap-closure](../plans/soc2-audit-gap-closure.md). Not SOC 2 core, but every
 enterprise/privacy review asks; genuinely absent today. This design lands the mechanism + the honest
 limits; a reference helper follows.
@@ -93,7 +93,7 @@ byte-hunt.
 
 ## Next
 
-Reference helper implementation (after this design is accepted), + `docs/operations/data-erasure.md`
+Reference helper implementation (after this design is accepted), + `docs/audit/export-retention-erasure.md`
 operator runbook, + the erasure row in the
 [shared-responsibility-matrix](../operations/shared-responsibility-matrix.md) updated from ⚠ to the
 crypto-shred cell.

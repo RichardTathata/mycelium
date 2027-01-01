@@ -1091,7 +1091,7 @@ impl WikiStore for GitStore {
     /// one commit deleting the page file, so no read/query path serves it from HEAD onward, but
     /// git history *retains the content by design* (the append-only public record is exactly what
     /// the E1 envelope requires). A corpus that needs true erasure does not belong on this store —
-    /// see the trait doc and `docs/operations/data-erasure.md`. The write gate does not run: it
+    /// see the trait doc and `docs/audit/export-retention-erasure.md`. The write gate does not run: it
     /// validates candidate *content*, and a removal has none — authorization is the caller's
     /// (the curator's) concern.
     fn remove_page(&self, page: &str, label: &str) -> Result<bool, WikiError> {

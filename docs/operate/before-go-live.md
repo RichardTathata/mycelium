@@ -95,7 +95,7 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
       ([provider enforcement](../features/provider-enforcement.md)).
 - [ ] `with_durable_epochs` is set. Without it, a restart can bring back a mandate that was revoked
       ([mandates](../features/mandates.md)).
-- [ ] You have decided whether you need a signed record of what happened ([audit](../operations/audit.md)).
+- [ ] You have decided whether you need a signed record of what happened ([audit](../audit/the-audit-trail.md)).
 
 **What must not be lost**
 
@@ -105,7 +105,7 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 - [ ] You have decided whether the files on disk must be encrypted. Your program brings the cipher
       ([encryption at rest](../operations/crown-jewel.md)).
 - [ ] Personal data can be deleted everywhere, also in a git mirror of the wiki, which keeps its history
-      ([erasure](../operations/data-erasure.md)).
+      ([erasure](../audit/export-retention-erasure.md#delete-a-persons-data)).
 - [ ] Nobody is woken up by `DeliveryUnknown` as if it were a failure. It means that nobody knows.
 
 **What only one may do**

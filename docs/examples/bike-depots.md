@@ -2,7 +2,7 @@
 source: examples/bike_depots.rs
 scene: docs/examples/scenes/bike-depots.scene.jsonl
 chapter: 5
-themes: [develop, operate]
+themes: [develop, operate, audit]
 capabilities: [GC16, GC17, GC18, GC19]
 patterns: [P1]
 ci: "✓"
@@ -291,6 +291,7 @@ assert_eq!(opens().as_deref(), Some("half past eight"), "a second later the last
 
 - [Operations](../operate/README.md): find out what should be there and is not, from files that you keep in git.
 - [Developer](../develop/README.md): give a fleet work that is due again and again, without a server that hands it out.
+- [Audit](../audit/README.md): say at any time [which of the declared are there](../audit/declared-versus-observed.md).
 - Go deeper: [recurring work](../features/recurring-work.md), [unit files and the check](../features/unit-files-and-wire-check.md)
   and [declare](../features/declare.md).
 

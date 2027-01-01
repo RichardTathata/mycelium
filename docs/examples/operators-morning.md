@@ -3,7 +3,7 @@ source: examples/operators_morning.rs
 members: [examples/observed_fleet.rs]
 scene: docs/examples/scenes/operators-morning.scene.jsonl
 chapter: 8
-themes: [operate]
+themes: [operate, audit]
 capabilities: [ST6, OP1, OP2, OP4, OP5, OP7, OP10]
 patterns: [P18, P13, P7]
 ci: "✓"
@@ -281,6 +281,7 @@ assert_eq!(tried.exit_code(), 0);
 
 - [Operations](../operate/README.md): [before you go live](../operate/before-go-live.md),
   [watching the fleet](../operate/watching-the-fleet.md), and [diagnosing](../operate/diagnosing.md).
+- [Audit](../audit/README.md): show [what a node enforces](../audit/what-a-node-enforces.md), in the node's own words.
 - Go deeper: [doctor](../features/doctor.md), and [fault classes](../features/test-faults.md).
 - Next: [ask any node what is wrong](diagnostics.md).
 

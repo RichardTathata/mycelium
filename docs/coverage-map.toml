@@ -17,6 +17,16 @@
 "deploy/terraform/README.md" = { state = "old", fate = "kept" }
 "docs/README.md" = { state = "old", fate = "kept" }
 "docs/audit/README.md" = { state = "refreshed", fate = "new" }
+"docs/audit/decisions-and-evidence.md" = { state = "refreshed", fate = "new" }
+"docs/audit/declared-versus-observed.md" = { state = "refreshed", fate = "new" }
+"docs/audit/endings-on-the-record.md" = { state = "refreshed", fate = "new" }
+"docs/audit/export-retention-erasure.md" = { state = "refreshed", fate = "new" }
+"docs/audit/one-run-across-nodes.md" = { state = "refreshed", fate = "new" }
+"docs/audit/replaying-a-decision.md" = { state = "refreshed", fate = "new" }
+"docs/audit/the-audit-trail.md" = { state = "refreshed", fate = "new" }
+"docs/audit/what-a-node-enforces.md" = { state = "refreshed", fate = "new" }
+"docs/audit/what-an-ack-proves.md" = { state = "refreshed", fate = "new" }
+"docs/audit/when-the-log-warns.md" = { state = "refreshed", fate = "new" }
 "docs/brand/README.md" = { state = "old", fate = "kept" }
 "docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/reference/capabilities.md"] }
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
@@ -191,8 +201,8 @@
 "docs/guide/tutorials/02-code-to-declarations.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/declaring-a-fleet.md"] }
 "docs/guide/tutorials/03-shadow-and-acceptance.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/capability-lifecycle.md"] }
 "docs/guide/tutorials/04-authority-boundaries.md" = { state = "old", fate = "merged", into = ["docs/secure/enforcing-where-work-runs.md"] }
-"docs/guide/tutorials/05-replay-a-decision.md" = { state = "old", fate = "merged", into = ["docs/audit/replaying-a-decision.md"] }
-"docs/guide/tutorials/06-declared-versus-observed.md" = { state = "old", fate = "merged", into = ["docs/audit/declared-versus-observed.md"] }
+"docs/guide/tutorials/05-replay-a-decision.md" = { state = "refreshed", fate = "merged", into = ["docs/audit/replaying-a-decision.md"] }
+"docs/guide/tutorials/06-declared-versus-observed.md" = { state = "refreshed", fate = "merged", into = ["docs/audit/declared-versus-observed.md"] }
 "docs/guide/tutorials/07-the-first-hour.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/first-hour.md"] }
 "docs/guide/tutorials/README.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/README.md"] }
 "docs/index.md" = { state = "refreshed", fate = "new" }
@@ -221,7 +231,7 @@
 "docs/operations/control-profiles.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
 "docs/operations/crown-jewel.md" = { state = "old", fate = "merged", into = ["docs/secure/confinement-and-egress.md"] }
 "docs/operations/customer-pilot.md" = { state = "old", fate = "kept" }
-"docs/operations/data-erasure.md" = { state = "old", fate = "merged", into = ["docs/audit/export-retention-erasure.md"] }
+"docs/operations/data-erasure.md" = { state = "refreshed", fate = "merged", into = ["docs/audit/export-retention-erasure.md"] }
 "docs/operations/deployment.md" = { state = "old", fate = "split", into = ["docs/operate/get-and-start-a-node.md", "docs/operate/how-a-fleet-runs.md", "docs/operate/persistence-and-recovery.md", "docs/operate/a-secured-fleet.md", "docs/operate/upgrading.md"] }
 "docs/operations/diagnostics.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/diagnosing.md"] }
 "docs/operations/dynamic-scaling.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
@@ -303,15 +313,6 @@
 
 # Pages still to be written, and what each is about. A page leaves this list when it exists.
 [planned]
-"docs/audit/decisions-and-evidence.md" = "which rule decided, and on what"
-"docs/audit/declared-versus-observed.md" = "the declaration against the fleet"
-"docs/audit/endings-on-the-record.md" = "how a mandate ended"
-"docs/audit/export-retention-erasure.md" = "export, retention and erasure"
-"docs/audit/one-run-across-nodes.md" = "one id through every record"
-"docs/audit/replaying-a-decision.md" = "replay bundles and simulation"
-"docs/audit/the-audit-trail.md" = "the signed chain"
-"docs/audit/what-a-node-enforces.md" = "the guarantee report"
-"docs/audit/what-an-ack-proves.md" = "the rungs of a receipt, for an auditor"
 "docs/develop/coordinating-work.md" = "queues, boards, offers, and which to use"
 "docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
 "docs/operate/a-secured-fleet.md" = "from nothing to a running, secured fleet, in order"

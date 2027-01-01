@@ -3,7 +3,7 @@ source: examples/authority_drain.rs
 scene: docs/examples/scenes/authority-drain.scene.jsonl
 chapter: 6
 spine: 8
-themes: [secure, operate]
+themes: [secure, operate, audit]
 capabilities: [GA3, GA4, GA18]
 patterns: [P15, P14]
 ci: "✓"
@@ -345,7 +345,8 @@ The number alone is not enough. It is looked up among the calls of the one who a
 Use this where work outlives the moment it was allowed: long jobs, streams, machines that somebody may drive for a while. For
 calls that take a second, the check at the door is enough ([two doors](two-doors.md)). For security,
 [authorising actions](../guide/20-authorising-actions.md) and [the Security pages](../secure/README.md) go on from here. For
-operators, [the Operations pages](../operate/README.md) say how to watch a fleet and what to check before it goes live.
+operators, [the Operations pages](../operate/README.md) say how to watch a fleet and what to check before it goes live. For
+auditors, [the Audit pages](../audit/README.md) say [what is left on record](../audit/endings-on-the-record.md) when a right ends.
 
 ## Tested by
 

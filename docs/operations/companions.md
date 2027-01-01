@@ -267,7 +267,7 @@ The wiki has a genuinely different operational model: a **node-independent store
     restore the true projection. The mirror never force-fixes on its own (detection, not prevention).
   - **Erasure interplay:** the mirror's git history retains erased content until you delete the
     mirror repo (local + remote) and `rebuild()` — see the erasure runbook
-    ([data-erasure](data-erasure.md)). Only deploy the mirror for corpora where permanent history is
+    ([data-erasure](../audit/export-retention-erasure.md#delete-a-persons-data)). Only deploy the mirror for corpora where permanent history is
     acceptable, or fold the mirror step into your erasure procedure. The record-side step is
     `Wiki::erase_page(page, label)` on the curator node (curator-local by design — no mesh RPC, no
     gateway route): it removes the page from the system of record (`WikiStore::remove_page`),
@@ -313,7 +313,7 @@ The wiki has a genuinely different operational model: a **node-independent store
   - **Removal is redaction, not erasure.** `Wiki::erase_page` on a git-as-truth store commits a
     deletion at tip — the page stops being served, but **git history retains it by design** (the
     public record is the point). If a corpus can receive erasure obligations, it fails the envelope
-    and belongs on an erasable store with the mirror ([data-erasure](data-erasure.md)).
+    and belongs on an erasable store with the mirror ([data-erasure](../audit/export-retention-erasure.md#delete-a-persons-data)).
   - Deployment architecture + the measured ten-council numbers:
     [`transparency-council-substrate.md`](../design/transparency-council-substrate.md) ·
     [`council-substrate-hardening.md`](../plans/council-substrate-hardening.md).

@@ -148,7 +148,6 @@ nav:
           - Watching the fleet: docs/operate/watching-the-fleet.md
           - Metrics: docs/operations/metrics.md
           - Diagnosing: docs/operate/diagnosing.md
-          - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
       - Keep it steady:
           - Tuning and scaling: docs/operate/tuning-and-scaling.md
           - Stability and control: docs/operate/stability-and-control.md
@@ -183,10 +182,18 @@ nav:
       - Report a weakness: SECURITY.md
   - Audit:
       - Show, prove, replay: docs/audit/README.md
-      - The audit trail: docs/operations/audit.md
+      - The audit trail: docs/audit/the-audit-trail.md
+      - When the log warns: docs/audit/when-the-log-warns.md
+      - Decisions and evidence: docs/audit/decisions-and-evidence.md
+      - One run across nodes: docs/audit/one-run-across-nodes.md
+      - What an ok proves: docs/audit/what-an-ack-proves.md
+      - Endings on the record: docs/audit/endings-on-the-record.md
+      - Play a run again: docs/audit/replaying-a-decision.md
+      - Declared versus observed: docs/audit/declared-versus-observed.md
+      - What a node enforces: docs/audit/what-a-node-enforces.md
+      - Export, retention, erasure: docs/audit/export-retention-erasure.md
+      - Audit runbook: docs/operations/audit.md
       - Replay and simulation: docs/guide/19-replay-and-simulation.md
-      - Replay a decision: docs/guide/tutorials/05-replay-a-decision.md
-      - Erasure: docs/operations/data-erasure.md
   - What is proven:
       - What is proven: docs/operations/what-is-proven.md
   - Research:

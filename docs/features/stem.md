@@ -167,7 +167,7 @@ when the unit file has a `[[serve]]` section.
 ## Go deeper
 
 - **Guide:** [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md) and
-  [tutorial 6, declared versus observed](../guide/tutorials/06-declared-versus-observed.md).
+  [declared versus observed](../audit/declared-versus-observed.md).
 - **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md) (declare, check, deploy, publish, watch).
 - **Design:** [`plans/design-time-tooling.md`](../plans/design-time-tooling.md) §13.
 - **Code:** [`mycelium-wasm-host/src/stem.rs`](../../mycelium-wasm-host/src/stem.rs) and the binary
