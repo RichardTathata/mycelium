@@ -3,7 +3,7 @@
 //! dials again with a frame in hand. The two meet in each test here.
 
 use crate::late_joiner_tests::{restarts, window_of_a_minute};
-use crate::restarted_peer_tests::{connected, doors, fleet, given_up, id, node, others, until, SIZES};
+use crate::restarted_peer_tests::{connected, doors, fleet, given_up, id, story, node, others, until, SIZES};
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, GossipConfig};
 use bytes::Bytes;
@@ -73,8 +73,8 @@ async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Give
         let w = from.peer_writers.pin().get(&peer).map(|e| format!("connected {}, backing off {}, gone {}, queued {}, dropped {}",
             e.connected.load(Ordering::SeqCst), e.backing_off.load(Ordering::SeqCst), e.link.found_gone(),
             e.tx.max_capacity() - e.tx.capacity(), e.dropped.load(Ordering::SeqCst)));
-        format!("writer [{}]; peers {} and {}; caller's drops {:?}, closed by peers {}; callee's drops {:?}, connected back {}",
-            w.unwrap_or("none".into()), from.peers().len(), to.peers().len(), doors(from),
+        format!("{} and {}; writer [{}]; peers {} and {}; caller's drops {:?}, closed by peers {}; callee's drops {:?}, connected back {}",
+            story(from, &peer), story(to, from.node_id()), w.unwrap_or("none".into()), from.peers().len(), to.peers().len(), doors(from),
             from.task_ctx.transport_bounds.individual_drops.closed_by_peer(), doors(to), connected(to, from.node_id()))
     };
     let (before, body, t) = (state(), Bytes::from(what.clone()), Instant::now());
