@@ -11,7 +11,7 @@
 //!   the nonce either, can have this node say of a call that runs that it did not. The seen-set remembers a nonce for a minute at the least
 //!   ([`AT_LEAST_MS`](crate::seen::AT_LEAST_MS)), and a caller believes the word for [`BELIEVED_FOR`] after it began.
 //! - **Cheap, or a flood is made worse by its refusals.** The refused calls are gathered for `GATHER_MS` and told in one frame for each
-//!   caller, signed once. At most [`CALLERS_AT_ONCE`] callers are told at a time, and [`WAITING_MAX`] calls wait to be told; what is past that is
+//!   caller, signed once. At most `CALLERS_AT_ONCE` callers are told at a time, and `WAITING_MAX` calls wait to be told; what is past that is
 //!   counted ([`Busy::untold`]) and ends as a timeout.
 //! - **Signed under `[tls]`**, as `call/busy`, by the node that refuses: a caller that believes a made-up `busy` sends a call again that
 //!   ran. One that does not verify is counted and changes nothing. In plaintext a member on the path can make one up, as it can make up any reply.
