@@ -1238,20 +1238,20 @@ pub fn votes_withheld(dir: &std::path::Path) -> io::Result<Option<String>> {
 
 /// Move `snapshot.bin` and `wal.bin` aside as `<name>.unreadable-N` (the first free `N`), never
 /// deleting either: the files stay for a human, and the node that chose `quarantine` starts from what was readable.
-/// Returns the paths moved. Startup-only filesystem setup.
-pub fn quarantine_unreadable(dir: &std::path::Path) -> Vec<PathBuf> {
+/// Returns the paths moved, once the directory is synced. **An error says that a file is still in its place**: a node that started all the same would
+/// write its next snapshot over it. Startup-only filesystem setup.
+pub fn quarantine_unreadable(dir: &std::path::Path) -> io::Result<Vec<PathBuf>> {
     let mut moved = Vec::new();
     for name in ["snapshot.bin", "wal.bin"] {
         let src = dir.join(name);
         if !src.exists() { continue; }
-        for n in 1u32..10_000 {
-            let dst = dir.join(format!("{name}.unreadable-{n}"));
-            if dst.exists() { continue; }
-            if std::fs::rename(&src, &dst).is_ok() { moved.push(dst); }
-            break;
-        }
+        let dst = (1u32..10_000).map(|n| dir.join(format!("{name}.unreadable-{n}"))).find(|dst| !dst.exists())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{} has no free name to move to", src.display())))?;
+        std::fs::rename(&src, &dst).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+        moved.push(dst);
     }
-    moved
+    sync_dir_blocking(dir, &mut |_| {})?;
+    Ok(moved)
 }
 
 /// Exclusive ownership of a persistence file: an OS lock on `<file>.lock`, held for this value's

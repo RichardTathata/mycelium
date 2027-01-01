@@ -22128,6 +22128,46 @@ async fn a_start_that_cannot_tell_whether_it_may_vote_is_refused() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// **Files that cannot be moved aside refuse the start, and nothing is written over them.** The folder takes no change (`0500`), but the mark and the lock
+/// are there already. Seen failing first: the failed move was passed over, and the node started.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_that_cannot_be_set_aside_refuse_the_start() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-not-moved-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join(id.to_string()).join("kv");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    crate::persistence::withhold_votes(&dir, "before").unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    if std::fs::write(dir.join("probe"), b"").is_ok() {
+        println!("SKIPPED: this user writes into a folder that forbids it (root)");
+        mode(0o700);
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(crate::config::PersistenceConfig::new(base.clone()));
+    cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+    let a = GossipAgent::new(id, cfg);
+    let started = a.start().await;
+    a.shutdown().await;
+    mode(0o700);
+    let kept = std::fs::read(dir.join("snapshot.bin")).ok();
+    let marked = crate::persistence::votes_withheld(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    let e = started.expect_err("the damaged snapshot is still in its place").to_string();
+    assert!(e.contains("snapshot.bin") && e.contains("aside"), "{e}");
+    assert_eq!(kept, Some(crate::test_util::damaged_snapshot()), "OVERWRITTEN: the damaged file");
+    assert_eq!(marked.as_deref(), Some("before"), "the mark stays");
+}
+
 /// **A forgotten promise repairs the disk, not only the slot** (#605's review, finding 1). B decided `work/x` alone and
 /// holds `{promised: p, accepted: (p, own)}`; a peer's copy of B's own record carrying `{p+4, (p+4, v)}` then arrives —
 /// here handed to the inbound seam directly, as a copy that **lost LWW** to B's own newer write would be (the store is

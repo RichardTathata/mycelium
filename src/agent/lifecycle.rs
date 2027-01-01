@@ -949,7 +949,10 @@ impl GossipAgent {
                         // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
                         crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
                         self.withhold_votes(e.to_string());
-                        let moved = crate::persistence::quarantine_unreadable(&dir);
+                        let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. It is marked as one that takes part in no vote any more"),
+                        })?;
                         warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
                         #[cfg(feature = "compliance")]
                         {
