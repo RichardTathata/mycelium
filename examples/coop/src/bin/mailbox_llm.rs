@@ -10,7 +10,7 @@
 //!
 //! Triage drains its mailbox in **HLC-causal order**, calls the router (a genuine cross-node RPC),
 //! and **delivers the answer back** to intake's `triage.reply` mailbox. Actor-style messaging —
-//! addressed, ordered, durable within the gossip TTL window — built entirely on Layer I (KV) + HLC
+//! addressed, ordered, kept until it is taken out — built entirely on Layer I (KV) + HLC
 //! ordering. No broker, no actor registry, no explicit lifecycle.
 //!
 //! Every depot also serves the AgentFacts lens on the gateway port printed at startup; while this
