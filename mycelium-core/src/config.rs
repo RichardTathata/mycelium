@@ -3501,6 +3501,13 @@ impl GossipConfig {
              Delete the setting (docs/guide/deprecations.md section 262)",
             None,
         ),
+        (
+            "kv_require_signed_frames",
+            "GOSSIP_KV_REQUIRE_SIGNED_FRAMES",
+            "It did nothing: with [tls] every write is checked, and without [tls] none is, whatever it said. Take the line out, \
+             and set [tls] where writes must be checked (docs/guide/deprecations.md section 260)",
+            None,
+        ),
     ];
 
     /// The one check of a removed setting `key`, set to `value` at `source` (its path in the file, or its variable).
@@ -4971,25 +4978,34 @@ mod tests {
     /// `deprecations.md` §262), at every value: the one that asked for what the node now always does as well as the
     /// one that opted out. An unknown key is only warned about (§221), which would let a node that opted out start and
     /// vote the other way with one log line. The controls: a misspelt key and an unrelated newer one are still warned
-    /// about, and a file that names neither loads. Seen failing first (2026-12-25) with the removal alone: the file
-    /// loaded, the key listed as unknown.
+    /// about, and a file that names neither loads. `kv_require_signed_frames` (§260) the same, and its refusal says what checks
+    /// writes: with `true` and no `[tls]` an operator believed they were checked. Seen failing first for each with the removal
+    /// alone: the file loaded, the key listed as unknown.
     #[test]
     fn a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment() {
         let _lock = env_test_lock();
-        let var = "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER";
-        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
-        set_test_env(&_lock, var, None);
-        for text in ["consensus_votes_to_proposer = false\n", "bind_port = 7946\nconsensus_votes_to_proposer = true\n"] {
-            let e = GossipConfig::parse_file_text(text).map(|(_, unknown)| unknown).expect_err("a removed key was not refused").to_string();
-            assert!(e.contains("'consensus_votes_to_proposer'") && e.contains("removed in 3.0.0"), "{e}");
+        let settings = [
+            ("consensus_votes_to_proposer", "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER", "there is no opt-out"),
+            ("kv_require_signed_frames", "GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "with [tls] every write is checked, and without [tls] none is"),
+        ];
+        let _guards = settings.map(|(_, var, _)| {
+            let guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+            set_test_env(&_lock, var, None);
+            guard
+        });
+        for (key, var, says) in settings {
+            for text in [format!("{key} = false\n"), format!("bind_port = 7946\n{key} = true\n")] {
+                let e = GossipConfig::parse_file_text(&text).map(|(_, unknown)| unknown).expect_err("a removed key was not refused").to_string();
+                assert!(e.contains(&format!("'{key}'")) && e.contains("removed in 3.0.0") && e.contains(says), "{e}");
+            }
+            for v in ["false", "true", "0", ""] {
+                set_test_env(&_lock, var, Some(v));
+                let e = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
+                assert!(e.contains(&format!("`{var}`")) && e.contains("removed in 3.0.0") && e.contains(says), "{v:?}: {e}");
+                assert_eq!(GossipConfig::unknown_env_vars_in([var]), Vec::<String>::new(), "refused, so not also listed as ignored");
+            }
+            set_test_env(&_lock, var, None);
         }
-        for v in ["false", "true", "0", ""] {
-            set_test_env(&_lock, var, Some(v));
-            let e = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
-            assert!(e.contains(&format!("`{var}`")) && e.contains("removed in 3.0.0"), "{v:?}: {e}");
-            assert_eq!(GossipConfig::unknown_env_vars_in([var]), Vec::<String>::new(), "refused, so not also listed as ignored");
-        }
-        set_test_env(&_lock, var, None);
         GossipConfig::default().apply_env_overrides().expect("unset, nothing is refused");
         let (_, unknown) = GossipConfig::parse_file_text("consensus_votes_to_propose = false\nlater_key = 1\n").expect("a misspelt key is not refused");
         assert_eq!(unknown, ["consensus_votes_to_propose", "later_key"]);

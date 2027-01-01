@@ -56,7 +56,9 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
   [`mycelium-core/src/tls/cert_golden_tests.rs`](../../mycelium-core/src/tls/cert_golden_tests.rs)).
 - **Guarantees:** [`mesh.tls`](../reference/guarantee-catalogue.md#mesh.tls) — every peer presents a certificate the
   fleet CA signed; [`mesh.signed_writes`](../reference/guarantee-catalogue.md#mesh.signed_writes) — an unsigned or
-  bare-signed KV write frame is refused.
+  bare-signed KV write frame is refused. No setting changes that: with `[tls]` every write is checked, without it none is, and a node whose file names
+  the removed `kv_require_signed_frames` does not start
+  (`a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment`, [`mycelium-core/src/config.rs`](../../mycelium-core/src/config.rs)).
 - **Not built:** post-quantum signatures — the identity, the fleet CA and signed writes are Ed25519, and algorithm-tagged
   signatures are a design ([PQ2](../plans/post-quantum.md#pq2), [crypto agility](../design/crypto-agility.md)); a mode
   that refuses a classical-only peer, and a count of hybrid and classical sessions; anti-entropy entries are not authenticated; another member's key history stays
