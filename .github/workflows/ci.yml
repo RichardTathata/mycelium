@@ -275,6 +275,10 @@ jobs:
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
       # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
       - run: cargo test --features compliance --test cli_json --test dev_consent_cli
+      # `mycelium audit verify` with the network and the fleet's directories taken away. The runner's kernel refuses an unprivileged
+      # user namespace by default, which the test needs to have no network; with the variable set it fails where it cannot.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: AUDIT_OFFLINE_REQUIRED=1 cargo test --features compliance --test audit_offline
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins

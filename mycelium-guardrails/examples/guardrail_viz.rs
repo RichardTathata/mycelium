@@ -240,6 +240,7 @@ fn state_json(ctx: &Ctx, st: &VizState) -> String {
     let basis = proof.chain.map_or("null".to_string(), |t| {
         let of = [(t.current_key, "current key"), (t.linked_by_current_key, "linked by the current key"), (t.seen_here, "seen here"), (t.own_word, "own word after a theft")];
         let mut said: Vec<String> = of.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+        said.extend(t.seen_beyond.map(|seq| format!("records missing at the end: seen up to seq {seq}")));
         said.extend(t.explained_branch.map(|seq| format!("explained branch at seq {seq}")));
         format!("\"{}\"", said.join(", "))
     });

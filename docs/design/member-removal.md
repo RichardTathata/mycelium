@@ -119,8 +119,11 @@ key is in its own certificate directory), reported `Present` or `Absent`. `Prese
 
 ## 7. As built (2026-09-26)
 
-- **Configured by call, not config field:** `agent.with_membership_authorities(authorities, external)`, the way C4's
-  cohort view is. `offer_member_removal` applies and publishes; `removed_members` lists them.
+- **An authority is a key pair of its own, listed in the configuration** (`membership_authorities`; 2026-12-27, `deprecations.md` §290),
+  and never a node's: a node's key is replaced, retired and certified for a time, and a removal is for good. No certificate and no date
+  plays a part, so nobody need be there for a removal to stand. `mycelium authority` signs offline;
+  `GossipAgent::carry_standing_record` applies and publishes; `removed_members` lists them.
+- **Counted removals are kept** in the identity journal and written back when the shared store loses them.
 - **The confinement line is `ca_key_off_node`**, a `Setting` like the report's others: `Set` when the CA key is
   absent from `auto_cert_dir`, `Unset` when it is present or there is no TLS. Same fact as §2.4's `ca_key_on_node`,
   phrased so that `Set` is the strict profile.
@@ -146,7 +149,7 @@ key is in its own certificate directory), reported `Present` or `Absent`. `Prese
   and piggybacked peers, SWIM's `BecameAlive` — re-checks the removed set after it inserts and takes the member out
   again, so a removal that lands between the check and the insert still wins. The removal stores the set, then
   clears the table; an inserter stores the table, then loads the set — the store-buffering pattern — so both sides
-  put a `SeqCst` fence between their store and their load (`membership_ops::apply`; `connection.rs`'s Ping arm,
+  put a `SeqCst` fence between their store and their load (`standing::remove_member`; `connection.rs`'s Ping arm,
   twice; `swim.rs`'s `BecameAlive`), and at least one sees the other. Gates, each landing a removal in the window
   through a test-only hook: `lib_tests::test_a_removal_between_the_ping_arms_check_and_insert_still_wins` (the
   sender) and `swim::tests::a_removal_between_the_check_and_the_insert_still_wins` (`BecameAlive`). The piggybacked

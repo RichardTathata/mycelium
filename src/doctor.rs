@@ -145,6 +145,8 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("id.proofs_required", "Peer-identity integrity (CC6)"),
     ("id.ca_key_off_node", "Key custody (CA, at-rest KMS) (CC6)"),
     ("id.revocation_authority", "Key management — compromise (CC6)"),
+    ("id.removal_authority", "Key management — compromise (CC6)"),
+    ("cap.provider_policy", "Capability authorization (CC6)"),
     ("ae.authorised_at_seam", "Capability authorization (CC6)"),
     ("ae.recorded_before_dispatch", "Capability authorization (CC6) · Audit trail (CC7)"),
     ("prov.enforcement", "Capability authorization (CC6)"),

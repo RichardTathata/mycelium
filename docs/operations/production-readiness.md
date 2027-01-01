@@ -190,9 +190,9 @@ this page is the index + the gate.
   one-release grace ends (2.15.0). Rehearse: revoke a mandate and watch running work stop within its
   class's bound (`cargo run --example authority_drain --features compliance`).
   → [rbac.md §2, §7](rbac.md), [confined-fleet.md §3](confined-fleet.md), guide [21](../guide/21-mandates.md)
-- ☐ **You can remove a member** — an operator authority is configured
-  (`with_membership_authorities`), the CA key is **off every node** (`ca_key_off_node` in the
-  confinement report), and a signed `MemberRemoval` has been rehearsed: the removed keys are refused
+- ☐ **You can remove a member** — an authority's key is made and kept offline, every node lists it
+  (`membership_authorities`; guarantee `id.removal_authority`), the CA key is **off every node** (`ca_key_off_node` in the
+  confinement report), and a removal has been rehearsed on a test fleet: the removed keys are refused
   at the TLS handshake and `sys/membership/removed/` carries the record. And you have decided the
   rule for an electorate member that goes down: **restore it with its latest persistence directory,
   or remove it — never reissue its identity over an empty or older store** (its promises and

@@ -1942,6 +1942,12 @@ pub struct GossipConfig {
     /// limit, but caught by the aggregate). Set via `GOSSIP_RATE_OBSERVATION`.
     pub rate_observation_enabled: bool,
 
+    /// How often, in seconds, this node notes other nodes' audit streams in its own (`compliance`): the seq and hash it saw, and
+    /// when. **It is the stretch of a node's audit log that nobody but the node can vouch for after its key is stolen.** Default 21600,
+    /// six hours. `0`: this node writes no notes; others still note its stream. At least 600.
+    /// Set via `GOSSIP_AUDIT_WITNESS_SECS`.
+    pub audit_witness_secs: u64,
+
     /// The aggregate (summed-across-observers) inbound frame-rate threshold above which M7 throttles
     /// a sender. `0` with `rate_observation_enabled` picks a default of `8 × max_inbound_frames_per_sec`
     /// (or `8000` if that is unset). Set via `GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS`.
@@ -2039,6 +2045,19 @@ pub struct GossipConfig {
     /// `GOSSIP_GATEWAY_CORS_ORIGINS` (comma-separated; blank = none).
     #[serde(default)]
     pub gateway_cors_origins: Vec<String>,
+    /// **Who may remove a member from the fleet**: the keys whose [`MemberRemoval`](crate::tls::standing::MemberRemoval)s this
+    /// node takes, each as `pair:` and the key's id, which `mycelium authority keygen` prints. Every node lists the same.
+    /// Empty (the default): this node removes nobody. Read at the start, so a change needs a restart; a key dropped from the
+    /// list takes every removal it signed with it. `validate()` refuses what is no such id, among it a node's own key
+    /// (`member:…`), an id listed twice, and a list without `[tls]`. Set via `GOSSIP_MEMBERSHIP_AUTHORITIES`, separated by commas.
+    #[serde(default)]
+    pub membership_authorities: Vec<String>,
+    /// **Who may say which roles a provider of a capability needs**: as
+    /// [`membership_authorities`](Self::membership_authorities), for
+    /// [`CapabilityPolicy`](crate::tls::standing::CapabilityPolicy). Empty (the default): this node applies no policy, whatever
+    /// the shared store holds, and counts it. Set via `GOSSIP_CAPABILITY_AUTHORITIES`.
+    #[serde(default)]
+    pub capability_authorities: Vec<String>,
 
     /// Maximum number of connections the **gateway** (`http_port`) serves at once — its own bound,
     /// separate from the gossip listener's `max_connections` (external review 2026-10-31, F5, row R5).
@@ -2503,6 +2522,32 @@ pub fn parse_named_tokens_env(v: &str) -> Result<Vec<GatewayNamedToken>, GossipE
     Ok(out)
 }
 
+/// The entries of a list in an environment variable, separated by commas.
+fn listed(v: &str) -> Vec<String> {
+    v.split(',').map(str::trim).filter(|e| !e.is_empty()).map(String::from).collect()
+}
+
+/// Why the list of authorities `field` cannot be used: an entry that names none, one listed twice, or no `[tls]`.
+fn check_authorities(field: &'static str, list: &[String], tls: bool) -> Result<(), GossipError> {
+    let refuse = |reason: String| Err(GossipError::InvalidField { field, reason });
+    if list.is_empty() {
+        return Ok(());
+    }
+    if !tls || cfg!(not(feature = "tls")) {
+        return refuse("a record of an authority is checked for this node's fleet, which only `[tls]` gives it (in a build with the `tls` feature)".into());
+    }
+    for (i, entry) in list.iter().enumerate() {
+        #[cfg(feature = "tls")]
+        if let Err(why) = crate::tls::standing::parse_authority(entry) {
+            return refuse(why);
+        }
+        if list[..i].contains(entry) {
+            return refuse(format!("`{entry}` is listed twice"));
+        }
+    }
+    Ok(())
+}
+
 /// One `gateway_cors_origins` entry: an exact browser origin as the `Origin` header carries it —
 /// `http://` or `https://`, a host, an optional port, nothing after. Compared byte for byte, so only the
 /// form a browser serialises is accepted: lowercase ASCII host (a browser sends an internationalised name
@@ -2714,6 +2759,7 @@ impl Default for GossipConfig {
             max_bulk_payload_bytes:        DEFAULT_MAX_BULK_PAYLOAD_BYTES,
             max_inbound_frames_per_sec:    0,
             rate_observation_enabled:      false,
+            audit_witness_secs:            21_600,
             rate_aggregate_threshold_fps:  0,
             emergent_detectors_enabled:    false,
             gateway_auth_token:            None,
@@ -2721,6 +2767,8 @@ impl Default for GossipConfig {
             gateway_a2a:                   false,
             gateway_a2a_default_skill:     None,
             gateway_cors_origins:          Vec::new(),
+            membership_authorities:        Vec::new(),
+            capability_authorities:        Vec::new(),
             gateway_max_connections:       1024,
             gateway_scoped_tokens:         Vec::new(),
             gateway_named_tokens:          Vec::new(),
@@ -2891,6 +2939,9 @@ impl GossipConfig {
     /// pair. A cap of 1 (or N for N nodes behind one NAT) refuses their lanes: their control frames go by
     /// the shared path only, counted in `control_lane_connect_failed`.
     pub fn validate(&self) -> Result<(), GossipError> {
+        if (1..600).contains(&self.audit_witness_secs) {
+            return Err(GossipError::InvalidField { field: "audit_witness_secs", reason: "0, for no notes, or at least 600: a node looks at the audit streams every ten minutes".into() });
+        }
         // Identity-and-lifecycle I5: a node that verifies exchanged tokens names the client it accepts, and bounds their
         // lifetime within the ceiling.
         #[cfg(feature = "compliance")]
@@ -3366,6 +3417,8 @@ impl GossipConfig {
                 reason: "set without http_port: there is no gateway to serve /a2a and its card on".into(),
             });
         }
+        check_authorities("membership_authorities", &self.membership_authorities, self.tls.is_some())?;
+        check_authorities("capability_authorities", &self.capability_authorities, self.tls.is_some())?;
         if !self.gateway_cors_origins.is_empty() && self.http_port.is_none() {
             return Err(GossipError::InvalidField {
                 field:  "gateway_cors_origins",
@@ -3612,6 +3665,7 @@ impl GossipConfig {
     ("GOSSIP_MAX_BULK_PAYLOAD_BYTES", "max_bulk_payload_bytes"),
     ("GOSSIP_MAX_INBOUND_FRAMES_PER_SEC", "max_inbound_frames_per_sec"),
     ("GOSSIP_RATE_OBSERVATION", "rate_observation_enabled"),
+    ("GOSSIP_AUDIT_WITNESS_SECS", "audit_witness_secs"),
     ("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS", "rate_aggregate_threshold_fps"),
     ("GOSSIP_EMERGENT_DETECTORS", "emergent_detectors_enabled"),
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
@@ -3632,6 +3686,8 @@ impl GossipConfig {
     ("GOSSIP_HTTP_ADDR", "http_addr"),
     ("GOSSIP_GATEWAY_AUTH_TOKEN", "gateway_auth_token"),
     ("GOSSIP_GATEWAY_CORS_ORIGINS", "gateway_cors_origins"),
+    ("GOSSIP_MEMBERSHIP_AUTHORITIES", "membership_authorities"),
+    ("GOSSIP_CAPABILITY_AUTHORITIES", "capability_authorities"),
     ("GOSSIP_GATEWAY_MAX_CONNECTIONS", "gateway_max_connections"),
     ("GOSSIP_GATEWAY_MINT_CALL_MANDATES", "gateway_mint_call_mandates"),
     ("GOSSIP_COLLECT_EXPIRED_RECORDS", "collect_expired_records"),
@@ -3889,6 +3945,9 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS") {
             self.rate_aggregate_threshold_fps = v.parse().map_err(GossipError::Parse)?;
         }
+        if let Ok(v) = env::var("GOSSIP_AUDIT_WITNESS_SECS") {
+            self.audit_witness_secs = v.parse().map_err(GossipError::Parse)?;
+        }
         if let Ok(v) = env::var("GOSSIP_EMERGENT_DETECTORS") {
             self.emergent_detectors_enabled = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");
         }
@@ -3965,9 +4024,14 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_GATEWAY_AUTH_TOKEN") {
             self.gateway_auth_token = Some(v);
         }
+        if let Ok(v) = env::var("GOSSIP_MEMBERSHIP_AUTHORITIES") {
+            self.membership_authorities = listed(&v);
+        }
+        if let Ok(v) = env::var("GOSSIP_CAPABILITY_AUTHORITIES") {
+            self.capability_authorities = listed(&v);
+        }
         if let Ok(v) = env::var("GOSSIP_GATEWAY_CORS_ORIGINS") {
-            self.gateway_cors_origins =
-                v.split(',').map(str::trim).filter(|o| !o.is_empty()).map(String::from).collect();
+            self.gateway_cors_origins = listed(&v);
         }
         if let Ok(v) = env::var("GOSSIP_GATEWAY_MAX_CONNECTIONS") {
             self.gateway_max_connections = v.parse().map_err(GossipError::Parse)?;
@@ -5566,6 +5630,8 @@ gateway_auth_token = "s"
 gateway_a2a = true
 gateway_a2a_default_skill = "ns/skill"
 gateway_cors_origins = ["https://a.example.org"]
+membership_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
+capability_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
 gateway_identity_issuer = "iss"
 protected_rpc_kinds = ["k"]
 profile = "dev"

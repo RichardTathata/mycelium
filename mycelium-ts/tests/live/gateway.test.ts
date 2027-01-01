@@ -294,7 +294,7 @@ describe_("MyceliumAgent — live node tests", () => {
 
   // The slot decision (2026-11-12): the cross-group route proposes on application slots only.
   it_("crossGroupPropose refuses a component-owned slot", async () => {
-    for (const slot of ["cn/ts-live/award", "capauthz/ts-live/x", "electorate/ts-live/1", "ae-seat/ts-live/x/0",
+    for (const slot of ["cn/ts-live/award", "electorate/ts-live/1", "ae-seat/ts-live/x/0",
                         "clog/ts-live/g/claim", "lock/ts-live", "leader/ts-live", "consistent/ts-live"]) {
       const err: any = await a.crossGroupPropose(slot, Buffer.from("forged"), [{ group: "ts-live", quorum: 0.5 }]).catch((e) => e);
       expect(err).toBeInstanceOf(ProtectedSlotError);

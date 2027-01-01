@@ -573,30 +573,13 @@ impl Drop for GaugeTestAgent {
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_writer_site_handles_the_lane_member_removal() {
-    use crate::knowledge::issuer::TrustedExternalIssuers;
-    use crate::knowledge::IssuerId;
-    use crate::membership::{MemberRemoval, RemovalOffer, SignedMemberRemoval};
-    use ed25519_dalek::{Signer, SigningKey};
-    let (a, b, na, nb, dir) = tls_pair("t7-c5", true, |_| {}).await;
+    let (a, b, na, nb, dir) = tls_pair_with("t7-c5", true, |cfg| cfg.membership_authorities = vec![crate::test_util::authority_line(61)], |_| {}).await;
     assert!(until(Duration::from_secs(15), || data_connected(&a, &nb) && b.peers().contains(&na)).await, "A and B never connected");
     let _rx = b.mesh().signal_rx(TEST_CONTROL_KIND);
     assert_eq!(emit(&a, &nb, 1).lane, LaneVerdict::Sent);
     assert!(until(Duration::from_secs(15), || lane_connected(&a, &nb)).await, "the lane never connected");
 
-    let operator = SigningKey::from_bytes(&[61u8; 32]);
-    let mut external = TrustedExternalIssuers::new();
-    external.trust(IssuerId::new("operator:membership").unwrap(), operator.verifying_key().to_bytes()).unwrap();
-    a.with_membership_authorities([IssuerId::new("operator:membership").unwrap()], external);
-    let removal = MemberRemoval {
-        authority: IssuerId::new("operator:membership").unwrap(),
-        node: nb.clone(),
-        keys: vec![],
-        seq: 1,
-        issued_at_ms: 1_000,
-        reason: "b1-t7".into(),
-    };
-    let signed = SignedMemberRemoval { signature: operator.sign(&removal.canonical_bytes()).to_bytes().to_vec(), removal };
-    assert_eq!(a.offer_member_removal(&signed), Some(RemovalOffer::Accepted));
+    a.carry_standing_record(&crate::test_util::removal_by(61, a.task_ctx.tls.get().unwrap().fleet(), &nb, vec![]).to_text()).unwrap();
     assert!(!lane_present(&a, &nb), "SITE: a removed member kept its control lane");
     // #832's review, F1: the next control frame toward the removed member opens no lane, and no connection.
     // As if A's data writer to B had idled out and been reaped: no data writer, the case where M7 opens a lane.

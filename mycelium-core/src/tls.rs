@@ -546,6 +546,12 @@ impl MemberCheck {
     }
 }
 
+/// The certificates in a PEM text, as DER, in order. For a tool that is given a CA certificate as a file.
+#[cfg(feature = "tls")]
+pub fn certificates_in_pem(pem: &str) -> Result<Vec<Vec<u8>>, String> {
+    Ok(imp::pem_certs(pem.as_bytes())?.into_iter().map(|c| c.to_vec()).collect())
+}
+
 /// **Certificate records judged outside a node**, under the CA certificates its caller trusts: for checking history. A record is
 /// judged as of its own issue, so a certificate that has ended since still shows whose key it was.
 #[cfg(feature = "tls")]
@@ -4792,6 +4798,8 @@ pub mod key_file;
 pub mod issue_list;
 #[cfg(feature = "tls")]
 pub mod ca_revocation;
+#[cfg(feature = "tls")]
+pub mod standing;
 #[cfg(feature = "tls")]
 pub mod node_record;
 #[cfg(feature = "tls")]

@@ -442,6 +442,34 @@ pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
     pair.to_pem().expect("its text").to_string()
 }
 
+/// An authority's key pair, by number.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn authority(seed: u8) -> mycelium_core::tls::key_file::PairKey {
+    mycelium_core::tls::key_file::PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]), [seed; 32].into()).expect("a pair")
+}
+
+/// How a configuration names it.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn authority_line(seed: u8) -> String {
+    format!("pair:{}", authority(seed).secret().public().id())
+}
+
+/// A removal of `node` that [`authority`] `seed` signed for `fleet`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn removal_by(seed: u8, fleet: mycelium_core::sig::FleetId, node: &crate::NodeId, keys: Vec<[u8; 32]>) -> crate::StandingRecord {
+    let removal = crate::MemberRemoval { node: node.clone(), keys, issued_at_ms: 1_000, reason: "compromised".into() };
+    crate::StandingRecord::sign(&authority(seed), fleet, crate::Statement::Removal(removal)).expect("a removal")
+}
+
+/// A policy of [`authority`] `seed` for the capability `namespace`/`name`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn policy_by(seed: u8, fleet: mycelium_core::sig::FleetId, (namespace, name): (&str, &str), roles: &[&str], issued_at_ms: u64) -> crate::StandingRecord {
+    let policy = crate::CapabilityPolicy {
+        namespace: namespace.into(), name: name.into(), required_roles: roles.iter().map(|r| r.to_string()).collect(), issued_at_ms, reason: "agreed".into(),
+    };
+    crate::StandingRecord::sign(&authority(seed), fleet, crate::Statement::Policy(policy)).expect("a policy")
+}
+
 #[cfg(test)]
 mod tests {
     use super::alloc_port;

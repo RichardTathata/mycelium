@@ -110,7 +110,7 @@ use super::{
 #[cfg(feature = "consensus")]
 use super::{consensus_handle, migration};
 #[cfg(feature = "compliance")]
-use super::{audit, audit_start, client_cert, revocation, transparency};
+use super::{audit, audit_evidence, audit_start, audit_witness, client_cert, revocation, transparency};
 #[cfg(all(feature = "gateway", feature = "tls"))]
 use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, grant_refusals, grant_revocations, provider_enforcement, refusal_rate};
 
@@ -549,7 +549,8 @@ pub(super) fn build_gateway(
 
     // WS2 audit trail query + verification (compliance feature).
     #[cfg(feature = "compliance")]
-    let gateway = gateway.route("/audit", get(gw_audit)).route("/audit/branch", post(gw_audit_branch));
+    let gateway = gateway.route("/audit", get(gw_audit)).route("/audit/evidence", get(gw_audit_evidence)).route("/audit/note", post(gw_audit_note))
+        .route("/audit/branch", post(gw_audit_branch));
 
     // Adopter-surface Y4: a record a span names, read by its hash on the node that wrote it, and verified here.
     #[cfg(feature = "compliance")]
@@ -566,7 +567,7 @@ pub(super) fn build_gateway(
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
     #[cfg(feature = "tls")]
-    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry));
+    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry)).route("/authority/carry", post(gw_authority_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/client-cert", post(gw_identity_client_cert));

@@ -7,8 +7,7 @@ a fix is available puts all Mycelium users at risk.
 
 Instead, send a private report to:
 
-**security@mycelium.dev** (or richard.nicholson64@protonmail.com until a dedicated address
-is configured)
+**richard.nicholson64@protonmail.com**
 
 Include:
 - A description of the vulnerability and its potential impact

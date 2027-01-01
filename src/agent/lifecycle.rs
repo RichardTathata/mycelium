@@ -252,6 +252,15 @@ impl GossipAgent {
         // accepted and ignored. `[oidc]` was dropped at parse time and left the gateway open; `[tls]`
         // and `[gateway_tls]` were kept and ignored — unauthenticated gossip, bearers in cleartext.
         #[cfg(not(feature = "compliance"))]
+        if !self.config.capability_authorities.is_empty() {
+            return Err(GossipError::InvalidField {
+                field: "capability_authorities",
+                reason: "a policy over who may provide a capability is applied only in a build with the `compliance` feature; this \
+                         build would admit every provider. Build with `--features compliance`"
+                    .into(),
+            });
+        }
+        #[cfg(not(feature = "compliance"))]
         for set in [self.config.oidc.is_some()] {
             if set {
                 return Err(GossipError::InvalidField {
@@ -1446,6 +1455,8 @@ impl GossipAgent {
             }
             // Identity-and-lifecycle I1: fold the client certificate records already in the store.
             super::client_cert::refresh(&self.task_ctx);
+            // The members removed, from the journal and the store, before the first connection.
+            super::standing::start(&self.task_ctx, &self.peer_writers, self.shutdown_tx.subscribe());
             // Watch for future identity publications from peers.
             self.start_identity_watcher();
             self.start_identity_maintenance();
@@ -1747,6 +1758,8 @@ impl GossipAgent {
         // not — any node can hold a replica, so any node may be asked. The loop ends on its own
         // when the agent shuts down (`rpc_rx` yields `None`), so it holds nothing open.
         super::replica_sync::serve(self);
+        #[cfg(feature = "compliance")]
+        super::audit_witness::serve(self);
         #[cfg(feature = "compliance")]
         super::audit_start::serve(self);
         // Identity-and-lifecycle I4, PR 3: serve the cancel-forward — a gateway cancelling a call it sent here. Every
@@ -2167,6 +2180,7 @@ impl GossipAgent {
                 }
                 super::renewal::round(&ctx);
                 super::ca_ended::republish(&ctx);
+                super::standing::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
                 super::revocation::retire_replaced(&ctx);
