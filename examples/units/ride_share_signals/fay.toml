@@ -1,0 +1,9 @@
+# fay: a volunteer driver with a cargo bike.
+principal = "fay"
+
+[[capability]]
+ns       = "ride"
+name     = "pickup"
+ttl_secs = 30
+  [capability.attrs]
+  cool_box = false

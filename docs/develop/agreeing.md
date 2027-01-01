@@ -239,6 +239,8 @@ second value could be decided. Bring it back with its latest data, or remove it 
 
 ## Examples that show this
 
+- [Agree who steers the battery](../examples/battery-dispatch.md): three nodes fix who may vote, choose a leader, share a lock, and
+  lose a member.
 - [Six food pickups](../examples/redistribution-cn.md#step-5): each pickup is given once, and a second award is refused. One
   hub decides there, so no vote is needed; that page says what two hubs would need.
 - <a id="coordination-integrity"></a>[`coordination_integrity`](../../examples/coordination_integrity.rs): a group without

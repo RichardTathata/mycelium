@@ -1,0 +1,8 @@
+# pantry: sends an order to a driver whose van has a cool box.
+principal = "pantry"
+
+[[requirement]]
+ns   = "ride"
+name = "pickup"
+  [requirement.attrs]
+  cool_box = true

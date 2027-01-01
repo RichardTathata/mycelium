@@ -39,11 +39,11 @@ flowchart LR
 | See what is in the library, and what is not | [The library in one picture](one-picture.md), [every capability](../capabilities.md) | |
 | Put the library in a program | [Installation](../guide/installation.md), then [get and start a node](../operate/get-and-start-a-node.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Share state between nodes | [Share state](sharing-state.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
-| Tell other nodes that something happened | [Events and scopes](events-and-scopes.md) | [Food-Rescue Co-op, `stigmergy`](../../examples/coop/README.md) |
+| Tell other nodes that something happened | [Events and scopes](events-and-scopes.md) | [Tell everybody, some, or one](../examples/ride-share-signals.md) |
 | Keep a history, and change its format later | [Logs and schemas](logs-and-schemas.md) | [Six food pickups](../examples/redistribution-cn.md#step-2) |
 | Find a service and call it | [Service calls](service-calls.md) | [`hello_capability`](../../examples/hello_capability.rs) |
 | Let the fleet install what it lacks | [A fleet that grows](a-fleet-that-grows.md) | [A stem fleet](../examples/first-stem-fleet.md) |
-| Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [`coordination_integrity`](../../examples/coordination_integrity.rs) |
+| Agree on a leader, a lock or a value | [Agreement](agreeing.md) | [Who steers the battery](../examples/battery-dispatch.md) |
 | Know what an answer proves | [Contracts and receipts](../guide/18-contracts-and-receipts.md) | [Six food pickups](../examples/redistribution-cn.md#step-4) |
 | Use Python, TypeScript or a framework | [SDKs and frameworks](sdks-and-frameworks.md) | [The first hour](first-hour.md) |
 | Give agents tools, and connect agents | [Tools and agents](tools-and-agents.md) | [LangGraph](../../examples/langgraph/README.md) |

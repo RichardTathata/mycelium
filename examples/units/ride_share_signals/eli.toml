@@ -1,0 +1,9 @@
+# eli: a volunteer driver with a van with a cool box.
+principal = "eli"
+
+[[capability]]
+ns       = "ride"
+name     = "pickup"
+ttl_secs = 30
+  [capability.attrs]
+  cool_box = true

@@ -1,0 +1,10 @@
+# kitchen: cooks when there is power, from the roof or from the battery.
+principal = "kitchen"
+
+[[requirement]]
+ns   = "grid"
+name = "generate"
+
+[[requirement]]
+ns   = "grid"
+name = "store"

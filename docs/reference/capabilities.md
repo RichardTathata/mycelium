@@ -14,7 +14,7 @@ example shows it on its own.
 | <a id="st3"></a>`mycelium init`: a project to start from | [Init](../features/init.md) | — |
 | <a id="st4"></a>`mycelium doctor`: what a node enforces, before it starts | [Doctor](../features/doctor.md) | — |
 | <a id="st5"></a>`mycelium skills get fleet`: the guide for a coding agent | [Agent guide](../features/agent-guide.md) | — |
-| <a id="st6"></a>Choose what is built in | — | — |
+| <a id="st6"></a>Choose what is built in | — | [`operators_morning`](../examples/operators-morning.md) |
 
 ## 2. Share state
 
@@ -38,26 +38,26 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="sg1"></a>Signals to everyone, a group or one node | [Signal mesh: admission, forwarding, suppression](../features/signal-mesh.md) | [`semantic_coordination`](../../examples/README.md#the-capability-matrix) |
+| <a id="sg1"></a>Signals to everyone, a group or one node | [Signal mesh: admission, forwarding, suppression](../features/signal-mesh.md) | [`semantic_coordination`](../../examples/README.md#the-capability-matrix), [`ride_share_signals`](../examples/ride-share-signals.md) |
 | <a id="sg2"></a>Groups, and who may join | [Groups and governed membership](../features/governed-membership.md) | [`elastic_intent`](../examples/elastic-intent.md) |
 | <a id="sg3"></a>Routing by load, with no router | [Opacity and stigmergic routing](../features/opacity.md) | [`stigmergy`](../examples/stigmergy.md) |
 | <a id="sg4"></a>Intents: a wanted state that fades when nobody renews it | [Intents (evaporating desired state)](../features/intents.md) | [`elastic_intent`](../examples/elastic-intent.md) |
 | <a id="sg5"></a>A mailbox: delivered in order, and kept | [The mailbox (durable, ordered delivery)](../features/mailbox.md) | [`mailbox_llm`](../examples/mailbox-llm.md) |
 | <a id="sg6"></a>Calls: to one node, to many, and in bulk | [Service calls: RPC, scatter-gather and bulk](../features/service-calls.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
-| <a id="sg7"></a>Signals that are confirmed, ordered or spread over shards | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
+| <a id="sg7"></a>Signals that are confirmed, ordered or spread over shards | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`ride_share_signals`](../examples/ride-share-signals.md) |
 | <a id="sg8"></a>Lanes, so that urgent traffic is not held up | — | — |
-| <a id="sg9"></a>Coordinating by meaning instead of address | — | [`semantic_coordination`](../../examples/README.md#the-capability-matrix) |
+| <a id="sg9"></a>Coordinating by meaning instead of address | — | [`semantic_coordination`](../../examples/README.md#the-capability-matrix), [`ride_share_signals`](../examples/ride-share-signals.md) |
 | <a id="sg10"></a>Signals over HTTP | — | — |
 
 ## 4. Agree
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="ag1"></a>Deciding one value: proposals, votes and a quorum | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`consensus`](../../examples/README.md#the-capability-matrix), [`coordination_integrity`](../../examples/README.md#the-capability-matrix) |
-| <a id="ag2"></a>Who may vote | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | — |
-| <a id="ag3"></a>Choosing a leader, and what winning means | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`coordination_integrity`](../../examples/README.md#the-capability-matrix) |
-| <a id="ag4"></a>Locks with fencing tokens | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`distributed_lock`](../../examples/README.md#the-capability-matrix), [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
-| <a id="ag5"></a>A value that everybody reads the same | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
+| <a id="ag1"></a>Deciding one value: proposals, votes and a quorum | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`consensus`](../../examples/README.md#the-capability-matrix), [`coordination_integrity`](../../examples/README.md#the-capability-matrix), [`battery_dispatch`](../examples/battery-dispatch.md) |
+| <a id="ag2"></a>Who may vote | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`battery_dispatch`](../examples/battery-dispatch.md) |
+| <a id="ag3"></a>Choosing a leader, and what winning means | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`coordination_integrity`](../../examples/README.md#the-capability-matrix), [`battery_dispatch`](../examples/battery-dispatch.md) |
+| <a id="ag4"></a>Locks with fencing tokens | [Consensus, electorates, locks and leadership](../features/consensus-electorates.md) | [`distributed_lock`](../../examples/README.md#the-capability-matrix), [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`battery_dispatch`](../examples/battery-dispatch.md) |
+| <a id="ag5"></a>A value that everybody reads the same | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`battery_dispatch`](../examples/battery-dispatch.md) |
 | <a id="ag6"></a>The pitfall of one node that collects every single-writer role | — | [`coordinator_by_accretion`](../examples/coordinator-by-accretion.md) |
 | <a id="ag7"></a>The contract net: announce, offer, award, report | [The contract net (commitments)](../features/contract-net.md) | [`redistribution_cn`](../examples/redistribution-cn.md) |
 
@@ -141,16 +141,16 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="op1"></a>Metrics, traces and health | [Metrics and tracing](../features/metrics-and-tracing.md) | [`observed_fleet`](../../examples/README.md#the-capability-matrix) |
-| <a id="op2"></a>The Ops Console | [The Ops Console](../features/ops-console.md) | [`ops_console`](../../examples/README.md#the-capability-matrix) |
+| <a id="op1"></a>Metrics, traces and health | [Metrics and tracing](../features/metrics-and-tracing.md) | [`observed_fleet`](../examples/operators-morning.md), [`operators_morning`](../examples/operators-morning.md) |
+| <a id="op2"></a>The Ops Console | [The Ops Console](../features/ops-console.md) | [`ops_console`](../../examples/README.md#the-capability-matrix), [`operators_morning`](../examples/operators-morning.md) |
 | <a id="op3"></a>Finding out why something is missing | — | [`diagnostics`](../examples/diagnostics.md) |
-| <a id="op4"></a>Exporting spans | [Span export](../features/span-export.md) | — |
-| <a id="op5"></a>The report of what a node guarantees, and profiles | [Guarantee report and profiles](../features/guarantee-report.md) | — |
+| <a id="op4"></a>Exporting spans | [Span export](../features/span-export.md) | [`operators_morning`](../examples/operators-morning.md) |
+| <a id="op5"></a>The report of what a node guarantees, and profiles | [Guarantee report and profiles](../features/guarantee-report.md) | [`operators_morning`](../examples/operators-morning.md) |
 | <a id="op6"></a>Changing limits while the fleet runs | — | — |
-| <a id="op7"></a>`mycelium test --faults`: a declaration against faults | [Fault classes against a declaration](../features/test-faults.md) | — |
+| <a id="op7"></a>`mycelium test --faults`: a declaration against faults | [Fault classes against a declaration](../features/test-faults.md) | [`operators_morning`](../examples/operators-morning.md) |
 | <a id="op8"></a>A fleet that reports the model card its agent runs | — | [`card_feed`](../examples/card-feed.md) |
 | <a id="op9"></a>Deploying with Compose or Kubernetes | — | [`fluid_pipeline`](../../examples/README.md#the-capability-matrix) |
-| <a id="op10"></a>Advice on settings from the fleet itself | — | — |
+| <a id="op10"></a>Advice on settings from the fleet itself | — | [`operators_morning`](../examples/operators-morning.md) |
 | <a id="op11"></a>Counters that say what the next release will refuse | — | — |
 
 ## 9. Audit and prove

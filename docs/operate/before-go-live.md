@@ -145,7 +145,9 @@ node, or take one snapshot of the file system. A copy of a directory that is bei
 ## Examples that show this
 
 - [One kitchen, two doors](../examples/two-doors.md): a call without a name is refused where no token is asked for.
-- [The index](../../examples/README.md#the-capability-matrix): `authority_drain` stops running work, and `coordination_integrity` shows why the token must be checked.
+- [Look after a fleet with what it says about itself](../examples/operators-morning.md): the first two checks of this page, in one run.
+- [A right ends while work runs under it](../examples/authority-drain.md): running work stops with its right.
+- [The index](../../examples/README.md#the-capability-matrix): `coordination_integrity` shows why the token must be checked.
 
 ## Reference
 

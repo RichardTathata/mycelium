@@ -181,6 +181,7 @@ to anybody, check it for secrets.
 
 ## Examples that show this
 
+- [Look after a fleet with what it says about itself](../examples/operators-morning.md): one node did nothing, and says why.
 - [`diagnostics`](../../examples/README.md#the-capability-matrix): the example above. Run
   `cargo run -p mycelium-coop-examples --bin diagnostics`.
 
