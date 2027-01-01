@@ -70,6 +70,10 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   says so at once and is a mirror. Beside none it serves what it has, but **only after it has waited to its limit** for those in
   sight that may know more. An empty one whose log refuses leaves the role to whoever holds something, also if that one's log
   refuses too: it can keep nothing of what it is given.
+- **One whose stamps are far ahead of another store's says that it takes in no work** (`accepts: false`), and the rule above does the rest. Past twice the drift
+  bound the other does not apply what it writes (`Hlc::admit`), so the two see each other one way only, and only the one that is ahead can know it. `Sight::ahead_of`
+  compares stamps and not clocks: stamps are what is refused, and they stay ahead when a clock is set right. It begins at three quarters of *one* bound, since the
+  other's own stamps may have been drawn one bound along, and ends at half. Only a store that could serve counts, so the one furthest behind of those never yields.
 - **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
   the present one holds. But a node without a log whose clock was set back draws a lower term for its present life. Its
   advertisement tells the two apart: only a life that goes on writes it again, and from then on, a look later, it is believed. Messages

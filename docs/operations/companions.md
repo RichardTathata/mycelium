@@ -63,8 +63,16 @@ what is each one's own is below.
   100 s. Calls wait meanwhile: a change for ten `cap_refresh`, a `take` for its own timeout, and a `depth` not at all.
 - **A node that was stalled** longer than three `cap_refresh` (a paused machine, a starved runtime) asks its mirrors before it hands anything out again. What
   the mirror had not heard of when it took over can be handed out twice.
-- **When a clock is wrong** the stores still find each other: they judge an advertisement by their own clock, and by whether it is written again.
-  A client without a store reads advertisements by the cluster's clock, and may not find the primary while a clock is more than three `cap_refresh` ahead.
+- **When a clock is wrong** the stores still find each other: an advertisement counts while it is written again, whatever time it says.
+  A client without a store takes a primary that is fresh by the clock; where there is none, one that it has seen write again, once that one answers. Its first call then takes up to one
+  `cap_refresh` longer.
+- **When two clocks are more than ten minutes apart** (twice [`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)) a node no longer takes
+  [what the one that is ahead writes](../features/gossip-kv.md). That one sees the other store and is not seen by it. So **the store that is ahead does not serve while another that could is there**:
+  it hands over all it holds, with what is out with workers, and mirrors. It begins with that when it is 3 minutes 45 seconds ahead (three quarters of the bound). Nobody can tell from this which clock is right: beside one that is an
+  hour slow, the slow one serves. A store that is ahead and alone serves.
+  - **It is a state to end.** The store that is ahead logs `ClockAhead` with the other's name and by how much; `Status::ahead_of` says it in Rust, for both companions, and
+    `store.clock_ahead` in the tuple space's overview **at that node**, since the others do not take what it writes. So ask each store's node for its overview when one is missing in another's. A board has no overview: read the log, or `Blackboard::status()`. Set the wrong clock, and restart that node: until then its stamps stay ahead.
+  - **A client on a node whose own clock is that far behind** finds no primary but one that is as far behind.
 - **What a mirror has:** every change, whatever its size, a moment after the primary accepted it. An item that no message could carry, about 10.4 MB with its stage and key or its
   attributes, is refused wherever it is put, with the limit and HTTP 413. A name or value over 65 535 bytes is refused too (HTTP 400).
 

@@ -37,6 +37,9 @@ pub struct Status {
     /// was this node's mirror, and had given it all it had, is not among them, even if it served since on the far side of a cut.
     pub lost_at: Vec<NodeId>,
     pub log_accepts: bool,
+    /// What this node writes is stamped this many milliseconds ahead of that store, which may refuse it and not see this one: it does not serve while
+    /// that one can. One of the two clocks is wrong.
+    pub ahead_of: Option<(NodeId, u64)>,
     /// This node does not find its own advertisement: it cannot tell "nobody is there" from "I see nobody", and takes no role
     /// until it can. One that serves goes on.
     pub blind: bool,
@@ -68,7 +71,7 @@ pub struct Counters {
     /// Of those, to another configured primary: a fault of the configuration.
     pub gave_way_configured: u64,
     pub configured_as_mirror: u64,
-    /// Its log refused changes, and a mirror took over.
+    /// Its log refused changes or its clock was ahead, and a mirror took over.
     pub stepped_down: u64,
     pub lists_dropped: u64,
     pub blind: u64,
@@ -91,8 +94,10 @@ pub enum Warning {
     Behind { node: NodeId },
     /// It serves, and this node may have lost its last changes, which nobody can make up for. See [`Status::lost_at`].
     Lost { at: NodeId },
-    /// Its log refuses changes, and this mirror has all it holds.
+    /// Its log refuses changes or its clock is ahead, and this mirror has all it holds.
     SteppedDown { for_node: NodeId },
+    /// Its node's stamps are this far ahead of that store's. See [`Status::ahead_of`].
+    ClockAhead { of: NodeId, by_ms: u64 },
     /// It does not find its own advertisement in what it reads. Not the same as being alone.
     Blind,
     /// The policy `{namespace}/{name}.store` asks for a role that this node does not have: no other node asks its store or follows it.

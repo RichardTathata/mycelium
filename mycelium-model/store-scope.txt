@@ -159,3 +159,22 @@ pair crash=1 log=ww lands=1 takes=0 two=0
 strangers log=ww lands=1 takes=0 two=0
 confconf log=ww lands=1 takes=0 two=0
 cpair crash=1 log=dw lands=1 takes=0 two=0
+# node 0's clock is far ahead: 1: no other sees what it advertises; 2: for a while one may, by its messages. The last line is not finished in a minute, at 14 million states.
+one ahead=1
+strangers takes=0 two=0 ahead=1
+pair crash=1 takes=0 two=0 ahead=1
+cpair crash=1 takes=0 two=0 late=0 ahead=1
+cold crash=1 takes=0 two=0 ahead=1
+csecond crash=1 ahead=1
+pair crash=1 log=ww takes=0 two=0 ahead=1
+three takes=0 two=0 blind=0 late=0 walk=0 ahead=1
+auto3 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1 ahead=1
+one ahead=2
+strangers takes=0 two=0 ahead=2
+pair crash=1 takes=0 two=0 ahead=2
+cpair crash=1 takes=0 two=0 late=0 ahead=2
+cold crash=1 takes=0 two=0 ahead=2
+csecond crash=1 ahead=2
+pair crash=1 log=ww takes=0 two=0 ahead=2
+three takes=0 two=0 blind=0 late=0 walk=0 ahead=2
+auto3 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1 ahead=2

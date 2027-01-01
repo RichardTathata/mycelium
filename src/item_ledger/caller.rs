@@ -1,10 +1,11 @@
 //! The way from a caller to the node that serves: for a companion's own calls, on a node with a store of the name and on one without.
 
-use super::driver::who_serves;
+use super::driver::{which_serves, who_serves};
 use super::role::Doors;
 use crate::{GossipAgent, NodeId, RpcError, sim_seam};
 use bytes::Bytes;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -58,12 +59,14 @@ pub struct Caller {
     name: String,
     /// The node on another address that answered last, and until when a look that found it counts.
     reached: Mutex<Option<(NodeId, u64)>>,
+    /// While none that serves is fresh by the clock: by its key the last stamp of each that says it does, and whether that was seen to change.
+    written: Mutex<HashMap<Arc<str>, (NodeId, u64, bool)>>,
     closed: AtomicBool,
 }
 
 impl Caller {
     pub fn new(agent: Arc<GossipAgent>, namespace: impl Into<String>, name: impl Into<String>) -> Caller {
-        Caller { agent, namespace: namespace.into(), name: name.into(), reached: Mutex::new(None), closed: AtomicBool::new(false) }
+        Caller { agent, namespace: namespace.into(), name: name.into(), reached: Mutex::new(None), written: Mutex::default(), closed: AtomicBool::new(false) }
     }
 
     /// No search waits from here on.
@@ -82,6 +85,36 @@ impl Caller {
             _ => *reached = answer.is_ok().then(|| (to.clone(), 0)),
         }
         answer
+    }
+
+    /// **A clock is wrong somewhere**, on the node that serves or on this one: none that serves is fresh by the clock. One that was seen to
+    /// write its advertisement again lives, whatever time it says. It counts until it does not answer, or says that it does not serve.
+    fn renewed(&self) -> Option<NodeId> {
+        let was = self.written.lock().clone();
+        let mut is = HashMap::new();
+        let found = which_serves(&self.agent, &self.namespace, &self.name, |node, key, _, stamp| {
+            is.insert(Arc::clone(key), (node.clone(), stamp));
+            was.get(key).is_some_and(|(_, last, again)| *again || *last != stamp)
+        });
+        // what another search saw or was told meanwhile stays
+        let mut written = self.written.lock();
+        written.retain(|key, _| is.contains_key(key));
+        for (key, (node, stamp)) in is {
+            let w = written.entry(key).or_insert((node, stamp, false));
+            (w.1, w.2) = (stamp, w.2 || w.1 != stamp);
+        }
+        found
+    }
+
+    /// It has to write again before it counts.
+    fn not_there(&self, node: &NodeId) {
+        self.written.lock().values_mut().filter(|w| w.0 == *node).for_each(|w| w.2 = false);
+    }
+
+    /// Whether the way by [`renewed`](Self::renewed) was ever gone with somebody there.
+    #[cfg(test)]
+    pub(super) fn went_by_renewal(&self) -> bool {
+        !self.written.lock().is_empty()
     }
 
     /// Look for a node that serves, for `wait` at most. `doors` are those of this node's own store.
@@ -113,7 +146,7 @@ impl Search<'_> {
             Some(Doors::Shut { ask_instead: Some(node), .. }) => return Some(node),
             _ => {}
         }
-        who_serves(&caller.agent, &caller.namespace, &caller.name).filter(|n| n != me)
+        who_serves(&caller.agent, &caller.namespace, &caller.name).or_else(|| caller.renewed()).filter(|n| n != me)
     }
 
     /// The node to ask. `None`: none that can be reached is known, which [`missed`](Self::missed) takes as `Moved(None)`.
@@ -134,7 +167,10 @@ impl Search<'_> {
         // a direct route: without it a request to a node that is no active peer is relayed through the fleet
         caller.agent.connect_peer(node.clone());
         if caller.reached.lock().as_ref().is_none_or(|r| r.0 != node) {
-            caller.call(&node, REACH, Bytes::new(), Duration::from_millis(REACH_MS)).await.ok()?;
+            if caller.call(&node, REACH, Bytes::new(), Duration::from_millis(REACH_MS)).await.is_err() {
+                caller.not_there(&node);
+                return None;
+            }
         }
         if !self.follows
             && let Some((reached, until_ms)) = &mut *caller.reached.lock()
@@ -147,11 +183,11 @@ impl Search<'_> {
 
     /// It was not done there. `Ok`: look again.
     pub async fn missed(&mut self, moved: Option<Option<NodeId>>) -> Result<(), GaveUp> {
-        if moved.is_some()
-            && let Some((_, until_ms)) = &mut *self.caller.reached.lock()
-        {
+        let denied = self.caller.reached.lock().as_mut().filter(|_| moved.is_some()).map(|(node, until_ms)| {
             *until_ms = 0;
-        }
+            node.clone()
+        });
+        denied.iter().for_each(|node| self.caller.not_there(node));
         if let Some(Some(node)) = &moved
             && !self.follows
         {

@@ -346,7 +346,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
             entry.wal_bytes = text.parse().ok();
         } else if let Some(f) = tail.strip_prefix("rivals/") {
             entry.rivals.extend(text.parse().ok().map(|v| (f.to_string(), v)));
-        } else if matches!(tail, "stand" | "held" | "waiting_for" | "lost_at" | "results_dropped" | "needs" | "may_not_serve") {
+        } else if matches!(tail, "stand" | "held" | "waiting_for" | "lost_at" | "results_dropped" | "needs" | "may_not_serve" | "clock_ahead") {
             entry.store.insert(tail.to_string(), text.parse::<u64>().map_or(Value::String(text), Value::from));
         } else if let Some(p) = tail.strip_prefix("pressure/") {
             entry.pressure.push(p.to_string());
