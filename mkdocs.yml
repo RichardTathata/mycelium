@@ -79,7 +79,7 @@ nav:
           - A fleet that grows: docs/develop/a-fleet-that-grows.md
           - Tutorials: docs/guide/tutorials/README.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
-          - Code to declarations: docs/guide/tutorials/02-code-to-declarations.md
+          - Declaring a fleet: docs/operate/declaring-a-fleet.md
           - The stem host: mycelium-wasm-host/README.md
       - Agents and tools:
           - Skills: docs/guide/05-skills.md
@@ -120,16 +120,12 @@ nav:
       - Watch and repair:
           - Watching the fleet: docs/operate/watching-the-fleet.md
           - Metrics: docs/operations/metrics.md
-          - Diagnostics: docs/operations/diagnostics.md
+          - Diagnosing: docs/operate/diagnosing.md
           - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
       - Keep it steady:
-          - Tuning: docs/operations/tuning.md
-          - Scaling: docs/operations/dynamic-scaling.md
-          - Admission control: docs/operations/admission-control.md
-          - Stability and budgets: docs/guide/22-stability-and-control.md
-          - Control profiles: docs/operations/control-profiles.md
-          - Capability lifecycle: docs/operations/capability-lifecycle.md
-          - Shadow and acceptance: docs/guide/tutorials/03-shadow-and-acceptance.md
+          - Tuning and scaling: docs/operate/tuning-and-scaling.md
+          - Stability and control: docs/operate/stability-and-control.md
+          - Capability lifecycle: docs/operate/capability-lifecycle.md
       - Run a pilot:
           - Scope a pilot: docs/operations/customer-pilot.md
           - Engagement kit: docs/operations/engagement-kit.md

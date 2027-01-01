@@ -147,7 +147,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`replay_a_bundle`](../docs/guide/19-replay-and-simulation.md#run-it) · [src](../mycelium-sim/examples/replay_a_bundle.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`curator_handover`](../docs/guide/21-mandates.md#run-the-demonstration) · [src](../mycelium-wiki/examples/curator_handover.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`strict_eligibility`](../docs/guide/21-mandates.md#eligibility-unknown-history-is-never-eligible-2240) · [src](strict_eligibility.rs) | ○ | · | · | · | Adv | CLI | · | · | · | ✓ | · |
-| [`control_envelope_viz`](../docs/guide/22-stability-and-control.md#run-the-demonstration) · [src](control_envelope_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
+| [`control_envelope_viz`](../docs/operate/stability-and-control.md#examples-that-show-this) · [src](control_envelope_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
 | [`knowledge_layer`](../docs/design/knowledge-layer.md#7-what-lands-next) · [src](knowledge_layer.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`federated_domains`](../docs/guide/17-federation.md#encrypting-the-link-the-pin-is-the-anchor) · [src](federated_domains.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`procurement_authority`](coop/README.md#13--procurement_authority--the-governed-autonomy-flagship) · [src](coop/src/bin/procurement_authority.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
@@ -193,7 +193,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`microgrid_viz`](../mycelium-blackboard/examples/README.md#microgrid_viz) · [src](../mycelium-blackboard/examples/microgrid_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | ✓ | · |
 | [`redistribution`](../mycelium-tuple-space/examples/README.md#redistribution) · [src](../mycelium-tuple-space/examples/redistribution.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`redistribution_viz`](../mycelium-tuple-space/examples/README.md#redistribution_viz) · [src](../mycelium-tuple-space/examples/redistribution_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
-| [`admission`](../docs/operations/admission-control.md#the-example) · [src](../mycelium-tuple-space/examples/admission.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |
+| [`admission`](../docs/operate/stability-and-control.md#examples-that-show-this) · [src](../mycelium-tuple-space/examples/admission.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`fluid_pipeline`](fluid_pipeline/README.md#how-to-run) · [src](fluid_pipeline) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`wiki_chat`](../mycelium-wiki/examples/README.md#wiki_chat) · [src](../mycelium-wiki/examples/wiki_chat.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | · |
 | [`wiki_council_viz`](../mycelium-wiki/examples/README.md#wiki_council_viz-) · [src](../mycelium-wiki/examples/wiki_council_viz.rs) ★ | ○ | · | · | ● | Adv | Web | real | · | ✓ | · | · |
