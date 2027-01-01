@@ -1155,7 +1155,8 @@ pub struct PersistenceConfig {
     /// Default [`OnUnreadable::Refuse`]: the node does not start, naming the file and the byte. With
     /// [`OnUnreadable::Quarantine`] the unreadable files are moved aside (never deleted, never
     /// compacted over) and the node starts from what was readable — an operator's explicit choice,
-    /// since a fleet peer re-fills the rest by anti-entropy.
+    /// since a fleet peer re-fills the rest by anti-entropy. **It then takes part in no vote under its name, for good**: what it
+    /// promised and accepted was in those files, and no peer can give it back.
     #[serde(default)]
     pub on_unreadable: OnUnreadable,
 }
@@ -1184,7 +1185,8 @@ pub enum OnUnreadable {
     #[default]
     Refuse,
     /// Move `snapshot.bin` / `wal.bin` aside as `*.unreadable-N` and start from what was readable;
-    /// the files stay for a human. The fleet re-fills the rest by anti-entropy.
+    /// the files stay for a human. The fleet re-fills the rest by anti-entropy. The node votes no more under its name
+    /// (`GossipAgent::votes_withheld`): to have a voter in its place, retire it and take in a new node under a new name.
     Quarantine,
 }
 

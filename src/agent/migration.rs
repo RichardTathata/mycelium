@@ -147,6 +147,7 @@ pub(crate) async fn complete_outcome(ctx: &Arc<TaskCtx>, group: &str) -> Result<
         return Err(ElectorateError::NotDecided(format!("{group} has no electorate visible here yet")));
     };
     if !d.contains(&ctx.node_id) { return Err(ElectorateError::NotAMember); }
+    super::acceptor_guard::may_vote(ctx)?;
     if let Some(r) = engine.retirement_view(group) {
         return Err(ElectorateError::Retired { successor: r.successor.clone() });
     }

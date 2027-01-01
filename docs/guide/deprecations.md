@@ -246,6 +246,7 @@ the notice.
 | 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election`'s `FirstLook`, `RivalWatch`, `ClockWatch`, `settle`, `has_peers` or `first_by_text` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 | 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
+| 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -14061,3 +14062,24 @@ They are not part of `DecisionSink::dropped`.
 
 - ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
 - **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
+
+## 310. A node that set its files aside votes no more (3.0.0)
+
+With `persistence.on_unreadable = "quarantine"` a node moves files that it cannot read aside and starts. What it had promised and accepted as a voter is in
+those files, so a slot could be decided twice, for two values, with its help.
+
+**What changes.** The node starts and serves the KV and everything else, and takes part in no vote under its name, now and after every restart, whatever the
+setting says then. It answers no proposer: one that needs its vote waits until its timeout, as for a node that is away. What the node itself is asked to
+propose (a lock, an election, a slot, an electorate's founding, retirement or completion) fails at once. So does a start that cannot repair its log under `quarantine`.
+
+**What ends it.** Nothing in the library. Retire the node from its groups and electorates and take in a new one under a new name.
+
+**Where it shows.** A warning at each start; `votes_withheld` on `GET /stats`; `GossipAgent::votes_withheld()`. The file `votes-withheld` in the node's KV
+directory keeps it so. If that file cannot be read or written, the node does not start.
+
+**Who is affected.** Nodes with `quarantine` in groups, electorates or cluster decisions. The default, `refuse`, sets nothing aside.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq .votes_withheld`.
+- **Code:** `mycelium-core/src/persistence.rs` (`withhold_votes`, `votes_withheld`), `src/agent/lifecycle.rs`, `src/agent/acceptor_guard.rs`.

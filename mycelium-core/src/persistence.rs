@@ -1105,12 +1105,15 @@ where
     // An unreadable snapshot is an **error**, never a skip (`persist.replay`, plan §8):
     // skipping it started the node from the WAL alone and let the next snapshot
     // overwrite state nobody had read. The caller decides (refuse, or quarantine).
-    if let Some(bytes) = snapshot {
-        decode_snapshot(&bytes, cipher, |entry| {
+    // The log is read all the same, for a caller that goes on without the files: what it holds is good, and the error is returned at the end.
+    let mut damaged: Option<String> = None;
+    if let Some(bytes) = snapshot
+        && let Err(why) = decode_snapshot(&bytes, cipher, |entry| {
             read.max_ts = read.max_ts.max(entry.timestamp);
             apply_fn(entry);
         })
-        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("persistence: {} is corrupt: {why}", snapshot_path.display())))?;
+    {
+        damaged = Some(format!("persistence: {} is corrupt: {why}", snapshot_path.display()));
     }
 
     // 2. WAL ──────────────────────────────────────────────────────────────────
@@ -1130,22 +1133,26 @@ where
             WalEnd::Torn { offset } => {
                 // A crash's signature: the records before it were applied; the start's snapshot cuts it.
                 let tail = TornTail { at: offset as u64, bytes: (bytes.len() - offset) as u64, entries, gone: LOG.good_behind(&bytes, offset) };
-                warn!(
+                if damaged.is_some() {
+                    // Nothing is cut then: under `quarantine` the log is moved aside whole, and under `refuse` the node does not start.
+                    warn!(at = tail.at, bytes = tail.bytes, read = entries, "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail), beside a snapshot that does not read");
+                } else { warn!(
                     at = tail.at, bytes = tail.bytes, kept = entries, gone = tail.gone,
                     "persistence: wal.bin ends in writes that a crash left unfinished (a torn tail). The entries before them are kept; the unfinished one and `gone` whole ones behind it are cut. If a \
                      crash left this, none of them was on disk when it was answered; a disk that damaged the last writes later looks the same. The peers give back those they hold"
-                );
+                ); }
                 read.torn = Some(tail);
             }
             WalEnd::Corrupt { offset } => {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+                let log = format!(
                     "persistence: {} holds a corrupt record at byte {offset}: it is not what was written, and not what a crash leaves, or it does not decrypt with the configured cipher; the {entries} records before it were replayed, nothing after it can be trusted",
-                    wal_path.display())));
+                    wal_path.display());
+                damaged = Some(damaged.map_or(log.clone(), |snapshot| format!("{snapshot}; and {log}")));
             }
         }
     }
 
-    Ok(read)
+    damaged.map_or(Ok(read), |why| Err(io::Error::new(io::ErrorKind::InvalidData, why)))
 }
 
 /// Hand each entry of a snapshot's bytes to `f`, in order; `Err` says why it is not read to its end.
@@ -1212,22 +1219,68 @@ pub enum WalEnd {
     Corrupt { offset: usize },
 }
 
+/// The file in a node's KV directory that says: what this node promised and accepted as a voter may be lost, so it votes no more under its name.
+/// It counts by being there, whatever it holds.
+pub const VOTES_WITHHELD: &str = "votes-withheld";
+
+/// Writes [`VOTES_WITHHELD`], with `why` for a person, and returns once it is on the disk. **Before** anything is moved aside: a crash in between must
+/// leave the mark, not the move. One that is there already stays as it is, and is synced.
+pub fn withhold_votes(dir: &std::path::Path, why: &str) -> io::Result<()> {
+    use std::io::Write;
+    let path = dir.join(VOTES_WITHHELD);
+    let mut file = crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path)?;
+    if file.metadata()?.len() == 0 { writeln!(file, "{why}")?; }
+    file.sync_all()?;
+    sync_dir_blocking(dir, &mut |_| {})
+}
+
+/// Why this node votes no more, if [`VOTES_WITHHELD`] is in `dir`. An error is no answer: the caller must not take it for "it may vote".
+pub fn votes_withheld(dir: &std::path::Path) -> io::Result<Option<String>> {
+    match std::fs::read(dir.join(VOTES_WITHHELD)) {
+        Ok(why) => Ok(Some(String::from_utf8_lossy(&why).trim().to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Move `snapshot.bin` and `wal.bin` aside as `<name>.unreadable-N` (the first free `N`), never
 /// deleting either: the files stay for a human, and the node that chose `quarantine` starts from what was readable.
-/// Returns the paths moved. Startup-only filesystem setup.
-pub fn quarantine_unreadable(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut moved = Vec::new();
+/// Returns the paths moved, once the directory is synced. **An error says that a file is still in its place**: a node that started all the same would
+/// write its next snapshot over it. What was moved by then is put back, or a later start under `refuse` would go through without it and not say so; the
+/// error names what could not be. Startup-only filesystem setup.
+pub fn quarantine_unreadable(dir: &std::path::Path) -> io::Result<Vec<PathBuf>> {
+    let mut moved: Vec<PathBuf> = Vec::new();
+    move_aside(dir, &mut moved).map_err(|e| {
+        let left: Vec<String> = moved.iter().rev().filter_map(|aside| {
+            let name = aside.file_name()?.to_str()?.split(".unreadable-").next()?;
+            std::fs::rename(aside, dir.join(name)).err().map(|e| format!("{} could not be put back: {e}", aside.display()))
+        }).collect();
+        if left.is_empty() { e } else { io::Error::new(e.kind(), format!("{e}; {}", left.join("; "))) }
+    })?;
+    Ok(moved)
+}
+
+/// The files set aside that lie in `dir`, by name, for a warning to name. A directory that cannot be read names none.
+pub fn files_set_aside(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.contains(".unreadable-")).collect();
+    names.sort();
+    names
+}
+
+/// The names a file set aside can have: `<name>.unreadable-1` to one below this.
+const ASIDE_MAX: u32 = 10_000;
+
+fn move_aside(dir: &std::path::Path, moved: &mut Vec<PathBuf>) -> io::Result<()> {
     for name in ["snapshot.bin", "wal.bin"] {
         let src = dir.join(name);
         if !src.exists() { continue; }
-        for n in 1u32..10_000 {
-            let dst = dir.join(format!("{name}.unreadable-{n}"));
-            if dst.exists() { continue; }
-            if std::fs::rename(&src, &dst).is_ok() { moved.push(dst); }
-            break;
-        }
+        let dst = (1..ASIDE_MAX).map(|n| dir.join(format!("{name}.unreadable-{n}"))).find(|dst| !dst.exists())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{} has no free name to move to", src.display())))?;
+        std::fs::rename(&src, &dst).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+        moved.push(dst);
     }
-    moved
+    sync_dir_blocking(dir, &mut |_| {})
 }
 
 /// Exclusive ownership of a persistence file: an OS lock on `<file>.lock`, held for this value's
@@ -2650,6 +2703,24 @@ mod persist_tests {
 #[cfg(test)]
 mod durability_tests {
     use super::*;
+
+    /// **A file that cannot be moved aside leaves the other in its place too**: else a start under `refuse` afterwards would go through without what was in the
+    /// one that was moved. The log here has no free name to move to.
+    #[test]
+    fn a_move_aside_that_fails_puts_the_first_file_back() {
+        let dir = std::env::temp_dir().join(format!("mycelium-move-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] { std::fs::write(dir.join(f), f).unwrap(); }
+        for n in 1..ASIDE_MAX { std::fs::write(dir.join(format!("wal.bin.unreadable-{n}")), b"").unwrap(); }
+        let e = quarantine_unreadable(&dir).expect_err("the log cannot be moved").to_string();
+        let there: Vec<_> = ["snapshot.bin", "wal.bin"].map(|f| std::fs::read(dir.join(f)).ok()).into();
+        let aside = dir.join("snapshot.bin.unreadable-1").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(e.contains("wal.bin"), "{e}");
+        assert_eq!(there, [Some(b"snapshot.bin".to_vec()), Some(b"wal.bin".to_vec())], "LEFT: one file is aside and the other is not");
+        assert!(!aside);
+    }
     use crate::framing::{make_gossip_update, sync_entry_from, GossipUpdate};
     use crate::store::KvState;
     use bytes::Bytes;

@@ -221,7 +221,7 @@ not addresses — the `stem.activation_egress` guarantee says so).
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| node refuses to start naming `snapshot.bin` or a WAL byte | cipher key changed/unavailable → the state is unreadable and `on_unreadable = "refuse"` (the default) fails closed | restore the exact key; `on_unreadable = "quarantine"` moves the files aside and starts from what was readable |
+| node refuses to start naming `snapshot.bin` or a WAL byte | cipher key changed/unavailable → the state is unreadable and `on_unreadable = "refuse"` (the default) fails closed | restore the exact key; `on_unreadable = "quarantine"` moves the files aside and starts from what was readable, and the node then votes no more under its name |
 | plaintext visible in `wal.bin` | no cipher attached, or attached after `start()` | attach `with_data_at_rest_cipher` **before** `start()` |
 | `connect_mcp_server` → "egress denied by policy" | target host not in `allow_hosts` | add the host (exact or `.suffix`) |
 | `egress: the redirect target … is not on the allow-list` / `egress: a redirect from https to http is refused` / `egress: more than 5 redirects` (2.23.0) | an allowed URL redirects off the list, downgrades, or loops | allow the target host, or point the setting at the final URL |
