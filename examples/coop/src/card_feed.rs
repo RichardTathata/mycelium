@@ -291,7 +291,11 @@ fn write_string(s: &str, out: &mut String) {
 /// );
 /// ```
 pub fn digest(value: &Value) -> Result<String, String> {
-    Ok(format!("{:x}", Sha256::digest(canonical(value)?.as_bytes())))
+    Ok(sha256_hex(canonical(value)?.as_bytes()))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A signed envelope: `{document, alg, public_key_b64, signature_b64}`, the signature over the
@@ -406,7 +410,7 @@ const LATEST_RECEIPT_MS: i64 = 9_999_999_999_999;
 /// The digest of the card file as it travels. It differs between formats, and between a signed
 /// card and its unsigned document, so ids built from it never name two different reports.
 fn file_key(card: &CardFile) -> String {
-    format!("{:x}", Sha256::digest(&card.bytes))
+    sha256_hex(&card.bytes)
 }
 
 /// One `agent_card` record per copy, each carrying the same card and digest.

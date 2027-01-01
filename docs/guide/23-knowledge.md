@@ -169,9 +169,9 @@ can add one. Design records: [`knowledge-issuer-binding.md`](../design/knowledge
 
 A record says what was so when it was made. A head says how a stream stands **now**, and somebody who has left cannot say that. So:
 
-| Under a key its node has replaced | A reader |
+| Under a key its node has replaced, or whose certificate has ended | A reader |
 |---|---|
-| a record dated up to the replacement | counts it |
+| a record dated up to then | counts it |
 | a record dated later | refuses it, `after_key_ended`, when it is stored and in `classify_eligible` |
 | a head | refuses it, `SignedUnderRetiredKey`. The records it points at are not affected |
 | a head below one under the present key | takes it as a link: the newer head names it by digest |
@@ -197,7 +197,10 @@ application signs its newest heads anew. **After a loss take the last head from 
 cannot see from inside that its file `knowledge/own-heads.journal` is gone, or that an older backup was put back: it would sign a head
 that forks its stream. An outside issuer's heads count under the keys its readers are configured with.
 
-**A back-dated record under a replaced key counts.** Its date is its signer's word, and nothing in it shows that it was made later. A
+**What a member said outlives it.** A member that left, and let its certificate end, goes on counting for what it signed before. A reader needs the
+certificate record for that, which every member has from the shared store.
+
+**A back-dated record under a replaced key counts,** and one under a key whose certificate has ended: whoever still holds such a key can write an earlier date, until the key is called stolen. Its date is its signer's word, and nothing in it shows that it was made later. A
 replaced key is not a stolen one: whoever fears that somebody kept a copy calls the key stolen, as below, and then nothing it signed
 counts.
 

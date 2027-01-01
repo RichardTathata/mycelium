@@ -40,9 +40,9 @@ export class TupleBackpressureError extends Error {
   }
 }
 
-/** Unknown item id — already acked, expired back to the queue, or never existed. */
+/** The item is not at that hop: it was completed or acked, here or by another worker that had it, or never existed. */
 export class TupleNotFoundError extends Error {
-  constructor(itemId: number) {
+  constructor(itemId: string) {
     super(`unknown item id ${itemId}`);
     this.name = "TupleNotFoundError";
   }
@@ -81,7 +81,7 @@ export class TupleSpace {
   }
 
   /**
-   * Write an item to `stage`. Returns the item id.
+   * Write an item to `stage`. Returns the item's id, a string: `{32 hexadecimal digits}.{hop}`.
    *
    * `backpressure: "raise"` (default) throws {@link TupleBackpressureError}
    * immediately when the primary is saturated; `"block"` retries with
@@ -94,7 +94,7 @@ export class TupleSpace {
       backpressure?: "raise" | "block";
       backpressureTimeoutSecs?: number;
     },
-  ): Promise<number> {
+  ): Promise<string> {
     const deadline =
       Date.now() + (opts?.backpressureTimeoutSecs ?? 30) * 1000;
     let delay = 100;
@@ -111,7 +111,7 @@ export class TupleSpace {
     }
   }
 
-  private async putOnce(stage: string, payload: Uint8Array): Promise<number> {
+  private async putOnce(stage: string, payload: Uint8Array): Promise<string> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/put`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -127,7 +127,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple put", r);
-    const body = (await r.json()) as { id: number };
+    const body = (await r.json()) as { id: string };
     return body.id;
   }
 
@@ -143,7 +143,7 @@ export class TupleSpace {
     stage: string,
     timeoutSecs: number = 30,
     causal?: CausalOptions,
-  ): Promise<[number, Uint8Array]> {
+  ): Promise<[string, Uint8Array]> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/take`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -154,7 +154,7 @@ export class TupleSpace {
       throw new Error(`no item on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple take", r);
-    const body = (await r.json()) as { id: number; payload_b64: string };
+    const body = (await r.json()) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
@@ -165,7 +165,7 @@ export class TupleSpace {
    * matching {@link takeByKey} — the two-stream rendezvous ("an invoice AND its
    * matching purchase order"). Returns the item id.
    */
-  async putKeyed(stage: string, key: string, payload: Uint8Array): Promise<number> {
+  async putKeyed(stage: string, key: string, payload: Uint8Array): Promise<string> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/put`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -177,7 +177,7 @@ export class TupleSpace {
       throw new TupleBackpressureError(retryAfter * 1000);
     }
     if (!r.ok) throw await refusal("tuple putKeyed", r);
-    const body = (await r.json()) as { id: number };
+    const body = (await r.json()) as { id: string };
     return body.id;
   }
 
@@ -193,7 +193,7 @@ export class TupleSpace {
     key: string,
     timeoutSecs: number = 30,
     causal?: CausalOptions,
-  ): Promise<[number, Uint8Array]> {
+  ): Promise<[string, Uint8Array]> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/take_by_key`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -204,20 +204,24 @@ export class TupleSpace {
       throw new Error(`no item keyed "${key}" on stage "${stage}" within ${timeoutSecs}s`);
     }
     if (!r.ok) throw await refusal("tuple takeByKey", r);
-    const body = (await r.json()) as { id: number; payload_b64: string };
+    const body = (await r.json()) as { id: string; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
 
   /**
-   * Atomic pipeline advance: acks `itemId` AND puts `nextStage` in one WAL
-   * record — no crash window between stages. PREFERRED over separate
-   * put + ack for every mid-pipeline transition. Returns the new item id.
+   * Atomic pipeline advance: acks `itemId` AND puts `nextStage` in one record
+   * of the log — no crash window between stages. PREFERRED over separate
+   * put + ack for every mid-pipeline transition. Returns the item's id there: the same item, one hop further.
+   *
+   * After a partition, or a primary that stalled, another worker may have completed the same item too. Of two such
+   * results one is dropped, though both callers were told that theirs is accepted; the node counts it as
+   * `results_dropped` in `GET /gateway/tuple/overview`.
    */
   async complete(
-    itemId: number,
+    itemId: string,
     nextStage: string,
     payload: Uint8Array,
-  ): Promise<number> {
+  ): Promise<string> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/complete`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -231,12 +235,12 @@ export class TupleSpace {
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
     if (!r.ok) throw await refusal("tuple complete", r);
-    const body = (await r.json()) as { next_id: number };
+    const body = (await r.json()) as { next_id: string };
     return body.next_id;
   }
 
   /** Terminal ack: last stage of a pipeline or explicit abandonment. */
-  async ack(itemId: number): Promise<void> {
+  async ack(itemId: string): Promise<void> {
     const r = await fetch(`${this.baseUrl}/gateway/tuple/ack`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },

@@ -72,8 +72,8 @@ python3 scripts/build-docs-site.py --serve
 ```
 
 The recorder uses a fixed seed and simulated time, so the same command records the same sequence of posts,
-reads, claims and acks. The fact ids differ from run to run: the board makes each id from its clock and a
-random part, so the ids in the snapshots and in the step notes change. The [trace format](traces/FORMAT.md)
+reads, claims and acks. The fact ids differ from run to run: the board makes them from the date of its term
+and a counter, so the ids in the snapshots and in the step notes change. The [trace format](traces/FORMAT.md)
 describes what it writes.
 
 From the first command you should see (`…` stands for what varies from run to run: which executor ends first, and how they split the facts):
@@ -144,7 +144,7 @@ println!("inverter: posted {SURPLUS_FACTS} surplus facts on feeder 4");
 ```
 
 1. The attributes are what a predicate matches: here `kind`, `feeder` and `kwh`.
-2. `post` returns the fact's id, which later becomes the claim handle.
+2. `post` returns the fact's id, which names the fact for as long as the board keeps it.
 
 ### 2. Two readers see the same pool
 
@@ -179,7 +179,7 @@ the other gets the next fact, or none.
 <!-- snippet: mycelium-blackboard/examples/microgrid.rs#claim -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
 // ── Two storage executors compete (in): each surplus claimed by exactly one. ──
-let claimed_ids: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+let claimed_ids: Arc<Mutex<Vec<mycelium_blackboard::ItemId>>> = Arc::new(Mutex::new(Vec::new()));
 let mut handles = Vec::new();
 for name in ["community-battery", "ev-charger"] {
     let (bb2, ids, pred) = (Arc::clone(&bb), Arc::clone(&claimed_ids), surplus.clone());
@@ -202,16 +202,17 @@ out again, and a second ack of the same id is refused rather than counted twice.
 
 <!-- snippet: mycelium-blackboard/examples/microgrid.rs#ack -->
 ```rust title="mycelium-blackboard/examples/microgrid.rs"
-Some(fact) => {
+Some(Claimed { claim, fact }) => {
     // ... charge against the finite surplus ...
     ids.lock().await.push(fact.id);
-    bb2.ack(fact.id).await.unwrap(); // consumed exactly once
+    bb2.ack(claim).await.unwrap(); // consumed exactly once
     mine += 1;
     empties = 0;
 }
 ```
 
-1. The id the claim returned is the handle the ack names.
+1. A claim comes with a handle of its own, `claim`, beside the fact, and the ack names that handle. What an ack
+   ends when a fact was handed out twice is on the [blackboard's page](../features/blackboard.md).
 2. An executor that decides not to use a fact calls `release` instead, and the fact returns to the pool.
 
 ### 5. The pool drains, and the count checks out

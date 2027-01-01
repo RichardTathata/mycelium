@@ -56,8 +56,8 @@ so the deferred decision is now **made with both implementations in hand**.
 
 | User | Status | In-flight mechanism |
 |---|---|---|
-| **Tuple space** (`TupleStore`) | shipped | `Inflight.taken_at_ms: u64` — **wall-clock ms**, **WAL-persisted** (in `Record::Take`) and written into the cross-node advisory `tuple/inflight/{id}` visibility key. Also feeds `inflight_by_stage` (metrics) and keyed dispatch; compaction carries an item's latest `Take` from the log itself (since row C, 2026-10-10, it folds the log rather than snapshotting the in-flight set). Exactly-once that is *persisted + cross-node*. |
-| **Blackboard** (`BoardStore`) | shipped | `Inflight.claimed_at: Instant` — **monotonic, in-process only**, no timestamp in the WAL `Claim` record. Exactly-once whose in-flight *deadline* is in-process. |
+| **Tuple space** (`item_ledger::Store`) | shipped | a lease in the store's memory, by a clock that only goes forward, told to the mirrors when the role moves and **not logged**: after a crash the item is offered again. In 2.x `Inflight.taken_at_ms: u64` — **wall-clock ms**, **WAL-persisted** (in `Record::Take`) and written into the cross-node advisory `tuple/inflight/{id}` visibility key. Also feeds `inflight_by_stage` (metrics) and keyed dispatch; compaction carries an item's latest `Take` from the log itself (since row C, 2026-10-10, it folds the log rather than snapshotting the in-flight set). Exactly-once that is *persisted + cross-node*. |
+| **Blackboard** (`item_ledger::Store`) | shipped | the same lease as the tuple space's. In 2.x `Inflight.claimed_at: Instant` — **monotonic, in-process only**, no timestamp in the WAL `Claim` record. Exactly-once whose in-flight *deadline* is in-process. |
 | **Mailbox** (Actor/Event) | shipped | A genuinely different mechanism — KV + HLC keys + drain-then-tombstone; no in-flight claim/WAL/requeue. |
 | **Supervision (M14)** | not built | — |
 

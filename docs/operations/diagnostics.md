@@ -679,6 +679,10 @@ repaired record (the merged record is written to the node's own key at detection
 writing a forged copy with a higher ballot trips the same wire (one slot, liveness; counted as a `sys/` namespace
 violation). A proposal on a withheld slot ends `Timeout` (`mycelium_consensus_timeouts_total{reason="acceptor_withheld"}`).
 
+**A node that takes part in no vote** (`GET /stats` → `votes_withheld`, the reason; `null` on a node that votes). A start set its files aside, or could not
+repair them, under `on_unreadable = "quarantine"`. Proposers get no answer from it and wait for the others until their timeout; what it is asked to
+propose ends `Timeout` at once. Retire it and take in a new node ([persistence modes](deployment.md#persistence-modes)).
+
 ## An election was refused: `electorate_unavailable`
 
 `POST /gateway/overlay/elect` answering **409 `electorate_unavailable`** means the node **did not

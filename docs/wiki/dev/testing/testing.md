@@ -390,11 +390,12 @@ It goes red later, somewhere unrelated, and looks like a flake.
 ## Golden on-disk fixtures replay in CI (V2, contracts axis)
 
 `tests/fixtures/persistence/<format>/{wal.bin,snapshot.bin,expected.json}` are real files written by
-the persistence writer of a released format; `golden_fixture_replays_every_released_on_disk_format`
-(`mycelium-core/src/persistence.rs`, `durability_tests`) walks every directory, replays it through the
-production `replay` + LWW apply path and checks `expected.json`. **A format change adds a directory;
-it never edits one** — every released file must keep replaying. Regenerate a family only with its own
-writer, by hand: `cargo test -p mycelium-core regenerate_golden_fixture_fixint_v1 -- --ignored`. The
+the persistence writer of their format; `golden_fixture_replays_every_on_disk_format_of_this_major`
+(`mycelium-core/src/persistence.rs`, `durability_tests`) walks the directories of this major, replays each through the
+production `replay` + LWW apply path and checks `expected.json`. `fixint-v1` is the form of 1.0 to 2.x, which 3.0 refuses
+by name (`deprecations.md` §303); its files are what the refusal is shown on. **A format change within a major adds a
+directory; it never edits one** — every released file of that major must keep replaying. Regenerate a family only with its own
+writer, by hand: `cargo test -p mycelium-core regenerate_golden_fixture_kv_frames_1 -- --ignored`. The
 fixture deliberately holds a WAL-only record *older* than the snapshot watermark (durability
 invariant 2) and a tombstone. Record: `docs/design/contracts-receipts.md` §9.
 
@@ -1207,8 +1208,8 @@ two things the deadline is:
   it gave up first, never the verdict it was written to check. Raising it does not weaken the
   test — it is what makes the test a test.
 
-Scenario 13 was the second kind. A tuple put costs up to 16 s server-side (`resolve_primary_blocking`
-waits 3 × `cap_refresh`, then one `rpc_call` at 10 s; a take's RPC deadline is `timeout_secs + 5`),
+Scenario 13 was the second kind. A tuple put cost up to 16 s server-side (it waited
+3 × `cap_refresh` for a primary, then one `rpc_call` at 10 s; a take's RPC deadline is `timeout_secs + 5`),
 and the scenario allowed the client 5 s for a put and exactly 10 for a take. It passed for weeks
 because the first attempt usually succeeds; it failed twice in three runs once scenarios 03/04/05
 started leaving an outbound writer in reconnect backoff, where a dropped request frame makes the

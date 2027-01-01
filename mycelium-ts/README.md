@@ -242,7 +242,8 @@ for await (const sig of agent.onSignal("render-job")) {
 Blocking point-to-point RPC call. Throws an error named `TimeoutError` if no reply arrives — the
 gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` naming the 504). <!-- history-ok: which SDK version answers so -->
 If the target
-restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run.
+restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run. A
+`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause, longer each time. The SDK has no call that does so by itself.
 
 ```typescript
 const result = await agent.rpcCall("127.0.0.1:57001", "echo", Buffer.from("hello"), {
@@ -663,7 +664,8 @@ stream whose cancel was not recorded, or whose outcome the gateway does not know
 A service with a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`, published at
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
 fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
-`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
+`tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. The certificate lasts a year: the operator
+[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for
 the id: it could name another fleet. Against a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused
 `request_malformed` ([upgrade note](../docs/guide/deprecations.md)).
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
@@ -894,7 +896,7 @@ GOSSIP_HTTP_PORT=9311 mycelium --port 9301
 
 cd mycelium-ts
 npm ci
-MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 npx jest tests/live
+MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 MYCELIUM_COMPANIONS_PORT=9335 npx jest tests/live
 ```
 
 ## Gateway endpoint reference

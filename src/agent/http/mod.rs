@@ -138,8 +138,10 @@ pub(crate) mod grants;
 pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) use grants::hold_issue_after_checkpoint;
+#[cfg(all(test, any(feature = "compliance", all(feature = "tls", feature = "consensus"))))]
+pub(crate) use mcp_bridge::TEST_DISPATCH_TIMEOUT_MS;
 #[cfg(all(test, feature = "tls", feature = "consensus"))]
-pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};
+pub(crate) use mcp_bridge::TEST_LAST_TIMEOUT;
 #[cfg(feature = "a2a")]
 pub(crate) use mcp_bridge::note_misplaced_causal_headers;
 /// `/mcp`'s dispatch timeout, read by the cancel tests' 30 s race (#868).

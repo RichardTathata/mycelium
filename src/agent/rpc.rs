@@ -364,6 +364,9 @@ pub enum RpcError {
     /// (`mycelium_core::process`). The one the call was for may have run it before it ended: **unknown**, as
     /// [`Timeout`](Self::Timeout), never a negative; only known sooner. The library does not send the call again by itself.
     CalleeRestarted,
+    /// **The target is full and did not run the call** (`mycelium_core::busy`): every queue of its receivers for the kind was. A negative, and it comes at
+    /// once: the call may be sent again, after a pause, and runs once. Under `[tls]` the target has signed it. The library does not send the call again by itself.
+    Busy,
 }
 
 /// **This node's own RPC requests, by how each left** (#864, `docs/design/gateway-own-flood.md`): `GET /stats`
@@ -472,9 +475,10 @@ impl Drop for PendingReply<'_> {
     }
 }
 
-/// What came back under a call's nonce: its reply, or the word of the target's new process that it did not run it.
+/// What came back under a call's nonce: its reply, the word of the target's new process that it did not run it, or the target's that it is full.
 fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
     if &*sig.kind == mycelium_core::process::PROCESS_IS { return Err(RpcError::CalleeRestarted); }
+    if &*sig.kind == mycelium_core::busy::CALL_BUSY { return Err(RpcError::Busy); }
     Ok(sig.payload.slice(8..))
 }
 
@@ -494,13 +498,29 @@ fn enter_pending(ctx: &TaskCtx, target: &NodeId, to: super::ReplyTo, mut draw: i
             break nonce;
         }
     };
-    pending.insert(nonce, (target.clone(), to, registration));
+    pending.insert(nonce, (target.clone(), to, registration, mycelium_core::sim_seam::mono_now_ns(), 0));
     (nonce, registration)
+}
+
+/// The call registered under `nonce` is about to be sent to `target` under `name`: its entry keeps the process it is for, whose word alone is believed that it
+/// did not run it.
+pub(crate) fn goes_to(ctx: &TaskCtx, target: &NodeId, nonce: u64, name: mycelium_core::framing::CallName) {
+    use mycelium_core::framing::CallName;
+    let process = match name {
+        CallName::Process(p) | CallName::Again(p) => p,
+        _ if *target == ctx.node_id => ctx.names.mine(),
+        _ => mycelium_core::ops::known_process(ctx, target).unwrap_or_else(|| {
+            // Not this call's any more, but the next one's.
+            mycelium_core::ops::seek_process(ctx, target);
+            0
+        }),
+    };
+    if let Some(entry) = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&nonce) { entry.4 = process; }
 }
 
 fn leave_pending(ctx: &TaskCtx, nonce: u64, registration: u64) {
     let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
-    if pending.get(&nonce).is_some_and(|(_, _, held)| *held == registration) {
+    if pending.get(&nonce).is_some_and(|(_, _, held, ..)| *held == registration) {
         pending.remove(&nonce);
     }
 }
@@ -600,6 +620,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Timeout => f.write_str("rpc call timed out — no reply from target"),
             RpcError::ContextTooLarge => f.write_str("rpc call not sent — the caller envelope with its mandate is over the size limit"),
+            RpcError::Busy => f.write_str("the target is full and did not run the call; it may be sent again"),
             RpcError::CalleeRestarted => f.write_str("rpc call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             RpcError::NotSent => f.write_str("rpc call not sent — no queue toward the target took the request before the timeout (this node's writer to it stayed full); nothing ran there"),
         }
@@ -664,7 +685,7 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
         );
         return;
     }
-    mycelium_core::ops::emit_answer(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
+    mycelium_core::ops::emit_reply(ctx, Arc::from(signal_kind::RPC_RESULT), request.0.sender.clone(), request.0.process, buf.freeze());
 }
 
 /// Core `rpc_call` logic operating on [`TaskCtx`] directly — **the node's own action**.
@@ -756,6 +777,7 @@ pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>,
         mycelium_core::framing::CallName::Process(process) if again => mycelium_core::framing::CallName::Again(process),
         name => name,
     };
+    goes_to(ctx, target, nonce, name);
     // The caller's time runs on: the frame is held no longer than it waits.
     let wait = wait.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     let mut buf = BytesMut::with_capacity(8 + payload.len());
@@ -793,6 +815,10 @@ async fn call_framed(
         let mut buf = BytesMut::with_capacity(8 + payload.len());
         buf.put_u64_le(reply.nonce());
         buf.put(payload);
+        goes_to(ctx, &target, reply.nonce(), match frame {
+            mycelium_core::control_lane::ControlFrame::RequestFor(name) if name != 0 => mycelium_core::framing::CallName::Process(name),
+            _ => mycelium_core::framing::CallName::AsKnown,
+        });
         let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), frame);
         #[cfg(test)]
         after_emit::run(&ctx.node_id);

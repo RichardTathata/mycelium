@@ -153,7 +153,7 @@
 //! | `sys/identity-signed/{node}`       | identity-auth Phase 3b — the **sealed** record: `version(1)‖history‖proof(96)` in ONE entry, so keys and proof can never arrive apart; preferred by readers, and the only form accepted under `require_identity_proofs` (`tls`) |
 //! | `sys/process/{node}`               | the name of the node's process and when it started (`mycelium_core::process`): a call that leaves by relays names the process it is for, and another refuses it. Written at each start; under `[tls]` signed by the node (`identity/process`); self-owned (`sys/` tripwire) |
 //! | `sys/caller-context/{node}`        | v3 item 7 — the node strips + verifies the `GatewayCaller` envelope on its RPC receive path (value `b"1"`, the envelope version); a gateway dispatches only to nodes carrying it. Written at start by every node; self-owned (`sys/` tripwire) |
-//! | `sys/ae-tally/{node}/hb` · `sys/ae-tally/{node}/c/{counter}/{actor}` | post-360 row K2 — the **fleet tally** (`HistoryScope::FleetTally`): every node built with `gateway` and `tls` writes a heartbeat (`{"as_of": ms, "enforces": bool}`) from `start()`, re-asserted every third of `control_max_staleness_ms`, and at a graceful shutdown a last one with `"departed": true`; a node withdraws its own aged entries, and another node deletes a non-peer's keys each by its own times — an entry once every time is past its window plus the staleness and drift bounds, or at once if it holds only times from the future (past the drift bound: forged; an owner scrubs them from its own entries every tick), one that cannot be read with the heartbeat, and the heartbeat last, once none of the node's entries it holds is live and its `as_of` is past `MAX_FLEET_WINDOW_MS` plus both bounds — each at the stamp of the record it read (`ops::kv_delete_held`), so any newer write wins; an enforcement point writes, per counter (a digest of the policy's declared counter id with the kind of point) and actor (digested), the times of its recent permits (`{"w": window_ms, "t": [ms…]}`, the newest `limit`), withdrawn once every time has aged out. Unsigned; self-owned (`sys/` tripwire). The consensus scope's seats are decision records under `consensus/life/` (slot `ae-seat/{counter}/{actor}/{n}`, released by the holder a window after admission, leased for the window plus `SEAT_LEASE_MARGIN_MS` (23 025 ms) as the crash fallback, records kept for good) (`src/agent/fleet_history.rs`) |
+//! | `sys/ae-tally/{node}/hb` · `sys/ae-tally/{node}/c/{counter}/{actor}` | post-360 row K2 — the **fleet tally** (`HistoryScope::FleetTally`): every node built with `gateway` and `tls` writes a heartbeat (`{"as_of": ms, "enforces": bool}`) from `start()`, re-asserted every third of `control_max_staleness_ms`, and at a graceful shutdown a last one with `"departed": true`; a node withdraws its own aged entries, and another node deletes a non-peer's keys each by its own times — an entry once every time is past its window plus the staleness and drift bounds, or at once if it holds only times from the future (past the drift bound: forged; an owner scrubs them from its own entries every tick), one that cannot be read with the heartbeat, and the heartbeat last, once none of the node's entries it holds is live and its `as_of` is past `MAX_FLEET_WINDOW_MS` plus both bounds — each at the stamp of the record it read (`ops::kv_delete_held`), so any newer write wins; an enforcement point writes, per counter (a digest of the policy's declared counter id with the kind of point) and actor (digested), the times of its recent permits (`{"w": window_ms, "t": [ms…]}`, the newest `limit`), withdrawn once every time has aged out. Unsigned; self-owned (`sys/` tripwire). The consensus scope's seats are decision records under `consensus/life/` (slot `ae-seat/{counter}/{actor}/{n}`, released by the holder a window after admission, leased for the window plus `SEAT_LEASE_MARGIN_MS` (25 025 ms) as the crash fallback, records kept for good) (`src/agent/fleet_history.rs`) |
 //! | `sys/ae-exposure/{node}` | adopter-surface Y5 — a node's **exposure summary** for the causal exposure policy's fleet tally: written on the tally heartbeat's tick by every node built with `gateway` and `tls` (`{"as_of": ms, "source": bool, "actors": {digest: {"unresolved": n, "oldest_at_ms": ms}}}`, at most 4 096 actors, `"truncated": true` past them — read as unknown coverage), and at a graceful shutdown a last one with `"departed": true`. One key per node, overwritten, never collected: bounded by the fleet's membership. Unsigned; self-owned (`sys/` tripwire) (`src/agent/exposure.rs`) |
 //! | `sys/membership/removed/{node}/{digest}` | A member removed from the fleet: a [`StandingRecord`] an authority signed (`mycelium authority remove-member`), written by any member. Counts under a key on the reader's list (`membership_authorities`), and is then kept in the journal (`tls`) |
 //! | `cap/{node}/llm/inference`         | LLM backend capability (model, context, backend, endpoint attrs) |
@@ -589,7 +589,7 @@ pub use agent::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use agent::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditBasis, AuditDoubt, AuditKeyState, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditStanding,
-    verify_evidence, AskedNote, AuditSealed, AuditTally, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA, AuditVerifyError, ExplainedBranch, JudgedRecord, BRANCH_TARGET, WitnessNote, WITNESS_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
+    verify_evidence, AskedNote, AuditSealed, AuditTally, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA, AuditVerifyError, ExplainedBranch, JudgedRecord, BRANCH_TARGET, WitnessNote, WITNESS_TARGET, SignedAuditRecord, AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET, KV_SET_ASIDE_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use agent::{
@@ -972,9 +972,21 @@ mod request_room_tests;
 #[cfg(test)]
 mod restarted_peer_tests;
 
+/// A node that is full tells the callers of what it did not run.
+#[cfg(test)]
+mod callee_busy_tests;
+
 /// A call in more than one copy is run by the process it names.
 #[cfg(test)]
 mod process_name_tests;
+
+/// A group's definition stays when the node that declared it stops or dies, and goes when its handle is dropped.
+#[cfg(test)]
+mod group_definition_tests;
+
+/// A node that stays full reads as full at its peers, and a dead one does not.
+#[cfg(test)]
+mod full_mark_tests;
 
 /// A node that restarts empty gets the fleet's state at its first tick or the next, not at the periodic pull.
 #[cfg(test)]
@@ -982,6 +994,12 @@ mod late_joiner_tests;
 
 #[cfg(all(test, feature = "tls"))]
 mod restarted_tls_tests;
+
+#[cfg(test)]
+mod inbound_room_tests;
+
+#[cfg(test)]
+mod one_road_tests;
 
 #[cfg(test)]
 mod swim_oracle_tests;

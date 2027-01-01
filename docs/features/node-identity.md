@@ -89,9 +89,10 @@ which needs two processes and lives in the Docker suites.
 - **A renewed node keeps its trust:** `a_renewed_node_is_trusted_when_its_old_certificate_ends`,
   `a_running_node_takes_a_renewed_certificate_and_no_other` and `an_old_certificate_put_back_changes_nothing`, in
   [`src/agent/renewal_tests.rs`](../../src/agent/renewal_tests.rs).
-- **What the end of a certificate does today:** no peer believes what its key signs, and none opens a new connection to the node. **Not:**
-  a start under an ended certificate is not refused, and open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`. The certificates this release makes end
-  in 2099, so none comes near its end yet.
+- **A certificate lasts 365 days, and no longer than the fleet's CA, which lasts ten years:** `a_certificate_lasts_a_year_and_ends_with_its_ca_at_the_latest`. Once it
+  has ended no peer believes what its key signs, none opens a new connection to the node, and the node
+  [does not start](../operations/cert-rotation.md#a-fleet-that-stood-still-for-more-than-a-year): `a_node_does_not_start_under_a_certificate_that_has_ended`, both in
+  [`mycelium-core/src/tls/issue_tests.rs`](../../mycelium-core/src/tls/issue_tests.rs). **Not:** open sessions are not closed, though an idle one closes by itself within `writer_idle_timeout_secs`.
 - **What calling a key stolen does not do yet:** no reader compares the date of a stored value or of a history record with the time
   given ([the ledger](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)).
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
@@ -110,7 +111,7 @@ which needs two processes and lives in the Docker suites.
   are re-judged before their next frame and closed when the new roots refuse the peer (`sessions_closed_by_roots`).
 - **A CA commits to its successor, and a node pins that** (plan row I2, PR 2b-1; `deprecations.md` §120): on the
   issuer's host `mycelium tls commit --ca-dir <dir> --successor <dir>` mints the successor CA and writes
-  `ca-commit.pem`, the old CA's signature over its successor — once. An operator copies that file into a node's
+  `ca-commit.pem`, the signature of the old CA's two keys over its successor — once. An operator copies that file into a node's
   certificate directory; the node assesses it against the root it trusts, pins it under its own `succession/`
   (durably, before it goes on) and from then on refuses a second commitment from that CA, counting each
   (`ca_commitment_conflict`); a file it cannot read as a commitment, or one a trusted CA did not sign, refuses the

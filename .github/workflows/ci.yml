@@ -866,6 +866,8 @@ jobs:
       # The example is the crate's decisive demonstration (guide 18 § Rung 4); the catalogue said it
       # ran in CI and it did not (2026-09-27).
       - run: scripts/example-case.sh cargo run -p mycelium-effects --example destination_commit
+      # An operator runs it on his own database before a 3.0 node does; with no argument it makes one.
+      - run: scripts/example-case.sh cargo run -p mycelium-effects --example import_2_x
 
   commitment:
     needs: changes
@@ -1068,7 +1070,8 @@ jobs:
           # X4: the run's records as one chain from the id the scaffold's call carries — the permitted call and the
           # refused one, decided at the provider, each captured; the reader says what the files are.
           "$BIN" explain --correlation run-1 data/evidence.log data/decisions.jsonl | tee chain.log
-          grep -q 'journal: ' chain.log && grep -q 'trace: ' chain.log
+          grep -q 'journal: ' chain.log
+          grep -q 'trace: ' chain.log
           grep -q '\[captured\] journal decided' chain.log
           grep -q 'correlation=run-1' chain.log
           n=$(grep -c '^\[captured\]' chain.log); [ "$n" -ge 2 ] || { echo "expected at least two captured records, got $n"; exit 1; }
@@ -1269,10 +1272,15 @@ jobs:
           NODE_BIN="$CARGO_TARGET_DIR/debug/two-domains"
           trap 'bash fleet.sh stop || true; for f in data/*.log; do echo "--- $f"; tail -n 30 "$f"; done' EXIT
           bash fleet.sh setup
-          test -s exchange/foodbank-gw.pin && test -s exchange/kitchen-gw.pin && test -s exchange/kitchen.example.pub
+          sleep 1; bash fleet.sh renew | tee renew.log; test "$(grep -c ', until ' renew.log)" = 4   # the yearly step; the fleet below runs on what it made
+          test -s exchange/foodbank-gw.pin
+          test -s exchange/kitchen-gw.pin
+          test -s exchange/kitchen.example.pub
           # No node directory holds a CA key, or another node's key; every key, seed and token file is owner-only.
           for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do
-            test "$(ls certs/$n | grep -c 'key.pem')" = 1 && ! test -e "certs/$n/ca-key.pem"
+            # An `if` each: a command behind `!`, or before `&&`, never ends the step.
+            if [ "$(ls certs/$n | grep -c 'key.pem')" != 1 ]; then echo "certs/$n holds another key than its own"; ls certs/$n; exit 1; fi
+            if [ -e "certs/$n/ca-key.pem" ]; then echo "certs/$n holds a CA's key"; exit 1; fi
           done
           for f in ca/*/ca-key.pem certs/*/*.key.pem secrets/*; do
             test "$(stat -c %a "$f")" = 600 || { echo "$f is $(stat -c %a "$f"), not 600"; exit 1; }
@@ -1335,9 +1343,11 @@ jobs:
           # The README's last lines: a wrong pin, and the kitchen's gateway refuses to talk to the partner at all.
           printf '%064d' 0 > exchange/foodbank-gw.pin && bash fleet.sh start-all
           if bash fleet.sh connect kitchen-gw | tee pin.log; then echo "connected under a wrong pin"; exit 1; fi
-          grep -q 'presented an unpinned key' pin.log && grep -q '"sent":false' pin.log
+          grep -q 'presented an unpinned key' pin.log
+          grep -q '"sent":false' pin.log
           if bash fleet.sh call kitchen-gw pantry/stock | tee pin-call.log; then echo "called under a wrong pin"; exit 1; fi
-          grep -q '"error":"link"' pin-call.log && grep -q '"sent":false' pin-call.log
+          grep -q '"error":"link"' pin-call.log
+          grep -q '"sent":false' pin-call.log
           # The README's restore: the pin from the food bank gateway's certificate, and the call goes through again.
           bash fleet.sh stop kitchen-gw && "$BIN" tls pin certs/foodbank-gw/*.cert.pem > exchange/foodbank-gw.pin
           bash fleet.sh start kitchen-gw && bash fleet.sh connect kitchen-gw && bash fleet.sh call kitchen-gw pantry/stock | grep -q '^200 '
@@ -1446,6 +1456,8 @@ jobs:
       # Python SDK reads every route the TypeScript one got wrong correctly). Its own node, because
       # the reason nodes above are built without the binary's default features.
       - run: cargo build --bin mycelium
+      # The node for the companions' clients (PR 6 of #1176): a tuple space and a blackboard behind one gateway.
+      - run: cargo build --example companions_node --features gateway
       - name: mycelium-py live gateway suite
         run: |
           GOSSIP_HTTP_PORT=9312 ./target/debug/mycelium --port 9302 > "$RUNNER_TEMP/py-node.log" 2>&1 &
@@ -1462,9 +1474,17 @@ jobs:
             if [ "$i" -eq 60 ]; then echo "the node never published its caller-context marker"; cat "$RUNNER_TEMP/py-node.log"; exit 1; fi
             sleep 1
           done
+          # Its ports are its own: the fleet of the next step takes 9331 to 9333, and this node still runs then.
+          ./target/debug/examples/companions_node 9322 9323 > "$RUNNER_TEMP/py-companions.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/py-companions.pid"
+          for i in $(seq 1 60); do
+            curl -sf "http://127.0.0.1:9323/gateway/bb/depth" > /dev/null && curl -sf "http://127.0.0.1:9323/gateway/tuple/depth" > /dev/null && break
+            if [ "$i" -eq 60 ]; then echo "the companions never served"; cat "$RUNNER_TEMP/py-companions.log"; exit 1; fi
+            sleep 1
+          done
           # The live directory, not a file: a new live suite runs the day it lands. MYCELIUM_LIVE_REQUIRED
           # makes a missing node a failure rather than an all-skipped green run.
-          MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest mycelium-py/tests/live -v
+          MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9323 pytest mycelium-py/tests/live -v
       # The Strands session store (post-360 row O) against three meshed `mycelium` nodes, which vote: the
       # store claims each record and message index by a consensus write, so its live suite needs a quorum.
       # Its directory, with MYCELIUM_STRANDS_LIVE_REQUIRED, so a step that lost its fleet fails, not skips.
@@ -1490,7 +1510,7 @@ jobs:
           for n in a b; do
             [ -f "$RUNNER_TEMP/node-$n.pid" ] && kill "$(cat "$RUNNER_TEMP/node-$n.pid")" 2>/dev/null || true
           done
-          [ -f "$RUNNER_TEMP/py-node.pid" ] && kill "$(cat "$RUNNER_TEMP/py-node.pid")" 2>/dev/null || true
+          for n in py-node py-companions; do [ -f "$RUNNER_TEMP/$n.pid" ] && kill "$(cat "$RUNNER_TEMP/$n.pid")" 2>/dev/null; done; true
           for n in 1 2 3; do
             [ -f "$RUNNER_TEMP/strands-node-$n.pid" ] && kill "$(cat "$RUNNER_TEMP/strands-node-$n.pid")" 2>/dev/null || true
           done
@@ -1504,6 +1524,7 @@ jobs:
           path: |
             ${{ runner.temp }}/node-*.log
             ${{ runner.temp }}/py-node.log
+            ${{ runner.temp }}/py-companions.log
             ${{ runner.temp }}/strands-node-*.log
           if-no-files-found: ignore
 
@@ -1689,6 +1710,8 @@ jobs:
           save-if: "false"
       - run: cargo build --bin mycelium
         working-directory: .
+      - run: cargo build --example companions_node --features gateway
+        working-directory: .
       - name: Start a node for the live suite
         working-directory: .
         run: |
@@ -1708,6 +1731,13 @@ jobs:
             if [ "$i" -eq 60 ]; then echo "the node never published its caller-context marker"; cat "$RUNNER_TEMP/ts-node.log"; exit 1; fi
             sleep 1
           done
+          ./target/debug/examples/companions_node 9334 9335 > "$RUNNER_TEMP/ts-companions.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/ts-companions.pid"
+          for i in $(seq 1 60); do
+            curl -sf "http://127.0.0.1:9335/gateway/bb/depth" > /dev/null && curl -sf "http://127.0.0.1:9335/gateway/tuple/depth" > /dev/null && break
+            if [ "$i" -eq 60 ]; then echo "the companions never served"; cat "$RUNNER_TEMP/ts-companions.log"; exit 1; fi
+            sleep 1
+          done
       - name: Live suite
         # The live directory, not a file (verification policy rule 3); MYCELIUM_LIVE_REQUIRED fails the
         # step if the node variable is missing rather than letting every live test skip green.
@@ -1716,10 +1746,11 @@ jobs:
           MYCELIUM_LIVE_REQUIRED: "1"
           MYCELIUM_TEST_HOST: 127.0.0.1
           MYCELIUM_TEST_PORT: 9311
+          MYCELIUM_COMPANIONS_PORT: 9335
       - name: Stop the node
         if: always()
         working-directory: .
-        run: '[ -f "$RUNNER_TEMP/ts-node.pid" ] && kill "$(cat "$RUNNER_TEMP/ts-node.pid")" 2>/dev/null || true'
+        run: 'for n in ts-node ts-companions; do [ -f "$RUNNER_TEMP/$n.pid" ] && kill "$(cat "$RUNNER_TEMP/$n.pid")" 2>/dev/null; done; true'
 
   fuzz:
     name: Fuzz (wire + capability decoders, time-boxed)

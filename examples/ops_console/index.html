@@ -288,11 +288,18 @@ function governors(g){
 }
 
 // ── Tuples: /gateway/tuple/overview (the companion's view, from this node's gossip) ─
+// How a holder's store stands, and what its operator has to look at.
+function stand(n){
+  const s = n.store||{}, lost = Number(s.lost_at)||0, dropped = Number(s.results_dropped)||0;
+  return esc(s.stand ? `${n.role} (${s.stand})` : n.role)
+    + (lost ? ` <span class="badge bad">${lost} node(s) may have lost their last changes</span>` : "")
+    + (dropped ? ` <span class="badge bad">${dropped} accepted result(s) dropped</span>` : "");
+}
 function tuples(t){
   const rows = (t.nodes||[]).flatMap(n=>{
     const st = n.stages||[];
-    if(!st.length) return [`<tr><td><code>${esc(n.node_id)}</code></td><td>${esc(n.ns)}</td><td>${esc(n.role)}</td><td colspan="4" class="muted">no stage yet</td></tr>`];
-    return st.map(s=>`<tr><td><code>${esc(n.node_id)}</code></td><td>${esc(n.ns)}</td><td>${esc(n.role)}</td><td>${esc(s.stage)}</td><td>${esc(s.depth)}</td><td>${esc(s.put_total)}</td><td>${esc(s.take_total)}</td></tr>`);
+    if(!st.length) return [`<tr><td><code>${esc(n.node_id)}</code></td><td>${esc(n.ns)}</td><td>${stand(n)}</td><td colspan="4" class="muted">no stage yet</td></tr>`];
+    return st.map(s=>`<tr><td><code>${esc(n.node_id)}</code></td><td>${esc(n.ns)}</td><td>${stand(n)}</td><td>${esc(s.stage)}</td><td>${esc(s.depth)}</td><td>${esc(s.put_total)}</td><td>${esc(s.take_total)}</td></tr>`);
   }).join("");
   return rows ? `<table><thead><tr><th>holder</th><th>ns</th><th>role</th><th>stage</th><th>depth</th><th>put</th><th>take</th></tr></thead><tbody>${rows}</tbody></table>`
               : `<p class="muted">no tuple space advertised in this node's view yet</p>`;

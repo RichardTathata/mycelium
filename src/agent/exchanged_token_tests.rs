@@ -327,7 +327,7 @@ fn the_kinds_an_oidc_action_needs_an_exchanged_token_for() {
     for kind in ["mcp.invoke", "skill.invoke", "llm.invoke", "deploy.run", "blackboard.ops.post", "tuple.jobs.take", "wiki.c.ingest", "wiki.c.unknownverb", "cap.invoke/text/echo"] {
         assert!(needs_exchanged_token(&cfg, kind), "{kind} is an action");
     }
-    for kind in ["blackboard.ops.read", "blackboard.ops.depth", "blackboard.ops.snapshot", "tuple.jobs.depth", "tuple.jobs.wal_replay", "wiki.c.access", "k", "explain.request", "artifact.fetch", "reason.blob.fetch", "cap.invokeX"] {
+    for kind in ["blackboard.ops.read", "blackboard.ops.depth", "blackboard.ops.reach", "tuple.jobs.depth", "tuple.jobs.reach", "wiki.c.access", "k", "explain.request", "artifact.fetch", "reason.blob.fetch", "cap.invokeX"] {
         assert!(!needs_exchanged_token(&cfg, kind), "{kind} is not an action");
     }
 }

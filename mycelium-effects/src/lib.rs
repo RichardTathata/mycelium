@@ -65,13 +65,13 @@
 pub mod counting;
 pub mod sqlite;
 /// The side-effect contract and the reference HTTP shape, re-exported from the substrate (adopter-surface X9).
-pub use mycelium::effects::{external, http};
+pub use mycelium::effects::{external, history, http};
 #[cfg(feature = "tuple-space")]
 pub mod tuple_consumer;
 
 pub use mycelium::effects::{check_composition, Composition, CompositionLeg, Effect, EffectRefusal};
 pub use mycelium::{AttemptId, DedupOutcome, DestinationCommit, OperationId, content_hash};
-pub use sqlite::SqliteDestination;
+pub use sqlite::{ImportedRows, OpenError, SqliteDestination};
 pub use counting::{Counting, ExternalRefusalCounts, ExternalRefusalSnapshot, RefusalCounts, RefusalSnapshot};
 pub use external::{
     CompensationPermit, EffectClass, EffectState, ExternalDestination, ExternalEffect, ExternalRefusal, IdempotencyKey,

@@ -1002,6 +1002,100 @@ async fn a_member_that_never_stops_writing_hides_no_revocation() {
     }
 }
 
+/// **Work under way is stopped while a member writes over the revocation without a pause** (the delay under a flood, 2027-01-01): at the
+/// provider it writes the grant's first checkpoint back and deletes at the revocation key, every 0.2 ms, so that the issuer's signature is
+/// hardly ever in the store when that is read; and with the latest stamp there is, so that it never wins there. The call under way ends
+/// with an error, long before its tool is done. Seen failing first: with the flood the signature was not read within 40 s, in six of seven runs.
+/// Where it never wins, the work ends without the reader of arrivals too, seconds later and by accident: the issuing node's next write takes the
+/// member's stamp, which moves this node's clock on by the drift bound (five minutes), past the end of this short grant. Hence the count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_under_way_is_stopped_while_a_member_writes_over_the_revocation() {
+    for never_wins in [false, true] {
+        let f = GrantedAcross::up_as(|_, b| (b.slow_ms, b.freshness_ms) = (60_000, Some(2_000))).await;
+        let (b, mandate) = (Arc::clone(&f.b), f.mandate.clone());
+        let call = tokio::spawn(async move { b.service().rpc_call_with_mandate(b.node_id().clone(), "mcp.invoke", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "deploy", "arguments": GrantedAcross::args()}}).to_string().into_bytes(), &mandate, &format!("tool:deploy@{}", b.node_id()), Duration::from_secs(50)).await });
+        let running = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 1, Duration::from_secs(10)).await;
+        let (first, stop) = (f.first_checkpoint(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let hammer = {
+            let (b, stop, [checkpoint, revoked]) = (Arc::clone(&f.b), Arc::clone(&stop), ["checkpoint", "revoked"].map(|r| f.at(r)));
+            let latest = move |key: &str, value: &'static [u8]| crate::store::apply_and_notify(&b.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(b.node_id(), 1, Arc::from(key), bytes::Bytes::from_static(value), false, u64::MAX));
+            let kv = f.b.kv();
+            if never_wins {
+                latest(&checkpoint, b"~");
+                latest(&revoked, b"~");
+            }
+            tokio::spawn(async move {
+                while !never_wins && !stop.load(Ordering::Relaxed) {
+                    let _ = kv.set(checkpoint.clone(), first.clone());
+                    let _ = kv.delete(revoked.clone());
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+            })
+        };
+        let status = f.revoke().await.0;
+        let ended = until(|| f.b.task_ctx.execution_authority.get().unwrap().running_count() == 0, Duration::from_secs(40)).await;
+        let told = f.b.task_ctx.execution_authority.get().unwrap().told_on_arrival.load(Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        hammer.await.unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let ran = f.ran_at_b.load(Ordering::SeqCst);
+        f.down().await;
+        assert!(running && matches!(status, 200 | 503), "{never_wins}: {running} {status}");
+        assert!(ended && ran == 0, "{never_wins}: the work under way goes on, ended {ended}, ran {ran}");
+        assert!(matches!(&said, Ok(Ok(reply)) if reply.as_ref().map_or(true, |r| String::from_utf8_lossy(r).contains("error"))), "{never_wins}: {said:?}");
+        // By what told it, and not by how soon it ended: see above.
+        assert!(!never_wins || told == 1, "the work ended, and its revocation was not read as it arrived");
+    }
+}
+
+/// **A revocation that comes before its grant is taken from the store**: the reader of arrivals leaves it, for it does not know the grant yet, and
+/// the reader of the store offers it. The grant's first checkpoint, when that comes, changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_that_comes_before_its_grant_is_taken_from_the_store() {
+    let f = GrantedAcross::up().await;
+    let issuer = f.member().await;
+    let authority = f.b.task_ctx.execution_authority.get().unwrap();
+    let base = "grant/x/not-heard-of";
+    let revocation = crate::agent::grant_revocations::sign(&issuer.task_ctx, base, issuer.task_ctx.hlc.decision_now_ms()).unwrap();
+    let mut first = revocation.checkpoint.clone();
+    (first.seq, first.revoked) = (1, Default::default());
+    let tls = issuer.task_ctx.tls.get().unwrap();
+    let first = crate::mandate::authority::SignedRevocationCheckpoint::sign(first, &mycelium_core::sig::SecretKey::ed25519(&tls.signing_key()), tls.fleet()).unwrap();
+    assert!(issuer.kv().set(format!("{base}/revoked"), serde_json::to_vec(&revocation).unwrap()));
+    let taken = until(|| authority.knows_revoked(&revocation.checkpoint), Duration::from_secs(20)).await;
+    let told = authority.told_on_arrival.load(Ordering::Relaxed);
+    assert!(issuer.kv().set(format!("{base}/checkpoint"), serde_json::to_vec(&first).unwrap()));
+    let came = until(|| f.b.kv().get(&format!("{base}/checkpoint")).is_some(), Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (still, newest) = (authority.knows_revoked(&revocation.checkpoint), authority.holds_checkpoint(&revocation.checkpoint.authority, &revocation.checkpoint.scope, 2));
+    issuer.shutdown().await;
+    f.down().await;
+    assert!(taken && told == 0, "taken {taken}, {told} told on arrival");
+    assert!(came && still && newest, "{came} {still} {newest}");
+}
+
+/// **A revocation of a grant nobody issued takes no room here for having arrived** (the view keeps what was verified): a member signs records of
+/// its own, at a key that names another grant, and at the key of one this node has not heard of. The last is found in the store, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_made_up_revocation_is_not_kept_for_having_arrived() {
+    let f = GrantedAcross::up().await;
+    let c = f.member().await;
+    let authority = f.b.task_ctx.execution_authority.get().unwrap();
+    let (_, before, _) = authority.view_sizes();
+    let made_up = |i: u32| bytes::Bytes::from(serde_json::to_vec(&crate::agent::grant_revocations::sign(&c.task_ctx, &format!("grant/x/made-up-{i}"), c.task_ctx.hlc.decision_now_ms()).unwrap()).unwrap());
+    for i in 0..50 {
+        assert!(c.kv().set("grant/x/another/checkpoint", made_up(i)));
+    }
+    assert!(c.kv().set("grant/x/made-up-50/checkpoint", made_up(50)));
+    let grew = until(|| authority.view_sizes().1 > before, Duration::from_secs(20)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (_, after, _) = authority.view_sizes();
+    let told = authority.told_on_arrival.load(Ordering::Relaxed);
+    c.shutdown().await;
+    f.down().await;
+    assert!(grew && after == before + 1 && told == 0, "{before} -> {after}, {told} told on arrival");
+}
+
 /// **A revocation that arrived is not undone by what a member writes and a restart of the provider** (#1167, the reviewer's probe), the
 /// issuing node gone: the first checkpoint back and something or nothing at the revocation key. And once the store has dropped the deletion,
 /// which it does sooner than a grant may end, the provider remembers it. Seen failing first: the call ran.

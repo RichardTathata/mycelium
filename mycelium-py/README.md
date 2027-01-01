@@ -252,7 +252,8 @@ A service with a client certificate (`mycelium tls issue --client <name> --issue
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
 (`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
 `client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
-they are. Never ask a gateway for the id: it could name another fleet. Against
+they are. The certificate lasts a year: the operator
+[renews it](../docs/operations/cert-rotation.md#once-a-year) and publishes it again, and the service keeps its key. Never ask a gateway for the id: it could name another fleet. Against
 a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
 ([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
@@ -347,6 +348,7 @@ client.send("depot/dispatch", message, correlation="run-7", parent=decision_hash
 
 Blocking point-to-point RPC call. Raises `TimeoutError` if no reply arrives, and `CalleeRestartedError`, a
 `TimeoutError` too, if the target restarted meanwhile. Either way the call may have run.
+`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause, longer each time. The SDK has no call that does so by itself.
 
 ```python
 result = agent.rpc_call("127.0.0.1:57001", "echo", b"hello", timeout_secs=5)
@@ -909,10 +911,13 @@ that skips everything):
 GOSSIP_HTTP_PORT=9312 mycelium --port 9302 &
 # wait until the node has published its caller-context marker (the gateway is then dispatching)
 until curl -sf "http://127.0.0.1:9312/gateway/kv/keys?prefix=sys/caller-context/" | grep -q caller-context; do sleep 1; done
+# a tuple space and a blackboard behind one gateway, from source
+cargo run --example companions_node --features gateway -- 9322 9323 &
+until curl -sf http://127.0.0.1:9323/gateway/bb/depth > /dev/null && curl -sf http://127.0.0.1:9323/gateway/tuple/depth > /dev/null; do sleep 1; done
 
 cd mycelium-py
 pip install -e ".[dev]"
-MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest tests/live -v
+MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9323 pytest tests/live -v
 ```
 
 Run `tests/live` on its own. A whole-directory `pytest tests/` with `MYCELIUM_TEST_HOST` set also runs the

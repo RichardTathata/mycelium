@@ -493,9 +493,10 @@ node keeps about `2k` persistent TCP connections.  Beyond that:
 
 ## RPC-heavy pairs & the topology-pressure warn
 
-The forwarding-target set deliberately de-pins non-active peers (seed scalability), so an
-Individual-scoped **request-response RPC** between two specific nodes can degrade to
-flood-relay latency and time out. The node tells you when this happens:
+A call to a peer outside the forwarding set opens a link, which closes after 2 s without a frame. **A pair that calls less often than that pays
+for a new connection each time**, there and back: under TLS the call takes 1.5 ms instead of 0.26 ms, and up to 2.4 ms, in
+plaintext 0.5 ms (medians of 40, release build, loopback, Apple silicon; add two or three round trips of your network). Pin it. Any other `Individual` signal between two such nodes, and a call no link could be
+opened for, goes by relay, and the node tells you:
 
 ```
 WARN Individual-scoped frame has no direct route; flooding via relay
@@ -531,13 +532,18 @@ and `peer_drop_counts` while the dials fail, so for a pinned peer those counts o
 
 A peer whose port *refuses* the dial, or that *closes* each connection, is not flooded to at first: that is what a process
 that has gone looks like, so the frame waits for this node's next dial, and is counted `dial_failed` or `fate_unknown` if that
-fails too. Once the peer would have been declared dead (29 s at the
-defaults, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
+fails too. Once the peer would have been declared dead (half a minute and more; 29 to 37 s measured at the
+defaults, longer with a longer health tick, 50 s without SWIM) and is still a member, its frames flood as above. **A peer at `max_connections` or
 `max_connections_per_source` closes this node's connections, and this node's calls to it fail for that long** ([what is
 proven](what-is-proven.md#requests-and-replies-reach-a-restarted-peer)); the time
 can start again when the writer is replaced. Under TLS a peer at its cap cuts the handshake off and costs one dial, two to three
 seconds; one that refuses the port, or closes after the handshake because it refuses this node's certificate, costs the whole
 time there too. Raise the cap on that peer, or mend the certificate.
+
+**A node that many others call** holds one inbound connection for each caller. When the last eighth of its `max_connections` is
+taken, it closes the one idle longest among those that carried nothing but calls to it, so its members keep their place. The
+caller loses nothing that this node reads within a second, and its next call dials again. `inbound_call_links_closed` counts them; a
+steady rise says to raise `max_connections`.
 
 Up to `writer_channel_depth` (1024) frames for one peer wait in memory between two dials, about 1.5 s at most. A request that
 waits there can run that long after its caller gave up.
@@ -664,9 +670,21 @@ the seen-set fills at rate `N × F × propagation_window_secs` entries.  At
 100 nodes × 1 signal/s × 60 s = 6 000 entries — well within the 100 000 default.
 At 1 000 nodes × 10 signals/s × 180 s = 1 800 000 entries — raise `max_seen_entries`.
 
-When the seen-set is full, graduated eviction removes the oldest entries.  This
-does not cause ringing but can allow duplicate processing of very old re-delivered
-frames.
+When more than `max_seen_entries` are held, the older ones go first, but none within 60 s of its last
+copy. At twice `max_seen_entries`, and never below 4,194,304 (some 300 MB), no more frames are read until
+there is room: the senders wait, and nothing is dropped here (`seen_set_waits` on `/stats`). At a sender its queue toward this node
+fills and drops what finds no room: a write comes again by anti-entropy, a signal does not. From half of that a
+member that brings more than 262,144 frames in a minute, over all its connections, waits first; under TLS a
+member is the node its certificate names, else the address it comes from. One that brings no more than 4,096 is always read. A
+connection's frames are charged at every 256th and when it ends, so connections open at the same time can together pass the
+mark by up to 255 frames each: some 261,000 at the default `max_connections`, and for a moment twice that. A connection that waits
+keeps its place among `max_connections`; `max_connections_per_source` bounds how many one address can hold.
+
+**What a flood does to a fleet.** One member alone can fill half the memory. Then every member that brings more than 262,144 frames a
+minute is read late, an honest one too. Several together, past 40,000 new frames a second, can fill it: then nodes read all but the
+quietest connections late, for up to a
+minute at a time, and so learn of writes, revocations and votes that come by those connections late; a write still comes by another
+peer or by anti-entropy, and a consensus round can time out and be tried again. Nobody is taken for dead by it.
 
 ---
 

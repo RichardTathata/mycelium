@@ -6,7 +6,7 @@
 pulled by content address. A component reaches the node only through the imports of its WIT world — a confined KV, a
 confined emit, a log — never the node's own handles: its KV lives under `comp/{node}/{namespace}/…`, a subtree it cannot
 leave, and it may emit only kinds under `comp/{namespace}/…` (or kinds the host listed for it) and never a protected
-RPC kind, nor one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) or an RPC reply kind —
+RPC kind, nor one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`, `tuple.{ns}.store`) or an RPC reply kind —
 refused even when listed ([deprecations §103](../guide/deprecations.md)) — because an emit from inside the process would reach that kind's handlers past the door that checks
 authority. Each instance has a memory cap (the total across all its linear memories), a bound on its table elements,
 and a wall-clock deadline per call; where `fuel_per_call` or

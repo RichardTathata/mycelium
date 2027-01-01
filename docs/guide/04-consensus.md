@@ -893,7 +893,12 @@ while let Some(entry) = rx.recv().await {
 **A group has one active consumer, on one node or on several.** At the gateway a stream **ends when its consumer's lease does**,
 without an error, and the worker subscribes again ([the loop](10-language-bridges.md)). Two things to know: for up to 30 s after a
 renewal was cut off nobody may hold the claim, and no entry is delivered; and the position says what was handed to the connection,
-so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim.
+so an entry lost on the way to a client is not delivered again. A consumer that goes, or whose node shuts down, releases its claim. A
+shutdown waits for a claim that is just being decided: a second at most, and never more than half of the shutdown's timeout. What
+it waits is taken from the time the write-ahead log and the journals have at the end. One that takes longer, which a timeout under 2 s makes
+likelier, can be carried through by another node's proposer after the node has gone, and stands for its lease then, up to 30 s. Of two
+nodes, the one left has no majority until it has given the other up (17 s in a test, where three nodes took 1.3 s to hand over): run three
+where the next consumer has to take over quickly.
 **A client that vanishes without closing its connection** holds it until the gateway's system gives the connection up, on Linux about
 15 minutes by default, and the position moves past what is sent to it meanwhile. After a hand-over the next consumer starts from the position **its**
 node has: one that has not reached it yet repeats entries. Make the work idempotent by the entry's key, and read what must not be

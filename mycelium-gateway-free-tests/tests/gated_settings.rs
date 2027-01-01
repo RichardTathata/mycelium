@@ -25,6 +25,8 @@ const REFUSED: &[(&str, &str)] = &[
     ("mcp_bridge", "[[mcp_bridge]]\nurl = \"http://127.0.0.1:9000/mcp\""),
     ("oidc", "[oidc]\nissuer = \"https://idp.example\"\naudience = \"mycelium\""),
     ("tls", "[tls]\nauto_cert_dir = \"tls\""),
+    ("membership_authorities", "membership_authorities = [\"pair:abababababababababababababababababababababababababababababababab\"]"),
+    ("capability_authorities", "capability_authorities = [\"pair:abababababababababababababababababababababababababababababababab\"]"),
 ];
 
 /// Read and without effect in a build that lacks the feature, and why nobody is less safe for it.

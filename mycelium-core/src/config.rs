@@ -1155,7 +1155,8 @@ pub struct PersistenceConfig {
     /// Default [`OnUnreadable::Refuse`]: the node does not start, naming the file and the byte. With
     /// [`OnUnreadable::Quarantine`] the unreadable files are moved aside (never deleted, never
     /// compacted over) and the node starts from what was readable — an operator's explicit choice,
-    /// since a fleet peer re-fills the rest by anti-entropy.
+    /// since a fleet peer re-fills the rest by anti-entropy. **It then takes part in no vote under its name, for good**: what it
+    /// promised and accepted was in those files, and no peer can give it back.
     #[serde(default)]
     pub on_unreadable: OnUnreadable,
 }
@@ -1184,7 +1185,8 @@ pub enum OnUnreadable {
     #[default]
     Refuse,
     /// Move `snapshot.bin` / `wal.bin` aside as `*.unreadable-N` and start from what was readable;
-    /// the files stay for a human. The fleet re-fills the rest by anti-entropy.
+    /// the files stay for a human. The fleet re-fills the rest by anti-entropy. The node votes no more under its name
+    /// (`GossipAgent::votes_withheld`): to have a voter in its place, retire it and take in a new node under a new name.
     Quarantine,
 }
 
@@ -1384,7 +1386,9 @@ pub struct GossipConfig {
     /// Initial TTL applied to locally-originated gossip messages.
     /// Each hop decrements this by one; a message with TTL 1 is not forwarded.
     pub default_ttl: u8,
-    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. The
+    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. When the last eighth of it is
+    /// taken (one slot at least), the connection idle longest among those that carried nothing but calls to this node is
+    /// closed, so that callers cannot keep its members out (`crate::bounds::InboundLinks`). The
     /// accept path is bounded against **silent and slow** connections (`handshake_timeout_ms`,
     /// `inbound_idle_timeout_secs`, `peer_read_stall_timeout_ms`, `peer_min_rate_bytes_per_sec`); a
     /// connection that **keeps talking** holds its slot — on a plaintext mesh an attacker can hold the
@@ -1497,7 +1501,8 @@ pub struct GossipConfig {
     #[serde(default = "default_evidence_refusals_per_minute")]
     pub evidence_refusals_per_minute: u32,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
-    /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
+    /// kicks in, at each GC tick; none goes within 60 s. Each entry takes ~70 bytes.
+    /// At twice this, and never below 4 194 304, connections are not read until there is room.
     ///
     /// Both Data (`set`/`delete`) and Signal (`emit`) nonces share this budget.
     /// High signal rates (e.g. health probes from many agents) can compete with Data
@@ -1553,7 +1558,9 @@ pub struct GossipConfig {
     /// off, to a connection's first `Ping`), the anti-entropy pull it sends a new sender, and the
     /// `StateResponse` answering a `StateRequest`; with SWIM off, the health monitor's start-up
     /// hello and pull to each bootstrap peer and its pull to a bootstrap peer that reappears; and
-    /// pins (`connect_peer`), control lanes and electorate routes. Such a writer to a peer outside
+    /// pins (`connect_peer`), control lanes, electorate routes, the links this node opens to call a member
+    /// outside the set, and those on which it asks up to three members for a route
+    /// ([`route_ask`](crate::route_ask)). Such a writer to a peer outside
     /// the active set idle-closes after `writer_idle_timeout_secs`. Inbound connections are
     /// bounded by `max_connections`, not here.
     ///

@@ -59,7 +59,7 @@ class _CountingHandler(BaseHTTPRequestHandler):
                 stage = None
             if stage == "park":
                 time.sleep(PARK_SECS)  # emulate a server-side parked long-poll
-            self._reply({"id": 1, "payload_b64": _PAYLOAD_B64})
+            self._reply({"id": "00000000000000000000000000000001.0", "payload_b64": _PAYLOAD_B64})
         elif self.path == "/gateway/kv/quorum":
             self._reply({"ok": True, "acks_received": 1})
         else:
@@ -127,7 +127,7 @@ def test_tuple_take_loop_reuses_connections(stub):
     async def worker():
         for _ in range(100):
             item_id, payload = await ts.take("stage-a", timeout_secs=5.0)
-            assert (item_id, payload) == (1, b"x")
+            assert (item_id, payload) == ("00000000000000000000000000000001.0", b"x")
             await ts.take_by_key("stage-b", "k", timeout_secs=5.0)
 
     asyncio.run(worker())

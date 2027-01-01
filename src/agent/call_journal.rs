@@ -53,7 +53,7 @@ pub(crate) struct CallHandle {
 }
 
 impl CallHandle {
-    fn digest(&self, salt: &[u8]) -> [u8; 32] {
+    pub(super) fn digest(&self, salt: &[u8]) -> [u8; 32] {
         let mut h = Sha256::new();
         for part in [salt, self.door.as_bytes(), self.principal.as_bytes(), self.names[0].as_bytes(), self.names[1].as_bytes()] {
             h.update((part.len() as u64).to_le_bytes());

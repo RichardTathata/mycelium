@@ -561,6 +561,7 @@ mod doors {
         let path = std::env::temp_dir().join(format!("y5-ledger-{}.journal", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}.lock", path.display()));
+        crate::effects::history::declare_new(&path).unwrap();
         let rec = Reconciler::open(&path, Arc::new(Silent), crate::EgressPolicy::default()).unwrap();
         let effect = |op: &str| {
             let op = crate::OperationId::new(op);
@@ -598,6 +599,7 @@ mod doors {
         std::fs::create_dir_all(&dir).unwrap();
         let journal = EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap();
         let via = NodeId::new("127.0.0.1", 1).unwrap();
+        crate::effects::history::declare_new(dir.join("ledger.journal")).unwrap();
         let rec = Reconciler::open(dir.join("ledger.journal"), Arc::new(Silent), crate::EgressPolicy::default()).unwrap().with_evidence(journal, via);
         let op = crate::OperationId::new("op-e");
         let ext = ExternalEffect { effect: Effect::new(op.clone(), crate::AttemptId::of(&op, 1), b"x".to_vec()), class: EffectClass::Idempotent { compensation: None }, probe_budget: ProbeBudget { max_probes: 5, max_age_ms: 600_000 }, composition: None };

@@ -156,6 +156,7 @@ mod emergent_groups;
 mod wiring;
 pub(crate) mod helpers;
 mod parked;
+mod inbound_route;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;
@@ -267,6 +268,8 @@ mod client_sig_tests;
 mod grant_test_signer;
 #[cfg(all(test, feature = "compliance"))]
 mod client_grant_tests;
+#[cfg(test)]
+mod seen_set_tests;
 #[cfg(all(test, feature = "tls"))]
 mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
@@ -277,6 +280,8 @@ mod endorsement_tests;
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
+#[cfg(all(test, feature = "gateway", feature = "consensus", feature = "compliance"))]
+mod digest_pins_tests;
 #[cfg(test)]
 mod start_refusal_tests;
 #[cfg(feature = "compliance")]
@@ -349,7 +354,7 @@ pub mod egress_credentials;
 pub(crate) use bulk::BulkTransport;
 #[allow(unused_imports)]
 pub(crate) use capability_ops::FilterOpacityRegistry;
-#[cfg(feature = "consensus")]
+#[cfg(any(feature = "consensus", all(test, feature = "compliance")))]
 pub(crate) use helpers::emit_signal;
 #[cfg(feature = "consensus")]
 pub(crate) use helpers::emit_signal_async;
@@ -417,6 +422,8 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.audit-head.v1",
     "sys.process-ask.v1",
     "sys.process-is.v1",
+    "sys.call-busy.v1",
+    "sys.route-ask.v1",
     "invoke.bulk",
 ];
 
@@ -424,10 +431,17 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
 /// substrate's, named in [`SUBSTRATE_KINDS`] or not. Compared as bytes, as the handler table compares kinds.
 pub const SUBSTRATE_KIND_PREFIXES: &[&str] = &["consensus.", "sys."];
 
-/// Is `kind` the substrate's own — one of [`SUBSTRATE_KINDS`], or any kind under [`SUBSTRATE_KIND_PREFIXES`]?
+/// Is `kind` the substrate's own — one of [`SUBSTRATE_KINDS`], any kind under [`SUBSTRATE_KIND_PREFIXES`], or what two
+/// stores of a companion's namespace say to each other (`tuple.{ns}.store`)?
 /// Ungated, as [`is_protected_kind`] is: the WASM host asks it in a build without the gateway.
 pub fn is_substrate_kind(kind: &str) -> bool {
-    SUBSTRATE_KINDS.contains(&kind) || SUBSTRATE_KIND_PREFIXES.iter().any(|p| kind.starts_with(p))
+    SUBSTRATE_KINDS.contains(&kind) || SUBSTRATE_KIND_PREFIXES.iter().any(|p| kind.starts_with(p)) || is_between_stores(kind)
+}
+
+/// `{family}.{ns}.store`: one message of these both reads items and ends them, so neither of the family's scopes covers it, and a
+/// store believes what it says. Only a store is its sender.
+fn is_between_stores(kind: &str) -> bool {
+    kind.ends_with(crate::item_ledger::role::advert::SUFFIX) && companion_kind_family(kind).is_some()
 }
 
 /// The kind family a hosted capability is invoked on: `cap.invoke/{namespace}/{name}`
@@ -479,20 +493,18 @@ pub fn hosted_capability_of(kind: &str) -> Option<(&str, &str)> {
 /// refuses the request `403 insufficient scope` naming the family scope the caller lacks.
 ///
 /// The mapping is by family prefix and the kind's last segment: the read operations — `read`, `depth` and
-/// `snapshot` for a board, `depth` and `wal_replay` for a tuple space, `access` for a wiki — need the `:read` scope;
+/// `reach` for a board, `depth` and `reach` for a tuple space, `access` for a wiki — need the `:read` scope;
 /// **every other kind under the prefix needs the `:write` scope**, an unknown or malformed one included, so a new
-/// write verb is covered before anyone lists it. `snapshot` and `wal_replay` are the companions' replica-sync reads
-/// (#714's review, round 2): a snapshot answers every fact on the board, payloads included, and a WAL page the
-/// space's items, so under `:write` a write-only token read the whole board; `replicate` applies what it carries at
-/// the receiver and stays a write. Each companion's own tests diff the operations it serves against this table. `None` for a
+/// write verb is covered before anyone lists it. What two stores say to each other (`.store`) reads items and ends them, so no
+/// scope covers it: [`is_substrate_kind`] refuses it. Each companion's own tests diff the operations it serves against this table. `None` for a
 /// kind outside the three families. Ungated, as [`is_protected_kind`] is, so a companion's test can call it in any
 /// build.
 pub fn companion_kind_scope(kind: &str) -> Option<&'static str> {
     let family = companion_kind_family(kind)?;
     let op = kind.rsplit_once('.').map(|(_, op)| op).unwrap_or("");
     let read = match family {
-        "board" => matches!(op, "read" | "depth" | "snapshot"),
-        "tuple" => matches!(op, "depth" | "wal_replay"),
+        "board" => matches!(op, "read" | "depth" | "reach"),
+        "tuple" => matches!(op, "depth" | "reach"),
         _       => op == "access",
     };
     Some(companion_family_scope(family, read))
@@ -582,7 +594,7 @@ pub use rbac::{role_key, RoleClaim, SignedRoleClaim, ROLE_PREFIX};
 pub use audit::{
     audit_key, audit_stream_prefix, verify_chain, verify_chain_keys, verify_linked, verify_stream_from_genesis,
     AuditAction, AuditOutcome, AuditRecord, AuditSegments, AuditSigners, AuditSink, AuditTally, AuditVerifyError, SignedAuditRecord,
-    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET,
+    AUDIT_PREFIX, KEY_LINK_TARGET, JOURNAL_CUT_TARGET, KV_SET_ASIDE_TARGET,
 };
 #[cfg(feature = "compliance")]
 pub use audit_evidence::{verify_evidence, EvidenceBranch, EvidenceNote, EvidenceReport, EvidenceSigner, EVIDENCE_SCHEMA};
@@ -657,8 +669,18 @@ impl AgentState {
 /// `the_watched_consensus_kinds_are_the_engines`.
 pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = mycelium_core::signal::signal_kind::CONSENSUS_KINDS;
 
+/// `{ kind: { door: count } }`, as `/stats` names them.
+fn drops_by_kind_and_door<S: serde::Serializer>(drops: &[mycelium_core::signal::WatchedSignalDrops], to: S) -> Result<S::Ok, S::Error> {
+    use mycelium_core::signal::SignalDropDoor;
+    to.collect_map(drops.iter().map(|w| {
+        (&w.kind, SignalDropDoor::ALL.iter().map(|d| (d.name(), w.at(*d))).collect::<std::collections::BTreeMap<_, _>>())
+    }))
+}
+
 /// Snapshot of live protocol state.
-#[derive(Debug)]
+///
+/// `GET /stats` serves every field, under the field's name, because it serializes this.
+#[derive(Debug, serde::Serialize)]
 pub struct SystemStats {
     pub peers: usize,
     /// Live entries this node holds (tombstones are not entries).
@@ -813,14 +835,17 @@ pub struct SystemStats {
     /// records. Both records and their arrivals are kept, bounded, in memory (`docs/operations/diagnostics.md`). A
     /// pending row confirms on the record collector's tick, which runs beside `start_consensus_listener`: a node without
     /// a listener keeps its `above_live` rows pending. `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_split_decisions: u64,
     /// `above_live` rows waiting out their grace now — a gauge: a release marker in flight resolves one, the grace's end
     /// confirms it. `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_split_decisions_pending: u64,
     /// The same value under another proposer or lineage above a live record of this slot (#1133): **not a split** —
     /// harmless for exclusivity, kept off the split count, gauge and alert — but the lower holder's release cannot end
     /// it. Confirmed after the same grace as `above_live`; reachable honestly only in a mixed fleet (a carry wrapping a
     /// pre-row-A acceptance of a value a live record holds). `0` without the `consensus` feature.
+    #[cfg_attr(not(feature = "consensus"), serde(skip))] // absent from `/stats` in a build that cannot raise it
     pub consensus_same_value_other_identity: u64,
 
     /// Cumulative count of inbound (remote) writes to a `sys/` key this node
@@ -998,9 +1023,18 @@ pub struct SystemStats {
     /// between frames. Rising with a healthy peer means the link is slower than the floor.
     pub inbound_frames_stalled: u64,
 
+    /// Times an inbound connection was left unread for a while, because this node held all the nonces it may: the one that brings most first. Above 0 a
+    /// member floods, or the fleet brings more than some 40,000 new frames a second.
+    pub seen_set_waits: u64,
+
     /// Cumulative inbound connections refused because their source address was already at
     /// `max_connections_per_source` (opt-in; always 0 when it is 0). Keys exact IPs.
     pub inbound_per_source_refused: u64,
+
+    /// Cumulative inbound connections this node closed to make room: `max_connections` was nearly used up, and they had
+    /// carried nothing but calls to this node. Their callers dial again at the next call. A steady rise says that more
+    /// nodes call this one than it has slots for: raise `max_connections`.
+    pub inbound_call_links_closed: u64,
 
 
     /// Cumulative outbound writer connections failed because the peer accepted no byte for
@@ -1089,11 +1123,19 @@ pub struct SystemStats {
     pub signals_shed_local: u64,
 
     /// **Whether anyone forwards to this node, by its own reading** (#917): consecutive health ticks on which no
-    /// signal frame arrived from a peer while this node knew one. A node in no peer's forwarding set — a seed every
+    /// signal frame arrived from a peer while this node knew one, a call or a reply its sender brought here itself aside. A node in no peer's forwarding set — a seed every
     /// node bootstraps to, when its rendezvous keepers have all lost it from their views — reads a rising streak
     /// whatever the fleet sends. So does a node of a fleet that sends no signal: read it beside the fleet's traffic.
     /// Resets to `0` on the tick after a frame arrives.
     pub inbound_signal_silent_rounds: u64,
+
+    /// How often this node asked members to forward to it, having received no forwarded frame for three health ticks while its
+    /// state pulls brought what no frame had (#922); a request to several members counts once.
+    pub inbound_route_asked: u64,
+    /// Of those, the ones after which a forwarded frame came while the request held.
+    pub inbound_route_helped: u64,
+    /// Whether such a request holds now.
+    pub inbound_route_holds: bool,
 
     /// Cumulative received signals whose relay onward was refused by a full gossip shard.
     pub signal_forwards_dropped: u64,
@@ -1106,6 +1148,7 @@ pub struct SystemStats {
     /// emit, relay refused by a full shard, a full subscriber channel, emit not queued, relay refused by a dead shard
     /// (`forward_closed`, #953). Sorted by kind. The two shed doors are
     /// structurally 0: consensus kinds are never shed (`mycelium_core::signal::never_shed`).
+    #[serde(serialize_with = "drops_by_kind_and_door")]
     pub consensus_signal_drops: Vec<mycelium_core::signal::WatchedSignalDrops>,
 
     /// Cumulative client serve streams (`GET /gateway/rpc/serve/{kind}`) closed because a receiver this node
@@ -1136,7 +1179,11 @@ pub struct SystemStats {
 /// The in-flight RPC/bulk correlation map: nonce → (the node the call was sent to, the waiting
 /// receiver, the registration id of the [`rpc::PendingReply`] or [`rpc::Replies`] that owns the entry). Only a reply
 /// from that node claims the entry; only its owner removes it.
-pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, (crate::node_id::NodeId, ReplyTo, u64)>>>;
+pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, Pending>>>;
+
+/// Who is to answer a call, where the answer goes, the registration's id, when it was made, in monotonic nanoseconds, and the name of the target's process as known when
+/// the call was sent; 0 for none.
+pub(crate) type Pending = (crate::node_id::NodeId, ReplyTo, u64, u64, u64);
 
 /// Where the reply to a registered call goes.
 pub(crate) enum ReplyTo {
@@ -1152,11 +1199,33 @@ pub(crate) enum ReplyTo {
 // `Arc<CoreCtx>` and adds the Layer III+ fields; `GossipAgent` holds `Arc<TaskCtx>`
 // (and so do the tasks), breaking the agent↔task reference cycle.
 
+/// The loops a node cannot do without, each with a flag that its task's end clears, and its data writers: what
+/// [`SystemStats`] reads beside the layers' own state.
+#[derive(Default)]
+pub(crate) struct NodeLoops {
+    pub(super) shards: Vec<Arc<AtomicBool>>,
+    pub(super) gc: Arc<AtomicBool>,
+    pub(super) health_monitor: Arc<AtomicBool>,
+    pub(super) writers: Arc<papaya::HashMap<NodeId, WriterEntry>>,
+}
+
+impl NodeLoops {
+    /// How many of `gossip_shard`, `gc` and `health_monitor` have ended, if the node is `running`: one that ended because the
+    /// node stopped is no dead loop.
+    pub(crate) fn dead(&self, running: bool) -> [(&'static str, usize); 3] {
+        let ended = |a: &AtomicBool| usize::from(running && !a.load(Ordering::Relaxed));
+        [("gossip_shard", self.shards.iter().map(|a| ended(a)).sum()), ("gc", ended(&self.gc)), ("health_monitor", ended(&self.health_monitor))]
+    }
+}
+
 /// The full infrastructure bundle: [`CoreCtx`] (Layers I+II) plus the Layer III+ fields
 /// (capability / service / consensus / compliance). Held in a single `Arc`, cloned into
 /// every background task and typed handle. `Deref`s to `CoreCtx`, so the ~380 existing
 /// `ctx.<core-field>` access sites are unchanged.
 pub(crate) struct TaskCtx {
+    /// What [`SystemStats`] reads of the node itself.
+    pub(crate) loops: NodeLoops,
+
     /// Layers I + II substrate context. Will live in `mycelium-core` (M1).
     pub(crate) core: Arc<CoreCtx>,
 
@@ -1304,6 +1373,8 @@ pub(crate) struct TaskCtx {
     /// retirement and genesis slots, and the verified retirement.
     #[cfg(feature = "consensus")]
     pub(crate) electorate_fences: Arc<papaya::HashMap<Arc<str>, crate::consensus::FenceState>>,
+    /// Why this node takes part in no vote, if it does not ([`GossipAgent::votes_withheld`]). Set at the start, never taken back.
+    pub(crate) votes_withheld: std::sync::OnceLock<String>,
     /// Slots this node's acceptor **withholds every answer for** until the next start: an inbound copy of its own
     /// durable record held a promise or acceptance its memory did not (`acceptor_guard`, forgotten-promise detection).
     /// Lock-free; a pure insert, read on every prepare and proposal.
@@ -1796,6 +1867,8 @@ pub struct GossipAgent {
     pub(super) pinned_peers: Arc<papaya::HashMap<NodeId, ()>>,
     /// The names of the item stores that this node drives (`item_ledger::driver`): one driver for each.
     pub(crate) driven_stores: Arc<papaya::HashMap<String, ()>>,
+    /// The SWIM socket, for [`shutdown`](Self::shutdown) to see it released.
+    pub(super) swim_socket: std::sync::OnceLock<std::sync::Weak<tokio::net::UdpSocket>>,
     /// Cached count of live (non-tombstone) store entries. Updated by the GC task;
     /// up to one GC interval stale but O(1) to read via system_stats().
     pub(super) live_entries: Arc<AtomicUsize>,
@@ -2047,9 +2120,10 @@ impl GossipAgent {
         bootstrap_peers.retain(|p| p != &node_id);
         let bootstrap_peers: Arc<[NodeId]> = bootstrap_peers.into();
         let (peer_list_tx, _) = watch::channel(Arc::clone(&bootstrap_peers));
-        let shard_alive = (0..n_shards)
-            .map(|_| Arc::new(AtomicBool::new(false)))
-            .collect();
+        // Alive until their task ends: a loop the runtime has not polled yet is not a dead one.
+        let alive = || Arc::new(AtomicBool::new(true));
+        let shard_alive: Vec<Arc<AtomicBool>> = (0..n_shards).map(|_| alive()).collect();
+        let (gc_alive, health_monitor_alive) = (alive(), alive());
         let seen_shards = n_shards.max(16);
 
         let signal_window = std::time::Duration::from_secs(config.signal_window_secs);
@@ -2080,6 +2154,7 @@ impl GossipAgent {
         let names: Arc<mycelium_core::process::Names> = Arc::default();
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::clone(&names),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id:         node_id.clone(),
@@ -2139,7 +2214,8 @@ impl GossipAgent {
                     if sig.payload.len() >= 8
                         && (sig.kind.as_ref() == signal_kind::RPC_RESULT
                             || sig.kind.as_ref() == signal_kind::BULK_RESULT
-                            || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS)
+                            || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS
+                            || sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY)
                     {
                         let call_nonce = u64::from_le_bytes(
                             sig.payload[..8].try_into()
@@ -2153,18 +2229,28 @@ impl GossipAgent {
                         {
                             names.answered(&sig.sender, sig.process, started);
                         }
+                        // Said of a call that began long ago it may be of a frame made up since the callee forgot this one (`busy`).
+                        // Nor where it was not known which process the call was for. Another process of the target does not know what the one before it
+                        // ran: its word says that the target restarted, and no more.
+                        let mut said = std::borrow::Cow::Borrowed(sig);
+                        if sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY
+                            && let Some((.., at, process)) = pending.get(&call_nonce)
+                        {
+                            if *process == 0 || mycelium_core::sim_seam::mono_since(*at) >= mycelium_core::busy::BELIEVED_FOR { return false; }
+                            if *process != sig.process { said.to_mut().kind = Arc::from(mycelium_core::process::PROCESS_IS); }
+                        }
                         match pending.get(&call_nonce) {
-                            Some((expected, ReplyTo::Every(tx), _)) if *expected == sig.sender => {
-                                let _ = tx.try_send(sig.clone());
+                            Some((expected, ReplyTo::Every(tx), ..)) if *expected == sig.sender => {
+                                let _ = tx.try_send(said.into_owned());
                                 return true;
                             }
-                            Some((expected, _, _)) if *expected == sig.sender => {
-                                if let Some((_, ReplyTo::Once(tx), _)) = pending.remove(&call_nonce) {
-                                    let _ = tx.send(sig.clone());
+                            Some((expected, ..)) if *expected == sig.sender => {
+                                if let Some((_, ReplyTo::Once(tx), ..)) = pending.remove(&call_nonce) {
+                                    let _ = tx.send(said.into_owned());
                                 }
                                 return true;
                             }
-                            Some((expected, _, _)) => {
+                            Some((expected, ..)) => {
                                 tracing::warn!(
                                     nonce = call_nonce, from = %sig.sender, expected = %expected,
                                     "rpc reply for a pending call from a node it was not sent to; ignored"
@@ -2194,6 +2280,10 @@ impl GossipAgent {
             Arc::clone(&peer_writers_arc), Arc::clone(&pinned_peers), peer_list_tx.clone(), config.max_forwarding_peers,
         ));
         let task_ctx = Arc::new(TaskCtx {
+            loops: NodeLoops {
+                shards: shard_alive.clone(), gc: Arc::clone(&gc_alive), health_monitor: Arc::clone(&health_monitor_alive),
+                writers: Arc::clone(&peer_writers_arc),
+            },
             #[cfg(feature = "consensus")]
             consensus_accepted: Arc::new(papaya::HashMap::new()),
             #[cfg(feature = "consensus")]
@@ -2228,6 +2318,7 @@ impl GossipAgent {
             electorate_refused: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
             electorate_fences: Arc::new(papaya::HashMap::new()),
+            votes_withheld: std::sync::OnceLock::new(),
             #[cfg(feature = "consensus")]
             acceptor_withheld: Arc::new(papaya::HashSet::new()),
             #[cfg(feature = "consensus")]
@@ -2403,6 +2494,13 @@ impl GossipAgent {
             mailbox_in_flight: Default::default(),
             electorate_routes: Arc::clone(&electorate_routes),
         });
+        let _ = task_ctx.transport_bounds.calls.set(mycelium_core::outbound::Calls::new(
+            task_ctx.node_id.clone(), task_ctx.gossip_txs.clone(),
+            mycelium_core::outbound::Known {
+                members: Arc::clone(&task_ctx.peers), removed: Arc::clone(&task_ctx.removed), life: Arc::clone(&task_ctx.swim_health),
+                bootstrap: Arc::clone(&bootstrap_peers), pinned: Arc::clone(&pinned_peers),
+            },
+        ));
         // The acceptor's forgotten-promise detector watches inbound copies of this node's own acceptor records
         // (`acceptor_guard`); installed before any connection exists, once, on the core seam.
         #[cfg(feature = "consensus")]
@@ -2418,14 +2516,15 @@ impl GossipAgent {
             peer_writers: peer_writers_arc,
             pinned_peers,
             driven_stores: Arc::new(papaya::HashMap::new()),
+            swim_socket: std::sync::OnceLock::new(),
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,
             shard_alive,
             listener_alive: Arc::new(AtomicUsize::new(0)),
-            health_monitor_alive: Arc::new(AtomicBool::new(false)),
+            health_monitor_alive,
             depin_rounds: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            gc_alive: Arc::new(AtomicBool::new(false)),
+            gc_alive,
             kv_state,
             task_ctx,
             #[cfg(feature = "compliance")]
@@ -2733,14 +2832,10 @@ impl GossipAgent {
             let (ctx, sweeper) = (Arc::clone(&self.task_ctx), Arc::clone(&authority));
             let mut shutdown = self.task_ctx.shutdown_tx.subscribe();
             self.task_ctx.spawn_task(async move {
-                loop {
-                    let interval = sweeper.sweep_interval_ms();
-                    tokio::select! {
-                        biased;
-                        _ = capability_ops::await_shutdown(&mut shutdown) => break,
-                        _ = mycelium_core::sim_seam::sleep_ms("authority/sweep", interval) => {}
-                    }
-                    sweeper.sweep(ctx.hlc.decision_now_ms());
+                tokio::select! {
+                    biased;
+                    _ = capability_ops::await_shutdown(&mut shutdown) => {}
+                    _ = sweeper.keep_sweeping(|| ctx.hlc.decision_now_ms()) => {}
                 }
             });
         }
@@ -2749,6 +2844,15 @@ impl GossipAgent {
         // known to this node's verifier and to its sweep.
         // Woken by a checkpoint's or a revocation's write only, not by every key under the prefix (#678's review, finding 4).
         grant_revocations::feed(&self.task_ctx, Arc::clone(&authority));
+        // And each revocation as it arrives, for a member may write over it before the store is read.
+        grant_revocations::read_on_arrival(&self.task_ctx, Arc::clone(&authority), "authority/grant-arrivals", "grant/", grant_revocations::holds_revocations, |authority, key, c| {
+            // Of a grant this node has heard of, as it has of every one it ran work under.
+            grant_revocations::concerns_a_grant(authority, key, c) && authority.holds_checkpoint(&c.authority, &c.scope, 0)
+        });
+        // The same of a call's cancel, where this node holds that call's window.
+        grant_revocations::read_on_arrival(&self.task_ctx, Arc::clone(&authority), "authority/call-arrivals", gateway_authority::CALL_KEY_PREFIX, gateway_authority::holds_call_checkpoints, |authority, key, c| {
+            gateway_authority::call_key_scope(key).is_some_and(|(by, scope)| by == c.authority && scope == c.scope && authority.holds_call_window(&by, &scope))
+        });
         // What is deleted at a revocation key is remembered, for the store does not for long (#1167).
         grant_revocations::GrantEndings::start(&self.task_ctx);
         // Identity-and-lifecycle I4: a `call:` mandate's checkpoints travel in the KV too
@@ -3213,32 +3317,6 @@ impl GossipAgent {
     /// and `grade` is what the issuing operator was told at enrolment.
     pub fn publish_client_cert(&self, der: &[u8]) -> Result<client_cert::Published, client_cert::PublishRefusal> {
         client_cert::publish(&self.task_ctx, der)
-    }
-
-    /// Sign `msg` with this node's Ed25519 **identity** key — the same key behind TLS and gossip
-    /// `SignedData`. `None` if no `tls` identity is configured. Public so a caller can **self-certify** a
-    /// document of its own form under the node identity without reaching into the substrate; the matching key is [`identity_public_key`](Self::identity_public_key).
-    ///
-    /// **The caller owns the message's domain.** This signs `msg` as given, so a caller **must**
-    /// pass a message that says what it is — a domain prefix of its own, or a self-describing
-    /// document — never bare caller-shaped bytes. The identity proof (`mycelium.identity/proof/1 ‖ …`) is verified over
-    /// a tagged message, so a signature made here cannot be mistaken for one unless `msg` begins with that exact tag, which no
-    /// caller should produce. A consensus message, a proof of possession and every other record of the signing envelope are out of
-    /// its reach altogether (below). KV `SignedData` is tagged too (`mycelium.kv/update/1`, post-360 row F;
-    /// the bare form accepted for one release). Role claims, audit records and revocation events are still verified
-    /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
-    /// parse as one of those is the caller's to avoid.
-    ///
-    /// **Refuses a message that begins `mycelium/sig/`** (`None`): that is how the signing envelope's bytes begin, so
-    /// this never makes a signature that [`sig::verify`](crate::sig::verify) accepts. To sign an application's data so
-    /// that it cannot be read as anything else, use [`sign_app`](Self::sign_app).
-    pub fn sign_with_identity(&self, msg: &[u8]) -> Option<[u8; 64]> {
-        if crate::sig::is_enveloped(msg) {
-            tracing::warn!("sign_with_identity refused a message that begins as the signing envelope does; nothing was signed");
-            return None;
-        }
-        let tls = self.task_ctx.tls.get()?;
-        Some(crate::tls::sign_bytes(&tls.signing_key(), msg))
     }
 
     /// Sign an application's own data with this node's identity key, as `app/{name}` in this node's fleet

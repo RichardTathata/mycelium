@@ -22,6 +22,10 @@ pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Int
         if vc.staleness_known() {
             metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
         }
+        // Read at the scrape: a loop that is dead publishes nothing itself.
+        for (kind, dead) in ctx.agent_ctx.loops.dead(running(&ctx)) {
+            metrics::gauge!("gossip_loops_dead", "loop" => kind).set(dead as f64);
+        }
         let mut body = ctx.prometheus.render();
         if !vc.staleness_known() {
             body = without_metric(&body, "mycelium_emergent_max_staleness_ms");
@@ -52,6 +56,11 @@ fn without_metric(body: &str, name: &str) -> String {
         .collect()
 }
 
+/// Whether the node still runs: a loop that ended because it is stopping is no dead loop.
+fn running(ctx: &HttpCtx) -> bool {
+    !*ctx.agent_ctx.shutdown_tx.borrow()
+}
+
 pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     // The WAL writer's state, so a writer refusing appends after a failed write is visible here and
     // not only in the log (the adversarial review of #584). Liveness is unchanged: the process is
@@ -70,11 +79,14 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
             })
         }
     };
+    let [(_, shards), (_, gc), (_, monitor)] = ctx.agent_ctx.loops.dead(running(&ctx));
     #[allow(unused_mut)]
     let mut body = json!({
         "status":  "ok",
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
+        // A loop that ended while the node runs: nothing starts it again but a restart of the node.
+        "loops": { "dead_shards": shards, "gc_alive": gc == 0, "health_monitor_alive": monitor == 0 },
     });
     // Alive, and perhaps soon believed by nobody: `status` stays, as for the disk.
     #[cfg(feature = "tls")]
@@ -296,6 +308,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["signal_handler_drops"] = json!(h.handler_drops());
         // #917: consecutive health ticks with no signal frame from a peer (this node in no forwarding set, or a quiet fleet).
         body["inbound_signal_silent_rounds"] = json!(h.inbound_silent_rounds());
+        // #922: what it did about it.
+        let asks = &ctx.agent_ctx.transport_bounds.route_asks;
+        body["inbound_route"] = json!({
+            "asked": asks.asked.load(std::sync::atomic::Ordering::Relaxed),
+            "helped": asks.helped.load(std::sync::atomic::Ordering::Relaxed),
+            "holds": asks.holds.load(std::sync::atomic::Ordering::Relaxed),
+        });
         body["signals_shed_inbound"] = json!(h.drops_at(SignalDropDoor::ShedInbound));
         body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
         body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
@@ -368,7 +387,11 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     body["rpc_requests"] = ctx.agent_ctx.request_sends.to_json();
     // Calls that name a process (`mycelium_core::process`).
     let (names, n) = (&ctx.agent_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed));
+    body["votes_withheld"] = json!(ctx.agent_ctx.votes_withheld.get());
     body["process_names"] = json!({ "refused": n(&names.refused), "turned_away": n(&names.turned_away), "asked": n(&names.asked), "records_refused": n(&names.records_refused) });
+    // Calls not run because their callee was full (`mycelium_core::busy`).
+    let busy = &ctx.agent_ctx.busy;
+    body["busy_calls"] = json!({ "told": n(&busy.told), "untold": n(&busy.untold), "heard": n(&busy.heard), "refused": n(&busy.refused) });
     // Identity-and-lifecycle I1: client signatures' `cn`s dropped as replays, and new instances refused at the cap.
     #[cfg(feature = "tls")]
     {
@@ -440,6 +463,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let g = &ctx.agent_ctx.grant_uses;
             body["grant_use"] = json!(Odd::ALL.iter().map(|o| (o.label(), g.counted(*o))).collect::<std::collections::BTreeMap<_, _>>());
             // Entries of this node's grant-use journal that did not decode at start: each is a use it has forgotten.
+            // Values that arrived at a key somebody observes and found its queue full: read from the store instead.
+            body["kv_arrivals_missed"] = json!(ctx.agent_ctx.kv_state.arrivals_missed.load(std::sync::atomic::Ordering::Relaxed));
             // The deletions at grants' revocation keys this node remembers, and those that found no room (#1167).
             body["grant_endings"] = json!({ "held": g.ended_len(), "refused": g.ended_refused.load(std::sync::atomic::Ordering::Relaxed) });
             body["grant_use_journal_undecoded"] = json!(g.undecoded.load(std::sync::atomic::Ordering::Relaxed));
@@ -663,6 +688,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["audit_head_journal_stalled"] = json!(journal_stalled);
             // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
+        }
+    }
+    // Every field of `SystemStats`, whether or not it is named above: a new one is here without being added.
+    if let (Some(body), Ok(serde_json::Value::Object(all))) = (body.as_object_mut(), serde_json::to_value(ctx.agent_ctx.system_stats(running(&ctx)))) {
+        for (name, value) in all {
+            body.entry(name).or_insert(value);
         }
     }
     Json(body)

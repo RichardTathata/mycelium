@@ -187,7 +187,7 @@ async fn a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key() {
     let ghost = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
     let key = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&key, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&key)));
+    let proof = super::helpers::encode_identity_proof(&key, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&key)));
     let put = |path: String, value: Vec<u8>| { let _ = a.kv().set(path, value); };
     put(format!("sys/identity-signed/{ghost}"), super::helpers::encode_sealed_identity(&key, &proof));
     put(format!("sys/identity-proof/{ghost}"), proof);
@@ -266,17 +266,14 @@ async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
     let ic = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x35; 32]);
     let vk = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&vk, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&vk)));
+    let proof = super::helpers::encode_identity_proof(&vk, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&vk)));
     let _ = b.kv().set(format!("sys/identity-signed/{ic}"), super::helpers::encode_sealed_identity(&vk, &proof));
     let held = within(20, || a.task_ctx.peer_keys.pin().get(&ic).is_some_and(|k| k.contains(&vk))).await;
 
     let update = crate::framing::make_gossip_update(&ic, 1, "by-c".into(), bytes::Bytes::from_static(b"v"), false, &b.task_ctx.hlc);
     let nonce = update.nonce;
-    let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&update)));
-    let (mut lo, mut hi) = ([0u8; 32], [0u8; 32]);
-    lo.copy_from_slice(&sig[..32]);
-    hi.copy_from_slice(&sig[32..]);
-    let frame = crate::framing::WireMessage::SignedData { update, signer: ic.id_hash(), signature: (lo, hi) };
+    let signature = mycelium_core::unenveloped::sign_kv_update(&sk, &update);
+    let frame = crate::framing::WireMessage::SignedData { update, signer: ic.id_hash(), signature };
     let send = || crate::framing::dispatch_gossip_try_send(&b.task_ctx.gossip_txs, frame.clone(), ib.id_hash(), crate::framing::ForwardHint::All, &b.task_ctx.kv_state.dropped_frames);
     send();
     let _ = b.kv().set("fence".to_string(), b"v".to_vec());
@@ -317,7 +314,7 @@ async fn a_sealed_identity_under_an_unjudged_key_is_refused_and_not_as_revoked()
     let met = within(20, || !b.trusted_identity_keys(&ia).is_empty() && !a.peers().is_empty()).await;
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x34; 32]);
     let key = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&key, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&key)));
+    let proof = super::helpers::encode_identity_proof(&key, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&key)));
     let sealed = super::helpers::encode_sealed_identity(&key, &proof);
     let bounds = &b.task_ctx.transport_bounds;
     let mut seen = Vec::new();
@@ -492,9 +489,7 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
         let vk = sk.verifying_key().to_bytes();
         let u = crate::framing::make_gossip_update_stamped(&ix, 3, "again/x".into(), bytes::Bytes::from_static(b"v"), false, b.task_ctx.hlc.tick());
-        let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)));
-        let nonce = u.nonce;
-        let signature = (sig[..32].try_into().unwrap(), sig[32..].try_into().unwrap());
+        let (nonce, signature) = (u.nonce, mycelium_core::unenveloped::sign_kv_update(&sk, &u));
         let write = mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::SignedData { signer: ix.id_hash(), update: u, signature });
         let send = |frame: bytes::Bytes| {
             let _ = b.peer_writers.pin().get(&ia).expect("a writer").tx.try_send_counted("test", frame);

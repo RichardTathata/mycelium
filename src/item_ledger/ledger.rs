@@ -136,7 +136,7 @@ pub struct Conflict {
 }
 
 /// What [`Ledger::apply`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[must_use]
 #[non_exhaustive]
 pub struct Applied {
@@ -146,8 +146,8 @@ pub struct Applied {
     pub ticket: Option<Ticket>,
     /// Counted and logged by the caller, with the item.
     pub conflict: Option<Conflict>,
-    /// Live items this ended.
-    pub ended: usize,
+    /// Live items that this ended.
+    pub ended: Vec<ItemId>,
 }
 
 /// By what a store judges completions that come from another store.
@@ -331,10 +331,10 @@ impl<B: Body> Ledger<B> {
         let mut out = Applied::default();
         for gap in self.gaps(run) {
             let ended: Vec<ItemId> = self.live.range(gap.first..=gap.last()).map(|e| *e.0).collect();
-            out.ended += ended.len();
-            for id in ended {
-                self.remove_live(id);
+            for id in &ended {
+                self.remove_live(*id);
             }
+            out.ended.extend(ended);
             self.cut(gap);
             self.join(gap);
             out.changed = true;

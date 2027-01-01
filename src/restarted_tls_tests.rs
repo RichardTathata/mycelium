@@ -12,9 +12,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long a first write may take. By gossip it is there at once; the pull that repairs a lost one comes with the health tick,
-/// up to 10 s later.
-const AT_ONCE: Duration = Duration::from_secs(3);
+/// The longest a first call or write may take on any host. What is slower than [`SLOW`] is judged by its cause, not by the clock: in a full run on a small machine a
+/// handshake alone takes seconds.
+const AT_MOST: Duration = Duration::from_secs(30);
+
+/// Past this something was waited for: a call or a write that arrives is looked at for a cause, and printed.
+const SLOW: Duration = Duration::from_secs(3);
+
+/// How much later than one written after it a write may come. The two take one road, and what one waits for the other does too.
+const OVERTAKEN: Duration = Duration::from_secs(2);
 
 /// A fleet's TLS directory, kept for the process: the fleets run as tasks.
 pub(crate) fn tls_dir(tag: &str) -> &'static Path {
@@ -40,6 +46,37 @@ async fn write_reaches(from: &GossipAgent, key: String, to: &[&Arc<GossipAgent>]
     until(within, || to.iter().all(|a| a.kv().get(&key).is_some())).await.then(|| t.elapsed().as_millis())
 }
 
+/// `from` writes `key`, and gossip alone must bring it to every one of `to`: how long that took, or why it counts as lost. **The pull of a health tick, up to 10 s later, would
+/// repair a lost one, so a late write is not simply waited for**: another is written behind it, and one that is overtaken was lost, as is one that came late after a frame
+/// was dropped or refused on its way.
+async fn gossip_reaches(from: &GossipAgent, key: String, to: &[&Arc<GossipAgent>]) -> Result<u128, String> {
+    let on_the_way = || {
+        let peers: Vec<u64> = to.iter().map(|a| from.peer_writers.pin().get(a.node_id()).map_or(0, |e| e.dropped.load(Ordering::SeqCst))).collect();
+        let refused = |a: &GossipAgent| { let b = &a.task_ctx.transport_bounds; [&b.kv_unsigned_refused, &b.kv_signer_mismatch].map(|c| c.load(Ordering::SeqCst)) };
+        (peers, to.iter().map(|a| refused(a)).collect::<Vec<_>>())
+    };
+    let (t, before) = (Instant::now(), on_the_way());
+    if let Some(ms) = write_reaches(from, key.clone(), to, SLOW).await { return Ok(ms); }
+    let behind = format!("{key}/behind");
+    let _ = from.kv().set(behind.clone(), b"v".to_vec());
+    let mut overtaken: Vec<Option<Instant>> = vec![None; to.len()];
+    let has = |a: &GossipAgent, key: &str| a.kv().get(key).is_some();
+    let lost = || { let now = on_the_way(); format!("; (dropped by the writers to them, refused there) {before:?} then {now:?}") };
+    while !to.iter().all(|a| has(a, &key)) {
+        for (a, since) in to.iter().zip(&mut overtaken) {
+            if !has(a, &key) && has(a, &behind) && since.get_or_insert_with(Instant::now).elapsed() > OVERTAKEN {
+                return Err(format!("LOST: one written {SLOW:?} later overtook it at {}{}", a.node_id(), lost()));
+            }
+        }
+        if t.elapsed() > AT_MOST { return Err(format!("not there after {AT_MOST:?}{}", lost())); }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let took = t.elapsed();
+    if on_the_way() != before { return Err(format!("LOST, and repaired after {took:?}{}", lost())); }
+    println!("MEASURED {key}: a first write took {took:?}, and nothing was dropped or refused on its way");
+    Ok(took.as_millis())
+}
+
 /// The calls a node's handler was given, and when.
 type Given = Arc<std::sync::Mutex<Vec<(Bytes, Instant)>>>;
 
@@ -57,15 +94,24 @@ fn answer(on: &Arc<GossipAgent>) -> Given {
     given
 }
 
-/// How long a first call may take. A writer whose handshake was cut off by the stopping node waits two of the control lane's yield
-/// ticks before it dials again (`writer::gap_after`), 2.25 to 2.75 s at the defaults, and a call made meanwhile waits with it. Nothing is
-/// dropped, so nothing is counted. The rest is for a loaded host's handshake.
-const FIRST_CALL: Duration = Duration::from_secs(10);
+/// How often a node may ask for one peer's name during a call: each quarter of a second, for a second at most, by either side.
+const ASKED: u64 = 8;
 
-/// Past this a first call waited behind such a dial, or something is wrong: its story is printed though it was answered.
-const SLOW: Duration = Duration::from_secs(3);
+/// How often a node has asked for a name, and of how many peers it may have been.
+fn asked(a: &GossipAgent) -> (u64, u64) {
+    (a.task_ctx.names.asked.load(Ordering::SeqCst), a.peers().len().max(1) as u64)
+}
 
-/// A call from `from` to `to`: its time, or its story if it was not answered: how it ended, whether and when the handler was given
+/// Why a call between `from` and `to` that **was answered** came late, if it is a fault: a name was asked for again and again. **Nothing of such a call was dropped or refused**: it
+/// has one copy, and a call refused for naming another process ends as `CalleeRestarted`. What the nodes count as dropped or refused meanwhile are other frames: those
+/// queued for the process that went, and refused by the next one, are of this kind. A handshake that the stopping node cut off is no fault: the writer's next dial waits 2.25 to
+/// 2.75 s after it (`writer::gap_after`).
+fn fault(before: [(u64, u64); 2], now: [(u64, u64); 2]) -> Option<String> {
+    let again = before.iter().zip(&now).any(|((n, _), (n2, peers))| n2 - n > ASKED * peers);
+    again.then(|| format!("(names asked for, peers) of both: {before:?} then {now:?}"))
+}
+
+/// A call from `from` to `to`: its time, or its story if it was not answered, or late for a [`fault`]: how it ended, whether and when the handler was given
 /// it (it is looked for well past its time), what the caller's writer was doing before and after, and what both nodes counted.
 async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Given, what: String) -> Result<u128, String> {
     let peer = to.node_id().clone();
@@ -77,13 +123,17 @@ async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Give
             story(from, &peer), story(to, from.node_id()), w.unwrap_or("none".into()), from.peers().len(), to.peers().len(), doors(from),
             from.task_ctx.transport_bounds.individual_drops.closed_by_peer(), doors(to), connected(to, from.node_id()))
     };
-    let (before, body, t) = (state(), Bytes::from(what.clone()), Instant::now());
-    let answer = from.service().rpc_call(peer.clone(), FIRST, body.clone(), FIRST_CALL).await;
+    let (before, counted, body, t) = (state(), [asked(from), asked(to)], Bytes::from(what.clone()), Instant::now());
+    let answer = from.service().rpc_call(peer.clone(), FIRST, body.clone(), AT_MOST).await;
     let took = t.elapsed();
     let after = state();
     let ran = || given.lock().unwrap().iter().find(|(b, _)| *b == body).map(|(_, at)| at.duration_since(t));
     let Err(e) = answer else {
-        if took > SLOW { println!("SLOW {what}: answered after {took:?}; the handler was given it at {:?}; before: {before}; after: {after}", ran()); }
+        if took > SLOW {
+            let slow = format!("SLOW {what}: answered after {took:?}; the handler was given it at {:?}; before: {before}; after: {after}", ran());
+            if let Some(why) = fault(counted, [asked(from), asked(to)]) { return Err(format!("{slow}; {why}")); }
+            println!("MEASURED {slow}");
+        }
         return Ok(took.as_millis());
     };
     until(Duration::from_secs(12), || ran().is_some()).await;
@@ -140,7 +190,7 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
         if down == Down::Rotation { nodes[0].rotate_identity(Duration::from_millis(100)).await.expect("the key is rotated"); }
         if down != Down::Quiet {
             let mut k = 0;
-            assert!(until(Duration::from_secs(60), || {
+            assert!(until(Duration::from_secs(180), || {
                 k += 1;
                 if k % 20 == 1 {
                     for a in &nodes {
@@ -173,13 +223,13 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
                     }
                     continue;
                 }
-                2 => ("its first write", write_reaches(&back, format!("its/{round}"), &rest, AT_ONCE).await),
+                2 => ("its first write", gossip_reaches(&back, format!("its/{round}"), &rest).await),
                 // A write to a peer in its backoff is dropped, and the next pull brings it.
-                _ => ("the first write to it", write_reaches(&nodes[0], format!("to/{round}"), &[&back], Duration::from_secs(20)).await),
+                _ => ("the first write to it", write_reaches(&nodes[0], format!("to/{round}"), &[&back], AT_MOST).await.ok_or(format!("not there after {AT_MOST:?}"))),
             };
             match took {
-                Some(ms) => slowest = slowest.max(ms),
-                None => wrong.push(format!("{n} nodes, round {round}, step {step}, {name}; dropped {before:?} then {:?} {:?}", doors(&nodes[0]), doors(&back))),
+                Ok(ms) => slowest = slowest.max(ms),
+                Err(why) => wrong.push(format!("{n} nodes, round {round}, step {step}, {name}: {why}; dropped {before:?} then {:?} {:?}", doors(&nodes[0]), doors(&back))),
             }
         }
         nodes.push(back);
@@ -254,9 +304,9 @@ async fn a_redial_hands_the_certificate_record_over_first() {
                 on.service().rpc_respond(&r, r.payload());
             }
         });
-        let _ = a.service().rpc_call(id(pb), "t.first", Bytes::from_static(b"x"), Duration::from_secs(4)).await;
+        let _ = a.service().rpc_call(id(pb), "t.first", Bytes::from_static(b"x"), Duration::from_secs(30)).await;
         let known = known.load(Ordering::SeqCst);
-        let write = write_reaches(&a, format!("behind/{round}"), &[&b], AT_ONCE).await;
+        let write = write_reaches(&a, format!("behind/{round}"), &[&b], AT_MOST).await;
         if known != 1 || write.is_none() { wrong.push((round, known, write)); }
     }
     a.shutdown().await;

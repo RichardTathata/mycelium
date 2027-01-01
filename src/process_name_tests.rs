@@ -71,7 +71,7 @@ async fn a_call_for_another_process_is_refused_with_this_ones_name() {
 }
 
 /// Four nodes, the last outside the first one's forwarding set for as long as the guard lives: the first's calls to it go by two relays.
-async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
+pub(crate) async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>, tokio::task::JoinHandle<()>) {
     let ports: Vec<u16> = (0..4).map(|_| alloc_port()).collect();
     let mut nodes = Vec::new();
     for i in 0..4 { nodes.push(node(ports[i], &others(&ports, i), |c| {
@@ -82,10 +82,12 @@ async fn by_relays(tune: impl Fn(&mut crate::GossipConfig) + Copy) -> (Vec<Arc<G
     assert!(until(Duration::from_secs(60), || nodes.iter().all(|a| a.peers().len() == 3)).await, "the fleet never formed");
     let (a, last) = (Arc::clone(&nodes[0]), id(ports[3]));
     let set: Arc<[NodeId]> = vec![id(ports[1]), id(ports[2])].into();
+    // No direct link either: the target refuses this node alone.
+    let dial = mycelium_core::writer::test_dial_key(&a.task_ctx.kv_state.dropped_frames, last.as_str());
+    mycelium_core::writer::TEST_DIAL_TO.pin().insert(dial, id(crate::test_util::refusing_port()).to_socket_addr());
+    mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last);
     let keeper = tokio::spawn(async move { loop {
         a.peer_list_tx.send_if_modified(|l| **l != *set && { *l = Arc::clone(&set); true });
-        // No direct link either.
-        mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last);
         tokio::time::sleep(Duration::from_millis(5)).await;
     } });
     (nodes, ports, keeper)
