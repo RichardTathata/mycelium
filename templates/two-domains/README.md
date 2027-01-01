@@ -21,6 +21,7 @@ bash fleet.sh start-all                  # four processes, logs in data/<node>.l
 bash fleet.sh connect kitchen-gw         # the kitchen fetches the food bank's signed catalogue
 bash fleet.sh call kitchen-gw pantry/stock   # 200 … "for federation:kitchen.example/token:kitchen/planner: 40 crates …"
 bash fleet.sh connect foodbank-gw && bash fleet.sh call foodbank-gw menu/today 'menu?'   # and the other way
+bash fleet.sh renew                      # once a year: the certificates again, for the same keys; no restart
 bash fleet.sh guarantees kitchen-gw      # the running node's own report: the seven fed.* enforced
 ```
 

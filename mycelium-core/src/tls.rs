@@ -471,6 +471,19 @@ pub enum RevokedKey<'a> {
 #[cfg(feature = "tls")]
 pub const CERT_RENEW_BEFORE_MS: u64 = 60 * 86_400_000;
 
+/// How long a certificate lasts that the fleet's CA issues, to a node, a service or a person: 365 days, and never past the CA's own end.
+#[cfg(feature = "tls")]
+pub const CERT_LIFETIME_MS: u64 = 365 * 86_400_000;
+
+/// How long a fleet's CA lasts from when it was made: ten years. **Only this library asks**: a verifier of certificates takes a root by its key and
+/// ignores its dates. What holds the end is that no certificate is issued past it.
+#[cfg(feature = "tls")]
+pub const CA_LIFETIME_MS: u64 = 3_652 * 86_400_000;
+
+/// How long before the CA's end the nodes begin to say so: a year, since the last certificates of full length are issued then.
+#[cfg(feature = "tls")]
+pub const CA_WARN_BEFORE_MS: u64 = CERT_LIFETIME_MS;
+
 /// Which of two certificate records of one key stands: the one with the earlier first issue, since a certificate made again
 /// never raises a key's rank, and of two that agree on it the one that ends last. `true` for `new`.
 #[cfg(feature = "tls")]
@@ -709,29 +722,39 @@ thread_local! {
     static NOT_AFTER_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// The `notAfter` a node or client certificate is issued with: 2099-01-01, or — in a test build, on this thread inside
-/// `with_not_after_for_test` — the given time, so a test can issue a short-lived certificate (#805's review F3).
+/// Give a certificate issued at `at_ms` its end: [`CERT_LIFETIME_MS`] later, or with the CA `ca_cert_der` if that ends sooner. Refused where the
+/// CA has ended. In a test build, on this thread inside `with_not_after_for_test`, the given time, so that a test can issue a
+/// short-lived certificate (#805's review F3).
 #[cfg(feature = "tls")]
-pub(crate) fn set_not_after_for_issue(params: &mut rcgen::CertificateParams) {
-    params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+pub(crate) fn set_not_after_for_issue(params: &mut rcgen::CertificateParams, at_ms: u64, ca_cert_der: &[u8]) -> Result<(), crate::error::GossipError> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(ms) = NOT_AFTER_OVERRIDE.with(|c| c.get()) {
         params.not_after = rcgen::date_time_ymd(1970, 1, 1) + std::time::Duration::from_millis(ms);
+        return Ok(());
     }
+    let ca_ends = cert_not_after_ms(ca_cert_der).unwrap_or(u64::MAX);
+    if ca_ends <= at_ms {
+        return Err(crate::error::GossipError::InvalidField { field: "tls", reason: format!(
+            "TLS: the fleet's CA ended {}, and this host's clock says {}: nothing is certified past a CA's end. If the clock is right, the \
+             fleet needs a new CA (docs/operations/cert-rotation.md, When the CA ends)",
+            utc(ca_ends), utc(at_ms)
+        ) });
+    }
+    params.not_after = rcgen::date_time_ymd(1970, 1, 1) + std::time::Duration::from_millis(at_ms.saturating_add(CERT_LIFETIME_MS).min(ca_ends));
+    Ok(())
 }
 
 /// Run `f` with every node or client certificate issued on this thread valid until `not_after_ms` (test builds only).
 #[cfg(all(feature = "tls", any(test, feature = "test-support")))]
 #[doc(hidden)]
 pub fn with_not_after_for_test<R>(not_after_ms: u64, f: impl FnOnce() -> R) -> R {
-    struct Reset;
+    struct Reset(Option<u64>);
     impl Drop for Reset {
         fn drop(&mut self) {
-            NOT_AFTER_OVERRIDE.with(|c| c.set(None));
+            NOT_AFTER_OVERRIDE.with(|c| c.set(self.0));
         }
     }
-    NOT_AFTER_OVERRIDE.with(|c| c.set(Some(not_after_ms)));
-    let _reset = Reset;
+    let _reset = Reset(NOT_AFTER_OVERRIDE.with(|c| c.replace(Some(not_after_ms))));
     f()
 }
 
@@ -2334,14 +2357,14 @@ mod imp {
             )));
         }
         let key = PairKey::generate().and_then(CaKey::new).map_err(|e| err(format!("TLS: generate CA key: {e}")))?;
-        let cert = self_signed_ca(fleet, generation, &key)?;
+        let cert = self_signed_ca(fleet, generation, &key, crate::sim_seam::wall_now_ms().saturating_add(super::CA_LIFETIME_MS))?;
         root_profile(cert.as_ref(), "just made")?;
         Ok((cert, key))
     }
 
     /// The certificate [`generate_ca`] makes over its fresh key: a function of its arguments alone, so its bytes can be
     /// pinned (`cert_golden_tests`). The gate on `generation` is `generate_ca`'s.
-    pub(super) fn self_signed_ca(fleet: Option<FleetId>, generation: u64, key: &CaKey) -> Result<CertificateDer<'static>, GossipError> {
+    pub(super) fn self_signed_ca(fleet: Option<FleetId>, generation: u64, key: &CaKey, ends_ms: u64) -> Result<CertificateDer<'static>, GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let public = key.pair.secret().public();
         let fleet = fleet.or_else(|| super::first_fleet_id(public)).ok_or_else(|| err("TLS: derive the fleet id".into()))?;
@@ -2352,7 +2375,7 @@ mod imp {
         ca_params.distinguished_name = dn;
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        ca_params.not_after = rcgen::date_time_ymd(1970, 1, 1) + std::time::Duration::from_millis(ends_ms);
         ca_params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(super::FLEET_PROFILE_OID, marker));
         if generation > 0 {
             ca_params.custom_extensions
@@ -2586,19 +2609,20 @@ mod imp {
 
     /// **The later certificate this node's configuration now gives it**, for the key it runs with, or `None`: the file
     /// `cert_pem` names was replaced, or the node signs for itself and its certificate ends within
-    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS). A file is read as a start reads it, and whatever refuses a start
+    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS), or was dated by a clock that ran ahead. A file is read as a start reads it, and whatever refuses a start
     /// is an error here. So is another key: that is a replacement, which a node takes at a start.
     pub fn renewed_record(cfg: &TlsConfig, node_id: &NodeId, tls: &NodeTls) -> Result<Option<Vec<u8>>, GossipError> {
         let running = tls.node_record();
         let ends = |record: &[u8]| super::record_ends_ms(record).unwrap_or(0);
-        let later = |record: Vec<u8>| (ends(&record) > ends(&running)).then_some(record);
+        let ahead = issued_ahead(&running);
+        let later = |record: Vec<u8>| (ahead || ends(&record) > ends(&running)).then_some(record);
         let (Some(cert), Some(key)) = (&cfg.cert_pem, &cfg.key_pem) else {
-            if cfg.cert_pem.is_some() || ends(&running) > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
+            if cfg.cert_pem.is_some() || !ahead && ends(&running) > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
                 return Ok(None);
             }
             let (ca_cert_der, ca_key) = load_existing_ca(cfg)?;
             let (record, held) = certify_own_key(cfg, node_id, tls.identity_pair().public(), &ca_cert_der, &ca_key, 0, Asks::Rotation)?;
-            if ends(&record) > ends(&running) {
+            if ahead || ends(&record) > ends(&running) {
                 list_own_key(held, cfg, node_id, &record);
             }
             return Ok(later(record));
@@ -3186,21 +3210,32 @@ mod imp {
     /// list stays held for [`list_own_key`].
     ///
     /// The certificate it made before is **kept** for as long as it has more than
-    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS) to run, and the list agrees with its date.
+    /// [`CERT_RENEW_BEFORE_MS`](super::CERT_RENEW_BEFORE_MS) to run, and the list agrees with its date. Not where a clock that ran ahead
+    /// dated it: no peer believes it before its date.
     fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64, asks: Asks) -> Result<(Vec<u8>, issue_list::Held), GossipError> {
         let held = hold_issue_list(&cfg.auto_cert_dir, asks)?;
         let kept = own_record(cfg, node_id, key, ca_cert_der);
         let first = kept.as_ref().and_then(|r| NodeRecord::parse(r).ok()).map(|r| r.first_issued_ms);
         // It says when the key was first certified, also where the list was lost: unless a clock that ran ahead wrote it.
-        let certified = first.filter(|first| *first <= crate::sim_seam::wall_now_ms().saturating_add(ISSUE_CLOCK_SLACK_MS));
+        let certified = first.filter(|first| !dated_ahead(*first));
         let (at, _) = date_issue(&held, &node_name(node_id), key, floor_ms, certified, false)?;
         if let Some(kept) = kept {
             let ends = super::record_ends_ms(&kept).unwrap_or(0);
-            if first == Some(at.first) && ends > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
+            if first == Some(at.first) && !issued_ahead(&kept) && ends > crate::sim_seam::wall_now_ms().saturating_add(super::CERT_RENEW_BEFORE_MS) {
                 return Ok((kept, held));
             }
         }
         Ok((node_record_under(node_id, key, ca_cert_der, ca_key, at)?, held))
+    }
+
+    /// Whether `at_ms` lies ahead of this host's clock, further than a peer allows.
+    fn dated_ahead(at_ms: u64) -> bool {
+        at_ms > crate::sim_seam::wall_now_ms().saturating_add(ISSUE_CLOCK_SLACK_MS)
+    }
+
+    /// Whether the certificate in `record` was issued ahead of this host's clock.
+    fn issued_ahead(record: &[u8]) -> bool {
+        NodeRecord::parse(record).ok().and_then(|r| r.identity.issued_ms).is_some_and(dated_ahead)
     }
 
     /// The certificate record a node made for itself and kept, when it is this CA's, of `key`, and for this node.
@@ -3602,6 +3637,21 @@ mod imp {
                 super::utc(dated), super::utc(now)
             )));
         }
+        let ends = super::cert_not_after_ms(record.cert).unwrap_or(u64::MAX);
+        if ends <= now {
+            let ca = super::cert_not_after_ms(&ca).filter(|ca_ends| *ca_ends <= now);
+            return Err(err(format!(
+                "TLS: the node certificate {path:?} ended {}, and this host's clock says {}. No peer would believe what this node signs. If the \
+                 clock is wrong, set it right and start again. Otherwise {}",
+                super::utc(ends), super::utc(now),
+                match ca {
+                    Some(ca_ends) => format!("the fleet's CA has ended too, {}: the fleet needs a new one (docs/operations/cert-rotation.md, When the CA ends)", super::utc(ca_ends)),
+                    None => "renew it where the CA's key is, which keeps this node's key: `mycelium tls renew --ca-dir <the CA's directory> \
+                             <this file, or a directory of them> --out <a new directory> --revocations <list>`, or `--without-revocations` where no node of the \
+                             fleet runs to give the list. Then put the file in its place (docs/operations/cert-rotation.md, Renewing a certificate)".into(),
+                }
+            )));
+        }
         record.check_endorsement(&of_ca).map_err(|why| refused(why.to_string()))?;
         if record.pair().as_ref() != Some(key.secret().public()) {
             return Err(refused(format!("its endorsement is of another ML-DSA-65 key than the one in {key_path:?}")));
@@ -3947,7 +3997,7 @@ mod imp {
         params.subject_alt_names = vec![SanType::IpAddress(ip), SanType::URI(uri)];
         date(&mut params, at);
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        super::set_not_after_for_issue(&mut params);
+        super::set_not_after_for_issue(&mut params, at.now, ca_cert_der)?;
         issue_checked(params, public, ca_cert_der, ca_key_pair)
     }
 
@@ -4029,7 +4079,7 @@ mod imp {
         params.subject_alt_names = vec![SanType::URI(uri)];
         date(&mut params, at);
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        super::set_not_after_for_issue(&mut params);
+        super::set_not_after_for_issue(&mut params, at.now, ca_cert_der)?;
         issue_checked(params, public, ca_cert_der, ca_key_pair)
     }
 
@@ -4160,9 +4210,7 @@ mod imp {
         params.subject_alt_names = vec![SanType::URI(uri)];
         date(&mut params, at);
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        // 2099-01-01 as before; a test build may issue a short-lived one (`with_not_after_for_test`), as for a node's
-        // or a client's certificate.
-        super::set_not_after_for_issue(&mut params);
+        super::set_not_after_for_issue(&mut params, at.now, ca_cert_der)?;
         params.custom_extensions.push(rcgen::CustomExtension::from_oid_content(super::CONSENT_GRADE_OID, grade.extension_der()));
         issue_checked_over(params, &P256Public(*point), ca_cert_der, ca_key_pair)
     }
@@ -5263,7 +5311,7 @@ mod ca_race_tests {
         let pair = |ed: u8, ml: u8| PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[ed; 32]), zeroize::Zeroizing::new([ml; 32])).unwrap();
         let ca = |ed, ml, fleet, generation| {
             let key = CaKey::new(pair(ed, ml)).unwrap();
-            let cert = super::imp::self_signed_ca(fleet, generation, &key).unwrap();
+            let cert = super::imp::self_signed_ca(fleet, generation, &key, 4_070_908_800_000).unwrap();
             (cert, key)
         };
         let (cert, _) = ca(1, 2, None, 0);
@@ -5794,7 +5842,7 @@ mod ca_race_tests {
         let ca_der = ca_key.0.clone();
 
         let client_key = ed25519_dalek::SigningKey::from_bytes(&[41u8; 32]);
-        let client_cert = super::imp::generate_client_cert("fleet", "forecaster", &client_key, &ca_key, 1_700_000_000_000).unwrap();
+        let client_cert = super::imp::generate_client_cert("fleet", "forecaster", &client_key, &ca_key, crate::sim_seam::wall_now_ms()).unwrap();
         let id = super::client_identity(client_cert.as_ref()).expect("a client certificate reads as one");
         assert_eq!((id.principal(), id.key), ("token:fleet/forecaster".to_string(), client_key.verifying_key().to_bytes()));
         assert!(b.verify_member_cert(client_cert.as_ref()), "the chain check alone still accepts a client certificate");
@@ -6198,7 +6246,7 @@ mod ca_race_tests {
         let ca_key = load_or_create_ca(&cfg).unwrap();
         let ca_der = ca_key.0.clone();
         let (_, point, _) = p256_key();
-        let p256_cert = super::imp::generate_consent_cert("fleet", "richard", &point, super::ConsentGrade::Tty, &ca_key, 1_700_000_000_000).unwrap();
+        let p256_cert = super::imp::generate_consent_cert("fleet", "richard", &point, super::ConsentGrade::Tty, &ca_key, crate::sim_seam::wall_now_ms()).unwrap();
         let by_key = super::imp::refuse_if_removed(&RemovedSet::default(), &p256_cert);
         assert!(by_key.as_ref().is_err_and(|(_, e)| e.to_string().contains("a mesh certificate must carry an Ed25519 identity key")), "{by_key:?}");
 
@@ -6456,7 +6504,7 @@ mod succession_tests {
         assert_eq!(super::fleet_ca_subject(&fleet, 0), format!("Mycelium fleet {} CA generation 0", &fleet.to_string()[..16]));
         let k = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
         let id = NodeId::new("127.0.0.1", 9602).unwrap();
-        let cert = super::imp::node_cert_under(&id, &k.verifying_key().to_bytes(), ca_der.as_ref(), &ca_key.issuer, 1.into()).unwrap();
+        let cert = super::imp::node_cert_under(&id, &k.verifying_key().to_bytes(), ca_der.as_ref(), &ca_key.issuer, crate::sim_seam::wall_now_ms().into()).unwrap();
         assert_eq!(super::tbs_name(cert.as_ref(), TbsName::Issuer), super::tbs_name(ca_der.as_ref(), TbsName::Subject));
         assert!(chain_error(&[ca_der.as_ref()], cert.as_ref()).is_none());
 

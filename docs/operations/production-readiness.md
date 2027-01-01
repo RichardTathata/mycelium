@@ -41,6 +41,8 @@ this page is the index + the gate.
   for production). → [deployment.md §TLS](deployment.md), [cert-rotation.md](cert-rotation.md)
 - ☐ **Identity persisted** — set `auto_cert_dir` so a restarted node keeps its identity (no re-issue,
   no signature churn). → [cert-rotation.md](cert-rotation.md)
+- ☐ **Certificates renewed every year** — a date in a calendar that somebody owns, and an alert on `gossip_identity_cert_days_left` below 60. After its end a
+  node is believed by nobody and does not start. → [cert-rotation.md § Once a year](cert-rotation.md#once-a-year)
 - ☐ **Rotation rehearsed** — you have run a hot cert/identity rotation with no disruption at least once
   in staging. → [cert-rotation.md](cert-rotation.md)
 - ☐ **KV write signing** decided — Ed25519-signed gossip frames (`SignedData`) if writes

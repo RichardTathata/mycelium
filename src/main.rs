@@ -1301,7 +1301,8 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
     const USAGE: &str = "Usage: mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]
   --revocations          what the fleet revoked and removed, from any gateway of the fleet:
                          mycelium identity revocations --records --format json --gateway <url> > ended.json
-  --without-revocations  renew without looking; a revoked key stays revoked in the fleet all the same";
+  --without-revocations  renew without looking, as where no node of the fleet runs to ask; a revoked key stays
+                         revoked in the fleet all the same";
     let (mut ca_dir, mut out, mut ended, mut without, mut path) = (None, None, None, false, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {

@@ -376,28 +376,32 @@ async fn an_end_is_warned_of_when_it_comes_and_then_daily() {
     ]);
 }
 
-/// **A node started under an ended certificate says that, once**, and not that the certificate does not name it.
+/// **A node does not start under a certificate that has ended, and starts once the file is renewed**: the refusal names the end and gives the
+/// command, before a port is bound or a store opened, and the same agent starts when the operator has put the renewed file in place.
 ///
-/// Seen failing first: it advised to issue the certificate again because it did not name the node, which it did.
+/// Seen failing first: it started, and one line in the log said that nobody believed it.
 #[tokio::test]
-async fn a_start_under_an_ended_certificate_says_so_once() {
+async fn a_start_under_an_ended_certificate_is_refused_until_it_is_renewed() {
     let dir = fresh("late-start");
     let (ca, own) = (dir.join("ca"), dir.join("n"));
     crate::mint_ca(&ca).unwrap();
     let port = alloc_port();
-    let cfg = config(port, issued(&ca, &own, &NodeId::new("127.0.0.1", port).unwrap(), wall_now_ms() + HOUR), vec![], None);
+    let node = NodeId::new("127.0.0.1", port).unwrap();
+    let now = wall_now_ms();
+    let data = dir.join("data");
+    let a = GossipAgent::new(node.clone(), config(port, issued(&ca, &own, &node, now + HOUR), vec![], Some(data.clone())));
     step(2 * HOUR as i64);
-    let log = crate::test_util::Warnings::capture();
-    let (_, n) = started(cfg).await;
-    let at_start = log.take();
-    renewal::round(&n.task_ctx);
-    let after = log.take();
+    let refused = a.start().await.map_err(|e| e.to_string());
+    let opened = data.exists();
+    renew(&ca, &own, &node, now + 365 * DAY);
+    let started = a.start().await;
     step(0);
-    n.shutdown().await;
+    a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    let count = |lines: &[String], what: &str| lines.iter().filter(|l| l.contains(what)).count();
-    assert_eq!(count(&at_start, "does not name it by URI"), 0, "WRONG ADVICE: {at_start:?}");
-    assert_eq!((count(&at_start, "CERTIFICATE ENDED"), count(&after, "CERTIFICATE ENDED")), (1, 0), "{at_start:?}");
+    let why = refused.expect_err("STARTED under a certificate that has ended");
+    assert!(why.contains(" ended ") && why.contains("mycelium tls renew"), "{why}");
+    assert!(!opened, "refused before the store is opened");
+    started.expect("with the renewed file");
 }
 
 /// **What a node publishes does not end before what it presents.** A node that signs for itself lost its files, so the CA certified its key
@@ -549,4 +553,53 @@ async fn a_members_records_outlive_its_certificate() {
     }
     assert!(live.is_empty(), "an ended key signs nothing live");
     assert!(taken_back, "a removed member's key and a stolen one count for nothing, ended or not: {then:?}");
+}
+
+/// **A clock that ran ahead while a node signed for itself costs it nothing for long**: the certificate made then is dated ahead, and no peer believes it
+/// before that date. Once the clock is right, the next round makes another and publishes it.
+///
+/// Seen failing first: the node kept the one dated ahead, since it ends later, and its peers trusted it for nothing.
+#[tokio::test]
+async fn a_running_node_gives_up_a_certificate_dated_ahead() {
+    let dir = fresh("ahead");
+    let (ib, b) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let (_, n) = started(config(alloc_port(), beside(&dir), vec![ib], None)).await;
+    let issued = || NodeRecord::parse(&n.task_ctx.tls.get().unwrap().node_record()).unwrap().identity.issued_ms.unwrap();
+    let first = within(20, || trusts(&b, &n)).await;
+    step(320 * DAY as i64);
+    renewal::round(&n.task_ctx);
+    step(0);
+    let ahead = issued();
+    renewal::round(&n.task_ctx);
+    let (right, now) = (issued(), wall_now_ms());
+    let path = revocation::cert_record_key(&n.node_id, &n.identity_public_key().unwrap());
+    let presented = n.task_ctx.tls.get().unwrap().node_record();
+    let published = within(10, || b.kv().get(&path).as_deref() == Some(&presented[..])).await;
+    let trusted = trusts(&b, &n);
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(first && ahead > now + 300 * DAY, "setup: {first} {ahead}");
+    assert!(right <= now, "KEPT: the certificate dated ahead");
+    assert!(published && trusted, "{published} {trusted}");
+}
+
+/// **A node says that its fleet's CA ends, once a day from a year before**, and afterwards that it has.
+#[tokio::test]
+async fn the_cas_end_is_said_from_a_year_before() {
+    let dir = fresh("ca-end");
+    let (_, n) = started(config(alloc_port(), beside(&dir), vec![], None)).await;
+    let ends = tls::cert_not_after_ms(&n.task_ctx.tls.get().unwrap().roots_der()[0]).unwrap() - wall_now_ms();
+    let log = crate::test_util::Warnings::capture();
+    let mut said = Vec::new();
+    for at in [0, ends - 366 * DAY, ends - 364 * DAY, ends - 364 * DAY + HOUR, ends - 363 * DAY, ends - HOUR, ends + HOUR, ends + 2 * DAY] {
+        step(at as i64);
+        log.take();
+        renewal::round(&n.task_ctx);
+        said.push(log.take().iter().filter(|l| l.contains("Plan the next CA")).map(|l| l.contains("CA ended")).collect::<Vec<_>>());
+    }
+    step(0);
+    n.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(said, [vec![], vec![], vec![false], vec![], vec![false], vec![false], vec![], vec![true]]);
 }

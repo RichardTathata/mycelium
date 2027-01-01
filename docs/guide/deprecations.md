@@ -240,6 +240,7 @@ the notice.
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 304 | every fleet with `[tls]`, a year after its certificates were made | 3.0.0 | renew the certificates once a year ([§304](#304-a-certificate-lasts-a-year-300)) | **No** |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13320,7 +13321,7 @@ takes about 5.5 KB of the catalogue, and 11 KB once accepted, where it took 200 
 - **`GET /gateway/identity/revoked`** also has `fleet_id`, `removed_members`, `listed_at_ms` and `node`, which is the node it was asked
   for, or null for the whole fleet. `mycelium tls renew` takes only a whole list, and says how old it is.
 
-**What to do.** Nothing now: the certificates this release makes end in 2099.
+**What to do.** Plan [the yearly renewal](../operations/cert-rotation.md#once-a-year): a certificate lasts 365 days ([§304](#304-a-certificate-lasts-a-year-300)).
 
 **Who is affected.** A script that expects two or three files in `auto_cert_dir` finds one more.
 
@@ -13761,3 +13762,25 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 304. A certificate lasts a year (3.0.0)
+
+Certificates ended in 2099, so a revocation was the only thing that ended a key. The fleet's CA issues them for 365 days now: to nodes, services and
+people. [Renewing one](../operations/cert-rotation.md#once-a-year) keeps the key.
+
+| | Before | Now |
+|---|---|---|
+| a certificate from `tls issue`, `tls renew`, or that a node signs for itself | ends in 2099 | ends after 365 days, or with its CA if that is sooner |
+| a CA from `tls ca` or `tls commit` | ends in 2099 | ends after ten years. Nothing is certified after it, and the nodes say so from a year before |
+| a start under a certificate that has ended | the node ran, and nobody believed it | refused, with the end, this host's clock and what to do |
+| a knowledge record of a member whose certificate has ended | of an unknown member | counts, if it is dated up to the end |
+
+**What to do.** Put the yearly renewal in a calendar, and alert on `gossip_identity_cert_days_left` below 60. A node that has the CA's key beside it
+renews its own certificate. Keep an eye on hosts whose clock may be wrong at the start: a clock a year ahead reads a good certificate as ended.
+
+**Who is affected.** Every fleet with `[tls]`, a year after its certificates were made. Code that expects 2099 in a certificate.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `mycelium tls show <directory of certificates>` names the days each has left; `cargo test -p mycelium-core --features tls --lib -- a_certificate_lasts_a_year a_node_does_not_start`.
+- **Code:** `set_not_after_for_issue`, `CERT_LIFETIME_MS`, `CA_LIFETIME_MS` and `pre_issued` (`mycelium-core/src/tls.rs`), `src/agent/renewal.rs`.

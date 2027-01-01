@@ -11,7 +11,7 @@
 use super::{revocation, TaskCtx};
 use crate::error::GossipError;
 use mycelium_core::sim_seam::wall_now_ms;
-use mycelium_core::tls::{record_ends_ms, renewed_record, utc, CERT_RENEW_BEFORE_MS};
+use mycelium_core::tls::{cert_not_after_ms, record_ends_ms, renewed_record, utc, CA_WARN_BEFORE_MS, CERT_RENEW_BEFORE_MS};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -25,6 +25,8 @@ pub(crate) struct Said {
     /// What it last warned of, [`End`] as a number, and when, ms. 0 for never.
     warned_of: AtomicU8,
     warned_at: AtomicU64,
+    /// When it last warned of the CA's end, ms. 0 for never.
+    warned_of_ca_at: AtomicU64,
 }
 
 /// Where this node's certificate stands.
@@ -89,7 +91,20 @@ pub(crate) fn round(ctx: &TaskCtx) {
     if let Some(tls) = ctx.tls.get() {
         revocation::publish_before_the_published_ends(ctx, tls);
         warn_of_the_end(ctx, &tls.node_record());
+        warn_of_the_cas_end(ctx, tls);
     }
+}
+
+/// Say, once a day from a year before, that the fleet's CA ends: no certificate lasts longer, and nothing is certified after it.
+fn warn_of_the_cas_end(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) {
+    let (now, said) = (wall_now_ms(), &ctx.identity_ledger.certificate_said.warned_of_ca_at);
+    let Some(ends) = tls.roots_der().iter().filter_map(|root| cert_not_after_ms(root)).max() else { return };
+    let at = said.load(Ordering::Relaxed);
+    if ends > now.saturating_add(CA_WARN_BEFORE_MS) || (at != 0 && at <= now && now - at < DAY_MS) {
+        return;
+    }
+    said.store(now.max(1), Ordering::Relaxed);
+    tracing::warn!(node = %ctx.node_id, "the fleet's CA {} {}: no certificate lasts longer, and none is made or renewed after it. Plan the next CA (docs/operations/cert-rotation.md, When the CA ends)", if ends <= now { "ended" } else { "ends" }, utc(ends));
 }
 
 /// Say that `record`, this node's certificate, is about to end or has ended: **at once when that becomes so, and then once a day**. A last

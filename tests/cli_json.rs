@@ -6,7 +6,8 @@
 //! `${CA}`, `${OUT}` and `${GATEWAY}` inside a string are replaced by this run's CA directory, output directory and
 //! gateway URL before the string is compared exactly; `"<sha256>"` is 64 lowercase hex characters (a fingerprint of a
 //! freshly generated key, cross-checked against `tls pin` by the test); `"<contains:TEXT>"` is a string holding `TEXT`;
-//! `"<days>"` is a whole number of days above 0, and `"<ms>"` a time in the last hour, ms since 1970.
+//! `"<days>"` is a whole number of days above 0, `"<ms>"` a time in the last hour, ms since 1970, and
+//! `"<a year>"` and `"<ten years>"` one as far ahead, which is how long a certificate and a CA last.
 //! Every other value, and every object's set of keys and every array's length, must be equal: a key added, dropped or
 //! renamed fails here before it surprises a reader.
 #![cfg(feature = "cli")]
@@ -50,6 +51,11 @@ fn matches(want: &Value, got: &Value, at: &str, vars: Vars<'_>) -> Result<(), St
                 Some(at) if at <= now && now - at < 3_600_000 => Ok(()),
                 _ => Err(format!("{at}: {got} is not a time in the last hour")),
             }
+        }
+        (Value::String(w), _) if w == "<a year>" || w == "<ten years>" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            let (days, to_come) = (if w == "<a year>" { 365 } else { 3_652 }, got.as_u64().unwrap_or(0).saturating_sub(now));
+            if (days * 86_400_000 - 3_600_000..=days * 86_400_000).contains(&to_come) { Ok(()) } else { Err(format!("{at}: {got} is not {w} from now")) }
         }
         (Value::String(w), _) if w.starts_with('<') && w.ends_with('>') => {
             let g = got.as_str().ok_or_else(|| format!("{at}: want a string for {w}, got {got}"))?;
@@ -1015,7 +1021,7 @@ mod identity {
             for p in [9100, 9101] { mycelium::issue_node_cert(&ca, &node(p), &from).unwrap(); }
             mycelium::issue_client_cert(&ca, "fleet", "svc", &from).unwrap();
         });
-        mycelium::issue_node_cert(&ca, &node(9102), &from).unwrap();
+        mycelium_core::tls::with_not_after_for_test(4_070_908_800_000, || mycelium::issue_node_cert(&ca, &node(9102), &from)).unwrap();
         let stolen = std::fs::read_to_string(from.join("127_0_0_1_9101.cert.pem")).unwrap();
         // Ended at the gateway alone: the CA's own list would refuse it by itself.
         let list = std::fs::read(ca.join("issued.jsonl")).unwrap();
