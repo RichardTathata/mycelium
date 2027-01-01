@@ -223,6 +223,6 @@ let ok = ready(&incoming, &journal, &bea);
 
 ## Tested by
 
-- The CI job **Test** runs this example on every change (✓), and fails when an assertion does.
+- The CI job **Test (core, binaries, integration, examples)** runs this example on every change (✓), and fails when an assertion does.
 - The diagram's names are checked against the code (`scripts/check-scene-names.py`), and the code on this page is a
   copy that is compared with the example (`scripts/sync-snippets.py`).
