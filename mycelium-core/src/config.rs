@@ -3512,6 +3512,8 @@ impl GossipConfig {
             "It did nothing. With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none, whatever \
              this said. Take the line out, and set [tls] where such writes must be refused (docs/guide/deprecations.md section 260)",
             None,
+        ),
+        (
             "gateway_accept_unnamed_decisions",
             "GOSSIP_GATEWAY_ACCEPT_UNNAMED_DECISIONS",
             "A grant decision always names what its decider saw of the request; one that names nothing is refused \
