@@ -13780,8 +13780,10 @@ again. Now that is refused.
 **Before you stop the last 2.x node.** 3.0 starts with an empty KV, so what was remembered there is gone. Go through these:
 
 1. **The tuple space: the queue must be empty.** An effect that was committed under 2.x is not recognised: its operation was `tuple/{ns}/{stage}/{number}`, and is now
-   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* `GET /gateway/tuple/depth`, or
-   `depth()`, shows nothing queued and nothing in flight at any stage.
+   `tuple/{ns}/{stage}/{id}/{hop}`. Work that crossed the upgrade would be done twice. Stop the producers and let the workers drain it. *Done when* **every node** of
+   `GET /gateway/tuple/overview`, the secondaries too, shows `depth` 0 and `inflight` 0 at every stage. `GET /gateway/tuple/depth` and `depth()` ask the primary alone, and a secondary can
+   hold accepted items that the primary does not know of. Its log does not say whether such an item was done: look each one up where its effect would be, and keep the 2.x logs until then
+   ([step by step](../operations/companions.md#upgrading-from-2x)).
 2. **Commitments: none may be open.** An award is in the KV, so a requirement announced again in 3.0 is awarded again. *Done when* each requirement with an award has its report
    (`reports`), and the rest are closed (`close`). Write down what was awarded and not reported: whoever did it must say whether it was done.
 3. **Schedules: which slot has run.** The record of the last run is in the KV, so a 3.0 holder runs the slot that is due when it starts. Its operation is the same as in 2.x,
