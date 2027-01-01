@@ -133,7 +133,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`compare_stem_observations`](../docs/guide/tutorials/06-declared-versus-observed.md) · [src](compare_stem_observations.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`conway`](../docs/guide/01-gossip-kv.md#the-example) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
 | [`distributed_lock`](../docs/guide/04-consensus.md#the-distributed-lock-service) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
-| [`invoke_skill`](community/README.md#manual) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
+| [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
 | [`semantic_coordination`](../docs/guide/11-semantic-coordination.md#the-problem-type-erased-coordination) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
 | [`llm_agent`](../docs/guide/02-capabilities.md#the-example) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
@@ -164,16 +164,16 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`eve_fleet_node`](eve_weather/README.md) · [src](eve_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | **Coordination & identity integrity** | | | | | | | | | | | |
 | [`coordination_integrity`](../docs/guide/04-consensus.md#what-a-successful-election-means) · [src](coordination_integrity.rs) | · | · | ● | ○ | Adv | CLI | · | · | · | ✓ | · |
-| [`coordinator_by_accretion`](../docs/guide/14-patterns-and-pitfalls.md#12--expect-one-node-to-end-up-holding-every-single-writer-role) · [src](coordinator_by_accretion.rs) | · | · | ○ | ● | Adv | CLI | · | · | · | ✓ | · |
-| [`coordination_viz`](../docs/guide/14-patterns-and-pitfalls.md#12--expect-one-node-to-end-up-holding-every-single-writer-role) · [src](coordination_viz.rs) | · | · | ○ | ● | Adv | Web | · | · | ✓ | · | · |
+| [`coordinator_by_accretion`](../docs/examples/coordinator-by-accretion.md) · [src](coordinator_by_accretion.rs) | · | · | ○ | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) · [src](coordination_viz.rs) | · | · | ○ | ● | Adv | Web | · | · | ✓ | · | · |
 | [`identity_one_record`](../docs/guide/09-security.md#identity-proofs-on-by-default-and-what-turning-them-off-means) · [src](identity_one_record.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
 | [`auditor_questions`](../docs/guide/09-security.md#three-questions-an-auditor-asks) · [src](auditor_questions.rs) | ● | · | · | ○ | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`federation_trust_is_not_transitive`](../docs/guide/17-federation.md#three-domains--the-question-two-cannot-ask) · [src](federation_trust_is_not_transitive.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | **Food-Rescue Co-op** — [`coop/README.md`](coop/README.md), one constructive world | | | | | | | | | | | |
-| [`mailbox_llm`](coop/README.md#01--mailbox_llm) · [src](coop/src/bin/mailbox_llm.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | [✓](units/mailbox_llm/) |
-| [`stigmergy`](coop/README.md#how-to-run) · [src](coop/src/bin/stigmergy.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | [✓](units/stigmergy/) |
-| [`stigmergy_viz`](coop/README.md#browser-showcases) · [src](coop/src/bin/stigmergy_viz.rs) | · | ● | · | ○ | Adv | Web | · | · | ✓ | · | [✓](units/stigmergy/) |
-| [`elastic_intent`](coop/README.md#03--elastic_intent) · [src](coop/src/bin/elastic_intent.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/elastic_intent/) |
+| [`mailbox_llm`](../docs/examples/mailbox-llm.md) · [src](coop/src/bin/mailbox_llm.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | [✓](units/mailbox_llm/) |
+| [`stigmergy`](../docs/examples/stigmergy.md) · [src](coop/src/bin/stigmergy.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | [✓](units/stigmergy/) |
+| [`stigmergy_viz`](../docs/examples/stigmergy.md) · [src](coop/src/bin/stigmergy_viz.rs) | · | ● | · | ○ | Adv | Web | · | · | ✓ | · | [✓](units/stigmergy/) |
+| [`elastic_intent`](../docs/examples/elastic-intent.md) · [src](coop/src/bin/elastic_intent.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/elastic_intent/) |
 | [`provisioning`](coop/README.md#04--provisioning--the-flagship) · [src](coop/src/bin/provisioning.rs) ★ | · | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/provisioning/) |
 | [`provisioning_viz`](coop/README.md#browser-showcases) · [src](coop/src/bin/provisioning_viz.rs) ★ | · | · | · | ● | Adv | Web | · | · | ✓ | · | [✓](units/provisioning/) |
 | [`federation_facts`](coop/README.md#05--federation_facts) · [src](coop/src/bin/federation_facts.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/federation_facts/) |
@@ -183,8 +183,8 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`mcp_toolgrowth`](coop/README.md#09--mcp_toolgrowth) · [src](coop/src/bin/mcp_toolgrowth.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | ✓ | [✓](units/mcp_toolgrowth/) |
 | [`llm_council`](coop/README.md#10--llm_council) · [src](coop/src/bin/llm_council.rs) | · | · | · | ● | Adv | CLI | mock | · | · | ✓ | [✓](units/llm_council/) |
 | [`llm_council_viz`](coop/README.md#browser-showcases) · [src](coop/src/bin/llm_council_viz.rs) | · | · | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_council/) |
-| [`catalog`](coop/README.md#11--catalog) · [src](coop/src/bin/catalog.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/catalog/) |
-| [`catalog_viz`](coop/README.md#browser-showcases) · [src](coop/src/bin/catalog_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | [✓](units/catalog/) |
+| [`catalog`](../docs/examples/catalog.md) · [src](coop/src/bin/catalog.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | [✓](units/catalog/) |
+| [`catalog_viz`](../docs/examples/catalog.md) · [src](coop/src/bin/catalog_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | [✓](units/catalog/) |
 | [`model_deploy`](coop/README.md#m--model_deploy-manual--a-real-llm-through-the-library) · [src](coop/src/bin/model_deploy.rs) | ○ | · | · | ● | Adv | CLI | real | · | · | · | [✓](units/model_deploy/) |
 | [`reheal_deploy`](coop/README.md#m--reheal_deploy-manual--the-real-model-reheal-flagship) · [src](coop/src/bin/reheal_deploy.rs) | ○ | · | · | ● | Adv | CLI | mock | · | · | · | [✓](units/reheal_deploy/) |
 | [`diagnostics`](coop/README.md#12--diagnostics) · [src](coop/src/bin/diagnostics.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | · |
@@ -210,7 +210,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | **Python interop** — external agents & skills | | | | | | | | | | | |
 | [`a2a_langchain`](a2a_langchain/README.md#4--run-the-langchain-agent) · [src](a2a_langchain) | · | · | · | ● | Adv | CLI | real | · | · | · | · |
 | [`langgraph`](langgraph/README.md#how-to-run) · [src](langgraph) | ○ | · | ○ | ● | Adv | CLI | mock | · | · | ✓ | · |
-| [`community`](community/README.md#end-to-end-demo-recommended) · [src](community) | · | · | · | ● | Adv | Web | real | ✓ | · | ✓ | · |
+| [`community`](../docs/examples/community.md) · [src](community) | · | · | · | ● | Adv | Web | real | ✓ | · | ✓ | · |
 
 **Harness binaries — deliberately not rows above.** `federation_node` (the one binary of the
 two-mesh Docker suite), `scrape_fleet_node` and `scrape_worker_node` (launcher + sidecar for the
@@ -237,16 +237,16 @@ links to its walkthrough README.
 | Showcase | Port | Run |
 |---|:--:|---|
 | [`microgrid_viz`](../mycelium-blackboard/examples/README.md) | `:8091` | `cargo run -p mycelium-blackboard --example microgrid_viz --features gateway,metrics` |
-| [`stigmergy_viz`](coop/README.md) | `:8092` | `cargo run -p mycelium-coop-examples --bin stigmergy_viz --features metrics` |
+| [`stigmergy_viz`](../docs/examples/stigmergy.md) | `:8092` | `cargo run -p mycelium-coop-examples --bin stigmergy_viz --features metrics` |
 | [`control_envelope_viz`](../docs/design/adaptive-stability.md) | `:8096` | `cargo run --example control_envelope_viz --features metrics` |
 | [`redistribution_viz`](../mycelium-tuple-space/examples/README.md) | `:8093` | `cargo run -p mycelium-tuple-space --example redistribution_viz --features gateway,metrics` |
 | [`llm_council_viz`](coop/README.md) | `:8094` | `cargo run -p mycelium-coop-examples --bin llm_council_viz --features metrics` |
 | [`provisioning_viz`](coop/README.md) ★ | `:8101` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin provisioning_viz` |
-| [`catalog_viz`](coop/README.md) | `:8098` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz` |
+| [`catalog_viz`](../docs/examples/catalog.md) | `:8098` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz` |
 | [`wiki_council_viz`](../mycelium-wiki/examples/README.md) ★ | `:8095` | `cargo run -p mycelium-wiki --example wiki_council_viz --features gateway,llm,metrics` |
 | [`guardrail_viz`](../mycelium-guardrails/examples/README.md) ★ | `:8097` | `cargo run -p mycelium-guardrails --example guardrail_viz --features compliance,gateway,metrics-export` |
 | [`conway`](../docs/guide/01-gossip-kv.md) | `:8090` | `cargo run --example conway --features metrics` |
-| [`coordination_viz`](../docs/guide/14-patterns-and-pitfalls.md) | `:8100` | `cargo run --example coordination_viz --features metrics` |
+| [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) | `:8100` | `cargo run --example coordination_viz --features metrics` |
 | [`conway-gpu`](conway-gpu/README.md) | — | `cargo run --release -p conway-gpu` (GPU/wgpu; no gateway) |
 
 `wiki_council_viz` phrases each specialist's grounded answer via a **local model served on the mesh**
