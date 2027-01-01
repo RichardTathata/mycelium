@@ -154,6 +154,7 @@ pub(super) async fn node(opts: Opts) -> N {
         // #974: an SDK application that provides a tool through its stream.
         crate::config::GatewayNamedToken::new("prov", "prov-secret", vec!["mcp:provide".into()]),
     ];
+    cfg.persistence.get_or_insert_with(crate::test_util::memory);
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
     let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
@@ -643,7 +644,7 @@ async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
     let window = |fleet| window_record(&key, fleet, &n.gateway(), &term, ends);
     let read = |bytes: &[u8]| call_issuer::verified_window(ctx, &win, bytes).is_some();
     let mut old: serde_json::Value = serde_json::from_slice(&window(here)).unwrap();
-    old["sig"] = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&key, b"any")).into();
+    old["sig"] = base64::engine::general_purpose::STANDARD.encode(sig::forge::raw(&sig::SecretKey::ed25519(&key), b"any")).into();
     let of_another_gateway = window_record(&key, here, "node:127.0.0.1:1", &term, ends);
     let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap()), read(&of_another_gateway)];
     super::state_machine::write_owned_kv(ctx, &win, window(elsewhere));
@@ -1003,6 +1004,8 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // The checkpoint key: forged, then tombstoned — each re-asserted.
     super::state_machine::write_owned_kv(n.ctx(), &cp, forged_checkpoint((&other, n.fleet()), &n.gateway(), &term, 9, n.now()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the forged checkpoint was written over");
+    // Counted only when it still stands at the read after the write: a deletion in between takes the count with it.
+    assert!(until(|| n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) == 1, Duration::from_secs(5)).await, "the first re-assertion counted");
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     assert!(until(|| n.kv(&cp).as_ref() == Some(&ours), Duration::from_secs(5)).await, "the tombstone was written over");
     // The count follows the write (`reassert` writes, then counts): wait on it, not on the value.

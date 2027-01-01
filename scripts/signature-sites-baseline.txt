@@ -2,29 +2,34 @@
 # Read by scripts/check-signature-sites.py, which fails on one more and on one fewer. A change that moves a record into
 # the signing envelope lowers its lines here. A line that is new, or whose count goes up, ends `  # why`: CI compares this
 # file with the base's and refuses one that does not.
-1 examples/coop/src/card_feed.rs ed25519_dalek::Signer::sign
-1 examples/coop/src/card_feed.rs ed25519_dalek::Verifier::verify
+1 examples/coop/src/card_feed.rs ed25519_dalek::Signer::sign  # a card report in the form NovusLens reads: the other side's format, not the envelope's
+1 examples/coop/src/card_feed.rs ed25519_dalek::Verifier::verify  # the same report, read back
 1 examples/eve_weather/run_client_grant.mjs import crypto
 1 examples/strands_fleet/fleet.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.serialization
 1 mycelium-commitment/src/lib.rs mycelium_core::sig::forge::raw  # tests only: a signature with no envelope, to show it is refused
-3 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
+1 mycelium-core/src/connection.rs mycelium_core::unenveloped::identity_history_is_by  # a peer's identity record as it arrives
 1 mycelium-core/src/ed25519_golden_tests.rs ed25519_dalek::Verifier::verify
 3 mycelium-core/src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
 3 mycelium-core/src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
-3 mycelium-core/src/framing.rs mycelium_core::tls::sign_bytes
-4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes
+2 mycelium-core/src/framing.rs mycelium_core::tls::sign_bytes  # tests: a KV write's signature, made by hand
+4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes  # a test checks a KV write's signature by hand
+1 mycelium-core/src/framing.rs mycelium_core::unenveloped::sign_kv_update  # every KV write this node sends; it has a tag of its own, since a frame names no fleet
 1 mycelium-core/src/tls.rs ed25519_dalek::Signer::sign
 1 mycelium-core/src/tls.rs ed25519_dalek::VerifyingKey::verify_strict
-6 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes  # the sixth is a test: a CA commitment in the form that exists, to show a kept ML-DSA half is refused
-1 mycelium-core/src/tls.rs mycelium_core::tls::verify_bytes
+1 mycelium-core/src/tls.rs mycelium_core::sig::forge::Forged::sign  # tests only: a commitment one key signed, to show it is refused
 1 mycelium-core/src/tls/cert_golden_tests.rs mycelium_core::tls::sign_bytes  # signs an edited CA certificate again, to show its marker is refused
 1 mycelium-core/src/tls/fleet_profile.rs mycelium_core::tls::verify_bytes  # a CA certificate's signature by its own key: X.509's form, not the envelope's
-3 mycelium-py/src/mycelium/_pool.py .verify  # an HTTP client's TLS setting, not a signature
+4 mycelium-core/src/unenveloped.rs mycelium_core::tls::sign_bytes  # the three kinds signed outside the envelope, and a test
+3 mycelium-core/src/unenveloped.rs mycelium_core::tls::verify_bytes  # their check, and tests
+7 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::identity_history_is_by  # tests: another kind is refused
+1 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_dpop_proof  # a test: another kind is refused
+2 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_identity_history  # tests: another kind is refused
+3 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_kv_update  # tests: another kind is refused
+6 mycelium-py/src/mycelium/_pool.py .verify  # which CA the SDK's one connection pool trusts: the agent's own clients moved here
 1 mycelium-py/src/mycelium/a2a.py .sign
 1 mycelium-py/src/mycelium/a2a.py .verify  # an HTTP client's TLS setting, not a signature
-8 mycelium-py/src/mycelium/agent.py .verify  # an HTTP client's TLS setting, not a signature
 2 mycelium-py/src/mycelium/client_sig.py .sign
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.serialization
@@ -60,42 +65,36 @@
 3 mycelium-ts/tests/sig_v3.test.ts verify()  # the envelope's vectors, checked without the SDK
 1 src/agent/bulk.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/agent/bulk.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
-1 src/agent/call_mint_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/call_mint_tests.rs mycelium_core::sig::forge::raw  # an old window record, signed in no envelope, is refused
 1 src/agent/call_soak_tests.rs jsonwebtoken::encode
-2 src/agent/capauthz.rs mycelium_core::tls::sign_bytes
 1 src/agent/client_grant_tests.rs mycelium_core::sig::forge::raw  # a possession proof in no envelope, to see it refused at /mcp
 1 src/agent/client_sig_tests.rs mycelium_core::sig::forge::raw  # a call signed in no envelope, refused at the door and the provider
-1 src/agent/consent_decision_tests.rs mycelium_core::sig::forge::raw  # removals and cohorts, not in the envelope yet, under a consent key
-1 src/agent/endorsement_tests.rs mycelium_core::tls::sign_bytes  # a test sends one frame signed as a peer that has no endorsed key signs it
+1 src/agent/consent_decision_tests.rs mycelium_core::sig::forge::raw  # a cohort declaration signed bare by a consent key, carried as an Ed25519 signature, to show it is refused
+1 src/agent/endorsement_tests.rs mycelium_core::unenveloped::sign_kv_update  # one frame as a peer without an endorsed key sends it, to see what the door does
 1 src/agent/exchanged_token.rs jsonwebtoken::decode
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
-1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
-1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
-5 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the identity records and two writes of a node whose certificate is not here, to show what is refused and how it is counted
-1 src/agent/helpers.rs mycelium_core::tls::sign_bytes
-1 src/agent/helpers.rs mycelium_core::tls::verify_bytes
+1 src/agent/fault_probes.rs mycelium_core::unenveloped::sign_identity_history  # a probe writes an identity record of its own making
+1 src/agent/fault_probes.rs mycelium_core::unenveloped::sign_kv_update  # a probe sends a write of its own making
+3 src/agent/fleet_profile_tests.rs mycelium_core::unenveloped::sign_identity_history  # the identity records of a node whose certificate is not here, to show what is refused and how it is counted
+2 src/agent/fleet_profile_tests.rs mycelium_core::unenveloped::sign_kv_update  # two writes of that node
+1 src/agent/helpers.rs mycelium_core::unenveloped::identity_history_is_by  # a node's identity record is checked before its keys are taken
+1 src/agent/helpers.rs mycelium_core::unenveloped::sign_identity_history  # this node's identity record, which other nodes read to learn its keys
 2 src/agent/http/http_tests.rs ed25519_dalek::Signer::sign
 1 src/agent/http/http_tests.rs jsonwebtoken::encode
-2 src/agent/mod.rs mycelium_core::tls::sign_bytes
 1 src/agent/oidc.rs jsonwebtoken::decode
 2 src/agent/oidc.rs jsonwebtoken::encode
-1 src/agent/oidc_exchange.rs mycelium_core::tls::sign_bytes
+1 src/agent/oidc_exchange.rs mycelium_core::unenveloped::sign_dpop_proof  # a DPoP proof: RFC 9449's form, not the envelope's
+1 src/agent/oidc_exchange_tests.rs ed25519_dalek::VerifyingKey::verify_strict  # a test checks the proof as an authorization server does
 1 src/agent/oidc_exchange_tests.rs jsonwebtoken::encode
-1 src/agent/oidc_exchange_tests.rs mycelium_core::tls::verify_bytes
-1 src/agent/rbac.rs mycelium_core::tls::sign_bytes
-1 src/agent/rbac.rs mycelium_core::tls::verify_bytes
-2 src/agent/revocation.rs mycelium_core::tls::verify_bytes
-1 src/control_lane_tests.rs ed25519_dalek::Signer::sign
-1 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
-1 src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
+1 src/agent/oidc_exchange_tests.rs mycelium_core::unenveloped::sign_dpop_proof  # a test makes a proof
+1 src/agent/rbac.rs mycelium_core::tls::sign_bytes  # a role claim, until roles are signed in the envelope
+1 src/agent/rbac.rs mycelium_core::tls::verify_bytes  # the same claim, until roles are signed in the envelope
+2 src/agent/revocation.rs mycelium_core::unenveloped::identity_history_is_by  # this node's own identity record, read back for the keys it names
 1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
-1 src/knowledge/issuer.rs mycelium_core::tls::verify_bytes
-13 src/lib_tests.rs ed25519_dalek::Signer::sign
-5 src/lib_tests.rs mycelium::GossipAgent::sign_with_identity
-2 src/lib_tests.rs mycelium_core::tls::sign_bytes
-2 src/lib_tests.rs mycelium_core::tls::verify_bytes
-1 src/mandate/grant.rs mycelium_core::tls::sign_bytes
-1 src/membership.rs ed25519_dalek::Signer::sign
+12 src/lib_tests.rs ed25519_dalek::Signer::sign
+2 src/lib_tests.rs mycelium_core::sig::forge::raw  # records of other kinds and an unframed message, signed by hand to see them refused
+1 src/lib_tests.rs mycelium_core::unenveloped::sign_kv_update  # one write of a peer's under a stranger's signature, to show that a record which proves itself is taken, and once
+1 src/mandate/grant.rs mycelium_core::sig::forge::raw  # a grant signed bare, without the envelope, is refused
 3 tests/fixtures/sig-v3/generate.py .sign  # makes the vectors, with OpenSSL: the envelope's, and AgentFacts records in this form and in the refused 2.x one
 1 tests/fixtures/sig-v3/generate.py openssl  # makes the envelope's vectors, with OpenSSL

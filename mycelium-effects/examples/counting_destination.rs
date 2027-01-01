@@ -78,6 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("mycelium-effects-counting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
+    SqliteDestination::declare_new(dir.join("depot.sqlite"))?;
     let depot = Counting::new(SqliteDestination::open(dir.join("depot.sqlite"), "depot-ledger", ledger_handler())?);
     let authority = ResourceAuthority::new("depot-ledger", 3);
 

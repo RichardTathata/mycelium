@@ -112,7 +112,25 @@ def test_delivery_unknown_is_its_own_type(port):
     with pytest.raises(DeliveryUnknown) as e:
         fed(port).call("b.example", "invoice.status")
     assert e.value.attempted_via == ["gw-1", "gw-2"]
+    assert (e.value.partner_status, e.value.partner_code) == (None, None), "no answer of the partner is behind it"
     assert e.value.nothing_was_sent is False
+
+
+@pytest.mark.parametrize("delivery, cls", [("unknown", DeliveryUnknown), ("refused", FederationError), ("none", FederationError)])
+def test_what_the_partner_answered_and_the_gateways_tried_are_fields(port, delivery, cls):
+    _Stub.status, _Stub.reply = 502, {
+        "error": "e", "detail": "d", "sent": delivery != "none", "delivery": delivery,
+        "partner_status": 200, "partner_code": -32603, "attempted_via": ["gw-1"],
+    }
+    with pytest.raises(FederationError) as e:
+        fed(port).call("b.example", "x")
+    assert type(e.value) is cls
+    assert (e.value.partner_status, e.value.partner_code, e.value.attempted_via) == (200, -32603, ["gw-1"])
+    _Stub.reply = {**_Stub.reply, "partner_code": None, "partner_status": "200", "attempted_via": None}
+    with pytest.raises(FederationError) as e:
+        fed(port).call("b.example", "x")
+    assert (e.value.partner_status, e.value.partner_code, e.value.attempted_via) == (None, None, [])
+
 
 
 def test_a_partner_refusal_is_not_delivery_unknown(port):

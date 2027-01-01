@@ -44,7 +44,8 @@
       "symbol": "http::a2a_optional_auth",
       "docs": "docs/operations/production-readiness.md",
       "tests": [
-        "a2a_is_anonymous_dispatch_whatever_bearer_is_configured"
+        "a2a_is_anonymous_dispatch_whatever_bearer_is_configured",
+        "a2a_beyond_loopback_with_no_evaluator_refuses_to_start"
       ],
       "trace": "catalogue_only",
       "summary": "An absent credential is anonymous and a present bearer's scopes are dropped: a bearer does not gate this route, an evaluator does."
@@ -270,7 +271,7 @@
     },
     {
       "id": "cons.acceptor_memory",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "mycelium::agent::acceptor_guard",
       "responsibilities": [
         "response"
@@ -291,6 +292,11 @@
           "source": "a peer's copy of `sys/consensus-accepted/{me}/{slot}` and `consensus/committed/electorate/…`, as they arrive",
           "scope": "one inbound update",
           "freshness": "as gossiped; may be stale or forged"
+        },
+        {
+          "source": "the mark `votes-withheld` in the node's KV directory (`persistence::votes_withheld`)",
+          "scope": "this node",
+          "freshness": "read at start"
         }
       ],
       "outcomes": [
@@ -298,7 +304,8 @@
           "kind": "refusal",
           "reasons": [
             "persistence_required",
-            "slot_withheld"
+            "slot_withheld",
+            "votes_withheld"
           ]
         },
         {
@@ -333,10 +340,11 @@
       "tests": [
         "a_member_without_persistence_is_refused_an_electorate_by_name",
         "a_member_restarted_over_an_empty_store_is_warned_once_its_genesis_is_learned",
-        "a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided"
+        "a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided",
+        "a_node_that_set_its_files_aside_takes_part_in_no_vote"
       ],
       "trace": "catalogue_only",
-      "summary": "An electorate member must keep its promises across a restart: no `[persistence]` is refused by name at every door, an empty store is warned once its genesis is known, and a peer's copy of this node's own record above its memory withholds the slot until the next start — detection, never prevention, and only of a copy that arrives before the next higher ballot."
+      "summary": "An electorate member must keep its promises across a restart: no `[persistence]` is refused by name at every door, an empty store is warned once its genesis is known, and a peer's copy of this node's own record above its memory withholds the slot until the next start — detection, never prevention, and only of a copy that arrives before the next higher ballot. A node whose start set its files aside takes part in no vote at all, for good."
     },
     {
       "id": "gateway.auth",
@@ -2091,7 +2099,7 @@
         "test_group_quorum_excludes_ex_member"
       ],
       "trace": {
-        "partial": "refusals and sheds only; an admitted signal is the hot path and records nothing"
+        "partial": "refusals and sheds only; an admitted signal is the hot path and records nothing. Of those that arrived from another node, one record for each kind and scope a minute, and a count (`DecisionSink::repeats`)"
       },
       "summary": "Admission is scoped (Cluster · Group · Individual) and shed under load — except Individual and the boundary transitions; shedding happens before the sender is recorded."
     },

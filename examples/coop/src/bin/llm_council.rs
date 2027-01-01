@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use coop::common::{alloc_ports, spawn_depot, DepotOpts};
 use mycelium::{EchoBackend, LlmBackend};
-use mycelium_tuple_space::{TupleConfig, TupleError, TupleRole, TupleSpace};
+use mycelium_tuple_space::{ItemRef, TupleConfig, TupleError, TupleRole, TupleSpace};
 use serde_json::{json, Value};
 
 const ASSESS: &str = "assess";
@@ -78,7 +78,7 @@ fn bytes(v: &Value) -> bytes::Bytes {
 /// rechecks the stop flag between items). `step` does the agent's work for one item.
 async fn agent_loop<F, Fut>(ts: Arc<TupleSpace>, lane: &'static str, approved: Arc<AtomicU64>, step: F)
 where
-    F: Fn(u64, Value) -> Fut + Send + Sync + 'static,
+    F: Fn(ItemRef, Value) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     while approved.load(Ordering::Acquire) < N {
@@ -93,7 +93,7 @@ where
 /// A specialist: call the model with a role prompt, attach a deterministic structured field, and
 /// `complete` the item to `partials` carrying the donation id.
 async fn specialist(
-    ts: &TupleSpace, backend: &Arc<dyn LlmBackend>, id: u64, donation: Value,
+    ts: &TupleSpace, backend: &Arc<dyn LlmBackend>, id: ItemRef, donation: Value,
     kind: &str, system: &str, field: (&str, Value),
 ) {
     let did = donation["id"].as_u64().unwrap_or(0);

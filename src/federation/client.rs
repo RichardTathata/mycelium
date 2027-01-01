@@ -583,6 +583,8 @@ impl FederationClient {
         let presented = self.present(&self.principal, CATALOG_EXPORT, None);
         // What to answer when no gateway's catalogue is good, and how telling it is.
         let mut worst: Option<(u8, ClientError)> = None;
+        // The gateways a request went out to. A refusal made here counts as one only while there is none: each names the ones before it.
+        let mut asked: Vec<String> = Vec::new();
         let mut passed_over = |telling: u8, why: ClientError| {
             if worst.as_ref().is_none_or(|(t, _)| telling > *t) {
                 worst = Some((telling, why));
@@ -590,11 +592,13 @@ impl FederationClient {
         };
         for gw in &self.endpoints {
             if !self.egress_permits(&gw.base_url) {
-                // Refused locally: the policy does not permit the host, so nothing is dialled.
+                // Refused locally: the policy does not permit the host, so nothing is dialled. Least telling of all: a gateway that
+                // was asked and is silent is what the caller has to hear of.
                 passed_over(0, ClientError::Egress { gateway: gw.id.clone(), base_url: gw.base_url.clone(), attempted_via: vec![gw.id.clone()] });
                 continue;
             }
             let url = format!("{}{}", gw.base_url, CATALOG_PATH);
+            asked.push(gw.id.clone());
             let sent = self.http.get(&url).header(HEADER_FEDERATED_CALL, presented.to_header_value()).send().await;
             let resp = match sent {
                 Ok(r) => r,
@@ -606,12 +610,12 @@ impl FederationClient {
                     return Err(ClientError::Tls(TlsRefusal::PinMismatch {
                         gateway: gw.id.clone(),
                         presented: pin_mismatch(&e).map(|m| crate::federation::pinning::hex32(&m.presented)),
-                        attempted_via: vec![gw.id.clone()],
+                        attempted_via: asked,
                     }));
                 }
                 Err(e) => {
-                    passed_over(0, ClientError::Outcome(CallOutcome::DeliveryUnknown {
-                        attempted_via: vec![gw.id.clone()],
+                    passed_over(1, ClientError::Outcome(CallOutcome::DeliveryUnknown {
+                        attempted_via: asked.clone(),
                         reason: e.to_string(),
                     }));
                     continue;
@@ -621,7 +625,7 @@ impl FederationClient {
             let body = match resp.text().await {
                 Ok(b) => b,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport { message: e.to_string(), attempted_via: vec![gw.id.clone()] });
+                    passed_over(2, ClientError::Transport { message: e.to_string(), attempted_via: asked.clone() });
                     continue;
                 }
             };
@@ -630,13 +634,13 @@ impl FederationClient {
                     .ok()
                     .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
                     .unwrap_or(body);
-                passed_over(2, ClientError::Refused { status, code: None, message });
+                passed_over(3, ClientError::Refused { status, code: None, message });
                 continue;
             }
             let reply: CatalogReply = match serde_json::from_str(&body) {
                 Ok(r) => r,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport { message: format!("catalogue reply: {e}"), attempted_via: vec![gw.id.clone()] });
+                    passed_over(2, ClientError::Transport { message: format!("catalogue reply: {e}"), attempted_via: asked.clone() });
                     continue;
                 }
             };
@@ -645,7 +649,7 @@ impl FederationClient {
                 .verify(&self.partner, &self.origin, &self.trust, now)
                 .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now, self.clock_tolerance));
             if let Err(why) = good {
-                passed_over(3, self.refuse_catalogue(&gw.id, why));
+                passed_over(4, self.refuse_catalogue(&gw.id, why));
                 continue;
             }
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -658,7 +662,7 @@ impl FederationClient {
                 && reply.policy_revision < seen
             {
                 drop(s);
-                passed_over(3, self.refuse_catalogue(&gw.id, CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision }));
+                passed_over(4, self.refuse_catalogue(&gw.id, CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision }));
                 continue;
             }
             s.highest_revision = Some(reply.policy_revision);

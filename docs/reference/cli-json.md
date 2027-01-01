@@ -17,7 +17,7 @@ library). A bearer token (`--token`) may begin with `--`; only a missing one is 
 ## The contract: additive within a version
 
 Decided by the maintainer on 2026-11-12, for every `mycelium.*/N` id this page lists — `doctor/1`, `test-faults/1`,
-`rules/1`, `design/declaration/1`, `explain/1`, `closure/1`, `declare/1`, `tls/1`, `identity/1`, `skills/1` — and every later
+`rules/1`, `design/declaration/1`, `explain/1`, `closure/1`, `declare/1`, `tls/1`, `identity/1`, `audit/1`, `authority/1`, `skills/1` — and every later
 one:
 
 - **Within `/N`, a document only grows.** A field may be added — to the document, to an object inside it, or as a new
@@ -51,8 +51,13 @@ one:
 | `mycelium declare [--watch] --format json` | `mycelium.declare/1`, one line per event | [`declare.json`](../../tests/fixtures/cli/declare.json), [`declare-refused.json`](../../tests/fixtures/cli/declare-refused.json), [`declare-watch-*.json`](../../tests/fixtures/cli) |
 | `mycelium tls ca\|issue\|commit\|renew\|revoke\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-renew.json`](../../tests/fixtures/cli/tls-renew.json), [`tls-revoke.json`](../../tests/fixtures/cli/tls-revoke.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
 | `mycelium identity revocations\|revoke\|carry --format json` | `mycelium.identity/1` | [`identity-revocations.json`](../../tests/fixtures/cli/identity-revocations.json), [`identity-revoke.json`](../../tests/fixtures/cli/identity-revoke.json), [`identity-carry.json`](../../tests/fixtures/cli/identity-carry.json) |
+| `mycelium audit verify\|note\|branch --format json` | `mycelium.audit/1` | none; `verify`'s fields are [`EvidenceReport`](../../src/agent/audit_evidence.rs)'s |
+| `mycelium authority keygen\|remove-member\|capability-policy\|sign-again\|show\|carry --format json` | `mycelium.authority/1` | [`authority-keygen.json`](../../tests/fixtures/cli/authority-keygen.json), [`authority-remove-member.json`](../../tests/fixtures/cli/authority-remove-member.json), [`authority-capability-policy.json`](../../tests/fixtures/cli/authority-capability-policy.json), [`authority-sign-again.json`](../../tests/fixtures/cli/authority-sign-again.json), [`authority-carry.json`](../../tests/fixtures/cli/authority-carry.json) |
 | `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
 | `mycelium dev consent approve\|revoke …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
+
+`tls issue --node --force` adds `replaced_key` where it writes over a node's certificate: the public key it replaces, as
+`mycelium identity revoke --key` takes it.
 
 The `explain`, `declare` and `tls` rows are identity-and-lifecycle N3, and `skills` its N5. Their goldens are checked by
 [`tests/cli_json.rs`](../../tests/cli_json.rs), which runs the built binary: every object's keys, every array's length
@@ -171,6 +176,19 @@ write (on stderr in the text form).
   without one. A key file is shown by its public half's id. `show` does not check that a certificate was issued by the CA
   beside it ([`tls_show.rs`](../../src/tls_show.rs)).
 - `pin` — `cert`, `spki_sha256`. A CA certificate or a file with a key is refused as in the text form.
+
+## `mycelium audit … --format json` — `mycelium.audit/1`
+
+In a build with the `compliance` feature, as the release is; another build says so on stderr and exits 2. `command` is
+`verify`, `note` or `branch`. `evidence` has no JSON form of its own: what it prints is the evidence file ([how to use them](../operations/audit.md)).
+
+- `verify` — `holds`, and `report`: what the file shows ([`EvidenceReport`](../../src/agent/audit_evidence.rs)). **The document is
+  printed for exit 0, 3 and 1**: every record stands; so they do, and the node has explained a second history; not all do, or some are
+  missing. A file that cannot be read is a refusal: exit 2, nothing on stdout.
+- `note` — what the gateway answered: `node`, `seq` (how far its log goes), `noted_by` (how many other nodes noted it now) and `asked`,
+  each `{witness, seq, at_ms}` or `{witness, error}`. Exit 1 when `noted_by` is 0, with the document printed.
+- `branch` — what the gateway answered: `ok`, `content_hash` (of the record that says it) and `waiting`: `true`, with `content_hash`
+  `null`, while a node that has just started fetches its log; it says so after that.
 
 ## `mycelium skills … --format json` — `mycelium.skills/1`
 

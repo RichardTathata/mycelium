@@ -229,7 +229,7 @@ pub struct RequirementHandle {
 /// A node whose own capabilities match `filter` (evaluated against every
 /// known `cap/{self}/*` entry) self-joins via `join_group(name)`. When the
 /// definer drops its `CapabilityGroupHandle` the def is tombstoned and all
-/// members self-leave.
+/// members self-leave. A definer that stops or dies leaves the def in place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityGroupDef {
     pub filter:          CapFilter,
@@ -257,9 +257,14 @@ pub struct CapabilityGroupDef {
     pub requires:        Vec<CapFilter>,
 }
 
-/// Drop to tombstone `cap-group/{group}`. All matching members will see the
+/// Drop, while the node runs, to tombstone `cap-group/{group}`. All matching members will see the
 /// tombstone via gossip and self-leave the group.
+///
+/// **The definition is the fleet's, not its definer's**: it stays when the node that declared it stops or dies with
+/// this handle alive, so a pool heals without its operator. Nothing ages it out. To remove one that nobody declares any
+/// more, define the name again and drop the handle.
 pub struct CapabilityGroupHandle {
+    pub(crate) _kept:    Option<mycelium_core::kv_persist::KeptKey>,
     pub(crate) _retract: oneshot::Sender<()>,
     pub(crate) group:    Arc<str>,
 }
@@ -1150,57 +1155,5 @@ mod tests {
         let bytes   = filter_v2.encode();
         let decoded = CapFilter::decode(&bytes).expect("decode");
         assert_eq!(decoded.schema_id.as_deref(), Some("acme-ml/v2"));
-    }
-}
-
-/// **The capability-authorization authorities a node takes `sys/capauthz/` policies from** (ER35 PR B; the same shape
-/// as [`crate::membership::MembershipAuthorities`]). A policy is the operator's promise, so a reader checks it against
-/// an authority it was configured to trust — never against whoever wrote it: only a policy signed by one of these
-/// issuers, verifying through configured keys as `Authenticity::Current`, is applied beyond `resolve`. With none
-/// configured every policy applies at `resolve` / `resolve_for_caller` only. Set with
-/// `GossipAgent::with_capauthz_authorities`. Under `compliance`, where capauthz is.
-#[cfg(feature = "compliance")]
-#[derive(Clone, Debug)]
-pub struct CapAuthzAuthorities {
-    authorities: std::collections::BTreeSet<crate::knowledge::IssuerId>,
-    external:    crate::knowledge::issuer::SharedExternalIssuers,
-}
-
-#[cfg(feature = "compliance")]
-impl CapAuthzAuthorities {
-    /// Take policies from `authorities`, verified through `external` (their configured keys). `external` may be shared
-    /// with the node's other holders; a client principal's key in it is never read here — an authority is configured,
-    /// never a client.
-    pub fn new(
-        authorities: impl IntoIterator<Item = crate::knowledge::IssuerId>,
-        external: impl Into<crate::knowledge::issuer::SharedExternalIssuers>,
-    ) -> Self {
-        Self { authorities: authorities.into_iter().collect(), external: external.into() }
-    }
-
-    /// Is `issuer` one of these authorities?
-    pub fn contains(&self, issuer: &crate::knowledge::IssuerId) -> bool {
-        self.authorities.contains(issuer)
-    }
-
-    /// Does `signature` over `bytes` verify as a current signature of `issuer`, one of these authorities, through
-    /// configured keys only (`verify_signed_by`: an external issuer's configured key, or a `member:` issuer's current
-    /// member key)?
-    pub fn verify(
-        &self,
-        issuer: &crate::knowledge::IssuerId,
-        bytes: &[u8],
-        signature: &[u8],
-        members: &impl crate::knowledge::issuer::MemberKeySource,
-    ) -> bool {
-        if !self.authorities.contains(issuer) {
-            return false;
-        }
-        // A snapshot, so no other lock is taken under this one.
-        let external = self.external.read().clone();
-        matches!(
-            crate::knowledge::issuer::verify_signed_by(issuer, bytes, signature, members, &external),
-            crate::knowledge::issuer::Authenticity::Current { .. }
-        )
     }
 }

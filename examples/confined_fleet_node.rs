@@ -282,6 +282,8 @@ async fn member(role: Role) {
         cfg.gateway_named_tokens =
             vec![GatewayNamedToken::new("agent-1", TOKEN, vec!["*".into()])];
     }
+    // What this node decides must outlive its restart: without a directory it does not start.
+    cfg.persistence = Some(mycelium::PersistenceConfig::new("/var/lib/mycelium/kv"));
     let agent = GossipAgent::new(me.clone(), cfg);
     let agent = Arc::new(if role == Role::Gateway { agent.with_a2a() } else { agent });
 

@@ -371,7 +371,20 @@ the three nearest-ranked members still holds the seed in its own view. When all 
 sparse membership), a member that holds it still defers to them and the in-degree can be 0. With each view losing the
 seed independently, that is about 0.1% when one view in ten has lost it and 12.5% when half have. The one agent that
 can assess its own inbound path is the seed: `inbound_signal_silent_rounds` (`SystemStats`, `/stats`) is its reading
-of consecutive health ticks with no signal frame from a peer. A seed asking for a route when silent is a follow-up. A
+of consecutive health ticks with no signal frame from a peer. **And it asks** (#922, `mycelium_core::route_ask`, the health monitor's side in `src/agent/inbound_route.rs`):
+  - *When:* no forwarded frame for three ticks, **and** a pull brought an entry written **in this silence**. Silence alone is an idle
+    fleet. An entry written before it is what the others wrote as they started (`sys/caller-context/`, the first `sys/ae-tally/` heartbeat):
+    counted, it made nodes ask that were forwarded to. For the same reason the first three ticks with a peer are no silence. No age is asked for: a pull comes every tick, so nothing is a tick old, and
+    with a writer whose clock is ahead nothing ever is.
+  - *Clocks:* the silence's beginning stays while it goes on, so a clock that is behind delays the sign and does not prevent it.
+  - *Who:* the frame's sender, on its sender's own connection, a member; the payload holds the time and no name.
+  - *How it ends:* by itself. While it holds, the node cannot see whether it still needs it. A rule that stops when all is well swings.
+  - *The cost:* three links for such a node, an idle fleet's seed included; a member keeps three askers. One that renews all the time yields after 48 ticks.
+  - *Without SWIM* nothing de-pins and nothing shuffles, so it is a node that joined when every set was full (`reconcile_active_targets` only fills and trims).
+    It asks at once when it knows more peers than a set holds; for whoever drops out later the sign is a tick without a `Ping`: whoever forwards Pings, and a peer not heard for three ticks leaves the list, so it has to ask at once. The member
+    asked keeps it whether it is listed or not.
+
+A
 node keeps at most `k − 1` bootstrap peers (none at `k = 1`), so its active set stays within `k`. The seed's inbound load is three
 forwarding writers and three anti-entropy pulls per cooldown with agreeing views (about `3/q` with views holding a
 fraction *q* of the membership — near an ordinary node's `k` at the sparse Docker membership), not `O(N)`.
@@ -424,7 +437,7 @@ it. Its KV stays current through its own anti-entropy pulls (`docs/plans/v2-wsb-
 such path. #874 PR 1's first run, at N = 30, saw the seed's ballot `Timeout` with 0 votes and its promises reach every
 node but the seed. #916's review reproduced it at N = 14, where the seed received neither a `Cluster` nor an
 `Individual` signal. A test of `Individual` traffic at N > `k + k/3` must not use a shared seed as a target, or must
-give each node its own bootstrap. Open, as #917.
+give each node its own bootstrap, unless it waits for the seed to ask for a route (#922).
 
 ## A node can never observe its own write's propagation (2026-09-15)
 
@@ -712,6 +725,43 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - *What waits for a name has its own share of the room* (`parked::NAMELESS_MAX`, `NAMELESS_PER_TARGET`), for anything can name a node that is not there; and an
     answer to a sender that names no process is not held at all, or one socket takes the room of a node's own signals.
   - *A frame draws no question*: a sender that names no process is answered without one, or made-up senders would flood the fleet.
+- **A node keeps an eighth of `max_connections` for its members** (`InboundLinks`, `mycelium-core/src/bounds.rs`). An inbound
+  connection is classed by what it has carried (`framing::carried`): nothing, calls to this node only, or a member's frames.
+  When the last eighth is taken the idlest of the second class is asked to leave, and a caller accepted into it leaves after its first
+  call: this side shuts its sending half and reads on
+  for a second at most, so a call under way is served; the caller's writer sees a close and dials again. The certificate
+  record that opens every connection under TLS, and the `Ping` a writer dials with, say nothing of the class: counted as a
+  member's, they would leave no caller to choose. A close after `LIVED` (250 ms) is never a *quick* one, or a caller asked
+  twice in a backoff's time would take a node that is there for gone.
+- **A node's own call goes straight to its target, in the forwarding set or not** (#1194; `ForwardHint::{Own, Reply}`,
+  `src/agent/tasks.rs`). Past about nine nodes a newcomer is in nobody's set until a health tick, and a call left to relays ended with
+  them as duplicates, counted by no door. One road: the link, or the flood when none may be opened, never both.
+  - **One door decides whom a link may be opened to** (`Calls::may_open`, `outbound::Known`): a gateway client names targets, and a
+    request's `sender` is unauthenticated. Every call passes it, whichever route brought the target.
+  - **Three doors send replies and must all say so** (`ops::emit_reply`): `rpc::respond`, `bulk_serve`, the gateway's `rpc/respond`.
+    Sent as any signal, a reply to a newcomer is lost.
+  - **For a member outside the set, what the writer has not written goes to the relays** (`Calls::is_outside`), whether this process
+    reached it before or not: a call that finds no link floods, so nothing is concluded from a dial that fails, and `found_gone`
+    is never set. Having met it is no reason to wait: one ping-back at the join is a meeting, and then a peer that refused this node
+    alone lost it every call for half a minute and more. What is given up was never written, and one task does both. **It names
+    its process** (`Calls::may_be_relayed`), or stays for the next dial: the shard names a call on the straight road too where its writer may
+    have to give it up (`Calls::may_need_relays`).
+  - **In the set the call waits**, as #746 has it: a peer that restarts is there again at the next dial, and no relay reaches it sooner. Except to a host that answers no dial and that
+    this process has never reached (`Calls::is_silent_stranger`); a slow TLS handshake is a peer that is there.
+  - **A refusal is also what a fleet's start looks like**: a configured node nobody has heard from is out of the set after a health
+    tick, and no relay reaches it. Its calls wait (the first call after its start was lost in 13 runs of 13).
+  - Test a join at twelve nodes and more: below nine every node is in every set.
+- **`busy` is a negative, so it is said only where nothing took the call** (`mycelium_core::busy`). `SignalHandlers::deliver` returns `true` if each
+  receiver that bears work was full; a tap's copy is no work. A new place that drops a call for want of room calls `busy::refuse`, **before** anything of it
+  has begun. The caller sends again on it, so under `[tls]` it is signed; never map an unsigned word, or a timeout, to it. A later copy of an
+  envelope that ends in `busy` says nothing of the copies before (`gateway_caller::Copies`).
+  - *It names a frame, never a correlation nonce that a frame merely holds.* A call's frame has its correlation nonce as its own (`busy::correlation_nonce`), and a
+    process takes one frame of a nonce: what else comes under it is a duplicate. Before, a relay that knew a call's nonce had the callee sign that the running
+    call had not run. **A new way to send a call gives its frame that nonce**, or it is never told `busy`. Believed for `BELIEVED_FOR`, half the
+    seen-set's least memory (`seen::AT_LEAST_MS`, a floor under any flood and setting; asserted at compile time).
+  - *The seen-set's clock is monotonic and its own* (`seen::now_ms`). Marked with the HLC's last value, which stands still on a quiet node, and judged by the wall clock,
+    a nonce was old when it came: a tick or a flood had it forgotten at once, and a second frame of it ran the call again.
+  - *Where several servers are each given a call* (`bulk_serve`), one that has no room speaks only when all have read it and none took it.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off
@@ -930,8 +980,8 @@ writers also stop. A tombstone built after the signal is not delivered. So **eve
 its own id is tombstoned by the sweep, before the flush**: `cap/{self}/`, `req/{self}/`, `sys/load/{self}/…`,
 `cap/{self}/locality/self`, and `svc/`, `tools/`, `gcap/` keys ending `/{self}`. A new soft-state family (a new
 caller of `run_kv_persist_task`, or a task that tombstones on exit) adds itself to the sweep, or a peer keeps routing
-to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (ownership is not readable from the
-key), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
+to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (the fleet's, not its
+definer's: `run_kv_persist_task_kept`, where only the handle's `KeptKey`, dropped before the gate closes, withdraws), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
 shutdown closes `CoreCtx::soft_state_gate` before it sweeps, and every re-assert of a swept family writes through
 `soft_state_gate.write(..)`, so no tick between the sweep and the signal can write a swept key live again. A new
 periodic writer of a swept family goes through the gate too. (Without it, #627's review measured 20/20 shutdowns
@@ -1048,7 +1098,7 @@ interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/c
 
 **A deadline comes from the envelope that was decided, never from the call that heard of it (#882).** A later proposal of
 one value can commit an earlier one's envelope: phase 1 must carry it, and its window comes with it. A holder that counts
-from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`) is the one rule, for a
+from its own call outlives the lease every reader judges by. `lease_deadline` (`src/consensus.rs`; a group's consumer waits for its two ends as two bounds, so that it replays) is the one rule, for a
 lock's guard (`Acquiring::deadline`), a `Leadership` and the log-group consumer's claim (#1201). It reads the monotonic clock
 before the wall clock. The elect route answers a duration counted from the request's arrival, so a client that adds it to the moment it
 sent the request is early by the network's delay, and never late.
@@ -1204,7 +1254,7 @@ an older HLC than the local clock at snapshot time yet is accepted and WAL-appen
 snapshot — the filter dropped it on restart even for a key the snapshot lacked (anti-entropy
 would repair it from peers eventually; a single node or a cold cluster restart lost it). Every
 record is now replayed through `apply_fn` = `apply_and_notify`, whose LWW lets the snapshot's newer
-entry win on its own. `KvSnapshot::snapshot_hlc` stays on disk, informational only.
+entry win on its own. The snapshot's HLC stays on disk, in its first frame, informational only.
 
 **4. The startup snapshot repairs the WAL's torn tail before the first acknowledged append, and the
 WAL has one owner** (realignment repairs R2, 2026-10-04; the external review's F01). `replay` applies
@@ -1212,7 +1262,7 @@ the good prefix of a torn `wal.bin` and *leaves the tail on disk*; what removes 
 `GossipAgent::start` triggers before the handle is installed (`lifecycle.rs`), whose step 4 truncates
 the WAL. So the node binary never appends behind a torn frame — **unless that snapshot fails**, which
 used to be discarded (`let _ =`) and is now a refusal at `start()` by name (or a warning under
-`on_unreadable = "quarantine"`). A trailing 1–3-byte length prefix is `WalEnd::Torn`, not `Clean`.
+`on_unreadable = "quarantine"`). A part of a header is `WalEnd::Torn`, not `Clean`; so is a hole among writes behind the last sync, which each frame says of itself (`persistence::Tail`, `frames::HEADER`).
 `start()` also takes `OwnershipLock` on `wal.bin.lock` before replay and hands it to the **writer
 task** (`WalHandle::hold_ownership`), which holds it until it exits — at `shutdown()`, which now stops
 the writer last, or when the handle drops — so two agents on one `base_path`/node id cannot share a
@@ -1277,7 +1327,10 @@ ever and the three callers discarding the error unlogged; a failed snapshot is n
 `persistence` mark alone against the fleet's freshness bound (`opaque_freshness_ms`, two
 health-check intervals, the static interval) — a requirement's or the governor's mark is a
 transition its owner lowers, so `is_self_opaque` still reads those unaged and agrees with
-`CapabilityHandle::is_opaque` (the adversarial review of #584). The writer's refusing state is on
+`CapabilityHandle::is_opaque` (the adversarial review of #584). **A peer does age them, so whoever holds a mark
+stamps it again** (`opacity::mark_renewal_ms`: a third of the shortest bound the library's readers use) — a new holder
+of a `sys/load/{self}/…` mark renews it too, through `write_mark` or `HeldKey::reassert`, or a node still full reads as
+free at its peers (`src/full_mark_tests.rs`). The writer's refusing state is on
 `/health` (`persistence.wal_refusing_appends`) and in `gossip_wal_appends_refused_total`. Pins: `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`
 (`spawn_wal_writer_with_fault`, the WAL's `open_with_fault`),
 `a_failed_snapshot_lowers_the_self_opacity_mark_and_the_next_timer_snapshot_runs`,
@@ -1316,8 +1369,8 @@ acknowledgement proves — and does not — is inventoried site by site in
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
 **regression floor** pins today's meanings (`floor_a_commit_with_no_persistence_reads_not_configured`, which replaced the pin on `persisted: true` in 3.0.0, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
-`golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
-`snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path
+`golden_fixture_replays_every_on_disk_format_of_this_major`) pin that every `wal.bin` /
+`snapshot.bin` of this major still replays: one family, `kv-frames-1`. That of 1.0 to 2.x, `fixint-v1`, is refused by name. Persist-first on the strong path
 (PR 3) is admissible **only** because invariant 2 holds; the two regression tests above are its pin.
 
 **An ack is a durability claim — at the `WalHandle` level.** `append` (Flush), `append_sync`,

@@ -36,7 +36,7 @@ This feature is turned on in code.
   (`grant:read`), `POST /gateway/grants/{agent}/{request}` (`grant:issue` or `grant:relay`) with
   `{"decision": "issue"|"refuse", "ttl_secs", "reason", "signed"}`, the decider's signature naming the block (the
   block is the request record's tool, resource, digest and expiry; a decision naming none is `403
-  decision_names_nothing` by default, below), and `POST /gateway/grants/{agent}/{request}/revoke`
+  decision_names_nothing`, below), and `POST /gateway/grants/{agent}/{request}/revoke`
   (the same scopes) with `{"reason", "signed"}` at the node that issued. `GET /gateway/grants/issued/{request}` (`grant:read`,
   [`gw_grants_issued`](../../src/agent/http/grants.rs)) is what a supervisor reads before that: for each holder with this
   request, the state this node can vouch for and the grant it signed, with the arguments of the request's record. **It shows every
@@ -82,7 +82,7 @@ This feature is turned on in code.
   client proves possession with its client-certificate key: an execution authority attached to the node is fed each
   client principal's current key, replaced only by a newer issuance
   ([`SharedExternalIssuers`](../../src/knowledge/issuer.rs)). A client key verifies a possession proof and nothing
-  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` and `verify_signed_by` read configured keys only). The
+  else — no mandate, checkpoint, cohort declaration or removal (`verify_record_by` reads configured keys only). The
   issue signs the resource it evaluated into the grant (`bound:resource:{resource}`,
   [`grant_resource`](../../src/mandate/grant.rs)), and the revocation evaluates that one — `tool:{tool}@{provider}`
   for a client, the provider resolved at request time — so revoking needs no live provider — and the issuing node revokes it after a `rotate_identity` too, since the record
@@ -172,9 +172,8 @@ This feature is turned on in code.
     - refuses a consent decider's issue or refusal with no block `decision_shown_missing`, a block with no grade `400
       decision_shown_ungraded`, a block on a revocation `400 decision_shown_on_revoke` (a revocation names the grant at
       its path), and a signed body with `shown` beside `signed` `400 bad_request`;
-    - refuses a service's issue or refusal **naming nothing** `403 decision_names_nothing`, unless the
-      gateway sets `gateway_accept_unnamed_decisions` — one release only, each one answered counted (`/stats`
-      `grant_decisions_unnamed`, `mycelium_gateway_decisions_unnamed_total{decision}`; `deprecations.md` §123).
+    - refuses a service's issue or refusal **naming nothing** `403 decision_names_nothing`: the answer says what is
+      missing, and no setting admits one.
 
     So a member who rewrites the request record after the decider read it no longer moves the decision onto another
     tool, resource, digest or expiry (#813's review, F1, the rewrite half). **The provider is unchanged, and trusts the
@@ -224,8 +223,7 @@ This feature is turned on in code.
       at it, so no earlier process minted that id and no member wrote one for an earlier process to answer); this
       process recorded the request when it minted it (in memory, never the KV); the decision's signed `shown` block
       names exactly what was minted, not the KV record a member can rewrite; and it was signed no earlier than the
-      mint less the drift bound ahead. An unnamed signed decision (`gateway_accept_unnamed_decisions`) names nothing to
-      compare and stays fenced. The memory holds at most 4 096 minted requests; past that, after the expired are
+      mint less the drift bound ahead. The memory holds at most 4 096 minted requests; past that, after the expired are
       pruned, a request is not recorded and stays fenced (`minted_unrecorded`); `minted` is its size. **Not built:** a
       request created on another node (a node agent on a member, decided at this gateway) is not this process's, and
       stays fenced for the drift bound after the gateway's start where it cannot remember — such a gateway needs
@@ -252,8 +250,7 @@ This feature is turned on in code.
       (`journal_undecoded`), and raises the start fence.
   - From the SDKs: `grant_decide(record, decision, …, signer=…)` / `grantDecide(record, decision, { signer })`, the
     record as `grants_pending()` / `grantsPending()` lists it or the stream reports it, naming its block
-    (`shown_from_record` / `shownFromRecord`); the ids-only form is kept for one release, deprecated (a gateway after
-    I7-S refuses it by default). `grant_revoke(…, signer=…)` / `grantRevoke(…, { signer })` are unchanged: a
+    (`shown_from_record` / `shownFromRecord`). `grant_revoke(…, signer=…)` / `grantRevoke(…, { signer })` are unchanged: a
     revocation names no block. The node is read from `GET /health` unless given. `ClientSigner.sign_grant_decision(…,
     shown=…)` / `signGrantDecision(…, { shown })` and Rust's `ClientSigner::sign_grant_decision_naming` /
     `sign_grant_decision_naming` sign alone. `tests/fixtures/decision/vector.json` pins the message and the signature
@@ -268,7 +265,7 @@ This feature is turned on in code.
     in [`src/agent/grant_shown_tests.rs`](../../src/agent/grant_shown_tests.rs):
     `a_record_another_member_rewrote_after_the_decider_read_it_is_refused_naming_the_field` (a second member rewrites
     each field over gossip), `a_record_that_disagrees_with_itself_is_refused_whoever_carries_it` and
-    `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out` and
+    `a_decision_naming_nothing_is_refused_and_told_what_is_missing` and
     `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; the vector's
     `the_shown_decision_vector_is_the_same_in_every_language`; I7-S's second PR's in
     [`src/agent/grant_spent_tests.rs`](../../src/agent/grant_spent_tests.rs):

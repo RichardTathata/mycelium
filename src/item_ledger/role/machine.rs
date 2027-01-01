@@ -151,11 +151,11 @@ pub enum Input<B> {
 pub struct Look {
     /// Every other node whose advertisement counts now, and how often it has been seen to be written.
     pub others: Vec<(NodeId, Claim, u64)>,
-    /// Another node was heard in this run, or there is none to hear ([`election::has_peers`](crate::election::has_peers)).
+    /// Another node was heard in this run, or there is none to hear (`election::has_peers`).
     pub heard: bool,
     /// There is none to hear.
     pub alone: bool,
-    /// How long a first view has to settle, as things are now ([`election::settle`](crate::election::settle)).
+    /// How long a first view has to settle, as things are now (`election::settle`).
     pub settle_ms: u64,
     /// This node finds its own advertisement, of its present life. If not, that it sees nobody says nothing.
     pub sees_itself: bool,
@@ -180,6 +180,9 @@ pub enum Effect<B> {
     /// store runs too, the longer one counts.
     Lease(Lease),
     Warn(Warning),
+    /// Something was said that may open this store. Read the messages that wait, and then look at once: **a store that fills opens in a look
+    /// alone**, for another may serve by now, and have said so.
+    Look,
 }
 
 /// Whether callers are served.
@@ -830,8 +833,10 @@ impl<B: Body> Machine<B> {
         let seen: Vec<NodeId> = self.view.iter().map(|(n, _)| n.clone()).collect();
         let Role::Filling(fill) = &mut self.role else { return };
         let late = here.now_ms >= fill.limit_ms(self.config.hurry);
-        let silent: Vec<NodeId> = fill.asked.iter().filter(|(_, a)| !a.1).map(|(n, _)| n.clone()).collect();
-        fill.asked.clear(); // the answers to an earlier look's question are of an earlier view
+        let (confirmed, silent): (Vec<_>, Vec<_>) = fill.asked.iter().map(|(n, a)| (n.clone(), a.1)).partition(|(_, yes)| *yes);
+        let names = |nodes: Vec<(NodeId, bool)>| nodes.into_iter().map(|(n, _)| n).collect::<Vec<NodeId>>();
+        let (confirmed, silent) = (names(confirmed), names(silent));
+        fill.asked.clear(); // what was answered counts in this look, and not in a later one
         if let Some(first) = &mut fill.first {
             if !first.ready(ms(here.now_ms - fill.since_ms), ms(look.settle_ms), look.heard, seen) {
                 return;
@@ -841,7 +846,7 @@ impl<B: Body> Machine<B> {
         // the limit first: one that has ended may not answer the last question either
         let mut missing = self.waiting_for();
         if !late && self.all_have_ended(here) {
-            return self.ask_once_more(here, out);
+            return self.open(here, confirmed, out);
         }
         if late {
             missing.extend(silent.into_iter().filter(|n| !missing.contains(n)).collect::<Vec<_>>());
@@ -889,11 +894,16 @@ impl<B: Body> Machine<B> {
         true
     }
 
-    /// They have said so in an advertisement or a message of some moment. Before the doors open each says it once more.
-    fn ask_once_more(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
+    /// They have said so in an advertisement or a message of some moment. Before the doors open each says it once more: those of
+    /// `confirmed` have, since the last look.
+    fn open(&mut self, here: &Here<'_, B>, confirmed: Vec<NodeId>, out: &mut Vec<Effect<B>>) {
         let history = matches!(&self.role, Role::Filling(f) if f.history);
         let mirrors: Vec<NodeId> = self.view.iter().filter(|(_, c)| c.stand == Stand::Mirror && may_know_more(c, history)).map(|(n, _)| n.clone()).collect();
-        if mirrors.is_empty() {
+        if mirrors.iter().all(|m| confirmed.contains(m)) {
+            let looks = self.looks;
+            confirmed.iter().for_each(|n| self.compared.set(n, looks));
+            self.gave_all.extend(confirmed.into_iter().filter(|n| self.view.get(n).is_some_and(|c| c.whole)));
+            self.lacks = None;
             return self.serve(here, out);
         }
         let claim = self.claim(here);
@@ -1304,13 +1314,11 @@ impl<B: Body> Machine<B> {
         out.push(Effect::Send { call: self.next, to, request: Request::State { claim, list: true }, wait_ms: self.config.wait_ms });
     }
 
-    /// A mirror says that its pass is over. If it was the last one, the doors can open without waiting for a look.
+    /// A mirror says that its pass is over. If it was the last one, the next look is not waited for.
     fn told_of_an_end(&mut self, here: &Here<'_, B>, out: &mut Vec<Effect<B>>) {
         let ready = matches!(&self.role, Role::Filling(f) if f.first.is_none() && f.asked.iter().next().is_none());
-        let mine = self.claim(here);
-        let better = self.best(Stand::Filling).is_some_and(|(n, c)| stands_before(&self.config.ring, (&n, &c), (&self.config.node, &mine)));
-        if ready && !better && self.hurt.is_none() && self.best(Stand::Serving).is_none() && self.all_have_ended(here) {
-            self.ask_once_more(here, out);
+        if ready && self.hurt.is_none() && self.all_have_ended(here) {
+            out.push(Effect::Look);
         }
     }
 
@@ -1418,6 +1426,12 @@ impl<B: Body> Machine<B> {
                 if matches!(to, To::ServingCopy) { self.serving_went(here, went, out) } else { self.mirror_went(here, went, out) }
             }
             To::List => {
+                // to another question than the last one: a mirror whose pass is not over, or not any more. Whose answer came first is not known.
+                if let (Role::Filling(fill), Some(Reply::State { claim, .. })) = (&mut self.role, &reply)
+                    && !claim.has_ended(&self.config.node, here.ids.term())
+                {
+                    fill.asked.clear(); // the next look asks again
+                }
                 let looks = self.looks;
                 let mut gone = None;
                 if let Some((node, list)) = self.lists.iter_mut().find(|(_, l)| l.is_waiting_for(id)) {
@@ -1444,7 +1458,7 @@ impl<B: Body> Machine<B> {
     }
 
     fn mirror_confirmed(&mut self, here: &Here<'_, B>, id: u64, reply: Option<Reply<B>>, out: &mut Vec<Effect<B>>) {
-        let (term, looks) = (here.ids.term(), self.looks);
+        let term = here.ids.term();
         let Role::Filling(fill) = &mut self.role else { return };
         let yes = matches!(&reply, Some(Reply::State { claim, .. }) if claim.has_ended(&self.config.node, term));
         if !yes || !here.log_accepts {
@@ -1452,17 +1466,7 @@ impl<B: Body> Machine<B> {
         }
         fill.asked.iter_mut().filter(|(_, a)| a.0 == id).for_each(|(_, a)| *a = (id, true));
         if fill.asked.iter().all(|(_, a)| a.1) {
-            // one that knows more may have come into sight since they were asked
-            if !self.all_have_ended(here) {
-                let Role::Filling(fill) = &mut self.role else { return };
-                return fill.asked.clear();
-            }
-            let Role::Filling(fill) = &self.role else { return };
-            let nodes: Vec<NodeId> = fill.asked.iter().map(|(n, _)| n.clone()).collect();
-            nodes.iter().for_each(|n| self.compared.set(n, looks));
-            self.gave_all.extend(nodes.into_iter().filter(|n| self.view.get(n).is_some_and(|c| c.whole)));
-            self.lacks = None;
-            self.serve(here, out);
+            out.push(Effect::Look); // one that knows more, or that serves, may have come into sight since they were asked
         }
     }
 

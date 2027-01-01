@@ -52,9 +52,8 @@
 //! - **Wall-clock forward jump.** Accepted unconditionally:
 //!   `next.phys = max(prev.phys, wall_now_ms)` will jump the HLC ahead.
 //!   Correctness for causal happens-before is unaffected. The
-//!   `crate::seen` TTL eviction is keyed by `physical_ms`; a large
-//!   forward jump can briefly age out the entire seen-set, allowing one
-//!   round of duplicate admissions until the seen-set repopulates.
+//!   seen-set has a clock of its own (`crate::seen::now_ms`), which a
+//!   jump of this one does not move.
 //!
 //! - **Wall-clock backward jump.** `prev.phys` wins via `max`, so the HLC
 //!   never goes backwards. Subsequent `wall_now_ms` reads return values

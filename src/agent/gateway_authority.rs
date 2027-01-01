@@ -1212,6 +1212,14 @@ impl ExecutionAuthority {
         (self.state.lock().unwrap_or_else(|e| e.into_inner()).gate.freshness().freshness_ms / 20).clamp(100, 5_000)
     }
 
+    /// [`sweep`](Self::sweep) at every [`sweep_interval_ms`](Self::sweep_interval_ms), for as long as it is polled.
+    pub(crate) async fn keep_sweeping<M: Into<Moment>>(&self, now: impl Fn() -> M) {
+        loop {
+            mycelium_core::sim_seam::sleep_ms("authority/sweep", self.sweep_interval_ms()).await;
+            self.sweep(now());
+        }
+    }
+
     /// Stop records of cancelled work (the newest `1024`), for measuring T_drain with
     /// [`drain_report`](crate::mandate::authority::drain_report).
     pub fn stop_records(&self) -> Vec<crate::mandate::authority::StopRecord> {
@@ -2002,6 +2010,83 @@ pub(crate) mod tests {
         assert!(claim(), "and is, when the grant has ended");
     }
 
+    /// **Work whose right ends stops within the bound its class declares**, whatever the moment between two sweeps at which the right ends, and
+    /// whether it is revoked or runs out. For two classes, whose bounds are far apart: the one that is swept seldom takes longer than the other's
+    /// bound, so neither bound holds for both. On a paused clock, as the node's own loop sweeps: a machine that stands still changes nothing here.
+    /// The work takes all the time it declared to stop and to confirm it. Seen failing with the loop waiting two intervals instead of one.
+    #[tokio::test(start_paused = true)]
+    async fn work_stops_within_its_own_classs_bound_and_not_within_anothers() {
+        use crate::mandate::authority::{drain_report, Continuation, DrainBound, StopContract};
+        use std::sync::Arc;
+        const SKEW: u64 = 10;
+        const TO_STOP: u64 = 50;
+        const TO_CONFIRM: u64 = 50;
+        let (key, holder) = keys();
+        let mut classes = Vec::new();
+        for freshness in [
+            FreshnessPolicy { freshness_ms: 2_000, interval_ms: 1_000, delivery_ms: 500 },
+            FreshnessPolicy { freshness_ms: 40_000, interval_ms: 20_000, delivery_ms: 5_000 },
+        ] {
+            let (mut longest, mut bound) = (0, 0);
+            for (revoked, phase) in (0..40u64).flat_map(|n| [(true, n), (false, n)]) {
+                let began = tokio::time::Instant::now();
+                let now = move || 1_000_000 + began.elapsed().as_millis() as u64;
+                let mut table = EntitlementTable::new();
+                table.entitle("depot", PrincipalId::new("operator:acme").unwrap());
+                let clock = ClockModel { skew_ms: SKEW };
+                let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, clock, freshness).unwrap();
+                let p = Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(table), external(&key, &holder)));
+                let every = p.sweep_interval_ms();
+                let class = StopContract {
+                    continuation: Continuation::ReauthorizeAt { interval_ms: every },
+                    cancellation_latency_ms: Some(TO_STOP),
+                    confirmation_latency_ms: Some(TO_CONFIRM),
+                };
+                let DrainBound::Bounded(ms) = class.drain_bound(clock, 0) else { panic!("this class has a bound") };
+                bound = ms;
+                let said = |seq, terms: &[&str]| {
+                    let c = RevocationCheckpoint {
+                        authority: PrincipalId::new("operator:acme").unwrap(),
+                        scope: "depot".into(),
+                        seq,
+                        issued_at_ms: now(),
+                        revoked: terms.iter().map(|t| TermId::new(t).unwrap()).collect(),
+                    };
+                    let members = HashMap::<NodeId, MemberKeys>::new();
+                    p.offer_checkpoint(&crate::mandate::test_sign::checkpoint(&key, c, FLEET), now(), Some(FLEET), &members)
+                };
+                assert_eq!(said(1, &[]), crate::mandate::authority::CheckpointOffer::Accepted);
+                // The right ends somewhere in the fourth or the fifth interval, `phase` twentieths in: over two, so that a loop that skips
+                // every other sweep is found out.
+                let ends = now() + 3 * every + phase * every / 20 + 1;
+                let m = mandate(1, if revoked { ends + 600_000 } else { ends });
+                let guard = p.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m), u64::MAX), Arc::new(now));
+                let work = tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(0)).await;
+                    guard.stop_asked().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_STOP)).await;
+                    guard.cancelled().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(TO_CONFIRM)).await;
+                });
+                let sweeper = tokio::spawn({ let p = Arc::clone(&p); async move { p.keep_sweeping(now).await } });
+                tokio::time::sleep(std::time::Duration::from_millis(ends - now())).await;
+                assert_eq!((p.running_count(), p.stop_records().len()), (1, 0), "it runs while its right does");
+                if revoked {
+                    assert_eq!(said(2, &["t1"]), crate::mandate::authority::CheckpointOffer::Accepted);
+                }
+                tokio::time::timeout(std::time::Duration::from_secs(60), work).await.expect("the work was stopped").unwrap();
+                sweeper.abort();
+                let report = drain_report(ends, &[], &p.stop_records());
+                let took = report.t_drain_confirmed_ms.expect("a confirmed stop");
+                assert!(took <= bound, "swept every {every} ms, revoked {revoked}, phase {phase}: stopped after {took} ms, the bound is {bound} ms");
+                longest = longest.max(took);
+            }
+            classes.push((longest, bound));
+        }
+        let [(_, often), (seldom, _)] = classes[..] else { panic!("two classes") };
+        assert!(seldom > often, "the class that is swept seldom took {seldom} ms at most, within the other's bound of {often} ms");
+    }
+
     pub(crate) fn mandate(epoch: u64, until: u64) -> Mandate {
         Mandate {
             holder: PrincipalId::new(CALLER).unwrap(),
@@ -2135,7 +2220,7 @@ pub(crate) mod tests {
     /// old key is refused at the authority — **whatever order the feeds arrive in** (an older issuance fed after the
     /// newer is not written back). The same key fed as a client key for the grant's *authority* signs no checkpoint
     /// and establishes no grant: a client is never an issuer. Seen failing first, one build per plant: the set's
-    /// replacement ignoring issuance (*SUPERSEDED*: the old key, fed last, verified), and `verify_signed_by` reading
+    /// replacement ignoring issuance (*SUPERSEDED*: the old key, fed last, verified), and `verify_record_by` reading
     /// client keys (*ISSUER*: the client-signed checkpoint was accepted).
     #[test]
     fn a_client_key_proves_possession_only_and_a_superseded_one_never_returns() {

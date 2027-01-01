@@ -187,7 +187,7 @@ async fn a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key() {
     let ghost = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x33; 32]);
     let key = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&key, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&key)));
+    let proof = super::helpers::encode_identity_proof(&key, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&key)));
     let put = |path: String, value: Vec<u8>| { let _ = a.kv().set(path, value); };
     put(format!("sys/identity-signed/{ghost}"), super::helpers::encode_sealed_identity(&key, &proof));
     put(format!("sys/identity-proof/{ghost}"), proof);
@@ -266,24 +266,21 @@ async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
     let ic = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x35; 32]);
     let vk = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&vk, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&vk)));
+    let proof = super::helpers::encode_identity_proof(&vk, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&vk)));
     let _ = b.kv().set(format!("sys/identity-signed/{ic}"), super::helpers::encode_sealed_identity(&vk, &proof));
     let held = within(20, || a.task_ctx.peer_keys.pin().get(&ic).is_some_and(|k| k.contains(&vk))).await;
 
     let update = crate::framing::make_gossip_update(&ic, 1, "by-c".into(), bytes::Bytes::from_static(b"v"), false, &b.task_ctx.hlc);
     let nonce = update.nonce;
-    let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&update)));
-    let (mut lo, mut hi) = ([0u8; 32], [0u8; 32]);
-    lo.copy_from_slice(&sig[..32]);
-    hi.copy_from_slice(&sig[32..]);
-    let frame = crate::framing::WireMessage::SignedData { update, signer: ic.id_hash(), signature: (lo, hi) };
+    let signature = mycelium_core::unenveloped::sign_kv_update(&sk, &update);
+    let frame = crate::framing::WireMessage::SignedData { update, signer: ic.id_hash(), signature };
     let send = || crate::framing::dispatch_gossip_try_send(&b.task_ctx.gossip_txs, frame.clone(), ib.id_hash(), crate::framing::ForwardHint::All, &b.task_ctx.kv_state.dropped_frames);
     send();
     let _ = b.kv().set("fence".to_string(), b"v".to_vec());
     let fenced = within(20, || a.kv().get("fence").is_some()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let refused = a.kv().get("by-c").is_none();
-    let (counted, marked) = (refused_as_revoked(&a), a.task_ctx.seen.contains(nonce));
+    let (counted, marked) = (refused_as_revoked(&a), a.task_ctx.seen.contains(a.task_ctx.seen.signed_entry(nonce, ic.id_hash(), &signature)));
     #[cfg(feature = "compliance")]
     let said = a.knowledge_member_keys().get(&ic).cloned().unwrap_or_default();
 
@@ -317,7 +314,7 @@ async fn a_sealed_identity_under_an_unjudged_key_is_refused_and_not_as_revoked()
     let met = within(20, || !b.trusted_identity_keys(&ia).is_empty() && !a.peers().is_empty()).await;
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x34; 32]);
     let key = sk.verifying_key().to_bytes();
-    let proof = super::helpers::encode_identity_proof(&key, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&key)));
+    let proof = super::helpers::encode_identity_proof(&key, &mycelium_core::unenveloped::sign_identity_history(&sk, &super::helpers::parse_identity_keys(&key)));
     let sealed = super::helpers::encode_sealed_identity(&key, &proof);
     let bounds = &b.task_ctx.transport_bounds;
     let mut seen = Vec::new();
@@ -492,16 +489,14 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
         let vk = sk.verifying_key().to_bytes();
         let u = crate::framing::make_gossip_update_stamped(&ix, 3, "again/x".into(), bytes::Bytes::from_static(b"v"), false, b.task_ctx.hlc.tick());
-        let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)));
-        let nonce = u.nonce;
-        let signature = (sig[..32].try_into().unwrap(), sig[32..].try_into().unwrap());
+        let (nonce, signature) = (u.nonce, mycelium_core::unenveloped::sign_kv_update(&sk, &u));
         let write = mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::SignedData { signer: ix.id_hash(), update: u, signature });
         let send = |frame: bytes::Bytes| {
             let _ = b.peer_writers.pin().get(&ia).expect("a writer").tx.try_send_counted("test", frame);
         };
         send(write.clone());
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let marked = a.task_ctx.seen.contains(nonce);
+        let marked = a.task_ctx.seen.contains(a.task_ctx.seen.signed_entry(nonce, ix.id_hash(), &signature));
         let record = crate::test_util::certified(&dir.join("tls"), &ix, vk);
         let mut r = crate::framing::make_gossip_update_stamped(&ix, 1, super::revocation::cert_record_key(&ix, &vk).into(), record.into(), false, b.task_ctx.hlc.tick());
         r.sender = ix.id_hash();
@@ -748,43 +743,46 @@ async fn call_for_alice(g: &GossipAgent, to: &NodeId, kind: &'static str, within
     }
 }
 
-/// **A gateway's first call to a provider that has just joined is served** (#753). The provider joins through a third node,
+/// **A gateway's first call to a provider that has just joined is served** (#753), with SWIM and without. The provider joins through a third node,
 /// and the gateway calls the moment it knows it for one it may send to: the call can cross the third node before the
-/// provider has pulled the gateway's certificate record.
+/// provider has pulled the gateway's certificate record, and the third node has to have listed the provider by then, or nobody knows a way to it.
 ///
-/// Seen failing first: refused `unknown_signer` in about half the rounds.
+/// Seen failing first: refused `unknown_signer` in about half the rounds; and lost, where the third node listed the provider at SWIM's next period only.
 #[cfg(feature = "gateway")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gateways_first_call_to_a_provider_that_has_just_joined_is_served() {
-    let dir = fresh("first-call");
-    let mk = |boot: Vec<NodeId>| {
-        let (id, mut cfg) = over(&dir.join("tls"));
-        cfg.bootstrap_peers = boot;
-        cfg.reconnect_backoff_secs = 1;
-        (id.clone(), GossipAgent::new(id, cfg))
-    };
-    let (ir, r) = mk(vec![]);
-    let (_, g) = mk(vec![ir.clone()]);
-    r.start().await.unwrap();
-    g.start().await.unwrap();
-    let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
-    let mut answers = Vec::new();
-    let mut joined = Vec::new();
-    for _ in 0..6 {
-        let (ip, p) = mk(vec![ir.clone()]);
-        let ran = serve_counted(&p, "first.call", b"served");
-        p.start().await.unwrap();
-        let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
-        let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
-        answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
-        joined.push(p);
+    for swim in [true, false] {
+        let dir = fresh("first-call");
+        let mk = |boot: Vec<NodeId>| {
+            let (id, mut cfg) = over(&dir.join("tls"));
+            cfg.bootstrap_peers = boot;
+            cfg.reconnect_backoff_secs = 1;
+            cfg.swim_failure_detector = swim;
+            (id.clone(), GossipAgent::new(id, cfg))
+        };
+        let (ir, r) = mk(vec![]);
+        let (_, g) = mk(vec![ir.clone()]);
+        r.start().await.unwrap();
+        g.start().await.unwrap();
+        let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
+        let mut answers = Vec::new();
+        let mut joined = Vec::new();
+        for _ in 0..6 {
+            let (ip, p) = mk(vec![ir.clone()]);
+            let ran = serve_counted(&p, "first.call", b"served");
+            p.start().await.unwrap();
+            let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
+            let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
+            answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
+            joined.push(p);
+        }
+        for n in joined.into_iter().chain([g, r]) {
+            n.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(met, "setup");
+        assert_eq!(answers, vec![(true, "served".to_string(), 1); 6], "SWIM {swim}");
     }
-    for n in joined.into_iter().chain([g, r]) {
-        n.shutdown().await;
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(met, "setup");
-    assert_eq!(answers, vec![(true, "served".to_string(), 1); 6]);
 }
 
 /// **What sending a call again may do, and what it may not** (#753). A provider that comes to trust the gateway's key a

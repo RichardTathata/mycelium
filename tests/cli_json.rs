@@ -6,7 +6,8 @@
 //! `${CA}`, `${OUT}` and `${GATEWAY}` inside a string are replaced by this run's CA directory, output directory and
 //! gateway URL before the string is compared exactly; `"<sha256>"` is 64 lowercase hex characters (a fingerprint of a
 //! freshly generated key, cross-checked against `tls pin` by the test); `"<contains:TEXT>"` is a string holding `TEXT`;
-//! `"<days>"` is a whole number of days above 0, and `"<ms>"` a time in the last hour, ms since 1970.
+//! `"<days>"` is a whole number of days above 0, `"<ms>"` a time in the last hour, ms since 1970, and
+//! `"<a year>"` and `"<ten years>"` one as far ahead, which is how long a certificate and a CA last.
 //! Every other value, and every object's set of keys and every array's length, must be equal: a key added, dropped or
 //! renamed fails here before it surprises a reader.
 #![cfg(feature = "cli")]
@@ -50,6 +51,11 @@ fn matches(want: &Value, got: &Value, at: &str, vars: Vars<'_>) -> Result<(), St
                 Some(at) if at <= now && now - at < 3_600_000 => Ok(()),
                 _ => Err(format!("{at}: {got} is not a time in the last hour")),
             }
+        }
+        (Value::String(w), _) if w == "<a year>" || w == "<ten years>" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            let (days, to_come) = (if w == "<a year>" { 365 } else { 3_652 }, got.as_u64().unwrap_or(0).saturating_sub(now));
+            if (days * 86_400_000 - 3_600_000..=days * 86_400_000).contains(&to_come) { Ok(()) } else { Err(format!("{at}: {got} is not {w} from now")) }
         }
         (Value::String(w), _) if w.starts_with('<') && w.ends_with('>') => {
             let g = got.as_str().ok_or_else(|| format!("{at}: want a string for {w}, got {got}"))?;
@@ -175,12 +181,12 @@ mod tls {
         }
     }
 
-    /// Each private key file in `dirs`, as hex: every block of it whole, its Ed25519 seed and the raw public key that
+    /// Each private key file in `dirs`, as hex: every block of it whole and its Ed25519 seed; and apart from these the raw public key that
     /// derives — the values a leaked key would print as (#767's review, L3).
-    fn key_hexes(dirs: &[&Path]) -> Vec<String> {
+    fn key_hexes(dirs: &[&Path]) -> (Vec<String>, Vec<String>) {
         use base64::Engine as _;
         use ed25519_dalek::pkcs8::DecodePrivateKey as _;
-        let mut out = Vec::new();
+        let (mut out, mut public) = (Vec::new(), Vec::new());
         for dir in dirs {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -193,19 +199,21 @@ mod tls {
                     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
                     if block.starts_with("PRIVATE KEY") {
                         let key = ed25519_dalek::SigningKey::from_pkcs8_der(&bytes).unwrap();
-                        out.extend([hex(&key.to_bytes()), hex(&key.verifying_key().to_bytes())]);
+                        out.push(hex(&key.to_bytes()));
+                        public.push(hex(&key.verifying_key().to_bytes()));
                     }
                     out.push(hex(&bytes));
                 }
             }
         }
         assert!(!out.is_empty(), "the directories hold the keys just written");
-        out
+        (out, public)
     }
 
     /// **No secrets.** A `tls` document names files and fingerprints only: no PEM block of any kind, no line of any
     /// key or certificate file written, no hex form of a key's DER, seed or raw public key, and every string a path, a
-    /// 64-hex fingerprint, or one of the names the command was given.
+    /// 64-hex fingerprint, or one of the names the command was given. **One public key may be there:** a node's, in the `public_key` of
+    /// its certificate under `tls show`, which an operator names to revoke it. No other field, no CA's or client's, and none of a key file.
     fn assert_no_secrets(doc: &Value, raw: &str, dirs: &[&Path], given: &[&str]) {
         assert!(!raw.contains("-----BEGIN") && !raw.contains("PRIVATE KEY"), "a PEM block in the output:\n{raw}");
         for dir in dirs {
@@ -220,8 +228,15 @@ mod tls {
                 }
             }
         }
-        for k in key_hexes(dirs) {
-            assert!(!raw.contains(&k), "a key's hex form is in the output: {k}");
+        let (secret, public) = key_hexes(dirs);
+        for k in secret {
+            assert!(!raw.contains(&k), "a private key's hex form is in the output: {k}");
+        }
+        let shown: Vec<&Value> = doc["files"].as_array().into_iter().flatten().collect();
+        assert!(shown.iter().all(|f| f["kind"] == "node" || f.get("public_key").is_none()), "a public key beside a node's: {raw}");
+        let named = shown.iter().filter_map(|f| f["public_key"].as_str()).fold(raw.to_string(), |raw, k| raw.replacen(&format!("\"public_key\": \"{k}\""), "", 1));
+        for k in public {
+            assert!(!named.contains(&k), "a public key's hex form is in the output: {k}");
         }
         let mut all = Vec::new();
         strings(doc, &mut all);
@@ -926,6 +941,177 @@ mod identity {
         assert_eq!(refused.status.code(), Some(1));
         assert!(err(&refused).contains("Replace it first"), "{}", err(&refused));
     }
+    /// **The emergency, walked once by what the commands print**: a key is stolen, the CA issues a new one over the same files, the node
+    /// restarts, and the old key is called stolen. `tls show` prints the name `--key` takes, `tls issue --force` prints the key it replaces, and
+    /// the file shows the new key from then on: `revoke` says that this is the one in use and sends nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stolen_key_is_replaced_and_revoked_by_what_the_commands_print() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-stolen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ca, out) = (dir.join("ca"), dir.join("node"));
+        let (ca_dir, out_dir) = (ca.display().to_string(), out.display().to_string());
+        let (port, http) = (alloc_port(), alloc_port());
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = format!("http://127.0.0.1:{http}");
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).stdin(std::process::Stdio::null()).output().unwrap()).await.unwrap()
+        };
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        let revoke = async |args: &[&str]| run(&[&["identity", "revoke", "--gateway", &base, "--token", "s3cret"], args].concat()).await;
+        let stem = id.as_str().replace([':', '.'], "_");
+        let cert = out.join(format!("{stem}.cert.pem"));
+        let start = async || {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.http_port = Some(http);
+            cfg.gateway_auth_token = Some("s3cret".into());
+            let mut tls = TlsConfig::default();
+            tls.auto_cert_dir = dir.join("state");
+            tls.ca_cert_pem = Some(ca.join("ca-cert.pem"));
+            tls.cert_pem = Some(cert.clone());
+            tls.key_pem = Some(out.join(format!("{stem}.key.pem")));
+            cfg.tls = Some(tls);
+            cfg.persistence = Some(mycelium::PersistenceConfig::new(dir.join("data")));
+            let agent = GossipAgent::new(id.clone(), cfg);
+            agent.start().await.expect("starts");
+            agent
+        };
+        let issue = ["tls", "issue", "--ca-dir", &ca_dir, "--node", id.as_str(), "--out", &out_dir];
+        // What `tls show` prints as the public key, read as a person would: the first word of that line.
+        let public = |text: &str| text.lines().find_map(|l| l.trim().strip_prefix("public key")).and_then(|l| l.split_whitespace().next()).expect("a public key").to_string();
+        assert!(run(&["tls", "ca", "--out", &ca_dir]).await.status.success());
+        assert!(run(&issue).await.status.success());
+        let cert_path = cert.display().to_string();
+        let (before, as_json) = (stdout(&run(&["tls", "show", &cert_path]).await), run(&["tls", "show", &cert_path, "--format", "json"]).await);
+        let old = public(&before);
+        let old_id = serde_json::from_str::<Value>(&stdout(&as_json)).unwrap()["files"][0]["key_id"].as_str().unwrap().to_string();
+        let agent = start().await;
+        // The new key is issued over the files; until the node restarts it signs with the stolen one.
+        let again = run(&[&issue[..], &["--force"]].concat()).await;
+        let time = ["--stolen-since", "2026-10-14T17:46:40Z"];
+        let not_restarted = revoke(&[&["--key", &old, "--yes"], &time[..]].concat()).await;
+        agent.shutdown().await;
+        let agent = start().await;
+        let new = public(&stdout(&run(&["tls", "show", &cert_path]).await));
+        let the_new_one = revoke(&[&["--key", &new, "--yes"], &time[..]].concat()).await;
+        let a_strangers = revoke(&[&["--key", &"ab".repeat(32), "--yes"], &time[..]].concat()).await;
+        let no_key = revoke(&time).await;
+        let unasked = revoke(&[&["--key", &old], &time[..]].concat()).await;
+        let list = async || stdout(&run(&["identity", "revocations", "--gateway", &base, "--token", "s3cret"]).await);
+        let none_yet = list().await;
+        // By its id, which `tls show` prints as well, in capitals.
+        let said = revoke(&[&["--key", &old_id.to_ascii_uppercase(), "--yes", "--format", "json"], &time[..]].concat()).await;
+        let after = list().await;
+        let once_more: Value = serde_json::from_str(&stdout(&run(&[&issue[..], &["--force", "--format", "json"]].concat()).await)).unwrap();
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        for (what, o) in [("tls issue --force", &again), ("the key in use", &the_new_one), ("no --key", &no_key), ("unasked", &unasked)] {
+            println!("== {what}\n{}{}", stdout(o), err(o));
+        }
+
+        assert_eq!(once_more["replaced_key"].as_str(), Some(&*new));
+        assert_ne!(old, new);
+        assert!(stdout(&again).contains(&format!("it replaces the key {old}")) && stdout(&again).contains(&format!("revoke --key {old}")), "{again:?}");
+        for (what, refused, key) in [("NOT RESTARTED", &not_restarted, &old), ("THE NEW KEY", &the_new_one, &new)] {
+            let text = err(refused);
+            assert!(refused.status.code() == Some(1) && text.contains("nothing was sent") && text.contains(&format!("{key} is the key {id} signs with NOW")), "{what}: {text}");
+        }
+        for text in [err(&the_new_one), err(&a_strangers), err(&no_key)] {
+            assert!(text.contains(&old) && text.contains("replaced, and retired at") && text.contains(&new) && text.contains("IN USE NOW"), "each key of the node, and which is which: {text}");
+        }
+        assert!(err(&a_strangers).contains(&format!("is no key of {id}")), "{}", err(&a_strangers));
+        assert_eq!((a_strangers.status.code(), no_key.status.code(), unasked.status.code()), (Some(1), Some(2), Some(2)));
+        assert!(err(&unasked).contains(&format!("an EARLIER key of {id}")) && err(&unasked).contains(&format!("signs with {new} now")), "{}", err(&unasked));
+        assert!(!none_yet.contains("stolen"), "UNASKED: {none_yet}");
+        let doc: Value = serde_json::from_str(&stdout(&said)).unwrap_or_else(|e| panic!("{e}: {}", err(&said)));
+        assert_eq!((doc["node"].as_str(), doc["revoked_key"].as_str()), (Some(id.as_str()), Some(&*old)), "by its id: the same key");
+        assert!(after.lines().any(|l| l.contains(&old) && l.contains("stolen since 2026-10-14T17:46:40Z")), "{after}");
+    }
+    /// **An authority, from its key to a member removed**: made and used offline, listed at a node, its file read by a person, carried
+    /// in by any member, and its key replaced from the list of what it signed. A node takes no file whose text was changed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_authority_works_offline_and_its_files_are_carried_in() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-authority-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).display().to_string();
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+        };
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
+        let (ca, ops) = (at("ca"), at("ops"));
+        assert!(run(&["tls", "ca", "--out", &ca]).await.status.success());
+        let ca_pem = at("ca/ca-cert.pem");
+        let made = json(&run(&["authority", "keygen", "--ca", &ca_pem, "--out", &ops, "--format", "json"]).await);
+        let line = made["authority"].as_str().unwrap().to_string();
+        let again = run(&["authority", "keygen", "--ca", &ca_pem, "--out", &ops]).await;
+
+        let (port, http) = (alloc_port(), alloc_port());
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http);
+        cfg.gateway_auth_token = Some("s3cret".into());
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = dir.join("ca");
+        cfg.tls = Some(tls);
+        cfg.membership_authorities = vec![line.clone()];
+        cfg.capability_authorities = vec![line.clone()];
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.expect("starts");
+        let base = format!("http://127.0.0.1:{http}");
+        let gateway = ["--gateway", base.as_str(), "--token", "s3cret", "--format", "json"];
+
+        let (key, removal, policy) = ("07".repeat(32), at("remove.txt"), at("policy.txt"));
+        let remove = ["authority", "remove-member", "--authority", &ops, "--node", "10.0.0.9:7000", "--key", &key, "--reason", "its disk was sold", "--out", &removal];
+        let plain = run(&remove).await;
+        let over = run(&remove).await;
+        let removed_json = at("remove-2.txt");
+        let as_json = json(&run(&["authority", "remove-member", "--authority", &ops, "--node", "10.0.0.8:7000", "--key", &key, "--reason", "its disk was sold", "--out", &removed_json, "--format", "json"]).await);
+        let neither = run(&["authority", "capability-policy", "--authority", &ops, "--capability", "grid/forecast", "--reason", "agreed", "--out", &policy]).await;
+        let set = json(&run(&["authority", "capability-policy", "--authority", &ops, "--capability", "grid/forecast", "--role", "forecaster", "--reason", "agreed", "--out", &policy, "--format", "json"]).await);
+        let nobody_yet = agent.removed_members();
+        let shown = run(&["authority", "show", &removal]).await;
+        let text = std::fs::read_to_string(&removal).unwrap();
+        let forged = at("forged.txt");
+        std::fs::write(&forged, text.replacen("10.0.0.9", "10.0.0.7", 1)).unwrap();
+        let refused = [run(&["authority", "show", &forged]).await, run(&[&["authority", "carry", &forged], &gateway[..]].concat()).await];
+        let carried = json(&run(&[&["authority", "carry", &removal], &gateway[..]].concat()).await);
+        let policy_in = run(&[&["authority", "carry", &policy], &gateway[..]].concat()).await;
+        let removed = agent.removed_members();
+        let in_force = json(&run(&[&["identity", "revocations"], &gateway[..]].concat()).await);
+        // Another authority, which no node lists yet.
+        let (next, out) = (at("next"), at("again"));
+        run(&["authority", "keygen", "--ca", &ca_pem, "--out", &next]).await;
+        let signed_again = json(&run(&["authority", "sign-again", "--authority", &next, "--from", &ops, "--out", &out, "--format", "json"]).await);
+        let first = signed_again["records"][0]["file"].as_str().unwrap().to_string();
+        let unlisted = run(&[&["authority", "carry", &first], &gateway[..]].concat()).await;
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let vars: Vars<'_> = &[("OUT", dir.to_str().unwrap()), ("BY", &line), ("FLEET", made["fleet_id"].as_str().unwrap()), ("KEY", &key), ("NEXT", signed_again["authority"].as_str().unwrap())];
+        assert!(again.status.code() == Some(2) && err(&again).contains("exists"), "OVERWRITTEN: an authority's key: {}", err(&again));
+        assert_golden("authority-keygen.json", &made, vars);
+        assert_golden("authority-remove-member.json", &as_json, vars);
+        assert_golden("authority-capability-policy.json", &set, vars);
+        assert_golden("authority-carry.json", &carried, vars);
+        assert_golden("authority-sign-again.json", &signed_again, vars);
+        assert!(plain.status.success() && err(&plain).contains("cannot be undone") && stdout(&plain).contains("NOT IN FORCE YET") && stdout(&plain).contains("10.0.0.9:7000 is removed"), "{plain:?}");
+        assert!(over.status.code() == Some(2) && err(&over).contains("exists"), "never written over: {}", err(&over));
+        assert!(neither.status.code() == Some(2) && err(&neither).contains("--open"), "{}", err(&neither));
+        assert!(nobody_yet.is_empty(), "NOT CARRIED: and already in force");
+        assert!(shown.status.success() && stdout(&shown).contains("This cannot be undone"), "{}", stdout(&shown));
+        for r in &refused {
+            assert!(r.status.code() == Some(2) && err(r).contains("not what the signed record below it says"), "{}", err(r));
+        }
+        assert!(policy_in.status.success(), "{}", err(&policy_in));
+        assert_eq!(removed, ["10.0.0.9:7000".parse::<NodeId>().unwrap()]);
+        let by: Vec<_> = in_force["standing"].as_array().unwrap().iter().map(|r| (r["says"].as_str().unwrap(), r["authority"].as_str().unwrap())).collect();
+        assert_eq!(by, [("capability_policy", line.as_str()), ("member_removed", line.as_str())], "each with the key it rests on");
+        assert!(unlisted.status.code() == Some(2) && err(&unlisted).contains("422") && err(&unlisted).contains("does not list"), "{}", err(&unlisted));
+    }
     /// The CA's own revocation, from its directory into the fleet: `tls revoke` writes a file and changes nothing at the node,
     /// `identity carry` puts it in force, and `identity revocations` lists it as the CA's.
     #[tokio::test(flavor = "multi_thread")]
@@ -946,7 +1132,7 @@ mod identity {
         let node = "127.0.0.1:9100";
         let run = async |args: &[&str]| {
             let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            tokio::task::spawn_blocking(move || mycelium().args(&all).output().unwrap()).await.unwrap()
+            tokio::task::spawn_blocking(move || mycelium().args(&all).stdin(std::process::Stdio::null()).output().unwrap()).await.unwrap()
         };
         let (ca_dir, issued) = (ca.display().to_string(), dir.join("issued").display().to_string());
         let made = run(&["tls", "issue", "--ca-dir", &ca_dir, "--node", node, "--out", &issued]).await;
@@ -957,11 +1143,29 @@ mod identity {
         let (file, base) = (out.display().to_string(), format!("http://127.0.0.1:{http}"));
         let revoke = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", node, "--key", &key, "--out", &file];
         let no_time = run(&revoke).await;
+        // Everything in the CA's directory, as bytes.
+        let cas_files = || {
+            let mut files: Vec<_> = std::fs::read_dir(&ca).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+            files.sort();
+            files
+        };
         let gateway = ["--gateway", base.as_str(), "--token", "s3cret", "--format", "json"];
         let listed = async || -> Value { serde_json::from_str(&stdout(&run(&[&["identity", "revocations", "--node", node], &gateway[..]].concat()).await)).unwrap() };
         let time = ["--stolen-since", "2026-10-14T17:46:40Z", "--reason", "lost laptop", "--format", "json"];
-        let said = run(&[&revoke[..], &time[..]].concat()).await;
-        let over = run(&[&revoke[..], &time[..]].concat()).await;
+        // The newest key on the CA's list for the node: asked, and nothing noted after a no, by its id or by its certificate.
+        let untouched = cas_files();
+        let by_cert = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", node, "--cert", &cert, "--out", &file];
+        let asked = [run(&[&revoke[..], &time[..]].concat()).await, run(&[&by_cert[..], &time[..]].concat()).await];
+        let after_no = (cas_files() == untouched, out.exists());
+        let said = run(&[&revoke[..], &time[..], &["--yes"]].concat()).await;
+        let over = run(&[&revoke[..], &time[..], &["--yes"]].concat()).await;
+        // Another node, which has a newer key: its earlier one is ended by one command, and nobody is asked.
+        let other = ["tls", "issue", "--ca-dir", &ca_dir, "--node", "127.0.0.1:9101", "--out", &issued, "--format", "json"];
+        assert!(run(&other).await.status.success());
+        let replaced: Value = serde_json::from_str(&stdout(&run(&[&other[..], &["--force"]].concat()).await)).unwrap();
+        let older_file = dir.join("older.pem").display().to_string();
+        let older = ["tls", "revoke", "--ca-dir", &ca_dir, "--node", "127.0.0.1:9101", "--key", replaced["replaced_key"].as_str().unwrap(), "--out", &older_file];
+        let older = run(&[&older[..], &time[..]].concat()).await;
         let before = listed().await;
         let carried = run(&[&["identity", "carry", &file], &gateway[..]].concat()).await;
         let after = listed().await;
@@ -975,6 +1179,12 @@ mod identity {
         let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(no_time.status.code() == Some(2) && err(&no_time).contains("neither has a default") && err(&no_time).contains("too late"), "{}", err(&no_time));
         let json = |o: &Output| -> Value { serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", err(o))) };
+        for o in &asked {
+            let text = err(o);
+            assert!(o.status.code() == Some(2) && stdout(o).is_empty() && text.contains(&format!("THE NEWEST KEY on the CA's list for {node}")) && text.contains("nothing was changed") && text.contains("--yes"), "{text}");
+        }
+        assert_eq!(after_no, (true, false), "AFTER A NO: (the CA's files as they were, a revocation written)");
+        assert!(older.status.success() && !err(&older).contains("NEWEST") && err(&older).contains("has not been restarted with it yet"), "AN OLDER KEY: {}", err(&older));
         // The key was made a moment ago, so the time given is raised to that, and the command says so.
         assert!(err(&said).contains("cannot have been stolen or replaced before"), "{}", err(&said));
         let (said, mut carried) = (json(&said), json(&carried));
@@ -1015,7 +1225,7 @@ mod identity {
             for p in [9100, 9101] { mycelium::issue_node_cert(&ca, &node(p), &from).unwrap(); }
             mycelium::issue_client_cert(&ca, "fleet", "svc", &from).unwrap();
         });
-        mycelium::issue_node_cert(&ca, &node(9102), &from).unwrap();
+        mycelium_core::tls::with_not_after_for_test(4_070_908_800_000, || mycelium::issue_node_cert(&ca, &node(9102), &from)).unwrap();
         let stolen = std::fs::read_to_string(from.join("127_0_0_1_9101.cert.pem")).unwrap();
         // Ended at the gateway alone: the CA's own list would refuse it by itself.
         let list = std::fs::read(ca.join("issued.jsonl")).unwrap();

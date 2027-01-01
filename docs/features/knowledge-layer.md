@@ -63,7 +63,8 @@ its output without failing CI; the check is the semantic gate, `make gate-knowle
   counts wherever a reader has configured its key. A reader with no `[tls]` is in no fleet: it reads outside issuers' records and no
   member's (`a_members_record_does_not_count_in_another_fleet`, `an_outside_issuers_record_reads_the_same_in_every_fleet`).
 - **A replaced key and a stolen one differ.** A record under a [replaced key](../operations/cert-rotation.md) counts if it is dated up to the
-  replacement, and is refused as `after_key_ended` if later (`a_replaced_keys_record_counts_up_to_the_replacement`). A head or a cohort
+  replacement, and is refused as `after_key_ended` if later (`a_replaced_keys_record_counts_up_to_the_replacement`). So does one under a key
+  whose certificate has ended, as of a member that left (`a_members_records_outlive_its_certificate`). A head or a cohort
   declaration says how things are now, and needs the present key (`a_head_needs_the_present_key_and_links_those_before_it`,
   `a_declaration_under_a_replaced_key_is_refused`). What a stolen key signed counts for nothing, whatever date it bears: a record's date is
   its signer's word, and a thief would write an earlier one. An honest node must [sign its records again](../guide/23-knowledge.md#after-a-key-is-stolen)

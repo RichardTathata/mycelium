@@ -1155,7 +1155,8 @@ pub struct PersistenceConfig {
     /// Default [`OnUnreadable::Refuse`]: the node does not start, naming the file and the byte. With
     /// [`OnUnreadable::Quarantine`] the unreadable files are moved aside (never deleted, never
     /// compacted over) and the node starts from what was readable — an operator's explicit choice,
-    /// since a fleet peer re-fills the rest by anti-entropy.
+    /// since a fleet peer re-fills the rest by anti-entropy. **It then takes part in no vote under its name, for good**: what it
+    /// promised and accepted was in those files, and no peer can give it back.
     #[serde(default)]
     pub on_unreadable: OnUnreadable,
 }
@@ -1184,7 +1185,8 @@ pub enum OnUnreadable {
     #[default]
     Refuse,
     /// Move `snapshot.bin` / `wal.bin` aside as `*.unreadable-N` and start from what was readable;
-    /// the files stay for a human. The fleet re-fills the rest by anti-entropy.
+    /// the files stay for a human. The fleet re-fills the rest by anti-entropy. The node votes no more under its name
+    /// (`GossipAgent::votes_withheld`): to have a voter in its place, retire it and take in a new node under a new name.
     Quarantine,
 }
 
@@ -1344,6 +1346,12 @@ pub const PEER_WRITE_STALL_DEFAULT_MS: u64 = 1_140_000;
 pub struct GossipConfig {
     /// IP address the node binds its TCP listener to.
     pub bind_address: String,
+    /// **The address the others reach this node at**, where it is not `bind_address`: an IP address, with `bind_port` the node's name in
+    /// the fleet ([`node_id`](Self::node_id)), the one its certificate is issued for. `None` (default): `bind_address`. Required where
+    /// that is `0.0.0.0` or `::`, which every machine has, so two nodes would bear one name: `start()` refuses without it.
+    /// Set via `GOSSIP_ADVERTISE_ADDRESS`.
+    #[serde(default)]
+    pub advertise_address: Option<String>,
     /// TCP port the node listens on. Must be non-zero.
     pub bind_port: u16,
     /// **Optional cluster / environment name** (e.g. `"prod-eu"`, `"staging"`). Purely a label for
@@ -1378,7 +1386,9 @@ pub struct GossipConfig {
     /// Initial TTL applied to locally-originated gossip messages.
     /// Each hop decrements this by one; a message with TTL 1 is not forwarded.
     pub default_ttl: u8,
-    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. The
+    /// Maximum number of concurrent inbound TCP connections. A connection past it is refused. When the last eighth of it is
+    /// taken (one slot at least), the connection idle longest among those that carried nothing but calls to this node is
+    /// closed, so that callers cannot keep its members out (`crate::bounds::InboundLinks`). The
     /// accept path is bounded against **silent and slow** connections (`handshake_timeout_ms`,
     /// `inbound_idle_timeout_secs`, `peer_read_stall_timeout_ms`, `peer_min_rate_bytes_per_sec`); a
     /// connection that **keeps talking** holds its slot — on a plaintext mesh an attacker can hold the
@@ -1491,7 +1501,8 @@ pub struct GossipConfig {
     #[serde(default = "default_evidence_refusals_per_minute")]
     pub evidence_refusals_per_minute: u32,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
-    /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
+    /// kicks in, at each GC tick; none goes within 60 s. Each entry takes ~70 bytes.
+    /// At twice this, and never below 4 194 304, connections are not read until there is room.
     ///
     /// Both Data (`set`/`delete`) and Signal (`emit`) nonces share this budget.
     /// High signal rates (e.g. health probes from many agents) can compete with Data
@@ -1547,7 +1558,9 @@ pub struct GossipConfig {
     /// off, to a connection's first `Ping`), the anti-entropy pull it sends a new sender, and the
     /// `StateResponse` answering a `StateRequest`; with SWIM off, the health monitor's start-up
     /// hello and pull to each bootstrap peer and its pull to a bootstrap peer that reappears; and
-    /// pins (`connect_peer`), control lanes and electorate routes. Such a writer to a peer outside
+    /// pins (`connect_peer`), control lanes, electorate routes, the links this node opens to call a member
+    /// outside the set, and those on which it asks up to three members for a route
+    /// ([`route_ask`](crate::route_ask)). Such a writer to a peer outside
     /// the active set idle-closes after `writer_idle_timeout_secs`. Inbound connections are
     /// bounded by `max_connections`, not here.
     ///
@@ -1936,6 +1949,12 @@ pub struct GossipConfig {
     /// limit, but caught by the aggregate). Set via `GOSSIP_RATE_OBSERVATION`.
     pub rate_observation_enabled: bool,
 
+    /// How often, in seconds, this node notes other nodes' audit streams in its own (`compliance`): the seq and hash it saw, and
+    /// when. **It is the stretch of a node's audit log that nobody but the node can vouch for after its key is stolen.** Default 21600,
+    /// six hours. `0`: this node writes no notes; others still note its stream. At least 600.
+    /// Set via `GOSSIP_AUDIT_WITNESS_SECS`.
+    pub audit_witness_secs: u64,
+
     /// The aggregate (summed-across-observers) inbound frame-rate threshold above which M7 throttles
     /// a sender. `0` with `rate_observation_enabled` picks a default of `8 × max_inbound_frames_per_sec`
     /// (or `8000` if that is unset). Set via `GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS`.
@@ -1986,7 +2005,8 @@ pub struct GossipConfig {
     /// only where something in front of the port is the boundary (a private Docker network, a
     /// demo); `start()` then warns once, and the guarantee `gw.exposed_closed` reads
     /// `not_configured` (so `secure-single-domain` refuses the node). Inert on a loopback address or
-    /// when a credential is configured. Set via `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`
+    /// when a credential is configured, except for `/a2a`, which no credential closes: without an action evaluator it is
+    /// served beyond loopback only with this set. Set via `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED`
     /// (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is refused).
     #[serde(default)]
     pub gateway_allow_unauthenticated: bool,
@@ -1999,7 +2019,9 @@ pub struct GossipConfig {
     /// accepted and ignored) — and an `http_port`, which `validate()` requires. `/a2a` admits an
     /// absent bearer as anonymous and drops a present one's scopes, so a token does not gate it: only
     /// an action evaluator does (`[authority]`, or `with_action_evaluator` in code), and `start()`
-    /// warns when it is mounted without one (guarantee `a2a.admission`). Set via
+    /// refuses it without one on a non-loopback `http_addr`, unless
+    /// [`gateway_allow_unauthenticated`](Self::gateway_allow_unauthenticated) is set, and warns on loopback (guarantee
+    /// `a2a.admission`). Set via
     /// `GOSSIP_GATEWAY_A2A` (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is refused).
     #[serde(default)]
     pub gateway_a2a: bool,
@@ -2030,6 +2052,19 @@ pub struct GossipConfig {
     /// `GOSSIP_GATEWAY_CORS_ORIGINS` (comma-separated; blank = none).
     #[serde(default)]
     pub gateway_cors_origins: Vec<String>,
+    /// **Who may remove a member from the fleet**: the keys whose [`MemberRemoval`](crate::tls::standing::MemberRemoval)s this
+    /// node takes, each as `pair:` and the key's id, which `mycelium authority keygen` prints. Every node lists the same.
+    /// Empty (the default): this node removes nobody. Read at the start, so a change needs a restart; a key dropped from the
+    /// list takes every removal it signed with it. `validate()` refuses what is no such id, among it a node's own key
+    /// (`member:…`), an id listed twice, and a list without `[tls]`. Set via `GOSSIP_MEMBERSHIP_AUTHORITIES`, separated by commas.
+    #[serde(default)]
+    pub membership_authorities: Vec<String>,
+    /// **Who may say which roles a provider of a capability needs**: as
+    /// [`membership_authorities`](Self::membership_authorities), for
+    /// [`CapabilityPolicy`](crate::tls::standing::CapabilityPolicy). Empty (the default): this node applies no policy, whatever
+    /// the shared store holds, and counts it. Set via `GOSSIP_CAPABILITY_AUTHORITIES`.
+    #[serde(default)]
+    pub capability_authorities: Vec<String>,
 
     /// Maximum number of connections the **gateway** (`http_port`) serves at once — its own bound,
     /// separate from the gossip listener's `max_connections` (external review 2026-10-31, F5, row R5).
@@ -2081,17 +2116,6 @@ pub struct GossipConfig {
     /// ([`GatewayConsentPrincipal`]).
     #[serde(default)]
     pub gateway_consent_principals: Vec<GatewayConsentPrincipal>,
-
-    /// **Admit a grant decision that names nothing of what its decider saw** (identity-and-lifecycle I7-S, D2;
-    /// `gateway` + `tls`): a service's signed issue or refusal with no `signed.shown`. Default `false`: such a
-    /// decision is refused by name (`decision_names_nothing`), since the node could not tell the request the
-    /// decider decided from one a member rewrote after it read. `true` admits it for a rollout, each one answered
-    /// counted (`/stats` `grant_decisions_unnamed`, `mycelium_gateway_decisions_unnamed_total`) and warned about.
-    /// **One release only:** the field is removed in the release after the one that adds it (`deprecations.md`
-    /// §123). A consent decider's decision names its block whatever this says, and an unsigned decision is
-    /// refused whatever this says (`decision_unsigned`). There is no environment form.
-    #[serde(default)]
-    pub gateway_accept_unnamed_decisions: bool,
 
     /// The issuing authority that qualifies every gateway-local caller principal (item 7):
     /// `token:{issuer}/…` for bearer tokens, and the `via` a provider sees. `None` (default) = this
@@ -2321,13 +2345,25 @@ pub struct GossipConfig {
 
     /// Mutual TLS configuration.
     ///
-    /// `None` (the default) disables TLS — the gossip TCP port accepts plain
-    /// connections with no authentication. Set to `Some(TlsConfig::default())` (or a `TlsConfig` with its fields assigned) to
-    /// require mTLS: all peers must present a certificate signed by the cluster CA.
+    /// `None` (the default) is plaintext gossip with no authentication, for nodes of one machine: a node whose mesh
+    /// reaches beyond this host — `bind_address` is not loopback, or a bootstrap peer is not — refuses to start without
+    /// `[tls]` unless [`allow_plaintext_mesh`](Self::allow_plaintext_mesh) says so. Set to `Some(TlsConfig::default())`
+    /// (or a `TlsConfig` with its fields assigned) to require mTLS: all peers must present a certificate signed by the
+    /// cluster CA. From the environment: `GOSSIP_TLS_AUTO_CERT_DIR`, `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and
+    /// `GOSSIP_TLS_KEY_PEM`, any one of which turns TLS on and sets that field.
     ///
     /// Requires the `tls` crate feature: a build without it **refuses to start** with this set
     /// (`GossipAgent::start()`), rather than accept the table and run plaintext.
     pub tls: Option<TlsConfig>,
+
+    /// **The explicit insecure opt-in for gossip**: run a mesh that reaches beyond this host without `[tls]`. Default
+    /// `false` — such a node refuses to start, naming `tls`. With it, whoever can reach the gossip port is a member and
+    /// reads and writes what members do, and whoever is on the path reads and changes it; set it only where the network
+    /// itself is the boundary (a private container network, a demonstration). `start()` warns once. Inert with `[tls]`
+    /// and on loopback. Set via `GOSSIP_ALLOW_PLAINTEXT_MESH` (`true`/`false`/`1`/`0`/`yes`/`no`; any other value is
+    /// refused).
+    #[serde(default)]
+    pub allow_plaintext_mesh: bool,
 }
 
 /// `[authority]` (identity-and-lifecycle I0): where this node's authority comes from — its declaration.
@@ -2482,6 +2518,32 @@ pub fn parse_named_tokens_env(v: &str) -> Result<Vec<GatewayNamedToken>, GossipE
     Ok(out)
 }
 
+/// The entries of a list in an environment variable, separated by commas.
+fn listed(v: &str) -> Vec<String> {
+    v.split(',').map(str::trim).filter(|e| !e.is_empty()).map(String::from).collect()
+}
+
+/// Why the list of authorities `field` cannot be used: an entry that names none, one listed twice, or no `[tls]`.
+fn check_authorities(field: &'static str, list: &[String], tls: bool) -> Result<(), GossipError> {
+    let refuse = |reason: String| Err(GossipError::InvalidField { field, reason });
+    if list.is_empty() {
+        return Ok(());
+    }
+    if !tls || cfg!(not(feature = "tls")) {
+        return refuse("a record of an authority is checked for this node's fleet, which only `[tls]` gives it (in a build with the `tls` feature)".into());
+    }
+    for (i, entry) in list.iter().enumerate() {
+        #[cfg(feature = "tls")]
+        if let Err(why) = crate::tls::standing::parse_authority(entry) {
+            return refuse(why);
+        }
+        if list[..i].contains(entry) {
+            return refuse(format!("`{entry}` is listed twice"));
+        }
+    }
+    Ok(())
+}
+
 /// One `gateway_cors_origins` entry: an exact browser origin as the `Origin` header carries it —
 /// `http://` or `https://`, a host, an optional port, nothing after. Compared byte for byte, so only the
 /// form a browser serialises is accepted: lowercase ASCII host (a browser sends an internationalised name
@@ -2620,6 +2682,7 @@ impl Default for GossipConfig {
     fn default() -> Self {
         Self {
             bind_address: "127.0.0.1".to_string(),
+            advertise_address: None,
             bind_port: 8080,
             cluster_name: None,
             bootstrap_peers: Vec::new(),
@@ -2692,6 +2755,7 @@ impl Default for GossipConfig {
             max_bulk_payload_bytes:        DEFAULT_MAX_BULK_PAYLOAD_BYTES,
             max_inbound_frames_per_sec:    0,
             rate_observation_enabled:      false,
+            audit_witness_secs:            21_600,
             rate_aggregate_threshold_fps:  0,
             emergent_detectors_enabled:    false,
             gateway_auth_token:            None,
@@ -2699,11 +2763,12 @@ impl Default for GossipConfig {
             gateway_a2a:                   false,
             gateway_a2a_default_skill:     None,
             gateway_cors_origins:          Vec::new(),
+            membership_authorities:        Vec::new(),
+            capability_authorities:        Vec::new(),
             gateway_max_connections:       1024,
             gateway_scoped_tokens:         Vec::new(),
             gateway_named_tokens:          Vec::new(),
             gateway_consent_principals:    Vec::new(),
-            gateway_accept_unnamed_decisions: false,
             gateway_identity_issuer:       None,
             require_identity_proofs:       true,
             protected_rpc_kinds:           Vec::new(),
@@ -2726,6 +2791,7 @@ impl Default for GossipConfig {
             oidc:                          None,
             authority:                     None,
             tls:                           None,
+            allow_plaintext_mesh:          false,
         }
     }
 }
@@ -2868,6 +2934,9 @@ impl GossipConfig {
     /// pair. A cap of 1 (or N for N nodes behind one NAT) refuses their lanes: their control frames go by
     /// the shared path only, counted in `control_lane_connect_failed`.
     pub fn validate(&self) -> Result<(), GossipError> {
+        if (1..600).contains(&self.audit_witness_secs) {
+            return Err(GossipError::InvalidField { field: "audit_witness_secs", reason: "0, for no notes, or at least 600: a node looks at the audit streams every ten minutes".into() });
+        }
         // Identity-and-lifecycle I5: a node that verifies exchanged tokens names the client it accepts, and bounds their
         // lifetime within the ceiling.
         #[cfg(feature = "compliance")]
@@ -3359,6 +3428,8 @@ impl GossipConfig {
                 reason: "set without http_port: there is no gateway to serve /a2a and its card on".into(),
             });
         }
+        check_authorities("membership_authorities", &self.membership_authorities, self.tls.is_some())?;
+        check_authorities("capability_authorities", &self.capability_authorities, self.tls.is_some())?;
         if !self.gateway_cors_origins.is_empty() && self.http_port.is_none() {
             return Err(GossipError::InvalidField {
                 field:  "gateway_cors_origins",
@@ -3474,6 +3545,21 @@ impl GossipConfig {
              Delete the setting (docs/guide/deprecations.md section 262)",
             None,
         ),
+        (
+            "kv_require_signed_frames",
+            "GOSSIP_KV_REQUIRE_SIGNED_FRAMES",
+            "It did nothing. With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none, whatever \
+             this said. Take the line out, and set [tls] where such writes must be refused (docs/guide/deprecations.md section 260)",
+            None,
+        ),
+        (
+            "gateway_accept_unnamed_decisions",
+            "GOSSIP_GATEWAY_ACCEPT_UNNAMED_DECISIONS",
+            "A grant decision always names what its decider saw of the request; one that names nothing is refused \
+             (decision_names_nothing), and there is no opt-out. Delete the setting, and decide with \
+             grant_decide(record, decision)",
+            Some("false"),
+        ),
     ];
 
     /// The one check of a removed setting `key`, set to `value` at `source` (its path in the file, or its variable).
@@ -3517,6 +3603,28 @@ impl GossipConfig {
         out
     }
 
+    /// The node's name in the fleet: [`advertise_address`](Self::advertise_address), or else `bind_address`, with `bind_port`. Refused for
+    /// an address that is no one machine's (`0.0.0.0`, `::`).
+    pub fn node_id(&self) -> Result<NodeId, GossipError> {
+        let (field, address) = match &self.advertise_address {
+            Some(a) => ("advertise_address", a),
+            None => ("bind_address", &self.bind_address),
+        };
+        let ip: std::net::IpAddr = address.parse().map_err(|_| GossipError::InvalidField { field, reason: format!("'{address}' is not a valid IP address") })?;
+        if ip.to_canonical().is_unspecified() {
+            return Err(GossipError::InvalidField {
+                field: "advertise_address",
+                reason: format!(
+                    "the node would be known as `{address}:{}`, which is every interface of any machine and no node's name: two such \
+                     nodes would be one to the fleet. Set `advertise_address` (GOSSIP_ADVERTISE_ADDRESS) to the address the \
+                     others reach this node at, or bind that address",
+                    self.bind_port
+                ),
+            });
+        }
+        NodeId::new(address, self.bind_port)
+    }
+
     /// The set `GOSSIP_*` environment variables no reader consumes ([`unknown_env_vars_in`](Self::unknown_env_vars_in)
     /// over this process's environment). [`apply_env_overrides`](Self::apply_env_overrides) logs each once at `warn!`
     /// and goes on — a variable is warned about, never refused (`deprecations.md` §221) — and `mycelium doctor` reports
@@ -3532,6 +3640,7 @@ impl GossipConfig {
     /// (engineering review ER46). `env_overrides_table_names_every_variable_read` holds it equal to the function.
     pub const ENV_OVERRIDES: &'static [(&'static str, &'static str)] = &[
     ("GOSSIP_BIND_ADDRESS", "bind_address"),
+    ("GOSSIP_ADVERTISE_ADDRESS", "advertise_address"),
     ("GOSSIP_BIND_PORT", "bind_port"),
     ("GOSSIP_CLUSTER_NAME", "cluster_name"),
     ("GOSSIP_PROPAGATION_WINDOW_SECS", "propagation_window_secs"),
@@ -3582,6 +3691,7 @@ impl GossipConfig {
     ("GOSSIP_MAX_BULK_PAYLOAD_BYTES", "max_bulk_payload_bytes"),
     ("GOSSIP_MAX_INBOUND_FRAMES_PER_SEC", "max_inbound_frames_per_sec"),
     ("GOSSIP_RATE_OBSERVATION", "rate_observation_enabled"),
+    ("GOSSIP_AUDIT_WITNESS_SECS", "audit_witness_secs"),
     ("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS", "rate_aggregate_threshold_fps"),
     ("GOSSIP_EMERGENT_DETECTORS", "emergent_detectors_enabled"),
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
@@ -3602,6 +3712,8 @@ impl GossipConfig {
     ("GOSSIP_HTTP_ADDR", "http_addr"),
     ("GOSSIP_GATEWAY_AUTH_TOKEN", "gateway_auth_token"),
     ("GOSSIP_GATEWAY_CORS_ORIGINS", "gateway_cors_origins"),
+    ("GOSSIP_MEMBERSHIP_AUTHORITIES", "membership_authorities"),
+    ("GOSSIP_CAPABILITY_AUTHORITIES", "capability_authorities"),
     ("GOSSIP_GATEWAY_MAX_CONNECTIONS", "gateway_max_connections"),
     ("GOSSIP_GATEWAY_MINT_CALL_MANDATES", "gateway_mint_call_mandates"),
     ("GOSSIP_COLLECT_EXPIRED_RECORDS", "collect_expired_records"),
@@ -3610,6 +3722,11 @@ impl GossipConfig {
     ("GOSSIP_MAX_DRAIN_SECS", "max_drain_secs"),
     ("GOSSIP_GRANT_RETENTION_SECS", "grant_retention_secs"),
     ("GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED", "gateway_allow_unauthenticated"),
+    ("GOSSIP_ALLOW_PLAINTEXT_MESH", "allow_plaintext_mesh"),
+    ("GOSSIP_TLS_AUTO_CERT_DIR", "tls"),
+    ("GOSSIP_TLS_CA_CERT_PEM", "tls"),
+    ("GOSSIP_TLS_CERT_PEM", "tls"),
+    ("GOSSIP_TLS_KEY_PEM", "tls"),
     ("GOSSIP_GATEWAY_A2A", "gateway_a2a"),
     ("GOSSIP_GATEWAY_A2A_DEFAULT_SKILL", "gateway_a2a_default_skill"),
     ];
@@ -3640,6 +3757,8 @@ impl GossipConfig {
     /// `GOSSIP_MAX_STORE_ENTRIES`, `GOSSIP_MAX_CLOCK_DRIFT_MS`,
     /// `GOSSIP_EPIDEMIC_EXTRA_PEERS`,
     /// `GOSSIP_GATEWAY_AUTH_TOKEN`, `GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED` (strict boolean),
+    /// `GOSSIP_ALLOW_PLAINTEXT_MESH` (strict boolean), `GOSSIP_TLS_AUTO_CERT_DIR`, `GOSSIP_TLS_CA_CERT_PEM`,
+    /// `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` (paths; any one turns TLS on, a blank one is refused),
     /// `GOSSIP_GATEWAY_A2A` (strict boolean),
     /// `GOSSIP_GATEWAY_A2A_DEFAULT_SKILL` (`ns/name`; a blank value is refused),
     /// `GOSSIP_GATEWAY_CORS_ORIGINS` (comma-separated exact origins; blank = none),
@@ -3660,6 +3779,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_BIND_ADDRESS") {
             self.bind_address = v;
+        }
+        if let Ok(v) = env::var("GOSSIP_ADVERTISE_ADDRESS") {
+            self.advertise_address = Some(v);
         }
         if let Ok(v) = env::var("GOSSIP_BIND_PORT") {
             self.bind_port = v.parse().map_err(GossipError::Parse)?;
@@ -3849,6 +3971,9 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS") {
             self.rate_aggregate_threshold_fps = v.parse().map_err(GossipError::Parse)?;
         }
+        if let Ok(v) = env::var("GOSSIP_AUDIT_WITNESS_SECS") {
+            self.audit_witness_secs = v.parse().map_err(GossipError::Parse)?;
+        }
         if let Ok(v) = env::var("GOSSIP_EMERGENT_DETECTORS") {
             self.emergent_detectors_enabled = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes");
         }
@@ -3925,9 +4050,14 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_GATEWAY_AUTH_TOKEN") {
             self.gateway_auth_token = Some(v);
         }
+        if let Ok(v) = env::var("GOSSIP_MEMBERSHIP_AUTHORITIES") {
+            self.membership_authorities = listed(&v);
+        }
+        if let Ok(v) = env::var("GOSSIP_CAPABILITY_AUTHORITIES") {
+            self.capability_authorities = listed(&v);
+        }
         if let Ok(v) = env::var("GOSSIP_GATEWAY_CORS_ORIGINS") {
-            self.gateway_cors_origins =
-                v.split(',').map(str::trim).filter(|o| !o.is_empty()).map(String::from).collect();
+            self.gateway_cors_origins = listed(&v);
         }
         if let Ok(v) = env::var("GOSSIP_GATEWAY_MAX_CONNECTIONS") {
             self.gateway_max_connections = v.parse().map_err(GossipError::Parse)?;
@@ -3970,6 +4100,37 @@ impl GossipConfig {
                 }),
             };
         }
+        if let Ok(v) = env::var("GOSSIP_ALLOW_PLAINTEXT_MESH") {
+            // Strict: it waives a security refusal, so a typo must not be read as either answer.
+            self.allow_plaintext_mesh = match v.trim() {
+                "1" | "true" | "TRUE" | "yes" => true,
+                "0" | "false" | "FALSE" | "no" => false,
+                other => return Err(GossipError::InvalidField {
+                    field:  "allow_plaintext_mesh",
+                    reason: format!("GOSSIP_ALLOW_PLAINTEXT_MESH={other:?} is not one of true/false/1/0/yes/no"),
+                }),
+            };
+        }
+        // Each names one field of `[tls]` and turns TLS on, over what a file says or with no file at all. A blank one is
+        // refused: read as "no TLS" it would take away what the file asked for, and read as a path it is the working
+        // directory.
+        type Set = fn(&mut TlsConfig, PathBuf);
+        let mut tls = self.tls.clone();
+        let paths: [(&str, Result<String, env::VarError>, Set); 4] = [
+            ("GOSSIP_TLS_AUTO_CERT_DIR", env::var("GOSSIP_TLS_AUTO_CERT_DIR"), |t, p| t.auto_cert_dir = p),
+            ("GOSSIP_TLS_CA_CERT_PEM", env::var("GOSSIP_TLS_CA_CERT_PEM"), |t, p| t.ca_cert_pem = Some(p)),
+            ("GOSSIP_TLS_CERT_PEM", env::var("GOSSIP_TLS_CERT_PEM"), |t, p| t.cert_pem = Some(p)),
+            ("GOSSIP_TLS_KEY_PEM", env::var("GOSSIP_TLS_KEY_PEM"), |t, p| t.key_pem = Some(p)),
+        ];
+        for (var, value, set) in paths {
+            if let Ok(v) = value {
+                if v.trim().is_empty() {
+                    return Err(GossipError::InvalidField { field: "tls", reason: format!("{var} is set and blank; name a path, or unset it") });
+                }
+                set(tls.get_or_insert_with(TlsConfig::default), PathBuf::from(v));
+            }
+        }
+        self.tls = tls;
         if let Ok(v) = env::var("GOSSIP_GATEWAY_A2A") {
             // Strict: it opens a surface that admits an anonymous caller, so a typo must not be read
             // as either answer.
@@ -4942,26 +5103,38 @@ mod tests {
     /// `deprecations.md` §262), at every value: the one that asked for what the node now always does as well as the
     /// one that opted out. An unknown key is only warned about (§221), which would let a node that opted out start and
     /// vote the other way with one log line. The controls: a misspelt key and an unrelated newer one are still warned
-    /// about, and a file that names neither loads. Seen failing first (2026-12-25) with the removal alone: the file
-    /// loaded, the key listed as unknown.
+    /// about, and a file that names neither loads. `kv_require_signed_frames` (§260) the same, and its refusal says what refuses
+    /// unsigned writes: with `true` and no `[tls]` an operator believed they were checked. Seen failing first for each with the removal
+    /// alone: the file loaded, the key listed as unknown.
     #[test]
     fn a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment() {
         let _lock = env_test_lock();
-        let var = "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER";
-        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
-        set_test_env(&_lock, var, None);
-        for text in ["consensus_votes_to_proposer = false\n", "bind_port = 7946\nconsensus_votes_to_proposer = true\n"] {
-            let e = GossipConfig::parse_file_text(text).map(|(_, unknown)| unknown).expect_err("a removed key was not refused").to_string();
-            assert!(e.contains("'consensus_votes_to_proposer'") && e.contains("removed in 3.0.0"), "{e}");
+        let settings = [
+            ("consensus_votes_to_proposer", "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER", "there is no opt-out"),
+            ("kv_require_signed_frames", "GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "With [tls] a node refuses every unsigned write that is gossiped to it, and without [tls] none"),
+        ];
+        let _guards = settings.map(|(_, var, _)| {
+            let guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+            set_test_env(&_lock, var, None);
+            guard
+        });
+        for (key, var, says) in settings {
+            for text in [format!("{key} = false\n"), format!("bind_port = 7946\n{key} = true\n")] {
+                let e = GossipConfig::parse_file_text(&text).map(|(_, unknown)| unknown).expect_err("a removed key was not refused").to_string();
+                assert!(e.contains(&format!("'{key}'")) && e.contains("removed in 3.0.0") && e.contains(says), "{e}");
+            }
+            for v in ["false", "true", "0", ""] {
+                set_test_env(&_lock, var, Some(v));
+                let e = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
+                assert!(e.contains(&format!("`{var}`")) && e.contains("removed in 3.0.0") && e.contains(says), "{v:?}: {e}");
+                assert_eq!(GossipConfig::unknown_env_vars_in([var]), Vec::<String>::new(), "refused, so not also listed as ignored");
+            }
+            set_test_env(&_lock, var, None);
         }
-        for v in ["false", "true", "0", ""] {
-            set_test_env(&_lock, var, Some(v));
-            let e = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
-            assert!(e.contains(&format!("`{var}`")) && e.contains("removed in 3.0.0"), "{v:?}: {e}");
-            assert_eq!(GossipConfig::unknown_env_vars_in([var]), Vec::<String>::new(), "refused, so not also listed as ignored");
-        }
-        set_test_env(&_lock, var, None);
         GossipConfig::default().apply_env_overrides().expect("unset, nothing is refused");
+        let e = GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = true\n").map(|_| ()).expect_err("a removed key was not refused").to_string();
+        assert!(e.contains("decision_names_nothing") && e.contains("no opt-out"), "{e}");
+        GossipConfig::parse_file_text("gateway_accept_unnamed_decisions = false\n").expect("what every node does");
         let (_, unknown) = GossipConfig::parse_file_text("consensus_votes_to_propose = false\nlater_key = 1\n").expect("a misspelt key is not refused");
         assert_eq!(unknown, ["consensus_votes_to_propose", "later_key"]);
     }
@@ -5060,6 +5233,65 @@ mod tests {
         set_test_env(&_lock, var, Some("ture"));
         let err = GossipConfig::default().apply_env_overrides().expect_err("a typo refuses");
         assert!(matches!(err, GossipError::InvalidField { field: "gateway_allow_unauthenticated", .. }), "{err}");
+    }
+
+    /// The plaintext mesh's opt-in is a strict boolean from the environment, as the open gateway's is: it waives a
+    /// security refusal.
+    #[test]
+    fn the_plaintext_mesh_opt_in_parses_strictly_from_the_environment() {
+        let _lock = env_test_lock();
+        let var = "GOSSIP_ALLOW_PLAINTEXT_MESH";
+        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+        assert!(!GossipConfig::default().allow_plaintext_mesh, "off by default");
+        for (v, want) in [("1", true), ("true", true), ("yes", true), ("0", false), ("false", false), ("no", false)] {
+            set_test_env(&_lock, var, Some(v));
+            let mut cfg = GossipConfig::default();
+            cfg.apply_env_overrides().expect("a boolean applies");
+            assert_eq!(cfg.allow_plaintext_mesh, want, "{v}");
+        }
+        for bad in ["ture", ""] {
+            set_test_env(&_lock, var, Some(bad));
+            let err = GossipConfig::default().apply_env_overrides().expect_err("a typo refuses");
+            assert!(matches!(err, GossipError::InvalidField { field: "allow_plaintext_mesh", .. }), "{err}");
+        }
+    }
+
+    /// Each `GOSSIP_TLS_*` path sets its own field of `[tls]`, turns TLS on where nothing else did, and leaves what a file
+    /// said about the other fields. A blank one is refused, and takes no TLS away.
+    #[test]
+    fn each_tls_path_from_the_environment_sets_its_own_field_and_turns_tls_on() {
+        type Get = fn(&TlsConfig) -> Option<PathBuf>;
+        let _lock = env_test_lock();
+        let paths: [(&str, Get); 4] = [
+            ("GOSSIP_TLS_AUTO_CERT_DIR", |t| Some(t.auto_cert_dir.clone())),
+            ("GOSSIP_TLS_CA_CERT_PEM", |t| t.ca_cert_pem.clone()),
+            ("GOSSIP_TLS_CERT_PEM", |t| t.cert_pem.clone()),
+            ("GOSSIP_TLS_KEY_PEM", |t| t.key_pem.clone()),
+        ];
+        let file = TlsConfig {
+            cert_pem:      Some("file/cert".into()),
+            key_pem:       Some("file/key".into()),
+            ca_cert_pem:   Some("file/ca".into()),
+            auto_cert_dir: "file/dir".into(),
+        };
+        for (i, (var, _)) in paths.iter().enumerate() {
+            let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+            for from_file in [None, Some(file.clone())] {
+                set_test_env(&_lock, var, Some("env/path"));
+                let mut cfg = GossipConfig { tls: from_file.clone(), ..GossipConfig::default() };
+                cfg.apply_env_overrides().expect("a path applies");
+                let (got, before) = (cfg.tls.expect("TLS is on"), from_file.clone().unwrap_or_default());
+                for (j, (name, get)) in paths.iter().enumerate() {
+                    let want = if i == j { Some(PathBuf::from("env/path")) } else { get(&before) };
+                    assert_eq!(get(&got), want, "{var} set, {name} read, a file's [tls]: {}", from_file.is_some());
+                }
+                set_test_env(&_lock, var, Some(" "));
+                let mut cfg = GossipConfig { tls: from_file.clone(), ..GossipConfig::default() };
+                let err = cfg.apply_env_overrides().expect_err("a blank path refuses").to_string();
+                assert!(err.contains(var), "the refusal names the variable: {err}");
+                assert_eq!(cfg.tls, from_file, "nothing is taken away");
+            }
+        }
     }
 
     /// The A2A switch is off by default, a strict boolean from the environment (it opens a surface an
@@ -5431,6 +5663,7 @@ mod tests {
 bind_address = "0.0.0.0"
 bind_port = 7000
 cluster_name = "c"
+advertise_address = "10.0.0.5"
 bootstrap_peers = ["127.0.0.1:7001"]
 membership_cooldown_secs = 5
 swim_udp_port = 7002
@@ -5440,6 +5673,8 @@ gateway_auth_token = "s"
 gateway_a2a = true
 gateway_a2a_default_skill = "ns/skill"
 gateway_cors_origins = ["https://a.example.org"]
+membership_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
+capability_authorities = ["pair:abababababababababababababababababababababababababababababababab"]
 gateway_identity_issuer = "iss"
 protected_rpc_kinds = ["k"]
 profile = "dev"

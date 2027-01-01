@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from mycelium import CalleeRestartedError, MyceliumAgent, SupersededError
+from mycelium import CalleeBusyError, CalleeRestartedError, MyceliumAgent, SupersededError
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -88,3 +88,12 @@ def test_a_call_whose_target_restarted_is_a_timeout_with_a_type_of_its_own(agent
     with pytest.raises(TimeoutError) as e:
         agent.rpc_call("127.0.0.1:1", "echo", b"x")
     assert not isinstance(e.value, CalleeRestartedError)
+
+
+def test_a_call_a_full_node_did_not_run_has_a_type_of_its_own(agent):
+    _Stub.status, _Stub.reply = 503, {"ok": False, "error": "busy"}
+    with pytest.raises(CalleeBusyError):
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")
+    _Stub.reply = {"ok": False, "error": "not_sent"}
+    with pytest.raises(httpx.HTTPStatusError):
+        agent.rpc_call("127.0.0.1:1", "echo", b"x")

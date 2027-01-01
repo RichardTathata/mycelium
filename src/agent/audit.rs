@@ -1494,11 +1494,16 @@ pub struct AuditTally {
     pub current_key: u64,
     pub linked_by_current_key: u64,
     pub seen_here: u64,
+    /// On the word of other nodes.
+    pub witnessed: u64,
     /// The node's own word, after its key was stolen.
     pub own_word: u64,
     /// **The lowest seq from which the node has explained a second history** ([`GossipAgent::explain_audit_branch`](super::GossipAgent::explain_audit_branch)):
     /// the stream is not one plain history from there, though it verifies.
     pub explained_branch: Option<u64>,
+    /// **This node saw the log go on to this seq, or a checkpoint of its owner says so, and that record is not here**: a member deleted the newest ones, or they have not come yet. What is here verifies
+    /// all the same.
+    pub seen_beyond: Option<u64>,
 }
 
 /// Verify `node`'s full stream: every record signed by a key of the node, linked to the one before it from genesis or a checkpoint
@@ -1525,7 +1530,7 @@ impl StreamRead {
                 _ => e,
             });
         }
-        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), ..Default::default() };
+        let mut tally = AuditTally { explained_branch: judged.explained.iter().map(|b| b.seq).min(), seen_beyond: judged.seen_beyond, ..Default::default() };
         for r in &judged.records {
             let seq = r.signed.record.seq;
             match r.standing {
@@ -1533,6 +1538,7 @@ impl StreamRead {
                     AuditBasis::CurrentKey => tally.current_key += 1,
                     AuditBasis::LinkedByCurrentKey => tally.linked_by_current_key += 1,
                     AuditBasis::SeenHere { .. } => tally.seen_here += 1,
+                    AuditBasis::Witnessed { .. } => tally.witnessed += 1,
                     AuditBasis::OwnWord => tally.own_word += 1,
                 },
                 AuditStanding::Unattested(why) => return Err(AuditVerifyError::Unattested { seq, why }),
@@ -1802,15 +1808,25 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
 /// The target of the record by which a node says at its start what it cut off the end of one of its journals: followed by the journal's name.
 pub const JOURNAL_CUT_TARGET: &str = "journal/cut/";
 
+/// The target of the record by which a node says that it set the KV's files aside at its start (`persistence.on_unreadable = "quarantine"`), and went on with what it
+/// could read and what its peers have.
+pub const KV_SET_ASIDE_TARGET: &str = "kv/set-aside";
+
 /// **Say in the audit what this start cut off the end of the node's journals**: a write that a crash left unfinished. None of it was acknowledged,
 /// unless the disk has since lost acknowledged records at the very end of a file, which looks the same; so it is told, one
-/// [`Admin`](AuditAction::Admin) record for each journal, and not only logged. `others`: the journals of the audit itself.
-pub(crate) fn tell_what_was_cut(ctx: &TaskCtx, others: Vec<std::sync::Arc<super::journal::Journal>>) {
+/// [`Admin`](AuditAction::Admin) record for each journal, and not only logged. `others`: the journals of the audit itself. `kv`: what was done to the KV's files, as a target and its
+/// detail.
+pub(crate) fn tell_what_was_cut(ctx: &TaskCtx, others: Vec<std::sync::Arc<super::journal::Journal>>, kv: Option<(String, serde_json::Value)>) {
     let mut journals = others;
     journals.extend([ctx.identity_ledger.journal(), ctx.client_certs.journal()].into_iter().flatten());
     #[cfg(all(feature = "gateway", feature = "tls"))]
     journals.extend([ctx.grant_uses.journal(), ctx.grant_decisions_spent.journal(), ctx.call_issuer.journal.journal()].into_iter().flatten());
     let evidence = ctx.evidence_journal.get().and_then(|j| j.untold_cut());
+    if let Some((target, detail)) = kv
+        && let Err(e) = seal_and_write(ctx, AuditAction::Admin, "mycelium", target.clone(), AuditOutcome::Error, Some(detail.to_string()))
+    {
+        tracing::warn!(target, %detail, error = %e, "what this start did to the KV's files is not in the audit log");
+    }
     for (journal, cut) in journals.iter().filter_map(|j| j.untold_cut()).chain(evidence) {
         let detail = serde_json::json!({ "records_kept": cut.records, "at_byte": cut.at, "bytes_cut": cut.bytes }).to_string();
         if let Err(e) = seal_and_write(ctx, AuditAction::Admin, "mycelium", format!("{JOURNAL_CUT_TARGET}{journal}"), AuditOutcome::Error, Some(detail)) {

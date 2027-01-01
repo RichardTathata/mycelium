@@ -44,6 +44,7 @@ pub mod connection;
 pub mod context;
 pub mod control_lane;
 pub mod error;
+pub mod frames;
 pub mod framing;
 pub mod decision_clock;
 pub mod hlc;
@@ -63,11 +64,13 @@ pub mod node_id;
 pub mod ops;
 pub mod persistence;
 pub mod process;
+pub mod busy;
 pub mod rate;
 pub mod receipt;
 pub mod outbound;
 pub mod owner_only;
 pub mod removal;
+pub mod route_ask;
 pub mod schema_handle;
 pub mod seen;
 pub mod self_connect;
@@ -86,6 +89,10 @@ pub mod consent_key;
 // The signing envelope: the one place that builds, signs and verifies `mycelium/sig/v3` bytes, and the registry of domains.
 #[cfg(feature = "tls")]
 pub mod sig;
+// The signatures that are not in the signing envelope, one function for each kind.
+#[cfg(feature = "tls")]
+#[doc(hidden)]
+pub mod unenveloped;
 pub mod writer;
 #[cfg(any(test, feature = "test-support"))]
 pub mod wire_fixture;

@@ -22,6 +22,10 @@ pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Int
         if vc.staleness_known() {
             metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
         }
+        // Read at the scrape: a loop that is dead publishes nothing itself.
+        for (kind, dead) in ctx.agent_ctx.loops.dead(running(&ctx)) {
+            metrics::gauge!("gossip_loops_dead", "loop" => kind).set(dead as f64);
+        }
         let mut body = ctx.prometheus.render();
         if !vc.staleness_known() {
             body = without_metric(&body, "mycelium_emergent_max_staleness_ms");
@@ -52,6 +56,14 @@ fn without_metric(body: &str, name: &str) -> String {
         .collect()
 }
 
+/// Whether the node still runs: a loop that ended because it is stopping is no dead loop.
+fn running(ctx: &HttpCtx) -> bool {
+    !*ctx.agent_ctx.shutdown_tx.borrow()
+}
+/// **The generation of the HTTP API**, which `GET /health` tells anyone: the major version whose routes and answers this node has. An SDK
+/// reads it before its first call and refuses another one. The node's exact version is not here: who reaches the port would learn it.
+pub(crate) const API_GENERATION: u32 = 3;
+
 pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     // The WAL writer's state, so a writer refusing appends after a failed write is visible here and
     // not only in the log (the adversarial review of #584). Liveness is unchanged: the process is
@@ -70,11 +82,15 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
             })
         }
     };
+    let [(_, shards), (_, gc), (_, monitor)] = ctx.agent_ctx.loops.dead(running(&ctx));
     #[allow(unused_mut)]
     let mut body = json!({
         "status":  "ok",
+        "api":     API_GENERATION,
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
+        // A loop that ended while the node runs: nothing starts it again but a restart of the node.
+        "loops": { "dead_shards": shards, "gc_alive": gc == 0, "health_monitor_alive": monitor == 0 },
     });
     // Alive, and perhaps soon believed by nobody: `status` stays, as for the disk.
     #[cfg(feature = "tls")]
@@ -298,6 +314,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["signal_handler_drops"] = json!(h.handler_drops());
         // #917: consecutive health ticks with no signal frame from a peer (this node in no forwarding set, or a quiet fleet).
         body["inbound_signal_silent_rounds"] = json!(h.inbound_silent_rounds());
+        // #922: what it did about it.
+        let asks = &ctx.agent_ctx.transport_bounds.route_asks;
+        body["inbound_route"] = json!({
+            "asked": asks.asked.load(std::sync::atomic::Ordering::Relaxed),
+            "helped": asks.helped.load(std::sync::atomic::Ordering::Relaxed),
+            "holds": asks.holds.load(std::sync::atomic::Ordering::Relaxed),
+        });
         body["signals_shed_inbound"] = json!(h.drops_at(SignalDropDoor::ShedInbound));
         body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
         body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
@@ -370,7 +393,11 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     body["rpc_requests"] = ctx.agent_ctx.request_sends.to_json();
     // Calls that name a process (`mycelium_core::process`).
     let (names, n) = (&ctx.agent_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed));
+    body["votes_withheld"] = json!(ctx.agent_ctx.votes_withheld.get());
     body["process_names"] = json!({ "refused": n(&names.refused), "turned_away": n(&names.turned_away), "asked": n(&names.asked), "records_refused": n(&names.records_refused) });
+    // Calls not run because their callee was full (`mycelium_core::busy`).
+    let busy = &ctx.agent_ctx.busy;
+    body["busy_calls"] = json!({ "told": n(&busy.told), "untold": n(&busy.untold), "heard": n(&busy.heard), "refused": n(&busy.refused) });
     // Identity-and-lifecycle I1: client signatures' `cn`s dropped as replays, and new instances refused at the cap.
     #[cfg(feature = "tls")]
     {
@@ -395,9 +422,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // Grant decisions answered with no decider's signature: none since §9 O6 refuses one, and kept at zero so a
         // dashboard does not break on a missing key. The refusals are `grant_decisions_refused.decision_unsigned`.
         body["grant_decisions_unsigned"] = json!(0);
-        // Identity-and-lifecycle I7-S: decisions answered naming nothing (under the one-release opt-out), and those
-        // refused because what they name is not this node's record.
-        body["grant_decisions_unnamed"] = json!(u.decisions_unnamed.load(std::sync::atomic::Ordering::Relaxed));
+        // Identity-and-lifecycle I7-S: decisions refused because what they name is not this node's record.
         body["grant_decisions_naming_another"] = json!(u.decisions_naming_another.load(std::sync::atomic::Ordering::Relaxed));
         // Identity-and-lifecycle §9 O5: issues refused because the record's arguments hash to no RFC 8785 digest it names.
         body["grant_issues_arguments_unverified"] = json!(u.issues_arguments_unverified.load(std::sync::atomic::Ordering::Relaxed));
@@ -669,6 +694,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
+    // Every field of `SystemStats`, whether or not it is named above: a new one is here without being added.
+    if let (Some(body), Ok(serde_json::Value::Object(all))) = (body.as_object_mut(), serde_json::to_value(ctx.agent_ctx.system_stats(running(&ctx)))) {
+        for (name, value) in all {
+            body.entry(name).or_insert(value);
+        }
+    }
     Json(body)
 }
 
@@ -684,13 +715,14 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { None }
     };
     // The acceptor's memory guard (`acceptor_guard`): persistence refusals, an empty store, forgotten promises.
-    let acceptor_guard: [Option<(&'static str, u64)>; 3] = {
+    let acceptor_guard: [Option<(&'static str, u64)>; 4] = {
         #[cfg(feature = "consensus")]
         { [Some(("electorate_persistence_refused", crate::electorate_persistence_refused())),
            Some(("acceptor_memory_empty_for_electorate", crate::acceptor_memory_empty_for_electorate())),
-           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten()))] }
+           Some(("acceptor_promises_forgotten", crate::acceptor_promises_forgotten())),
+           Some(("consensus_votes_without_persistence", crate::consensus_votes_without_persistence()))] }
         #[cfg(not(feature = "consensus"))]
-        { [None, None, None] }
+        { [None, None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
 }
@@ -746,9 +778,15 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
     // What `mycelium tls renew` needs, whose host sees no fleet: the members removed, and the fleet this list is of.
     let removed: Vec<String> = ctx.agent_ctx.removed.nodes().iter().map(|n| n.to_string()).collect();
     let fleet = ctx.agent_ctx.tls.get().map(|t| t.fleet().to_string());
+    // And by whose word: an authority's key comes off a list when nothing rests on it alone.
+    let standing: Vec<_> = crate::agent::standing::counted(&ctx.agent_ctx).iter().map(|(record, in_force)| {
+        let mut said = crate::authority::record_json(record);
+        said["in_force"] = json!(in_force);
+        said
+    }).collect();
     // Whose list it is, and of when: a list of one node, or an old one, says nothing of the rest.
     Json(json!({
-        "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed,
+        "fleet_id": fleet, "node": q.node, "listed_at_ms": mycelium_core::sim_seam::wall_now_ms(), "revocations": out, "removed_members": removed, "standing": standing,
     })).into_response()
 }
 
@@ -765,6 +803,28 @@ fn ca_revocation_json(signed: &crate::SignedCaRevocation) -> serde_json::Value {
         "revoked_by": "ca",
         "reason": r.reason,
     })
+}
+
+/// `POST /gateway/authority/carry` (scope `identity:write`): carry what an authority signed into the fleet, a member's removal or a
+/// policy over a capability. The body is the file `mycelium authority` wrote. It counts by its own signature, whichever node it is
+/// given to: `422` when no key this node lists signed it, when it is for another fleet, when its text is not what it says, and for
+/// a policy when a later one is in force. **A removal cannot be undone.** The answer is what the record says, with `in_force`,
+/// `false` where a later one of the same key stands, and `stored`, `false` where this node's store did not take it and so no other
+/// node learns of it from here.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_authority_carry(State(ctx): State<Arc<HttpCtx>>, body: String) -> Response {
+    let tc = Arc::clone(&ctx.agent_ctx);
+    match tokio::task::spawn_blocking(move || crate::agent::standing::carry(&tc, &body)).await {
+        Ok(Ok(carried)) => {
+            let mut said = crate::authority::record_json(&carried.record);
+            (said["in_force"], said["stored"]) = (json!(carried.in_force), json!(carried.stored));
+            #[cfg(feature = "compliance")]
+            super::govern::audit_govern(&ctx.agent_ctx, "authority/carry", said.to_string());
+            Json(said).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the record was not taken: {e}")}))).into_response(),
+    }
 }
 
 /// `POST /gateway/identity/carry` (scope `identity:write`): carry a revocation made by the fleet's CA into the fleet. The body is

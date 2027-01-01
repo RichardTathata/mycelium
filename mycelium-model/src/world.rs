@@ -151,6 +151,8 @@ pub struct World {
     /// The nodes that said, in this event, that they open because their wait is over. Time is not in the model, which lets it run out
     /// at any moment: so without this it would accept a node that opens too soon.
     late: [bool; N],
+    /// The node that has just looked.
+    looked: Option<usize>,
 }
 
 type Broken = String;
@@ -214,7 +216,7 @@ impl World {
             lands: true,
             wakes: true,
         };
-        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N] }
+        World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N], looked: None }
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -476,6 +478,8 @@ impl World {
                 self.nodes[i].adverts.push(Some(claim));
             }
             Effect::Doors(doors) => self.nodes[i].open_doors = doors == Doors::Open,
+            // a look comes when it comes: whatever lies between is what this is about
+            Effect::Look => *self.seen.entry("asked for a look".into()).or_default() += 1,
             Effect::Lease((at, ms)) => {
                 let until = self.now + ms;
                 let lease = self.nodes[i].leases.0.entry(at).or_insert(until);
@@ -545,7 +549,12 @@ impl World {
         if nodes.clone().any(|i| nodes.clone().any(|j| took_only(i, j))) {
             *self.seen.entry("a mirror took all and holds more".into()).or_default() += 1;
         }
-        self.follow(&what, exact)
+        self.follow(&what, exact)?;
+        // what was answered since the last look counted in this one, and in none after it
+        if let Some(i) = self.looked.take() {
+            self.nodes[i].told_ended.clear();
+        }
+        Ok(())
     }
 
     /// When a mirror says "ended", each store holds what the other held when the pass began, or something further on.
@@ -575,10 +584,10 @@ impl World {
                 others.push((self.nodes[j].id.clone(), claim, self.nodes[i].received[j].unwrap_or(0) as u64));
             }
         }
-        self.nodes[i].told_ended.clear();
         let heard = !others.is_empty();
         let sees_itself = self.quiet || self.below(16) > 0;
         self.step(i, Input::Look(Look { others, heard, alone: false, settle_ms: 2 * LOOK, sees_itself }));
+        self.looked = Some(i);
         let saw = self.nodes[i].saw;
         Some(format!("look {i}: saw {saw:?}"))
     }

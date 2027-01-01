@@ -539,6 +539,7 @@ mod tests {
                 .into();
         }
         assert_eq!(digest_records(&records), raw);
+        assert_eq!(raw.iter().map(|b| format!("{b:02x}")).collect::<String>(), "5a79758598bedadb4ac9627373adfbfc994c2164a3f428ae5287d1a4d349afd7", "taken with sha2 0.10.9");
         let float = [rec(0x0187_0000_0000_0001, "llm_call", r#"{"node":"127.0.0.1:9000","kind":"llm_call","detail":{"tokens":2.0,"budget":1e16}}"#)];
         assert_ne!(digest_records(&records[..1]), digest_records(&float), "2 and 2.0 hashed alike");
         let next = [rec(0x0187_0000_0000_0002, "llm_call", a)];

@@ -19,6 +19,7 @@
 
 pub mod counting;
 pub mod external;
+pub mod history;
 pub mod http;
 
 pub use counting::{ExternalRefusalCounts, ExternalRefusalSnapshot, RefusalCounts, RefusalSnapshot};

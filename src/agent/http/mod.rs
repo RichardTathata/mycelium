@@ -110,7 +110,7 @@ use super::{
 #[cfg(feature = "consensus")]
 use super::{consensus_handle, migration};
 #[cfg(feature = "compliance")]
-use super::{audit, audit_start, client_cert, revocation, transparency};
+use super::{audit, audit_evidence, audit_start, audit_witness, client_cert, revocation, transparency};
 #[cfg(all(feature = "gateway", feature = "tls"))]
 use super::{action_evaluator, evidence_journal, federation_http, fleet_history, gateway_authority, gateway_member_keys, grant_refusals, grant_revocations, provider_enforcement, refusal_rate};
 
@@ -138,8 +138,10 @@ pub(crate) mod grants;
 pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) use grants::hold_issue_after_checkpoint;
+#[cfg(all(test, any(feature = "compliance", all(feature = "tls", feature = "consensus"))))]
+pub(crate) use mcp_bridge::TEST_DISPATCH_TIMEOUT_MS;
 #[cfg(all(test, feature = "tls", feature = "consensus"))]
-pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};
+pub(crate) use mcp_bridge::TEST_LAST_TIMEOUT;
 #[cfg(feature = "a2a")]
 pub(crate) use mcp_bridge::note_misplaced_causal_headers;
 /// `/mcp`'s dispatch timeout, read by the cancel tests' 30 s race (#868).
@@ -549,7 +551,8 @@ pub(super) fn build_gateway(
 
     // WS2 audit trail query + verification (compliance feature).
     #[cfg(feature = "compliance")]
-    let gateway = gateway.route("/audit", get(gw_audit)).route("/audit/branch", post(gw_audit_branch));
+    let gateway = gateway.route("/audit", get(gw_audit)).route("/audit/evidence", get(gw_audit_evidence)).route("/audit/note", post(gw_audit_note))
+        .route("/audit/branch", post(gw_audit_branch));
 
     // Adopter-surface Y4: a record a span names, read by its hash on the node that wrote it, and verified here.
     #[cfg(feature = "compliance")]
@@ -564,9 +567,9 @@ pub(super) fn build_gateway(
     // SOC 2 WS-B: operator-facing key revocation (compromise remediation). The crypto +
     // cluster-wide exclusion already exist; this is the missing trigger surface.
     #[cfg(feature = "compliance")]
-    let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
+    let gateway = gateway.route("/identity/revoke", get(gw_identity_own_keys).post(gw_identity_revoke));
     #[cfg(feature = "tls")]
-    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry));
+    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry)).route("/authority/carry", post(gw_authority_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/client-cert", post(gw_identity_client_cert));

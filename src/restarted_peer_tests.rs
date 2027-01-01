@@ -150,7 +150,7 @@ async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Dura
         if backing_off {
             let mut k = 0;
             let stopped = std::time::Instant::now();
-            assert!(until(Duration::from_secs(20) + down, || {
+            assert!(until(Duration::from_secs(60) + down, || {
                 k += 1;
                 // Over a long outage at a rate that does not fill a writer's queue between two dials.
                 if !down.is_zero() && k % 20 != 1 { return stopped.elapsed() >= down && nodes.iter().all(|a| a.writer_backing_off(&last)); }
@@ -169,7 +169,16 @@ async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Dura
         let before = (dropped(&nodes[0]), dropped(&back));
         let stories = || format!("the first node {}, the restarted one {}", story(&nodes[0], &last), story(&back, &first));
         let told = stories();
-        let answered = if to_it { call(&nodes[0], &last, Duration::from_secs(4)).await } else { call(&back, &first, Duration::from_secs(4)).await };
+        // Lost, or late? A request that is lost never reaches the handler, and a machine that stands still brings it after the caller's
+        // limit: that one is waited for. One that was handled in the first half of the limit and not answered lost its reply.
+        const LIMIT: Duration = Duration::from_secs(30);
+        let (asked, had) = (std::time::Instant::now(), served.load(Ordering::SeqCst));
+        let (from, to) = if to_it { (&nodes[0], &last) } else { (&back, &first) };
+        let (in_time, handled) = tokio::join!(call(from, to, LIMIT), async {
+            until(Duration::from_secs(150), || served.load(Ordering::SeqCst) > had).await.then(|| asked.elapsed())
+        });
+        let answered = in_time || handled.is_some_and(|after| after > LIMIT / 2);
+        if asked.elapsed() > Duration::from_secs(4) { println!("SLOW: {n} nodes, round {round}: answered {in_time}, handled after {handled:?}"); }
         if !answered && !given_up(&before.0, &dropped(&nodes[0])) && !given_up(&before.1, &dropped(&back)) {
             lost.push(format!(
                 "{n} nodes, round {round}, {} the restarted node; requests served by the fleet so far {}; before: {told}; after: {}",

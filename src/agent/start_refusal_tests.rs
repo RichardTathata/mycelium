@@ -89,7 +89,7 @@ async fn a_start_refused_at_replay_leaves_the_agent_as_it_was() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    std::fs::write(dir.join("snapshot.bin"), crate::test_util::damaged_snapshot()).unwrap();
     let a = GossipAgent::new(id, config(port, Some(&base)));
     let before = tasks(&a);
     let e = a.start().await.expect_err("an unreadable snapshot refuses the start");
@@ -115,7 +115,7 @@ async fn a_start_refused_at_the_startup_snapshot_stops_its_wal_writer() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     // The ownership lock file exists already, so the read-only directory stops only the snapshot.
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -280,7 +280,7 @@ async fn a_start_dropped_while_it_gives_back_still_leaves_the_agent_idle() {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     let a = GossipAgent::new(id, config(port, Some(&base)));
@@ -401,6 +401,45 @@ async fn shutdown_waits_for_an_in_flight_journal_append_to_release_the_journal()
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// **A directory that is somebody else's is refused before it is touched**: `<base_path>/<node>/` holding files and nothing of a node's, as a
+/// wrong `base_path` would name it. Its files and it keep their modes, and nothing is made in it. A new volume, which has a `lost+found`,
+/// and a node's own directory with an operator's file beside what the node wrote, are the node's. Seen failing first: the start locked
+/// the application's files.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_start_on_somebody_elses_directory_is_refused_and_leaves_it_as_it_was() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!("own-dir-{}", alloc_port()));
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for (there, ours) in [(&["photos/a", "index"][..], false), (&["lost+found/x", ".snapshot/y"][..], true), (&["notes", "grants/uses.journal.old"][..], true)] {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let own = root.join(id.to_string());
+        for file in there {
+            let file = own.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"1").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let a = GossipAgent::new(id, config(port, Some(&root)));
+        let started = a.start().await;
+        if ours {
+            started.unwrap_or_else(|e| panic!("{there:?}: {e}"));
+            a.shutdown().await;
+            continue;
+        }
+        let e = started.expect_err("somebody else's directory").to_string();
+        assert!(e.contains("persistence") && e.contains(&*own.to_string_lossy()) && e.contains("base_path"), "{e}");
+        assert_eq!(mode(&own), 0o755);
+        for file in there {
+            assert_eq!(mode(&own.join(file)), 0o644, "{file}");
+        }
+        assert!(!own.join("kv").exists(), "nothing is made in it");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// **#1069's review, finding 5**: a bind address that does not parse, or a node id naming another address, is refused
 /// with the rest of the configuration — before the boundary is marked. Before the fix both came after `started` was
 /// set, outside the guard, and left the boundary marked on an agent that never ran.
@@ -479,7 +518,7 @@ async fn a_start_refused_after_the_audit_head_journal_opens_releases_it_for_the_
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let dir = kv_dir(&base, &id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin"), crate::test_util::torn_log()).unwrap();
     std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
     let head = base.join(id.to_string()).join("audit").join("head.journal");

@@ -75,11 +75,11 @@ scope **or** `"*"`. Unmapped routes require `admin` (deny-by-default).
 | `schedule:run` | `GET /gateway/schedules/run` (SSE), `POST /gateway/schedules/ack` and `GET /gateway/schedules/last?id=` (the caller's own schedule's last run, per node that held it — the read the raw KV routes refuse; an unsigned record any admitted member can write or tombstone, reported as the loop reads it, without the loop's period, phase and 64-slots-ahead rules) (adopter-surface Y12): declare one `[[schedule]]` and receive its runs — the node stands in the schedule's holder band for the client while the stream is open — and answer each run. Its own scope, not `mesh:serve`: the stream makes the node a candidate and records slots in `sched/`. A run is answered only by the principal it was handed to and by its unguessable run id (`403 unserved_run` otherwise); the node must match the schedule's `holders`, which `cap:write` advertises. **A schedule is its principal's**: it runs as `{id}~{principal}`, so a token cannot reach an application's schedule or another principal's of the same id — and **every client presenting the same token (or, on an open gateway, every client: `anonymous`) shares one namespace**, so give each client that must not touch another's schedules its own token. **A static token (legacy, positional or named) needs `gateway_identity_issuer`**, the same on every gateway: its principal is `token:{issuer}/…`, and unset the issuer is each node's own id, so the stream refuses it (`422 issuer_not_fleet_wide`); OIDC and an open gateway's `anonymous` need nothing. **A `GET` that changes state**, as `rpc/serve/{kind}` is: opening the stream makes the node a candidate, so on an open gateway (loopback only, unless `gateway_allow_unauthenticated`) any local process — a web page's request included — can open one |
 | `mcp:provide` | `POST /gateway/mcp/provide` (body `{name, schema, description, stops_on_cancel}`, at most 64 KiB; answered with an event stream) and `POST /gateway/mcp/provide/respond` (#974): **provide an MCP tool from a client's stream**. The node registers `tools/{name}/{node}` for the stream, marked gateway-hosted, and serves the tool itself; it withdraws the tool when the stream ends. **The tool is callable only through this node's gateway**: other nodes' `/mcp` and grant door pass it over, and this node refuses a call its gateway did not dispatch (`gateway_hosted_tool`); a name another node provides is refused `409` at open, and a provider whose record arrives later is chosen over the stream. A call reaches the stream through `/mcp` after what this node runs: `mcp:invoke` in a `compliance` build whose gateway authenticates (without `compliance` no scope is checked, this one and `mcp:provide` included); the client's signature (`tls`, when the client signed); the evaluator preflight and grants (`tls`, an evaluator attached); the caller-context check (signed only when the node has a TLS identity); provider enforcement (`tls`, enforcement on) — authorise in the tool what the node does not. An embedder's route calling `rpc_call_as(.., "mcp.invoke", ..)` also reaches it, with only that route's checks. A call nobody waits for any more — a second delivery, or one whose dispatcher gave up — is dropped unanswered and counted (`GET /stats` `gateway_hosted_calls_dropped`, beside `caller_envelopes_replayed`). A name another principal, a Rust tool or a bridge holds on the node is `409 tool_name_held`; **the same principal's new stream takes its own name over** (a reconnect). At most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), 60 opens per principal a minute (`429 provide_rate_limited`); `409 tool_name_settling` (retry) while the same principal's own open of the name is in flight. An answer is taken only for a call handed to a stream **the same principal** opened (`403 not_your_stream`; `404 unknown_call` once answered, cancelled or ended) — so processes sharing one token can answer, and take over, each other's: give each its own token. Its own scope, not `mesh:serve`: providing a tool is a different power from serving raw kinds, and `rpc/serve/mcp.invoke` stays refused (§52), as do raw `tools/` writes (§19) |
 | `mesh:read` / `mesh:write` | signal SSE (`/gateway/signal/sse/{kind}` **and** the node-level `/signals/{kind}` — never a protected kind, which both refuse `403 protected_kind` since 2.32.0, **nor one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`), an RPC reply kind or a hosted capability's `cap.invoke/…` kind** ([deprecations.md §103](../guide/deprecations.md)) — the raw send routes refuse the same kinds; **a companion's kind on either stream also needs the family's `:read`** — `board:read`, `tuple:read`, `wiki:read` — whatever the kind's verb, because a tap receives every frame of the kind, payload included, and observing a board's `post` frames is reading the board; refused `403 insufficient scope` naming it), mailbox subscribe (`/gateway/mailbox/{kind}` — **a companion's kind here needs the family's `:read` too**, since delivering one is gated the family's `:write` at `mailbox/deliver`), demand / signal emit, rpc call, scatter, mailbox deliver, shard emit — **a companion's kind on these raw routes also needs that companion's family scope** (external review 2026-10-31 F1): `rpc/call`, `scatter`, `signal/emit`, `mailbox/deliver`, `shard/emit` and `overlay/emit_reliable` map a kind of the form `blackboard.{ns}.{op}`, `tuple.{ns}.{op}` or `wiki.{group}.{op}` to `board:*`, `tuple:*` or `wiki:*` (the read verbs `read`/`depth`/`snapshot`, `depth`/`wal_replay`, `access` to `:read` — `snapshot` and `wal_replay` are the replica-sync reads that answer a board's every fact and a space's items; every other verb under the prefix to `:write`) and refuse `403 {"error": "insufficient scope", "required_scope": "board:write", "kind": …}` a caller whose token lacks it — before this, `mesh:write` alone posted to a board its holder had no `board:write` for — **group membership of a plain group** (`GET`/`POST`/`DELETE /gateway/mesh/group` — a node joins or leaves *itself*; there is no verb for enrolling another node; a group under a membership intent refuses these **403** `governed_group` — its membership moves through `/gateway/govern/group` under `govern:write`, 2.29.0) |
-| `consensus:read` / `consensus:write` | overlay log scan, consistent get, **`/consensus/{*slot}` inspection** / consistent set, lock, elect (and `DELETE /gateway/overlay/elect/{group}`, stepping down — node-wide: any `consensus:write` principal may step **this node** down from any group it leads, or elect it with any `ttl_secs` or `"permanent": true`), log append, cross-group propose — consistent set and get refuse every owned-namespace key as the KV routes do (403 `protected_key`), and the log routes are for **application streams only**, in both directions: append and compact (2.27.0), and scan, subscribe and group subscribe ([deprecations.md §101](../guide/deprecations.md)), refuse a stream under `cn/`, `wiki/` or `reason/` (403 `protected_stream`) — a commitment's records, a wiki's proposals and a reasoning trace, the last read through `GET /gateway/reason/trace/{run_id}` under `llm:read`. `consensus:read` does not read them. **The slot routes are for application slots, in both directions** ([deprecations.md §102](../guide/deprecations.md)): `GET /consensus/{slot}` refuses a component's slot — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/` (read through `GET /gateway/govern`, `govern:read`), `ae-seat/`, `capauthz/`, and `consistent/{key}` for an owned key — 403 `protected_slot`, whatever the scopes and whether or not the slot was decided; it **does** read a lock's slot (`lock/{name}`) and a leader's (`leader/{group}`): the holder's or the leader's node id, the operator's read. `POST /gateway/consensus/cross_group_propose` refuses a proposal in those five families and in `lock/`, `leader/` and `consistent/` (403 `protected_slot`, naming the route that proposes in the family), so `consensus:write` decides no award, policy, seat or claim and takes no lock around the lock route. **Not covered:** the slot *names* are still listed by `GET /gateway/kv/keys?prefix=consensus/` under `kv:read` |
+| `consensus:read` / `consensus:write` | overlay log scan, consistent get, **`/consensus/{*slot}` inspection** / consistent set, lock, elect (and `DELETE /gateway/overlay/elect/{group}`, stepping down — node-wide: any `consensus:write` principal may step **this node** down from any group it leads, or elect it with any `ttl_secs` or `"permanent": true`), log append, cross-group propose — consistent set and get refuse every owned-namespace key as the KV routes do (403 `protected_key`), and the log routes are for **application streams only**, in both directions: append and compact, and scan, subscribe and group subscribe, refuse a stream under `cn/`, `wiki/` or `reason/` (403 `protected_stream`) — a commitment's records, a wiki's proposals and a reasoning trace, the last read through `GET /gateway/reason/trace/{run_id}` under `llm:read`. `consensus:read` does not read them. **The slot routes are for application slots, in both directions**: `GET /consensus/{slot}` refuses a component's slot — `cn/` (a commitment's award), `clog/` (a consumer group's claim), `electorate/` (read through `GET /gateway/govern`, `govern:read`), `ae-seat/`, and `consistent/{key}` for an owned key — 403 `protected_slot`, whatever the scopes and whether or not the slot was decided; it **does** read a lock's slot (`lock/{name}`) and a leader's (`leader/{group}`): the holder's or the leader's node id, the operator's read. `POST /gateway/consensus/cross_group_propose` refuses a proposal in those five families and in `lock/`, `leader/` and `consistent/` (403 `protected_slot`, naming the route that proposes in the family), so `consensus:write` decides no award, policy, seat or claim and takes no lock around the lock route. **Not covered:** the slot *names* are still listed by `GET /gateway/kv/keys?prefix=consensus/` under `kv:read` |
 | `mcp:invoke` | `POST /mcp` — the MCP JSON-RPC bridge (`initialize`, `tools/list`, `tools/call`); `POST /gateway/grants/request` and `GET /gateway/grants/request/{request}` — a client principal asking for a grant and reading its answer (identity-and-lifecycle I1) |
 | `llm:read` / `llm:write` / `llm:invoke` | prompt get/list / prompt put,delete / llm call,stream |
 | `audit:read` / `transparency:read` | audit-trail query, and a record by its hash (`GET /gateway/records/{decision,evidence}/{sha256}` — the record a span names, its bytes and its verification, `audit.md` §3a) / revocation transparency log, and the list of keys nodes have ended (`GET /gateway/identity/revoked`) |
-| `identity:write` | calling one of this node's earlier keys stolen (`POST /gateway/identity/revoke`); carrying in a revocation the fleet's CA made (`POST /gateway/identity/carry`: it counts by the CA's signature, not by this scope); publishing a service's client certificate (`POST /gateway/identity/client-cert`, since I1) |
+| `identity:write` | calling one of this node's earlier keys stolen (`POST /gateway/identity/revoke`; `GET` lists this node's keys and which one is in use); carrying in a revocation the fleet's CA made (`POST /gateway/identity/carry`: it counts by the CA's signature, not by this scope); carrying in what an authority signed, a member's removal or a policy over a capability (`POST /gateway/authority/carry`: the same, by the authority's); publishing a service's client certificate (`POST /gateway/identity/client-cert`, since I1) |
 | `federation:read` / `federation:invoke` | federation's **consumer** side (item 2 row 11): `GET /gateway/federation/domain`, `/partners`, `/catalog/{domain}` / `POST /gateway/federation/connect`, `/call`. Split because they are different powers — reading which partners exist is operator information; `connect` and `call` spend this domain's credential on a partner's gateway, under the caller's own name |
 | `*` | everything (the legacy `gateway_auth_token` is equivalent) |
 | `llm:read` / `llm:write` / `llm:invoke` (companion) | `mycelium-reason`: trace, blob GET, `/v1/models` / blob PUT / `/reason/route`, `/reason/v1/chat/completions` — both routed **as the client** since 0.8.0 (the provider's `request_principal` is the bearer's principal under the secure profile) and behind the action evaluator (`403 policy`), as `/gateway/llm/call` is |
@@ -141,7 +141,8 @@ them, carrying tool and LLM output.
 **The substrate's own kinds are refused at every door that takes a kind**
 ([deprecations.md §103](../guide/deprecations.md), the decision of 2026-11-13). The consensus protocol's four kinds
 (`consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`), the node-to-node calls `sys.explain`
-and `sys.replica-sync.v1`, `sys.call-cancel.v1`, the bulk transport's ticket `invoke.bulk`, and any kind starting `consensus.` or `sys.`
+and `sys.replica-sync.v1`, `sys.call-cancel.v1`, the bulk transport's ticket `invoke.bulk`, any kind starting `consensus.` or `sys.`, and what two stores of a
+companion say to each other, `tuple.{ns}.store`
 (`mycelium::SUBSTRATE_KINDS`, `is_substrate_kind`) answer `403 protected_kind` for every token — `"*"` included —
 and in every build:
 
@@ -261,6 +262,8 @@ holding a bearer with each route's scope can read:
 | `/gateway/kv/keys` | `kv:read` | the key **names** under the prefix asked (names, not values) — application keys and the owned namespaces whose names are listed (`grp/`, `sys/identity`, `cap/`, `consensus/` …); never a name under `grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/` or `call/`, nor one of a component's log streams (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`), which the route leaves out for every caller |
 | `/gateway/kv` | `kv:read` | the **value** of one key under `ui/` only — the `ui/viz` link — and of no other key (the layer's rule; the route itself reads application keys only) |
 | `/gateway/audit` | `audit:read` | the signed audit trail: each record's principal, action, target, outcome and detail |
+| `/gateway/audit/evidence` | `audit:read` | a node's audit stream as an evidence file, with the certificates and notes that check it |
+| `/gateway/audit/note` | `audit:write` | asks three other nodes to note this node's audit stream now; it changes nothing else |
 | `/gateway/audit/branch` | `identity:write` | says in this node's log that a second history of it was its own too, and why ([when](audit.md#two-branches)) |
 | `/gateway/tuple/overview` | `tuple:read` | the tuple space's stages, depths and roles per node |
 
@@ -293,8 +296,8 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **Answering.** `POST /gateway/grants/{agent}/{request}` with `{"decision": "issue" | "refuse", "ttl_secs": …,
   "reason": …, "signed": {…}}` — the decider's signature, over the terms and over what it read from the pending row
   (`signed.shown`: the tool, resource, arguments digest and expiry). The SDKs build it from the row, given a signer.
-  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing` by
-  default. `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
+  Without `signed` the answer is `403 decision_unsigned`; signed naming nothing, `403 decision_names_nothing`.
+  `ttl_secs` defaults to 300 and is capped at 3 600. The door's own refusals: `404 unknown_request`,
   `409 already_answered`, `409 not_a_member` (an agent on no member node this gateway knows), `410 expired`.
 - **Signed decisions.** A supervisor with a client certificate signs its answer (`"signed": {...}`, the SDKs'
   `signer=`), and the node records the signer as the actor; a client carrying it needs only `grant:relay`. The
@@ -305,9 +308,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **A decision names what it was made on** (identity-and-lifecycle I7-S, 2.41.0). An issue or refusal names the
   request record's tool, resource, digest and expiry — inside `signed` (the
   SDKs' `grant_decide(record, …)` with a `signer`) — and the node refuses one its own record contradicts (`409
-  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`); for one release
-  [`gateway_accept_unnamed_decisions`](../reference/configuration.md#gateway_accept_unnamed_decisions) admits the
-  latter, counted (`grant_decisions_unnamed`). Upgrade the gateways before the deciders ([grants](../features/grants.md)).
+  decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`; [grants](../features/grants.md)).
 - **A person's consent** (identity-and-lifecycle I7; in every build since the registered IANA PEN 67762, `deprecations.md` §196). A developer's
   [consent principal](../features/consent-certificates.md), `consent:{issuer}/{name}`, signs decisions with a P-256
   key and holds `grant:issue` only through
@@ -344,8 +345,10 @@ agent.advertise_roles(["admin".into(), "orchestrator".into()], /* clearance L3 *
 - The claim persists at `sys/role/{node}` and anti-entropy-syncs like any KV entry;
   re-call to update.
 - Other nodes read it **verified**: `agent.roles_of(&node)` returns `Some` only if
-  the signature checks against the cluster-learned identity key. A forged write
+  a key that the node's certificate names has signed it. What another node writes there
   reads back as `None`.
+- **A node gives itself its roles.** What that leaves open, and what to use instead, is in
+  [the security guide](../guide/09-security.md#a-role-is-self-declared).
 
 Capability providers gate invocations with `authorized_callers` (empty = open):
 
@@ -402,7 +405,7 @@ endpoint as the two "promise-strength namespace violated" signals.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `advertise_roles` → `InvalidField { field: "tls" }` | no `GossipConfig::tls` | enable TLS; roles require the identity key |
-| `roles_of(peer)` always `None` | peer's `sys/identity/` not yet learned, or unshared CA | confirm peering + that the CA cert is distributed |
+| `roles_of(peer)` always `None` | the peer's certificate has not arrived here, or is from another CA | confirm peering + that the CA cert is distributed |
 | every gateway request → 401 | token not in `gateway_scoped_tokens` / no `Bearer` header | check the token list and header |
 | legitimate route → 403 | scope not granted; or route is unmapped (needs `admin`) | grant the scope shown in `required_scope`, or `"*"` |
 | KV write → 403 `protected_key` / log append or compact → 403 `protected_stream` (after upgrading to 2.26.0 / 2.27.0) | the key's namespace (or the stream) is owned by the substrate or a companion; no scope, not even `"*"`, admits it | send the write through the route the response's `message` names ([deprecations.md §18–§19](../guide/deprecations.md)) |
@@ -481,12 +484,17 @@ reads the bare frame as the node's own call. Grant `mesh:write` accordingly. Pla
 without a gateway publishes `"1"` ("I verify on receive") and its bare RPCs are its own actions, as
 before.
 
+<a id="a-caller-without-a-key"></a>**A client without a key of its own is only as certain as the node that names it:** the provider does not check that this
+node is a gateway, so a member in the wrong hands can speak for a client that has shown only a token. For tool and skill calls, a client that
+signs them with [its own certificate](../features/client-certificates.md) is safe from this
+([what is proven](what-is-proven.md#key-less-principal-is-bound-to-its-gateway)).
+
 **The gateway refuses rather than impersonates.** No setting makes a door in the list above dispatch a client's call as the node.
 The cases are CI-gated (`gateway_caller_tests`, `src/agent/http/gateway_caller_tests.rs`):
 
 | Case | Where | Answer |
 |---|---|---|
-| a client-supplied (forged) context — anything in `params`, `_meta`, a `caller` block | ignored at the gateway; a forged envelope from another node fails verification at the provider | provider sees the auth layer's principal; a mesh forgery is a `CallerError` denial (MCP `-32022`) |
+| a client-supplied (forged) context — anything in `params`, `_meta`, a `caller` block | ignored at the gateway; an envelope that a node makes in another node's name fails verification at the provider | provider sees the auth layer's principal; a mesh forgery is a `CallerError` denial (MCP `-32022`) |
 | a missing context falling back to the node | the dispatch site | `-32020` / HTTP `412` `caller_context_missing` — never dispatched as the node |
 | a gateway asserting more scope than the credential holds | the auth layer | `scopes` is the intersection; `*` is never carried |
 | a provider whose promise to enforce the context the gateway does not hold — no `sys/caller-context/{provider}` marker here: not yet arrived (gossip may deliver a tool or capability first), or never (an older provider) | the gateway, before dispatch | a door that **chooses** its provider (`/mcp`, the grant door, `/a2a`, the LLM doors, the reason router's client routes) passes it over and, with none left, answers its own "no provider" (`-32601 tool not found`, `skill not found`, `404 no_provider`, with `data.reason` `provider_not_promised`), counted on `/stats` as `providers_passed_over_unpromised` by door — #802, `deprecations.md` §115; a **named** target (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`, `rpc_call_as`) is `-32021` / HTTP `412` `provider_without_caller_context`, naming the provider; `/gateway/scatter` lists such targets under `refused` |
@@ -571,3 +579,38 @@ not**. Only a check inside the resource's own effect boundary earns hard prevent
 says so itself: `coverage.complete: false` names the routes the enforcement point cannot see. **Never
 read silence as an all-clear.**
 
+## Who may provide a capability
+
+Any member can advertise any capability. A **policy** says which roles a node needs to provide one, and every resolver passes over an
+advertiser without them. It counts because an *authority* signed it, a key pair that the node's configuration lists; the same kind of
+key as [for removals](cert-rotation.md#removing-a-member), and it may be the same one.
+
+```toml
+capability_authorities = ["pair:…"]     # every node; read at the start
+```
+
+```bash
+mycelium authority capability-policy --authority authority/ --capability grid/forecast --role forecaster \
+  --reason "agreed on 3 May" --out forecast.txt
+mycelium authority carry forecast.txt --gateway <url>
+mycelium authority capability-policy --authority authority/ --capability grid/forecast --open --reason "no longer needed" --out open.txt
+```
+
+| At a node | What it does |
+|---|---|
+| a listed authority's policy is known | applies the latest one, whatever is written over it in the shared store, and keeps it over a restart (`[persistence]`) |
+| the store holds something there that no listed authority signed | reads it **as absent**, and counts it (`cap_authz_unsigned_policies`) and logs it: no member can close a capability |
+| it once counted a policy by a key that is no longer on its list, and no key on its list has spoken of the capability | **nobody qualifies**, over a restart too. It is so after [an authority's key was stolen](cert-rotation.md#the-authoritys-key-was-stolen): sign a policy with the new key, with `--open` if anybody may provide it |
+| a listed authority's policy is there, dated ahead of this node's clock, and no other is in force | **nobody qualifies** until that time; the log names it. Set the clock that is wrong, here or where the authority signs |
+| no record | everybody may provide it |
+| the node lists no authority | **ignores every policy**, and counts those it meets. Otherwise any member could close every capability of a fleet that never used policies |
+
+A node applies a policy once it has read it from the shared store: the **first** one for a capability leaves it open there until then, as
+long as gossip takes and a few hundredths of a second more. At the node you carry it to it is in force when the command returns.
+
+**What a member can do** is delete the policy from the shared store. Nodes that have read it keep to it. A node that joins is open until a
+node that knows has written the policy back, up to a minute. **For as long as the member goes on deleting, a newcomer may stay open.** So carry
+each policy to every node you add, at its own gateway (`mycelium authority carry <file> --gateway <its url>`), before anything relies on it, and
+keep the files. With `[persistence]` the node then has it over its restarts as well. And [remove the member](cert-rotation.md#removing-a-member).
+
+The guarantee `cap.provider_policy` is `enforced` at a node that lists an authority, `not_configured` at one that lists none.

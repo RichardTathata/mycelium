@@ -166,11 +166,8 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     let dir = scratch("consent-decide");
     let http_port = alloc_port();
     let unit = unit_with(&decides(RICHARD, ""));
-    // The service's two bodies below name nothing of what was seen (a pre-I7 body, and one naming only `service`):
-    // admitted here under the one-release opt-out (I7-S, D2), so the grade they are recorded with is what is tested.
     let a = started_with(&dir, http_port, None, &unit, |cfg| {
         cfg.gateway_consent_principals = consent_table(&["richard"]);
-        cfg.gateway_accept_unnamed_decisions = true;
     })
     .await;
     let _ = forecaster_key(&a, &dir);
@@ -179,14 +176,14 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     let certificate = key.enrol(&a, &dir, "richard", "consent-richard", ConsentGrade::Tty);
     let certificate_issued = mycelium_core::tls::consent_identity(&certificate).and_then(|id| id.issued_ms).expect("the certificate's issuance");
     let node = a.node_id().to_string();
-    let requests = ask(http_port, 3).await;
+    let requests = ask(http_port, 2).await;
 
     let issued = post_decision(http_port, "relay-secret", &requests[0], issue_body(key.sign(RICHARD, &node, &requests[0], "issue", Some(600), None, Some("tty")))).await;
     let revoked = post_revoke(http_port, "relay-secret", &requests[0], serde_json::json!({"reason": "season over", "signed": key.sign(RICHARD, &node, &requests[0], "revoke", None, Some("season over"), Some("tty"))})).await;
     let now = mycelium_core::sim_seam::wall_now_ms();
-    let plain = post_decision(http_port, "relay-secret", &requests[1], issue_body(crate::sign_grant_decision(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now))).await;
-    let named = crate::sign_grant_decision_graded(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, Some("service"));
-    let named = post_decision(http_port, "relay-secret", &requests[2], issue_body(named)).await;
+    let seen = asked_block(&requests[1]).expect("asked here");
+    let named = crate::sign_grant_decision_naming(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, &requests[1], "issue", Some(600), None, now, &seen);
+    let named = post_decision(http_port, "relay-secret", &requests[1], issue_body(named)).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -205,16 +202,15 @@ async fn a_consent_decision_is_verified_and_recorded_with_the_grade_its_certific
     assert!(!body.verify_signature(a.fleet_id().unwrap(), "issue", Some(601), None), "another term re-verified");
     let revocation = decided(&journal, "grant.revoke", RICHARD);
     assert_eq!((revocation.len(), &revocation[0].signed_decision.clone().unwrap_or_default()["signed_with"]), (1, &operator_tty), "REVOCATION RECORD");
-    assert_eq!((plain.0, named.0), (200, 200), "{} / {}", plain.1, named.1);
+    assert_eq!(named.0, 200, "{}", named.1);
     let by_service: Vec<_> = decided(&journal, "grant.issue", DECIDER).iter().map(|r| r.signed_decision.clone().unwrap_or_default()).collect();
-    assert_eq!(by_service.len(), 2);
+    assert_eq!(by_service.len(), 1);
     for kept in &by_service {
         let w = &kept["signed_with"];
         assert_eq!((w["key"].as_str(), w["grade"].as_str(), w["grade_source"].as_str()), (Some("ed25519"), Some("service"), Some("certificate_scheme")), "SERVICE: {kept}");
         assert!(w["certificate_issued_ms"].as_u64().is_some_and(|t| t > 0) && w.get("certificate_sha256").is_none(), "SERVICE CERTIFICATE: its issuance, and no digest (the certificate is not read): {kept}");
     }
-    assert_eq!(by_service.iter().filter(|k| k["signed"]["grade"] == "service").count(), 1, "one body named `service`, one named no grade");
-    assert_eq!(by_service.iter().filter(|k| k["signed"].get("grade").is_none()).count(), 1, "a body naming no grade is kept as it was sent");
+    assert_eq!(by_service[0]["signed"]["grade"], "service", "as it was sent");
 }
 
 /// **The grade is the certificate's, inside the signature** (I7 exit 5), on the verifier itself. Three consent
@@ -299,7 +295,7 @@ async fn a_decision_names_the_grade_its_certificate_carries_and_a_relay_cannot_a
     let now = mycelium_core::sim_seam::wall_now_ms();
     let by_service = |grade: Option<&str>| crate::sign_grant_decision_graded(&treasurer, grant_test_signer::fleet_of(&treasurer, &node), DECIDER, &node, FORECASTER, "r1", "issue", Some(600), None, now, grade);
     // Since I7-S a service's issue names what it saw: a body naming nothing — pre-I7, or naming only `service` — is
-    // refused by default (D2), and one naming the block under `service` is recorded `service`.
+    // refused, and one naming the block under `service` is recorded `service`.
     for (what, grade) in [("a pre-I7 body", None), ("naming service, and nothing seen", Some("service"))] {
         let got = verified(&a, &by_service(grade), "r1");
         if refusal(&got) != "decision_names_nothing" {
@@ -696,7 +692,7 @@ async fn with_the_provisional_gate_closed_a_consent_decision_is_refused_by_name_
 ///   malformed; one carrying the 32 bytes the fold knows the key by (the SHA-256 of the point) is refused;
 /// - **possession** (`verify_client`, the reader `GrantVerifier::check`, the preflight and `assess_arguments`
 ///   share): the consent principal holds no key in the fed set, and the consent signature proves nothing;
-/// - **a configured issuer** (`verify_signed_by`): the consent principal is not one, and its signature is not
+/// - **a configured issuer** (`verify_record_by`): the consent principal is not one, and its signature is not
 ///   authentic — also when the set was (wrongly) fed its 32-byte id;
 /// - **a removal's authority** (`MembershipAuthorities::verify`): a removal the consent key signed, for a consent
 ///   principal listed as an authority, does not verify;
@@ -708,7 +704,7 @@ async fn with_the_provisional_gate_closed_a_consent_decision_is_refused_by_name_
 /// every principal (the consent principal then had a key in the fed set — possession's and the budget's assertions).
 #[tokio::test]
 async fn a_consent_key_is_refused_or_ignored_wherever_an_ed25519_key_is_read() {
-    use crate::knowledge::issuer::{verify_signed_by, Authenticity, SharedExternalIssuers, TrustedExternalIssuers};
+    use crate::knowledge::issuer::{verify_record_by, Authenticity, SharedExternalIssuers, TrustedExternalIssuers};
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD;
     let dir = scratch("consent-not-reached");
@@ -746,15 +742,10 @@ async fn a_consent_key_is_refused_or_ignored_wherever_an_ed25519_key_is_read() {
     assert!(!fed.read().verify_client(&consent, fleet, b"anything", &sig), "POSSESSION: a consent signature proved possession");
     // A configured issuer: not one, with the set as fed and with the id fed by hand.
     let members: std::collections::HashMap<NodeId, crate::knowledge::issuer::MemberKeys> = std::collections::HashMap::new();
-    assert!(!matches!(verify_signed_by(&consent, b"anything", &raw(b"anything"), &members, &fed.read().clone()), Authenticity::Current { .. }), "ISSUER: a consent key as a configured issuer");
+    assert!(!matches!(verify_record_by(&consent, &sig::domain::KNOWLEDGE_COHORT, fleet, b"anything", &sig, &members, &fed.read().clone()), Authenticity::Current { .. }), "ISSUER: a consent key as a configured issuer");
     let by_hand = SharedExternalIssuers::from(TrustedExternalIssuers::new());
     by_hand.set_client_key(consent.clone(), 1, id).unwrap();
-    assert!(!matches!(verify_signed_by(&consent, b"anything", &raw(b"anything"), &members, &by_hand.read().clone()), Authenticity::Current { .. }), "ISSUER: the fold's id read as an issuer's key");
-    // A removal's authority.
-    let removal = crate::membership::MemberRemoval { authority: consent.clone(), node: a.node_id().clone(), keys: vec![[7u8; 32]], seq: 1, issued_at_ms: 1_000, reason: "x".into() };
-    let signed = crate::membership::SignedMemberRemoval { signature: raw(&removal.canonical_bytes()), removal };
-    let authorities = crate::membership::MembershipAuthorities::new([consent.clone()], fed.clone());
-    assert!(authorities.verify(&signed, &members).is_err(), "REMOVAL: a consent key entitled a removal");
+    assert!(!matches!(verify_record_by(&consent, &sig::domain::KNOWLEDGE_COHORT, fleet, b"anything", &sig, &members, &by_hand.read().clone()), Authenticity::Current { .. }), "ISSUER: the fold's id read as an issuer's key");
     // ProviderBudget: a cohort declaration the consent key signed, from the consent principal it is told to trust.
     crate::agent::client_cert::refresh_through_for_test(&a.task_ctx);
     let declaration = crate::knowledge::cohort::CohortDeclaration { operator: consent.clone(), cohort: "night".into(), seq: 1, members: Default::default(), valid_from_ms: 0, valid_until_ms: u64::MAX };

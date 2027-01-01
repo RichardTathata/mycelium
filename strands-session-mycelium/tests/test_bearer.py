@@ -21,6 +21,7 @@ class _Recorder(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen: list[tuple[str, str, str | None]] = []
     kv: dict[str, bytes] = {}
+    health: dict = {}
 
     def _json(self, body: dict, status: int = 200) -> None:
         data = json.dumps(body).encode()
@@ -32,6 +33,9 @@ class _Recorder(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         _Recorder.seen.append(("GET", self.path, self.headers.get("Authorization")))
+        if self.path == "/health":
+            self._json(_Recorder.health)
+            return
         if self.path.startswith("/gateway/kv?"):
             key = self.path.split("key=", 1)[1].split("&")[0]
             from urllib.parse import unquote
@@ -79,3 +83,15 @@ def test_no_token_sends_no_header(stub, monkeypatch) -> None:
     repo = MyceliumSessionRepository(MyceliumAgent("127.0.0.1", stub))
     repo.read_session("s2")
     assert _Recorder.seen and all(auth is None for _, _, auth in _Recorder.seen), _Recorder.seen
+
+
+def test_a_node_of_another_generation_is_refused_and_never_read_as_an_absent_session(stub, monkeypatch) -> None:
+    """The SDK asks the node which API it speaks before the store's first call, and the store passes its refusal on."""
+    from mycelium import IncompatibleNodeError
+
+    monkeypatch.setattr(_Recorder, "health", {"node_id": "n:1", "api": 4}, raising=False)
+    repo = MyceliumSessionRepository(MyceliumAgent("127.0.0.1", stub))
+    for call in (lambda: repo.read_session("s3"), lambda: repo.create_session(Session(session_id="s3", session_type=SessionType.AGENT))):
+        with pytest.raises(IncompatibleNodeError):
+            call()
+    assert {path for _, path, _ in _Recorder.seen} == {"/health"}, "nothing else was sent"

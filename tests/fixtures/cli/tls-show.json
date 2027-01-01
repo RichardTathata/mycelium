@@ -8,10 +8,11 @@
       "kind": "node",
       "names": "127.0.0.1:7973",
       "key_id": "<sha256>",
+      "public_key": "<sha256>",
       "endorsement": "valid",
       "first_issued_ms": "<ms>",
       "issued_by": "<contains: CA generation 0>",
-      "not_after_ms": 4070908800000,
+      "not_after_ms": "<a year>",
       "days_left": "<days>"
     },
     {
@@ -25,7 +26,7 @@
       "fleet_id": "<sha256>",
       "generation": 0,
       "key_id": "<sha256>",
-      "not_after_ms": 4070908800000,
+      "not_after_ms": "<ten years>",
       "days_left": "<days>"
     },
     {
@@ -40,7 +41,7 @@
       "key_id": "<sha256>",
       "first_issued_ms": "<ms>",
       "issued_by": "<contains: CA generation 0>",
-      "not_after_ms": 4070908800000,
+      "not_after_ms": "<a year>",
       "days_left": "<days>"
     },
     {

@@ -371,6 +371,12 @@ fn hex16(d: &[u8; 32]) -> String {
 mod tests {
     use super::*;
 
+    /// The digest stays what it is, whatever version of `sha2` computes it: taken with 0.10.9.
+    #[test]
+    fn a_writes_name_in_a_trace_is_pinned() {
+        assert_eq!(hex16(&sha256(b"hello trace")), "130d7443dc1448e4");
+    }
+
     fn seams<'a>(k: &'a mut Kernel, s: &'a mut Sources) -> Seams<'a> {
         Seams::new(k, s, "n1")
     }

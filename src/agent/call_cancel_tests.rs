@@ -47,7 +47,7 @@ fn stat(n: &super::call_mint_tests::N, family: &str, label: &str) -> u64 {
 }
 
 /// §9 O17: `n`'s cancel answer bound held at `ms` while this lives (`call_cancel::test_hooks::CANCEL_BOUND_MS`).
-struct Bound(String);
+pub(super) struct Bound(String);
 
 impl Drop for Bound {
     fn drop(&mut self) {
@@ -55,14 +55,14 @@ impl Drop for Bound {
     }
 }
 
-fn bound(n: &super::call_mint_tests::N, ms: u64) -> Bound {
+pub(super) fn bound(n: &super::call_mint_tests::N, ms: u64) -> Bound {
     call_cancel::test_hooks::CANCEL_BOUND_MS.pin().insert(n.a.node_id().to_string(), ms);
     Bound(n.a.node_id().to_string())
 }
 
 /// §9 O17: the bound a test that is not about it runs a door's cancel under — `cancel_answer_timeout_ms`' cap, past
 /// every wait such a test holds a write for, so its answer is the one it asserts and never the bound's.
-const NOT_THIS_TESTS_BOUND_MS: u64 = mycelium_core::config::CANCEL_ANSWER_TIMEOUT_CAP_MS;
+pub(super) const NOT_THIS_TESTS_BOUND_MS: u64 = mycelium_core::config::CANCEL_ANSWER_TIMEOUT_CAP_MS;
 
 /// **The cancel-forward stops a running call without the KV** (the maintainer's H1: the primary path). A client's
 /// call through `g`'s `/mcp` runs at `p`; the gateway's revoking checkpoint is signed and sent to `p` directly — and
@@ -967,6 +967,10 @@ enum Begin {
 /// How many mints [`Begin::AllOrBy`] spawns before it waits for them to begin.
 const BURST_CHUNK: usize = 256;
 
+/// Of the bursts of this process: the mints whose record was not on disk within the journal's bound, and the longest any waited.
+static LATE_MINTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SLOWEST_MINT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One unit of `burst`, spawned; counted in `begun` as its records are about to be written.
 fn spawn_unit(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, begun: &Arc<std::sync::atomic::AtomicUsize>) -> tokio::task::JoinHandle<()> {
     match burst {
@@ -976,7 +980,15 @@ fn spawn_unit(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst,
                 let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "quick", "arguments": {"aisle": 4}}}).to_string();
                 let (_, minted) = super::gateway_caller::frame_minting(g.ctx(), &target, &g.gateway(), &[], MCP, Bytes::from(payload), None, None, None, None, g.now());
                 begun.fetch_add(1, Ordering::SeqCst);
-                call_issuer::record(g.ctx(), minted.expect("minted")).await.expect("a mint's records are on disk");
+                let asked = std::time::Instant::now();
+                match call_issuer::record(g.ctx(), minted.expect("minted")).await {
+                    Ok(()) => {}
+                    // The disk of a machine that is this busy may not have its record within the journal's bound: that call would be refused at its door. The subject here is the
+                    // cancel behind the burst.
+                    Err(mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { .. }) => { LATE_MINTS.fetch_add(1, Ordering::SeqCst); }
+                    Err(e) => panic!("a mint of the burst: {e}"),
+                }
+                SLOWEST_MINT_MS.fetch_max(asked.elapsed().as_millis() as u64, Ordering::SeqCst);
             })
         }
     }
@@ -1225,6 +1237,8 @@ async fn the_stop_beats_the_acknowledgement_behind(burst: Burst, round_one: bool
         for t in tasks {
             t.await.expect("a mint of the burst ran");
         }
+        eprintln!("round {round}: of {begun} mints {} had no record on disk within the journal's bound, the slowest took {} ms; of the waits over a second {} are not the disk's", LATE_MINTS.load(Ordering::SeqCst), SLOWEST_MINT_MS.load(Ordering::SeqCst),
+            g.ctx().call_issuer.journal.journal().map_or(0, |j| j.waits_not_the_disk()));
         let gs = g.a.system_stats();
         let t1b = format!(
             "B1 T1b: at the stop the provider held {} `call/` records, the gateway {}; the gateway's lane: sent {}, full {}, connect {} ms, connect_failed {}, dropped {}; its requests (#864) {}",
@@ -1436,6 +1450,123 @@ async fn a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not
     assert_eq!(stat(&g, "receipts", "stopped"), 1, "the provider's answer is counted");
     let held = serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), &term)).unwrap()).unwrap();
     assert_eq!(held.checkpoint.seq, 1, "nothing applied to the gateway's KV: the revocation is in memory only");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// A name of a process that the provider never had.
+const GONE: u64 = 0xdead_0000_0000_0001;
+
+/// A pair with a client's call running at the provider, and the gateway's belief about the provider's process: `GONE`, started at `since`.
+async fn running_and_believed(since: u64) -> (Arc<super::call_mint_tests::N>, super::call_mint_tests::N, tokio::task::JoinHandle<serde_json::Value>, String, std::path::PathBuf) {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running(1).await;
+    p.began(1).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    g.ctx().names.answered(p.a.node_id(), GONE, since);
+    (g, p, answered, term, cert_dir)
+}
+
+/// **A cancel that was signed for the provider's last process is signed again for the one that is there**, as soon as that says who it is; also where its clock was put right
+/// meanwhile, so that it seems to have started before the last one. Seen failing first: the same bytes went out four times, each refused, and the receipt was `DeliveryUnknown` after five seconds while
+/// the call ran on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_signed_for_the_providers_last_process_is_signed_again_for_the_one_there() {
+    for believed in [1, u64::MAX] {
+        let (g, p, answered, term, cert_dir) = running_and_believed(believed).await;
+        let asked = std::time::Instant::now();
+        let receipt = g.a.cancel_call(&term).await.expect("on disk");
+        let (took, f) = (asked.elapsed(), g.ctx().call_issuer.cancel_forwards.to_json());
+        assert_eq!(receipt.class, CancelClass::Stopped, "{believed}: after {took:?}: {f}");
+        assert!(took < Duration::from_millis(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS), "{took:?}");
+        assert_eq!((&f["attempts"], &f["resigned"]), (&2.into(), &1.into()), "one that was refused, and one signed for the process there: {f}");
+        let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
+        assert!(reply.to_string().contains("cancelled"), "{reply}");
+        g.a.shutdown().await;
+        p.a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+    }
+}
+
+/// **A call that only the provider's last process ran**: the one there now does not know it, and the cancel's answer says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_of_a_call_that_only_the_last_process_ran_is_answered_not_registered() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (_never_sent, term) = g.framed(&p.a.node_id().clone(), "quick").await;
+    g.ctx().names.answered(p.a.node_id(), GONE, 1);
+    let receipt = g.a.cancel_call(&term).await.expect("on disk");
+    let f = g.ctx().call_issuer.cancel_forwards.to_json();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((receipt.class, &f["attempts"]), (CancelClass::NotRegistered, &2.into()), "{f}");
+}
+
+/// **Nothing is signed anew for a name that another than the provider gives** under a call's own number: that changes neither the belief nor the forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_is_not_signed_anew_on_anothers_word() {
+    let (g, p, answered, term, cert_dir) = running_and_believed(1).await;
+    let pid = p.a.node_id().clone();
+    // The provider is gone: the forward waits for its answer, and somebody else gives one.
+    p.a.shutdown().await;
+    g.ctx().names.answered(&pid, GONE, 1);
+    let g2 = Arc::clone(&g);
+    let t2 = term.clone();
+    let again = tokio::spawn(async move { g2.a.cancel_call(&t2).await });
+    assert!(until(|| !g.ctx().rpc_pending.lock().unwrap().is_empty(), Duration::from_secs(10)).await, "an attempt waits");
+    let claim = g.ctx().reply_interceptor.as_ref().expect("the calls' answers are claimed");
+    let (stranger, mut told) = (NodeId::new("127.0.0.1", 1).unwrap(), 0);
+    while !again.is_finished() {
+        let waiting: Vec<u64> = g.ctx().rpc_pending.lock().unwrap().keys().copied().collect();
+        for nonce in waiting {
+            let payload = [nonce.to_le_bytes(), u64::MAX.to_le_bytes()].concat();
+            assert!(!claim(&crate::signal::Signal {
+                kind: Arc::from(mycelium_core::process::PROCESS_IS), scope: crate::signal::SignalScope::Individual(g.a.node_id().clone()), payload: Bytes::from(payload),
+                sender: stranger.clone(), nonce: 1, process: 0xbad, named: 0,
+            }), "not the word of the one it was sent to");
+            told += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(told > 0);
+    assert_eq!(g.ctx().names.of(&pid), Some(GONE), "nobody else names its process");
+    assert_eq!(g.ctx().call_issuer.cancel_forwards.to_json()["resigned"], 0);
+    answered.abort();
+    g.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A provider that restarts over and over gets no more attempts than a silent one**, each signed at most once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_that_restarts_over_and_over_gets_one_new_signature_an_answer() {
+    let (g, p, answered, term, cert_dir) = running_and_believed(1).await;
+    let (ctx, now) = (Arc::clone(p.ctx()), mycelium_core::sim_seam::wall_now_ms());
+    // Another process every tenth of a millisecond, each started later than the last: whichever an attempt is signed for has gone when it arrives.
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = Arc::clone(&over);
+    let restarting = std::thread::spawn(move || {
+        for n in 1u64.. {
+            if stop.load(Ordering::SeqCst) { break; }
+            ctx.names.draw(now + n);
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let asked = std::time::Instant::now();
+    let receipt = g.a.cancel_call(&term).await.expect("on disk");
+    let (took, f) = (asked.elapsed(), g.ctx().call_issuer.cancel_forwards.to_json());
+    over.store(true, Ordering::SeqCst);
+    restarting.join().unwrap();
+    let of = |k: &str| f[k].as_u64().unwrap();
+    println!("MEASURED restarting over and over: {:?} after {took:?}, {} attempts, {} new signatures", receipt.class, of("attempts"), of("resigned"));
+    assert_eq!(receipt.class, CancelClass::DeliveryUnknown, "no process was there long enough: {f}");
+    assert!(of("attempts") <= 5 && (1..of("attempts")).contains(&of("resigned")), "{f}");
+    assert!(took < Duration::from_millis(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000), "{took:?}");
+    let _ = tokio::time::timeout(Duration::from_secs(60), answered).await;
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -2357,7 +2488,7 @@ fn emit_raw(from: &super::TaskCtx, to: &NodeId, nonce: u64, framed: &Bytes) {
     let mut buf = Vec::with_capacity(8 + framed.len());
     buf.extend_from_slice(&nonce.to_le_bytes());
     buf.extend_from_slice(framed);
-    super::emit_signal(from, Arc::from(CANCEL_RPC_KIND), crate::signal::SignalScope::Individual(to.clone()), Bytes::from(buf));
+    super::helpers::emit_signal(from, Arc::from(CANCEL_RPC_KIND), crate::signal::SignalScope::Individual(to.clone()), Bytes::from(buf));
 }
 
 /// **#869's review, M1: a frame the cancel's own check refuses does not occupy the exact-repeat set.** A member's own
@@ -2766,7 +2897,7 @@ async fn a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown()
 }
 
 /// **§9 O17, promise 5: after the bound, the released revoke is applied and gossiped.** As above, answered at the bound
-/// while the write is held; then the gate is released: the gateway's KV holds the revoking checkpoint — applied, not
+/// while the write is held; then the gate is released: the revoking checkpoint is durable and stands in the gateway's KV, not
 /// merely synced — and the provider's KV receives it by gossip. Seen failing first with the write planted under the
 /// request with a timeout that drops it (`decide_cancel` raced against the bound in place of its own task): the
 /// gateway's KV kept the first checkpoint.
@@ -2782,16 +2913,12 @@ async fn after_the_bound_the_released_revoke_is_applied_and_gossiped() {
     let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-g")).await.expect("answered within the bound").unwrap();
     assert_delivery_unknown(&v);
     assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
-    // The re-assertion's write carries the same bytes as the released one; the released write is told apart by its HLC
-    // stamp, later than the re-assertion's. The provider's check pins that the released write reaches it, not that its
-    // own gossip carried it: planted to apply locally and never be forwarded, it still reached the provider here.
-    let stamp_at = |n: &N| n.ctx().kv_state.store.pin().get(cp.as_str()).map(|e| e.timestamp);
-    let reasserted = stamp_at(&g);
+    // The re-assertion's record carries the same bytes as the released write's, which finds them there and writes nothing more. So it is the durable
+    // sequence that tells the released write, and the KV that the cancel stands at both.
     held.release(1);
     assert!(until(|| call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await, "the released write is on disk");
-    let released = stamp_at(&g).expect("the gateway's KV holds the released write");
-    assert!(Some(released) > reasserted && seq(&g) == 2, "the released write is applied to the gateway's KV");
-    assert!(until(|| seq(&p) == 2 && stamp_at(&p) >= Some(released), Duration::from_secs(10)).await, "and reaches the provider");
+    assert!(until(|| seq(&g) == 2, Duration::from_secs(10)).await, "the cancel stands in the gateway's KV");
+    assert!(until(|| seq(&p) == 2, Duration::from_secs(10)).await, "and reaches the provider");
     let _ = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered");
     drop(held);
     g.a.shutdown().await;
@@ -3014,21 +3141,13 @@ async fn mcp_notifications_cancelled_answers_202_while_the_write_is_held() {
     assert!(reply.contains("cancelled"), "{reply}");
     assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     let key = call_checkpoint_key(&g.gateway(), &term);
-    let stamp_at = |n: &super::call_mint_tests::N| n.ctx().kv_state.store.pin().get(key.as_str()).map(|e| e.timestamp);
-    let reasserted = stamp_at(&g);
     held.release(1);
     assert!(until(|| call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await, "the released write is on disk");
-    assert_eq!(seq(), 2, "and applied");
-    // #1028's review, M4: and the provider's KV receives the released write. Its bytes are the re-assertion's (the same
-    // checkpoint, deterministically signed), which the provider may hold already; the released write is told apart by
-    // its HLC stamp, later than the re-assertion's. This pins that the released write reaches the provider, not by which
-    // route: with the write planted to apply locally and never be forwarded this failed here, but the a2a sibling
-    // (`after_the_bound_the_released_revoke_is_applied_and_gossiped`) passed under the same plant, converged by the
-    // substrate (#1053's review).
-    let released = stamp_at(&g).expect("the gateway holds the released write");
-    assert!(Some(released) > reasserted, "the released write is stamped past the re-assertion's");
+    assert!(until(|| seq() == 2, Duration::from_secs(10)).await, "and stands in the gateway's KV");
+    // #1028's review, M4: and the provider's KV receives the cancel. Its bytes are the re-assertion's (the same checkpoint, deterministically signed), so this does not tell by which
+    // of the two it came.
     let at_provider = || p.kv(&key).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
-    assert!(until(|| at_provider() == 2 && stamp_at(&p) >= Some(released), Duration::from_secs(10)).await, "the released write reaches the provider");
+    assert!(until(|| at_provider() == 2, Duration::from_secs(10)).await, "the cancel reaches the provider");
     drop(held);
     g.a.shutdown().await;
     p.a.shutdown().await;

@@ -761,6 +761,9 @@ pub enum GatewayDispatchError {
     /// minted call's term is revoked on disk. Unlike [`Rpc`](Self::Rpc)`(Timeout)`, a negative: the fact is this
     /// gateway's own (`docs/design/gateway-own-flood.md`).
     NotSent,
+    /// **The provider is full and did not run the call** ([`RpcError::Busy`]): a negative, the provider's word, signed under `[tls]`. A minted call's term
+    /// is revoked, so that no copy still under way runs either.
+    Busy,
 }
 
 #[cfg(any(feature = "gateway", test))]
@@ -769,6 +772,7 @@ impl GatewayDispatchError {
     /// request is handed on — a failed exchange, an envelope too large, a provider without the caller context, no
     /// context, a minted term not durable, a full store, a cancel before the send, `not_sent` — so nothing ran at the
     /// provider and a grant's use a door claimed is given back (`release_grant_claim_after`, deprecations §181).
+    /// `true` for `Busy` too: the request was sent, and the provider says that it did not run it.
     /// `false` for `Rpc`: the request was handed on, and a timeout may have run. Exhaustive on purpose: a new variant
     /// must say which it is.
     #[cfg(feature = "gateway")]
@@ -780,6 +784,7 @@ impl GatewayDispatchError {
             | GatewayDispatchError::StoreFull
             | GatewayDispatchError::CancelledBeforeSent
             | GatewayDispatchError::NotSent
+            | GatewayDispatchError::Busy
             | GatewayDispatchError::ContextTooLarge
             | GatewayDispatchError::ProviderWithoutContext(_)
             | GatewayDispatchError::MissingContext => true,
@@ -798,6 +803,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::CancelledBeforeSent => -32026,
             GatewayDispatchError::StoreFull => -32027,
             GatewayDispatchError::NotSent => -32028,
+            GatewayDispatchError::Busy => -32029,
         }
     }
 
@@ -814,6 +820,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::CancelledBeforeSent => "cancelled_before_sent",
             GatewayDispatchError::StoreFull => "store_full",
             GatewayDispatchError::NotSent => "not_sent",
+            GatewayDispatchError::Busy => "busy",
         }
     }
 }
@@ -844,6 +851,7 @@ impl std::fmt::Display for GatewayDispatchError {
             GatewayDispatchError::StoreFull => f.write_str(
                 "store_full: this gateway's store is at its live-entry cap and refused the call's call: mandate records, so the call is not sent; nothing ran",
             ),
+            GatewayDispatchError::Busy => f.write_str("the provider is full and did not run the call; it may be sent again"),
             GatewayDispatchError::NotSent => f.write_str(
                 "the call was not sent: this gateway's queue to the provider stayed full until the call's timeout; nothing ran",
             ),
@@ -957,11 +965,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
     // longer than the cancel bound; the write runs on.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term) {
-        super::call_cancel::revoke_within_bound(ctx, term, "not_sent").await;
+    if let (Err(e @ (GatewayDispatchError::NotSent | GatewayDispatchError::Busy)), Some(term)) = (&sent, &minted_term) {
+        super::call_cancel::revoke_within_bound(ctx, term, e.reason()).await;
     }
-    if matches!(sent, Err(GatewayDispatchError::NotSent)) {
-        refused("not_sent");
+    if let Err(e @ (GatewayDispatchError::NotSent | GatewayDispatchError::Busy)) = &sent {
+        refused(e.reason());
     }
     // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
     // that, not the refusal it could do nothing about.
@@ -1085,6 +1093,8 @@ impl Copies<'_> {
     async fn answer(&mut self) -> Option<Result<Bytes, RpcError>> {
         let (copy, answer) = match self.replies.next().await {
             (copy, Ok(answer)) => (copy, answer),
+            // A copy that is not the first: that it was not run says nothing of those before, whose refusal stands.
+            (_, Err(RpcError::Busy)) if let Some(refusal) = &self.refusal => return Some(Ok(refusal.clone())),
             (_, Err(e)) => return Some(Err(e)),
         };
         if !refused_for_unknown_signer(&answer) {
@@ -1126,6 +1136,7 @@ fn refused_for_unknown_signer(answer: &[u8]) -> bool {
 fn dispatch_error(e: RpcError) -> GatewayDispatchError {
     match e {
         RpcError::NotSent => GatewayDispatchError::NotSent,
+        RpcError::Busy => GatewayDispatchError::Busy,
         other => GatewayDispatchError::Rpc(other),
     }
 }

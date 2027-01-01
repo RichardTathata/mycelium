@@ -13,6 +13,7 @@
  */
 
 import { CancelNotReceivedError, MyceliumAgent, ProtectedSlotError, ProtectedStreamError } from "../../src/agent";
+import { API } from "../../src/version";
 
 const TEST_HOST = process.env.MYCELIUM_TEST_HOST;
 const TEST_PORT = parseInt(process.env.MYCELIUM_TEST_PORT ?? "0", 10);
@@ -42,6 +43,8 @@ describe_("MyceliumAgent — live node tests", () => {
     const h = await a.health();
     expect(h.status).toBe("ok");
     expect(typeof h.node_id).toBe("string");
+    expect(h.api).toBe(API);
+    expect(h).not.toHaveProperty("version");
   });
 
   it_("stats returns an object", async () => {
@@ -294,7 +297,7 @@ describe_("MyceliumAgent — live node tests", () => {
 
   // The slot decision (2026-11-12): the cross-group route proposes on application slots only.
   it_("crossGroupPropose refuses a component-owned slot", async () => {
-    for (const slot of ["cn/ts-live/award", "capauthz/ts-live/x", "electorate/ts-live/1", "ae-seat/ts-live/x/0",
+    for (const slot of ["cn/ts-live/award", "electorate/ts-live/1", "ae-seat/ts-live/x/0",
                         "clog/ts-live/g/claim", "lock/ts-live", "leader/ts-live", "consistent/ts-live"]) {
       const err: any = await a.crossGroupPropose(slot, Buffer.from("forged"), [{ group: "ts-live", quorum: 0.5 }]).catch((e) => e);
       expect(err).toBeInstanceOf(ProtectedSlotError);

@@ -55,7 +55,7 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 from httpx_sse import aconnect_sse
 
-from ._pool import ClientPool, base_url, path_segment, whole_seconds
+from ._pool import ClientPool, base_url, path_segment, raise_for_refusal, whole_seconds
 from ._causal import with_causal
 
 #: The node's bound on a re-assertion or lease period (``MAX_TIMER_PERIOD_SECS``): past it, the
@@ -100,6 +100,11 @@ class CalleeRestartedError(TimeoutError):
     **Unknown, as a timeout is, never a negative**: its last process may have run the call; its new one did not. So it is a
     :class:`TimeoutError`, only sooner. Send the call again only if it may run twice.
     """
+
+
+class CalleeBusyError(RuntimeError):
+    """The node a call went to is full and **did not run it** (HTTP 503 ``busy``). Sending the call again is safe: it runs once.
+    Wait a moment first, and longer each time; the SDK does not send it again by itself."""
 
 
 class CancelNotReceivedError(RuntimeError):
@@ -190,7 +195,7 @@ class ProtectedSlotError(_ProtectedWriteError):
 
     ``cross_group_propose`` proposes on application slots only (the substrate release after 2.40.0; this SDK's
     0.2.16). A slot in a family a component or one of the substrate's own verbs proposes in — ``cn/`` (a
-    commitment's award), ``clog/`` (a consumer group's claim), ``electorate/``, ``ae-seat/``, ``capauthz/``,
+    commitment's award), ``clog/`` (a consumer group's claim), ``electorate/``, ``ae-seat/``,
     ``lock/``, ``leader/``, ``consistent/`` — is refused before anything is proposed, and ``message`` names the
     route or the component that proposes in it (``distributed_lock``, ``elect_leader`` and ``consistent_set``
     for the last three). ``slot`` is the refused slot.
@@ -221,6 +226,16 @@ def _raise_if_serve_refused(resp: httpx.Response) -> None:
         return
     if isinstance(data, dict) and data.get("error") in ("protected_kind", "served_in_process"):
         raise ProtectedKindError(str(data.get("kind", "")), str(data.get("message", data.get("error"))))
+
+
+def _found(data: Any, route: str) -> Optional[bytes]:
+    """The value of a read, ``None`` where the gateway says ``"found": false``. Any other answer is not the gateway's: an error."""
+    found = data.get("found") if isinstance(data, dict) else None
+    if found is False:
+        return None
+    if found is True and isinstance(data.get("value_b64"), str):
+        return base64.b64decode(data["value_b64"])
+    raise ValueError(f"GET {route}: the answer does not say whether the key was found")
 
 
 def _raise_if_protected(
@@ -1010,17 +1025,47 @@ class MyceliumAgent:
             data = resp.json()
         return list(data.get("pending", [])) if isinstance(data, dict) else []
 
+    def grants_issued(self, request: str) -> list:
+        """``GET /gateway/grants/issued/{request}`` (``grant:read``): what became of the requests with this id, one dict for
+        each holder that has one, for a supervisor about to revoke.
+
+        Each has ``key`` (``grant/{agent}/{request}``) and ``state``: ``live``, ``ended``, ``revoked``, or ``barred`` (no door takes
+        the grant for a new call, and :meth:`grant_revoke` still stops what runs under it), each with ``grant``, the signed grant,
+        and ``arguments``; ``issued_elsewhere`` with ``issuer``, the node that can revoke it; ``unreadable``; and ``refused``,
+        ``expired`` or ``pending``, where no grant was issued.
+        """
+        with self._pool.sync() as c:
+            resp = c.get(f"/gateway/grants/issued/{path_segment(request)}")
+            raise_for_refusal(resp)
+            data = resp.json()
+        return list(data.get("grants", [])) if isinstance(data, dict) else []
+
+    # ── The audit trail ─────────────────────────────────────────────────────────
+
+    def audit(self, *, node: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+        """``GET /gateway/audit`` (``audit:read``; a node built with ``compliance``): the audit streams this node holds, and for each
+        record whether it stands.
+
+        The answer has ``streams`` and ``refusals_not_recorded``. A stream has ``node``, ``count``, ``standing`` (how many records
+        stand on what, and how many do not and why: ``{"attested:current_key": 12}``), ``conflict_from_seq``, ``verify_error``,
+        ``head_hash`` and ``records``. A record's ``standing`` is ``{"is", "basis", "why", "key", "seen_at_ms"}``; :func:`audit_stands`
+        reads it. ``node`` asks for one stream, ``limit`` for the newest records of each.
+        """
+        params: Dict[str, Any] = {k: v for k, v in (("node", node), ("limit", limit)) if v is not None}
+        with self._pool.sync() as c:
+            resp = c.get("/gateway/audit", params=params)
+            raise_for_refusal(resp)
+            return resp.json()
+
     def grant_decide(
         self,
-        *args: Any,
-        record: Optional[Dict[str, Any]] = None,
-        decision: Optional[str] = None,
+        record: Dict[str, Any],
+        decision: str,
+        *,
         ttl_secs: Optional[int] = None,
         reason: Optional[str] = None,
         signer: Optional[Any] = None,
         node: Optional[str] = None,
-        agent: Optional[str] = None,
-        request: Optional[str] = None,
     ) -> Dict[str, Any]:
         """``POST /gateway/grants/{agent}/{request}`` (``grant:issue``, or ``grant:relay`` with ``signer``): answer a
         pending request.
@@ -1029,10 +1074,7 @@ class MyceliumAgent:
         **names what was decided on** (identity-and-lifecycle I7-S): its tool, resource, arguments digest and expiry
         (:func:`~mycelium.shown_from_record`) — signed inside the decision with ``signer``, sent beside it without,
         which a gateway from 2.46.0 refuses. The node compares them with its own record and refuses a difference by name, so a record rewritten after it
-        was read here is not the one decided: ``grant_decide(record, decision)`` (``decision`` positional or by
-        keyword). The ids-only shapes — ``grant_decide(agent, request, decision)``, with ``decision`` or all three by
-        keyword — name nothing and are kept for one release, deprecated: a gateway after I7-S refuses them
-        (``decision_names_nothing``) unless its operator sets ``gateway_accept_unnamed_decisions``.
+        was read here is not the one decided.
 
         With ``signer`` (a :class:`~mycelium.ClientSigner` for a principal holding a client certificate and
         ``grant:issue`` at the node), the decision is signed (identity-and-lifecycle I3): the node records the signer
@@ -1047,7 +1089,9 @@ class MyceliumAgent:
         its body's ``error`` naming it:
 
         - the scope: 403 ``insufficient scope`` (neither ``grant:issue`` nor ``grant:relay``);
-        - the request: 400 ``bad_request``; 404 ``unknown_request``; 409 ``not_a_member`` (an agent on no member
+        - the request: 400 ``bad_request``; 400 ``malformed_request_id`` (an id no Mycelium door makes: no grant is issued on it);
+          409 ``revocation_key_taken`` (something stands where the grant's revocation would go, so no door would take it: have
+          the agent ask again); 404 ``unknown_request``; 409 ``not_a_member`` (an agent on no member
           node this gateway knows); 409 ``unreadable_request``; 409 ``already_answered``; 410 ``expired``; 409
           ``decision_in_flight`` while another decision on the request is being answered at that node — retry, and it
           answers ``already_answered`` once that one is written;
@@ -1057,7 +1101,7 @@ class MyceliumAgent:
           ``gateway_identity_issuer_unset``; 403 ``decision_grade_mismatch`` (a body naming a grade other than the
           one recorded for its key — a service's is ``service``; identity-and-lifecycle I7);
         - no ``signer``: 403 ``decision_unsigned``, whichever scope the bearer holds, at a gateway from 2.46.0;
-        - what it names (I7-S): 403 ``decision_names_nothing`` (the ids-only form); 409
+        - what it names (I7-S): 403 ``decision_names_nothing`` (a decision signed without the record's block); 409
           ``decision_names_another_request`` (the node's record differs, the field named); 409
           ``unreadable_request`` (the node's record disagrees with itself);
         - the policy: 403 with the evaluator's reason (the actor — the decider of a signed decision — is not
@@ -1072,38 +1116,11 @@ class MyceliumAgent:
         """
         from .client_sig import shown_from_record
 
-        shown: Optional[Dict[str, Any]] = None
-        if record is not None:
-            if args:
-                raise TypeError("grant_decide(record, decision): the record given once")
-            args = (record,)
-        if args and isinstance(args[0], dict):
-            if len(args) > 2 or (len(args) == 2 and decision is not None) or agent is not None or request is not None:
-                raise TypeError("grant_decide(record, decision): a record names its agent and request")
-            record = args[0]
-            decision = args[1] if len(args) == 2 else decision
-            agent, request, shown = record.get("agent"), record.get("request"), shown_from_record(record)
-            if not isinstance(agent, str) or not isinstance(request, str):
-                raise ValueError("a request record names its agent and request")
-        else:
-            # The deprecated ids-only shapes: positional, partly keyword, or all keyword.
-            ids = list(args) + [None] * (3 - len(args))
-            if len(args) > 3 or (len(args) >= 1 and agent is not None) or (len(args) >= 2 and request is not None) or (len(args) == 3 and decision is not None):
-                raise TypeError("grant_decide(agent, request, decision): each given once")
-            agent = ids[0] if len(args) >= 1 else agent
-            request = ids[1] if len(args) >= 2 else request
-            decision = ids[2] if len(args) == 3 else decision
-            if not isinstance(agent, str) or not isinstance(request, str):
-                raise TypeError("grant_decide(record, decision), or the deprecated grant_decide(agent, request, decision)")
-            import warnings
-
-            warnings.warn(
-                "grant_decide(agent, request, decision) names nothing of what was decided on, and a gateway after "
-                "identity-and-lifecycle I7-S refuses it (decision_names_nothing): pass the pending record, "
-                "grant_decide(record, decision)",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+        if not isinstance(record, dict):
+            raise TypeError("grant_decide(record, decision): record is a row of grants_pending(), or a grant_request event")
+        agent, request, shown = record.get("agent"), record.get("request"), shown_from_record(record)
+        if not isinstance(agent, str) or not isinstance(request, str):
+            raise ValueError("a request record names its agent and request")
         if decision not in ("issue", "refuse"):
             raise ValueError('decision must be "issue" or "refuse"')
         body: Dict[str, Any] = {"decision": decision}
@@ -1137,7 +1154,7 @@ class MyceliumAgent:
         """
         import json as _json
         url = f"{self._base_url}/gateway/grants/stream"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 async for event in event_source.aiter_sse():
                     data = _json.loads(event.data) if event.data else {}
@@ -1264,7 +1281,7 @@ class MyceliumAgent:
                     break
         """
         url = f"{self._base_url}/gateway/signal/sse/{path_segment(kind)}"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1334,6 +1351,7 @@ class MyceliumAgent:
         Raises:
             TimeoutError: If the node does not respond within ``timeout_secs``.
             CalleeRestartedError: If the node restarted meanwhile; a :class:`TimeoutError`, and as unknown.
+            CalleeBusyError: If the node is full and did not run the call: sending it again is safe.
             httpx.HTTPStatusError: For other HTTP errors.
         """
         secs = whole_seconds(timeout_secs)
@@ -1346,6 +1364,8 @@ class MyceliumAgent:
         with self._pool.sync(timeout=secs + 5.0) as c:
             resp = c.post("/gateway/rpc/call", json=body)
             _raise_if_protected(resp)
+            if resp.status_code == 503 and _error_word(resp) == "busy":
+                raise CalleeBusyError(f"{target} is full and did not run the call")
             if resp.status_code == 504:
                 if _error_word(resp) == "callee_restarted":
                     raise CalleeRestartedError(f"{target} restarted during rpc_call: it may have run, or not")
@@ -1370,10 +1390,7 @@ class MyceliumAgent:
             resp = c.get("/gateway/kv", params={"key": key})
             _raise_if_protected(resp, key=key)
             resp.raise_for_status()
-            data = resp.json()
-            if not data.get("found"):
-                return None
-            return base64.b64decode(data.get("value_b64", ""))
+            return _found(resp.json(), "/gateway/kv")
 
     def set(
         self,
@@ -1613,7 +1630,7 @@ class MyceliumAgent:
                 handed.pop(next(iter(handed)))
             return req
 
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url, params=params) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1723,7 +1740,7 @@ class MyceliumAgent:
         """
         import json as _json
         url = f"{self._base_url}/gateway/schedules/run"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url, params={"toml": decl.toml()}) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1816,7 +1833,7 @@ class MyceliumAgent:
         if stops_on_cancel:
             request["stops_on_cancel"] = True
         held: Dict[str, ToolCall] = {}
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "POST", url, json=request) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1955,7 +1972,7 @@ class MyceliumAgent:
                 print(event.sender, event.payload)
         """
         url = f"{self._base_url}/gateway/mailbox/{path_segment(kind)}"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -2043,9 +2060,7 @@ class MyceliumAgent:
             resp = c.get("/gateway/overlay/consistent/get", params={"key": key})
             _raise_if_protected(resp, key=key)
             data = resp.raise_for_status().json()
-        if data.get("found"):
-            return base64.b64decode(data["value_b64"])
-        return None
+        return _found(data, "/gateway/overlay/consistent/get")
 
     # ── Overlay: distributed lock ───────────────────────────────────────────
 
@@ -2114,7 +2129,7 @@ class MyceliumAgent:
 
         Application slots only: raises :class:`ProtectedSlotError` for a slot in a family a component or
         one of the substrate's own verbs proposes in (``cn/``, ``clog/``, ``electorate/``, ``ae-seat/``,
-        ``capauthz/``, ``lock/``, ``leader/``, ``consistent/``) — the gateway's ``403 protected_slot``,
+        ``lock/``, ``leader/``, ``consistent/``) — the gateway's ``403 protected_slot``,
         whose message names the route to use.
 
         ``groups`` is a list of dicts with keys ``group`` (str), ``quorum`` (float,
@@ -2214,7 +2229,7 @@ class MyceliumAgent:
         entry is yielded.
         """
         params = {"stream": stream, "since": since_hlc}
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=None, headers=self._pool.headers, verify=self._pool.verify) as c:
+        async with self._pool.stream_client() as c:
             async with aconnect_sse(c, "GET", "/gateway/overlay/log/subscribe", params=params) as es:
                 await _raise_if_stream_refused(es.response, stream)
                 async for event in es.aiter_sse():
@@ -2253,7 +2268,7 @@ class MyceliumAgent:
         group's claim is contended for.
         """
         params = {"stream": stream, "group": group}
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=None, headers=self._pool.headers, verify=self._pool.verify) as c:
+        async with self._pool.stream_client() as c:
             async with aconnect_sse(c, "GET", "/gateway/overlay/log/group/subscribe", params=params) as es:
                 await _raise_if_stream_refused(es.response, stream)
                 async for event in es.aiter_sse():
@@ -2360,3 +2375,10 @@ class MyceliumAgent:
         """Return the node's stats (store entries, dropped frames, etc.)."""
         with self._pool.sync(timeout=5.0) as c:
             return c.get("/stats").raise_for_status().json()
+
+
+def audit_stands(record: Dict[str, Any]) -> bool:
+    """Whether a record of :meth:`MyceliumAgent.audit` counts: its ``standing`` is ``attested``. ``unattested``, ``conflict`` and a
+    record without a standing do not; ``record["standing"]["why"]`` says what is missing."""
+    standing = record.get("standing")
+    return isinstance(standing, dict) and standing.get("is") == "attested"

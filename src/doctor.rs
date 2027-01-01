@@ -145,6 +145,8 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("id.proofs_required", "Peer-identity integrity (CC6)"),
     ("id.ca_key_off_node", "Key custody (CA, at-rest KMS) (CC6)"),
     ("id.revocation_authority", "Key management — compromise (CC6)"),
+    ("id.removal_authority", "Key management — compromise (CC6)"),
+    ("cap.provider_policy", "Capability authorization (CC6)"),
     ("ae.authorised_at_seam", "Capability authorization (CC6)"),
     ("ae.recorded_before_dispatch", "Capability authorization (CC6) · Audit trail (CC7)"),
     ("prov.enforcement", "Capability authorization (CC6)"),
@@ -260,7 +262,8 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     // twice printed its warnings twice (#665's review, D3). A configuration that fails it is refused
     // at the `preflight` stage, naming its field.
     d.persistence = cfg.persistence.as_ref().map(|p| inspect_persistence(&p.base_path));
-    let node = match NodeId::new(&cfg.bind_address, cfg.bind_port) {
+    // Where the configuration gives the node no name of its own `preflight()` refuses, in its order.
+    let node = match cfg.node_id().or_else(|_| NodeId::new(&cfg.bind_address, cfg.bind_port)) {
         Ok(n) => n,
         Err(e) => {
             d.refusal = Some(refusal("node", &e));
@@ -293,6 +296,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     if let Err(e) = agent.preflight() {
         d.refusal = Some(refusal("preflight", &e));
     }
+    d.warnings.extend(crate::agent::guarantee::may_need_memory(&agent.task_ctx).map(str::to_string));
     // `[authority]` (identity-and-lifecycle I0): what `start()` would attach from the declaration, set here in memory —
     // no journal or epochs opened, no task spawned; `preflight()` has checked the journal's path. The report reads the
     // journal and the epochs as `start()` would leave them.
@@ -991,6 +995,28 @@ mod tests {
         {
             let r = d.refusal.expect("refused, as start() refuses");
             assert_eq!((r.stage, r.field.as_str()), ("preflight", "gateway_a2a"), "{r:?}");
+        }
+    }
+
+    /// What a node exposes and what it must remember, refused by the doctor as by the start, naming the field and the mode
+    /// that waives it. Each is mended, and then the doctor says nothing of it.
+    #[test]
+    fn doctor_refuses_what_start_refuses_of_an_exposed_or_forgetful_node() {
+        let port = crate::test_util::alloc_port();
+        for (name, lines, field, says, mended) in [
+            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "advertise_address = \"192.0.2.7\"\nallow_plaintext_mesh = true"),
+            ("plain-peer", "bootstrap_peers = [\"192.0.2.9:7946\"]", "tls", "GOSSIP_TLS_CERT_PEM", "allow_plaintext_mesh = true"),
+            ("nameless", "bind_address = \"0.0.0.0\"\nallow_plaintext_mesh = true", "advertise_address", "GOSSIP_ADVERTISE_ADDRESS", "advertise_address = \"192.0.2.7\""),
+            // A build without `consensus` refuses the setting itself (`mycelium-gateway-free-tests/tests/gated_settings.rs`).
+            #[cfg(feature = "consensus")]
+            ("forgetful", "consensus_electorate = \"council\"", "persistence", "base_path", "[persistence]\nbase_path = \"/tmp/mycelium-doctor-memory\""),
+        ] {
+            let text = format!("bind_port = {port}\n{lines}\n");
+            let r = run(Some(&write_cfg(name, &text))).refusal.unwrap_or_else(|| panic!("{name}: refused"));
+            assert_eq!((r.stage, r.field.as_str()), ("preflight", field), "{name}: {r:?}");
+            assert!(r.reason.contains(says), "{name}: {}", r.reason);
+            let d = run(Some(&write_cfg(&format!("{name}-mended"), &format!("{text}{mended}\n"))));
+            assert!(d.refusal.is_none(), "{name}, mended: {:?}", d.refusal);
         }
     }
 

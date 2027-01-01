@@ -756,8 +756,8 @@ pub(crate) mod tests {
             verdict(&SignedMandateGrant { mandate: m.clone(), signature: as_checkpoint }),
         ];
         assert_eq!(grants, [GrantVerdict::Valid, unverifiable.clone(), unverifiable.clone()], "a grant: for this fleet, for another, signed as a checkpoint");
-        let bare = mycelium_core::tls::sign_bytes(&w.authority, &m.canonical_bytes());
-        for old in [serde_json::json!(bare.to_vec()), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bare).into()] {
+        let bare = sig::forge::raw(&sig::SecretKey::ed25519(&w.authority), &m.canonical_bytes());
+        for old in [serde_json::json!(bare), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bare).into()] {
             assert!(serde_json::from_value::<SignedMandateGrant>(serde_json::json!({ "mandate": m, "signature": old })).is_err(), "a signature with no fleet reads");
         }
 

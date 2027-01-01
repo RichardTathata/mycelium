@@ -77,7 +77,7 @@ pub(crate) const TALLY_PREFIX: &str = "sys/ae-tally/";
 pub(crate) const SEAT_SLOT_PREFIX: &str = "ae-seat/";
 
 /// The first 128 bits of a SHA-256, hex — the pseudonym a counter or an actor goes by in a fleet-visible key.
-fn digest16(s: &str) -> String {
+pub(super) fn digest16(s: &str) -> String {
     use sha2::Digest as _;
     let d: [u8; 32] = sha2::Sha256::digest(s.as_bytes()).into();
     super::action_evaluator::hex32(&d)[..32].to_string()
@@ -140,9 +140,14 @@ const CLAIM_PHASE_TIMEOUT: std::time::Duration = std::time::Duration::from_milli
 /// A claim's ballots for one seat, at most.
 #[cfg(feature = "consensus")]
 const CLAIM_MAX_BALLOTS: u32 = 4;
-/// The most a claim sleeps before a ballot retry (the consensus jitter, set here so the bound below holds).
+/// The most a claim sleeps before a ballot retry, at random (set here so the bound below holds). Several times what a ballot takes whose promises and votes go to disk before they are
+/// answered: a node that decides across the fleet has `[persistence]`. With a pause shorter than that the rivals stay in step until each has spent its ballots, and nobody gets a seat.
 #[cfg(feature = "consensus")]
-const CLAIM_RETRY_JITTER_MS: u64 = 50;
+const CLAIM_RETRY_JITTER_MS: u64 = 1_000;
+/// How long a claim of one seat stands back, in all, for the other callers that claim it: one stand-back a ballot. Without it
+/// calls made at once take each other's ballots until none has one left, and every one is refused with each seat free.
+#[cfg(feature = "consensus")]
+const CLAIM_RIVAL_WAIT_MS: u64 = CLAIM_MAX_BALLOTS as u64 * crate::consensus::STAND_BACK_MAX.as_millis() as u64;
 /// How long a committed claim polls for the converged decision record, and how often.
 #[cfg(feature = "consensus")]
 const CLAIM_CONVERGE_BUDGET_MS: u64 = 1_000;
@@ -157,7 +162,8 @@ const CLAIM_LOCAL_WORK_MS: u64 = 2_000;
 /// claim's decision envelope is built, before its first ballot, and the call is admitted only if the lease still covers
 /// a whole window from admission (`seat_admissible`) — so a claim is admitted exactly when it took no longer than this
 /// margin. It is therefore derived from the claim's own bounds: every ballot waiting out both phases and its retry
-/// pause, the convergence poll, and the local work no timeout bounds. Until 2026-10-19 it was 2 s, the length of **one**
+/// pause, the waits for other claimants, the convergence poll, and the local work no timeout bounds. Until 2026-10-19 it was 2 s, the
+/// length of **one**
 /// phase timeout, so a claim that lost one ballot to its timeout and won the next was always refused *decided too late*
 /// (the K2 flake). A claim slower than this, through local work past its allowance or the wall clock stepping forward,
 /// is still refused (`Indeterminate`, failing closed).
@@ -167,6 +173,7 @@ const CLAIM_LOCAL_WORK_MS: u64 = 2_000;
 /// after its window, which can admit fewer, never more.
 #[cfg(feature = "consensus")]
 pub(crate) const SEAT_LEASE_MARGIN_MS: u64 = CLAIM_MAX_BALLOTS as u64 * (2 * CLAIM_PHASE_TIMEOUT_MS + CLAIM_RETRY_JITTER_MS)
+    + CLAIM_RIVAL_WAIT_MS
     + CLAIM_CONVERGE_BUDGET_MS
     + CLAIM_CONVERGE_STEP_MS
     + CLAIM_LOCAL_WORK_MS;
@@ -263,9 +270,7 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
         committed_lease_secs: Some(super::consensus_handle::lease_secs_ceil(lease)),
         phase1_timeout: CLAIM_PHASE_TIMEOUT,
         max_ballots: CLAIM_MAX_BALLOTS,
-        // The lease's margin is derived from the ballots alone, so a claim waits for no other proposer: it reads the slot
-        // once its ballots are spent, and does not stand back between them.
-        rival_wait: std::time::Duration::ZERO,
+        rival_wait: std::time::Duration::from_millis(CLAIM_RIVAL_WAIT_MS), // part of the lease's margin
         // A seat is authority: only votes this node counted establish it.
         counted_here: true,
         ballot_retry_jitter_ms: CLAIM_RETRY_JITTER_MS,
@@ -362,8 +367,8 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
             }
             ConsensusResult::Timeout { ballots_tried, .. } => {
                 return Claim::NotEstablished(format!(
-                    "no quorum decided seat {seat} ({ballots_tried} ballots); without a quorum the fleet count \
-                     cannot be claimed"
+                    "no quorum decided seat {seat} ({ballots_tried} ballots): too few nodes answered, or other calls \
+                     claimed the seat at the same time; without a decision the fleet count cannot be claimed"
                 ));
             }
             other => {
@@ -390,7 +395,7 @@ pub(crate) async fn claim_seat(
 /// this marker reaching it, and the marker is written at least a window after admission in real time: the timer runs on
 /// this node's own monotonic clock, so the release path needs no clock agreement. The second is the lease lapsing on
 /// that node's own wall clock (`read_slot`). The lease is the window plus [`SEAT_LEASE_MARGIN_MS`] from the stamp, so
-/// that path absorbs a skew of up to about the margin (19 s) before it could read a seat free less than a window after
+/// that path absorbs a skew of up to about the margin (21 s) before it could read a seat free less than a window after
 /// admission. So the guarantee is unchanged: at most `count` per window, to within the nodes' wall-clock skew. It is
 /// never early: a permit whose dispatch
 /// then fails still holds its seat for the whole window, which is all "a failed dispatch does not free its seat" ever

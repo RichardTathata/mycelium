@@ -322,6 +322,9 @@ fn run_inner(
     // and hold no reconciler.
     let mut recs: Vec<Option<Reconciler<Lossy>>> = Vec::new();
     for (i, journal) in journals.iter().take(3).enumerate() {
+        if let Err(e) = crate::effects::history::declare_new(ledger_path(dir, i)) {
+            rep.notes.push(format!("node {i}'s ledger: {e}"));
+        }
         match open_reconciler(&fleet, i, dir, &dest, journal.as_ref().expect("opened")) {
             Ok(r) => recs.push(Some(r)),
             Err(reason) => { rep.state = ClassState::Refused { reason }; return None; }

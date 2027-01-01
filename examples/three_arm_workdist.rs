@@ -218,7 +218,6 @@ async fn main() {
             // open-loop arrivals must never be refused
             tuples.high_watermark = 1_000_000;
             tuples.cap_refresh = Duration::from_secs(2);
-            tuples.heartbeat_interval = Duration::from_secs(1);
             tuples
         };
         // The primary lives on a DEDICATED node (same topology slot as the

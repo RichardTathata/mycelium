@@ -156,6 +156,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`a2a_skill_authority`](../docs/guide/20-authorising-actions.md#the-other-door-and-why-it-is-the-one-that-matters) · [src](a2a_skill_authority.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | [✓](units/a2a_skill_authority/) |
 | [`destination_commit`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/destination_commit.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`counting_destination`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/counting_destination.rs) | ● | · | · | · | Adv | CLI | · | · | · | · | · |
+| [`import_2_x`](../docs/guide/deprecations.md#305-an-external-effect-needs-its-history-and-2xs-is-imported-300) · [src](../mycelium-effects/examples/import_2_x.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`redistribution_cn`](../docs/examples/redistribution-cn.md) · [src](../mycelium-commitment/examples/redistribution_cn.rs) | · | ● | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`authority_drain`](../docs/design/authority-at-execution.md#4-what-this-does-not-claim) · [src](authority_drain.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`composed_commit`](../docs/design/composed-effect.md#9-enforced-at-the-destination-2026-09-29) · [src](composed_commit.rs) | · | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
@@ -214,7 +215,8 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 
 **Harness binaries — deliberately not rows above.** `federation_node` (the one binary of the
 two-mesh Docker suite), `scrape_fleet_node` and `scrape_worker_node` (launcher + sidecar for the
-analytics-scraper fleet) and `a2a_sdk_node` (the node an unmodified `a2a-sdk` client drives in the `a2a-sdk` CI
+analytics-scraper fleet), `companions_node` (the node the Python and TypeScript live suites run the tuple space's and the
+blackboard's clients against) and `a2a_sdk_node` (the node an unmodified `a2a-sdk` client drives in the `a2a-sdk` CI
 job, `tests/a2a-sdk/`) are *fixtures a suite starts*, not demonstrations you read. They are named
 here so this page is a complete enumeration: a list that is silently short is indistinguishable from
 one that is out of date, and this index has drifted that way before.

@@ -843,8 +843,7 @@ mod restart {
         let corrupt = {
             use std::io::Write;
             std::fs::OpenOptions::new().append(true).open(&wal).and_then(|mut f| {
-                f.write_all(&8u32.to_le_bytes())?;
-                f.write_all(&[0xFF; 8])
+                f.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8])?)
             })
         };
         if let Err(e) = corrupt {

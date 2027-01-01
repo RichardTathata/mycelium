@@ -29,10 +29,24 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
 let new_vk = agent.rotate_identity(std::time::Duration::from_secs(10)).await?;
 ```
 
-Pick `propagation` ≥ a few gossip rounds (your `health_check_interval_secs` ×
-2–3) so peers learn the new key before the cutover. Over-shooting is harmless;
-under-shooting just means a brief window where peers catch up via anti-entropy
-(verification still converges — see §3).
+### What `propagation` must cover
+
+**The way of one record to your slowest peer:** the new key's certificate goes from node to node, and each checks it before it passes it on. On
+connected, healthy nodes that is well under a second. What makes it longer is a peer that has a pile of frames to read first, a slow machine, or more
+hops. 10 s leaves room for that.
+
+| Chosen | What happens |
+|---|---|
+| long enough | every connected peer takes what the node signs with its new key from the first frame |
+| too short | a peer without the certificate drops those writes. They come again by another path, or with its next state pull: every `health_check_interval_secs`, 10 s at the defaults, from one peer in turn. Without SWIM (`swim_failure_detector = false`) every `peer_eviction_intervals` of those, 30 s |
+| too long | nothing, in a planned rotation. **After a theft it is time given away:** until the change-over every peer still trusts the old key, the thief's too |
+
+**The end of the old key does not wait for it.** The record that retires the key, or calls it stolen, carries the new key's certificate and is taken by what
+it proves itself. A peer that never had the certificate reads it, stops trusting the old key, and trusts the new one from then on. So after a theft choose a short
+`propagation`, a second or two.
+
+No `propagation` covers a peer that is away. It learns all of it, the end of the old key too, with its first state pull once it is back. Until then it trusts the
+old key.
 
 ---
 
@@ -127,17 +141,71 @@ Then put each file in the place of the old one:
   restarts, and makes the next one when 60 days are left. If it lost that file and the CA's list, it makes a certificate that ranks as
   new; its peers go by the one from before while that is good, and the node publishes its own in time.
 
-**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, and at once when it has ended, as `certificate` on `GET /health`
+**Every certificate lasts 365 days**, a node's, a service's and a consent key's, and [no longer than the CA](#when-the-ca-ends).
+
+**Every node says when its certificate is about to end**, from 60 days before: once a day in the log, from 14 days before as an error, with the file and
+the command; as `certificate` on `GET /health`
 (`state`: `ok`, `ending`, `ended`), as `identity_cert_days_left` on `GET /stats`, as the gauge `gossip_identity_cert_days_left`, and in
 `mycelium doctor`.
 
-**What an end does.** The certificates this release makes end in 2099, so for now a renewal gives the same end, and the command
-says so and writes nothing. Once a certificate has ended, no peer believes what its key signs, and none opens a new connection to the node: the
+**What an end does.** No peer believes what the key signs, and none opens a new connection to the node: the
 peers count that as `ended` in `mesh_handshakes_refused_by_reason` and log the names in the certificate. That is the certificate's word
 and no proof of who called: whoever kept a copy of a node's old certificate can cause the line after the node was renewed. The node runs
-on, and a start under that certificate is not refused. **Do not count on its open sessions**: nothing closes them at the end, but a
+on, and **does not start again**. **Do not count on its open sessions**: nothing closes them at the end, but a
 connection that carries no data closes after `writer_idle_timeout_secs` (30 s by default), and the next one is refused. A quiet node is
-cut off within about that time.
+cut off within about that time. As long as a session stays open, what the node sends over it without a signature is still taken: signals, and the entries it answers a state request with. Nothing it signed before is lost: its [audit records](audit.md) and its
+[knowledge records](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) still count up to the end.
+
+#### When a node's clock ran ahead
+
+A clock a year ahead makes a good certificate read as ended, and that passes: once the clock is right the peers trust the node again within a minute,
+with no restart and no new certificate. **What the node wrote meanwhile does not pass.**
+
+- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. Each thing that it writes stands over what the
+  others write later. **Restart it once the clock is right**: its stamps are then at most `max_clock_drift_ms` ahead, with `[persistence]` or without.
+- **What it wrote before the restart stays** at every node, until the time it is stamped with. No write or deletion of that key wins before, the
+  node's own neither. Use other keys.
+- **The capabilities that it advertised are not found**, for the same reason: a record from the time to come counts as not fresh, and the node's next one
+  does not replace it. Start the node under another address or port, and give it a certificate for that name.
+
+`kv_future_stamps` on `GET /stats` of its peers counts the writes that came from too far ahead: alert on it, and the node is caught in minutes.
+
+#### Once a year
+
+A certificate lasts 365 days. Renew all of them together, on one day a year that has a name in your calendar, at least 60 days before the first one ends:
+
+1. **Take out what should no longer exist.** Move the certificates of nodes, services and people that have left out of the directory: the command renews
+   whatever lies there.
+2. Make the list of what the fleet revoked, at any running node, and run `mycelium tls renew` over the directory of certificates, as above.
+3. Put each node's file in place. No restart. **Keep the old files until every node has taken its new one** (`GET /health`): a mistake, as a CA host whose
+   clock was a year behind, is then undone by putting them back.
+4. Publish each service's certificate at a gateway again. The service keeps its key and changes nothing.
+5. Send each developer the renewed consent certificate. They [enrol it again](../features/consent-certificates.md), with the key they have.
+6. `mycelium tls show ./renewed` says how many days each has, and every node's `/health` says so for its own.
+
+**Certificates renewed on one day end on one day.** A renewal that everybody forgot stops the whole fleet at once, a year later. Spread the nodes
+over the year, or make sure that somebody reads the alert on `gossip_identity_cert_days_left`: one of the two.
+
+#### A fleet that stood still for more than a year
+
+Each node refuses to start and says so: when its certificate ended, and what this host's clock says. **Look at the clock first.** A host that came up
+with a wrong one reads a good certificate as ended, and starts once the clock is right. If the certificates have ended:
+
+```bash
+mycelium tls renew --ca-dir ./fleet-ca ./issued --without-revocations --out ./renewed   # on the CA's host; it needs no running node
+```
+
+No node runs that could give the list, so there is none to give. A key the fleet revoked and a removed member may so get a new certificate, and are refused all the same:
+each node with `[persistence]` remembers who was removed and what was revoked. A fleet whose nodes keep nothing on disk forgot its revocations when it stopped, and
+[needs a new CA](#whose-ca-and-which-fleet). Then put the files in place and start the nodes. A node with the CA's key beside it renews its own.
+
+#### When the CA ends
+
+A CA lasts ten years from when it was made, and no certificate lasts longer than its CA. In the CA's last year each renewal is shorter than
+the one before, every node says once a day in its log when the CA ends, and after the end `mycelium tls issue` and `tls renew` refuse. What verifies certificates
+does not read a CA's own dates, so this end is Mycelium's: held by every certificate under it. **A fleet cannot
+take a new CA while it runs** ([what there is](#succeeding-the-fleet-ca-identity-and-lifecycle-i2--what-this-release-has-and-what-it-does-not-yet)): plan a stop, a new CA and new
+certificates within that year.
 
 ### Whose CA, and which fleet
 
@@ -369,29 +437,96 @@ touching the identity:
 - **A lost majority** is not repaired by any of this: a disaster-recovery genesis forced from the
   survivors' durable records is not built ([what-is-proven.md](what-is-proven.md), the third table).
 
-### Removing a member (an operator's authority, C5)
+### Removing a member
 
-Self-revocation is a node's act; **removal** is an operator's, and it names *every* key the member
-ever held so the removed node cannot come back under an older one. For an electorate member, read the
-section above first: removal is permanent, and it forecloses a restore.
+A node ends its own keys. **Removing** it is for somebody else to say: an *authority*, a key pair that every node of the fleet
+lists. For a member of an electorate read the section above first.
 
-1. **Before you need it:** every node attaches the operator authorities it will honour —
-   `agent.with_membership_authorities(authorities, external)` (`src/agent/membership_ops.rs`) —
-   and the CA key lives **off every node** (`ca_key_off_node` in the confinement report reports
-   *unmet* otherwise, because a node that can mint a removed member a new identity defeats the
-   removal).
-2. **Build and sign** a `MemberRemoval { node, keys, seq, issued_at_ms, reason }` over its
-   `canonical_bytes()` with the operator's key (`src/membership.rs`), producing a
-   `SignedMemberRemoval`.
-3. **Offer it** to any live node: `agent.offer_member_removal(&signed)`. It is written under
-   `sys/membership/removed/{node}` (monotonic by `seq`; a lower sequence is refused) and gossips.
-4. **Verify:** `agent.removed_members()` on a few nodes, or
-   `curl -s localhost:PORT/gateway/kv/keys | grep 'sys/membership/removed/'`; a connection
-   presenting any removed key is refused at the TLS handshake.
+> **A removal cannot be undone.** The name never joins this fleet again. The machine comes back only under another name, without what
+> it held as a member of an electorate.
 
-**Not covered:** gateway bearer tokens the removed member held are a separate revocation
-(`rbac.md`); and a CA key that *is* on a node can still mint a fresh identity — which is why step 1
-is a precondition, not advice. Design record: `docs/design/member-removal.md`.
+**Once, before you need it**
+
+1. On a host where no node runs, make the key:
+
+   ```bash
+   mycelium authority keygen --ca ca/ca-cert.pem --out authority/
+   ```
+
+   It prints `pair:` and 64 hex digits. The directory holds the key, the fleet it is for, and from now on a list of all it signs.
+   Keep it as you keep the CA's, offline and with a copy, and **not beside the CA's key**: whoever holds it can remove every member.
+2. List it on **every** node, and restart them:
+
+   ```toml
+   membership_authorities = ["pair:…"]
+   ```
+
+   A node that lists none removes nobody. `mycelium doctor` names an entry that is no such id, or is there twice; a start refuses it.
+3. Keep the CA's key **off every node** ([below](#issuing-node-certificates-off-node--the-ca-key-stays-with-you-idca_key_off_node)).
+   A node that has it can give a removed member another name and a certificate.
+
+**To remove one**
+
+1. Sign it, with the keys the node is known to have had. Every node adds the ones it knows itself.
+
+   ```bash
+   mycelium authority remove-member --authority authority/ --node 10.0.0.7:7946 --cert old/10_0_0_7_7946.cert.pem \
+     --reason "its disk was sold" --out remove-7.txt
+   ```
+2. Read `remove-7.txt`, or have a second person read it. The text says what the signed record below it says, letter by letter, or no
+   node takes the file; a name shows a letter from outside ASCII as its number. `mycelium authority show` checks that anywhere.
+3. Hand it to **any** running member, from any host: `mycelium authority carry remove-7.txt --gateway <url>`
+   (`POST /gateway/authority/carry`, scope `identity:write`). It is in force there at once, and the others follow.
+4. **Look at every node**: `removed_members` in `mycelium identity revocations --format json --gateway <that node>` lists it, and
+   `standing` says which key signed it. Carry the file to each that lacks it. A node whose store is full takes nothing in from the
+   others, and `carry` says so (`"stored": false`) where the node you hand it to could not pass it on.
+
+Each node that has counted a removal keeps it: in its journal, so over a restart, and against a member that deletes the record from the
+shared store. Nobody can put something in its place beforehand, since its key there holds the record's own digest; and where a member
+deletes it in a way that cannot be undone, a node that knows writes a copy beside it. **Two ways back in remain:**
+
+- a node **without `[persistence]`, or whose journal is lost**, knows after a restart only what the store holds;
+- a node that **joins** while no copy is in the store, or had not read the record yet when a member deleted it, does not know of it until
+  a member that does writes the next copy, at its next start or round, a minute apart. A member that deletes each copy at once can draw that out for as long as it is a member.
+
+A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
+usually a second or so, it would still speak with the removed one.
+
+So run with `[persistence]`, keep the files, and carry each one to every node you add, at its own gateway (`mycelium authority carry <file>
+--gateway <its url>`), before anything relies on it.
+
+**The authority's own key**
+
+| What happened | What to do |
+|---|---|
+| A node was rotated, or its certificate renewed | nothing: a node's key signs no removal |
+| The person who held it is gone | nothing: what the key signed stands while nodes list it |
+| You want another key | `keygen` a new one; list both on every node; `mycelium authority sign-again --authority new/ --from authority/ --out again/`, and carry each file. Each node keeps what either key signed. **Before you take the old one off a node's list**, see under `standing` in `mycelium identity revocations --format json` from that node that everything the old key signed is there from the new one too: what rests on the old one alone falls with it |
+| **It was stolen** | [the four steps below](#the-authoritys-key-was-stolen): what it signed falls, the thief's removals and yours, and yours are signed again beforehand |
+
+<a id="the-authoritys-key-was-stolen"></a>**The authority's key was stolen.** In this order, so that the members you removed are out for as
+short a time as possible:
+
+1. `mycelium authority keygen` a new key, and `mycelium authority sign-again --authority new/ --from authority/ --out again/`. It reads
+   **your** list, not the thief's, and takes from it only what your key signed. Read the files: they are what will stand.
+2. On every node, put the new key **in the old one's place** on the lists: one edit.
+3. Restart the nodes. All the old key signed falls with it. This is the one way a removal is undone.
+4. Carry every file to **the first node that is up**, at once, and look at every node as above.
+5. **Policies:** a node that had counted one of the old key keeps that capability closed until the new key has spoken of it. So sign one
+   also for a capability of which only the thief had spoken, with `--open` if anybody may provide it. **With two authorities on the
+   lists**, look at what the other one had said too: once the stolen key is gone, its older policy is in force again, and an old
+   `--open` opens the capability. Sign again for those as well.
+
+**A newcomer without the journal is open in that gap**: a node that joins, or lost its journal, lets anybody provide a capability until it
+has read the new key's policy for it.
+
+**A gap is left** for members you had removed: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
+certificate that has not ended, and a key that no revocation names, so where you revoked its keys as well
+([above](#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)) it stays out. If the thief has done nothing yet that hurts, go by *You want another key* instead: it leaves no
+gap, and the old key counts until you take it off.
+
+**Not covered:** gateway bearer tokens that the removed member held are a separate revocation ([rbac.md](rbac.md)). Design record:
+[member-removal.md](../design/member-removal.md).
 
 ### Issuing node certificates off-node — the CA key stays with you (`id.ca_key_off_node`)
 
@@ -449,7 +584,7 @@ new CA and a restart of every node. What this release changes, and an operator s
   ```bash
   mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2
   ```
-  mints the successor CA into `./fleet-ca-2`, with new keys and the same fleet id, and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's key. A CA
+  mints the successor CA into `./fleet-ca-2`, with new keys and the same fleet id, and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's two keys. A CA
   commits **once**; a second run is refused. Copy `ca-commit.pem` — that one file, never a `ca-key.pem` — into each
   node's certificate directory (`[tls] auto_cert_dir`). At its next start a node checks the commitment against the
   root it trusts, **pins it** under `auto_cert_dir/succession/` — one file per committing CA,
@@ -457,7 +592,8 @@ new CA and a restart of every node. What this release changes, and an operator s
   copy the file to nodes only after it has. What to know:
   - **the audit history, before the old CA is dropped.** Once no node trusts the old CA, a node that did not see the records signed under it cannot check
     them, and no setting changes that. So first let every node that must be able to check the history be up for ten minutes, with `[persistence]`, or export
-    the history with its certificates ([audit.md](audit.md#after-the-fleets-ca-was-replaced));
+    the history with its certificates ([audit.md](audit.md#after-the-fleets-ca-was-replaced)). An evidence file taken now can be checked for good with the old CA's certificate
+    (`mycelium audit evidence`), so keep that certificate;
   - a node holding a commitment needs `[persistence]`, and refuses to start without it, naming it;
   - **the node's certificate directory must be on a file system with hard links** (FAT, exFAT and some SMB mounts
     have none): a pin is published by hard link, so that "the first commitment from this CA" cannot be replaced by a
@@ -583,6 +719,6 @@ Expectations during/after rotation:
 | Symptom | Cause | Fix |
 |---|---|---|
 | `rotate_identity` → `InvalidField { field: "tls" }` | node has no `GossipConfig::tls`, or no cluster CA on disk | enable tls; rotation requires an established CA (`ca-cert.pem` + `ca-key.pem` in `auto_cert_dir`) |
-| peers briefly reject the node's new-key frames | cutover happened before the new key gossiped | increase `propagation`; verification self-heals via anti-entropy once the key arrives |
+| peers briefly reject the node's new-key frames | the change-over came before the new key's certificate | a longer `propagation` ([what it must cover](#what-propagation-must-cover)). They take them once the certificate is there, and what they dropped comes with their next state pull |
 | `sys/identity/{node}` entry growing over time | by design — the full key history is retained (32 B/rotation) so old signatures verify | none needed; rotations are rare. If ever a concern, prune keys older than your audit-retention horizon |
 | rotating away from a compromised key, old signatures still verify | retained-key design (option B) | remove the member (§ Removing a member) or, as the heavier fallback, re-issue the CA / rebuild trust), not just rotation |

@@ -49,6 +49,9 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   mirror, one that reads its log, or one that stands for the role with a history. A log is some seconds old by then, and what was
   finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
   their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
+- **A store that fills opens in a look alone.** A mirror's "my pass is over" and its last "yes" each ask the driver for a look at once. Before it the driver reads the messages that wait,
+  64 at most, and the look reads the advertisements. So one that has begun to serve meanwhile is followed, and no store opens beside one that it could know of. It used to open as the last answer
+  came. A message that is still on the wire nobody can read: two can begin at one moment yet, and become one.
 - **A primary whose look is late asks again.** It was stopped for longer than its advertisement counts, or the machine slept, so a
   mirror may serve, and may have finished what it would hand out. It makes the same pass over the mirrors in sight, in the same term,
   and opens after it (`Counters::woke_late`). Late by either clock counts: a steady one may stand still while a machine sleeps. In

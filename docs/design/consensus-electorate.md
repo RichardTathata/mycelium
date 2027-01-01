@@ -559,12 +559,12 @@ this section.
     (`snapshot.bin` + `wal.bin`) at its **latest** state, copied quiesced. Safe; no migration. (The record's
     crash-survival is `an_acceptors_record_survives_a_crash_without_a_snapshot`.)
   - **Retire** — the state is gone or not provably latest: never reissue the identity empty; sign a `MemberRemoval`
-    naming the `NodeId` and every key it held (`src/agent/membership_ops.rs:22-55`, published under
+    naming the `NodeId` and every key it held (`src/agent/standing.rs`, published under
     `sys/membership/removed/{node}`) and count the group one member smaller — and **leave its `grp/` entry
     alone**: `electorate_door` refuses every proposal on a group whose live roster differs from the member set
     (`ElectorateMismatch`, `src/consensus.rs:2299`), so tidying the dead member out of the group stops the group.
     Migrating the group — retiring it as a whole into a successor — is the procedure above.
-  - **Removal forecloses restore.** The ledger is monotonic — no un-removal (`src/membership.rs:20`); a removed key is
+  - **Removal forecloses restore.** The ledger is monotonic — no un-removal (`mycelium-core/src/tls/standing.rs`); a removed key is
     refused at the TLS handshake (`mycelium-core/src/tls.rs:570-579`) and a frame from a removed `NodeId` is dropped at
     the connection whatever key it carries (`mycelium-core/src/connection.rs:392`, `:678`), so a certificate reissued
     for the address does not readmit it. Decide restore or retire before signing.
@@ -753,6 +753,12 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     (`a_forgotten_promise_repairs_the_record_so_the_next_start_holds_it`). The same wire is reachable by a forgery — a
     peer writing a copy of this node's own record with a higher ballot withholds that one slot at once; liveness, one
     slot, within the trusted-domain model, and the write is a counted `sys/` namespace violation.
+
+  **Files the node set aside itself (#1246).** Under `on_unreadable = "quarantine"` a start moves the snapshot and the log aside, and the promises and
+  acceptances in them. Here the node knows that it forgot, so it does not wait for a copy to tell it: it writes `votes-withheld` into its KV directory
+  before it moves anything, and while that file is there every slot is withheld, for every scope. It also reports no manifest to a successor
+  electorate: an empty one would say that it accepted nothing. Nothing in the library ends it; the member is retired. A proposer hears nothing, since no
+  message says "I do not vote": a refusal names a ballot, and would only send the proposer to a higher one.
 
   **What this cannot see, stated.** The third detection needs the copy to **arrive** — a promise whose gossip reached
   no survivor is forgotten unseen — and to arrive **before** this node answers a higher ballot for the slot: once it

@@ -76,8 +76,8 @@ async fn run_worker(
                     println!("[{name}] classified an item → route");
                 }
             }
-            Err(TupleError::Timeout) => {
-                // Both lanes momentarily empty; small yield, then re-check the done count.
+            Err(TupleError::Timeout | TupleError::Backpressure { .. }) => {
+                // Both lanes momentarily empty, or the primary full; small yield, then re-check the done count.
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(_) => break,

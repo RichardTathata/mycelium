@@ -72,12 +72,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // WARN: its fleet's nodes would otherwise print every start-up block over the report.
     let command = std::env::args().nth(1);
     let (doctor, test) = (command.as_deref() == Some("doctor"), command.as_deref() == Some("test"));
+    // `audit` prints a document or the evidence file itself, which a log line would break: `verify` refuses such a file.
+    let audit = command.as_deref() == Some("audit");
     // `explain`, `declare` and `tls` with `--format json` (identity-and-lifecycle N3): stdout is the document, so the
     // logs go to stderr there too.
-    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
+    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity" | "authority")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
     let default = if test { tracing::Level::WARN } else { tracing::Level::INFO };
     let logs = tracing_subscriber::fmt().with_env_filter(log_filter(default, std::env::var("RUST_LOG").ok().as_deref()));
-    if doctor || test || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
+    if doctor || test || audit || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
 
     // `mycelium wire-check <units-dir> …` — the offline check over a directory of unit files
     // (docs/plans/design-time-tooling.md §4). A pure function over declarations; it starts no
@@ -110,12 +112,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("identity") => std::process::exit(identity_cli(std::env::args().skip(2).collect())),
         #[cfg(not(feature = "gateway"))]
         Some("identity") => { eprintln!("identity talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
+        // `mycelium audit evidence | note | branch | verify` — an audit log as a file, and its check, which reads the file and the CA's certificate and
+        // nothing else.
+        #[cfg(feature = "compliance")]
+        Some("audit") => std::process::exit(audit_cli(std::env::args().skip(2).collect())),
+        #[cfg(not(feature = "compliance"))]
+        Some("audit") => { eprintln!("audit logs are in a build with the `compliance` feature"); std::process::exit(2) }
+        // `mycelium authority keygen | remove-member | capability-policy | sign-again | show | carry` — an authority's key and what
+        // it signs. All but `carry` work on files alone.
+        Some("authority") => std::process::exit(authority_cli(std::env::args().skip(2).collect())),
         Some("rules") => std::process::exit(rules_cli(std::env::args().skip(2).collect())),
         Some("test") => std::process::exit(test_cli(std::env::args().skip(2).collect())),
         Some("explain") => std::process::exit(explain_cli(std::env::args().skip(2).collect())),
         // `mycelium tls issue` — a node certificate signed where the CA key is, so the node never
         // holds it (`id.ca_key_off_node`). Runs on the issuer's host, starts no node.
         Some("tls") => std::process::exit(tls_cli(std::env::args().skip(2).collect())),
+        // `mycelium effects new | import` — where the history of a node's external effects begins. Files alone; starts no node.
+        Some("effects") => std::process::exit(mycelium::effects::history::cli(&std::env::args().skip(2).collect::<Vec<_>>())),
         // `mycelium skills list | get <name>` — the agent guide this binary embeds (identity-and-lifecycle N5).
         // Pure over the embedded text; reads no file and starts no node.
         Some("skills") => std::process::exit(skills_cli(std::env::args().skip(2).collect())),
@@ -139,7 +152,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 async fn run(config: GossipConfig, trace: Option<Arc<mycelium::decision::DecisionSink>>) -> Result<(), Box<dyn Error>> {
-    let node_id = NodeId::new(&config.bind_address, config.bind_port)?;
+    let node_id = config.node_id()?;
 
     let agent = Arc::new(GossipAgent::new(node_id, config));
     // A recording carries the decision trace (plan I6): attached before start(), written into the
@@ -382,6 +395,182 @@ fn wire_check_cli(args: Vec<String>) -> i32 {
     report.exit_code()
 }
 
+/// `mycelium authority` ([`mycelium::authority`]).
+fn authority_cli(args: Vec<String>) -> i32 {
+    const USAGE: &str = "Usage: mycelium authority keygen --ca <ca-cert.pem> --out <dir> [--format text|json]
+       mycelium authority remove-member --authority <dir> --node <ip:port> --reason <text> [--cert <file>]... [--key <64 hex digits>]... --out <file>
+       mycelium authority capability-policy --authority <dir> --capability <namespace/name> (--role <role>... | --open) --reason <text> --out <file>
+       mycelium authority sign-again --authority <new dir> --from <old dir> --out <dir>
+       mycelium authority show <file>
+       mycelium authority carry <file> [--gateway <url>] [--token <bearer>]
+  keygen             make an authority's key, for the fleet of the CA, and print the line that every node's configuration needs
+  remove-member      sign that a node is no member any more. It cannot be undone. --cert, --key: keys the node is known to have had
+  capability-policy  sign which roles a node needs to provide a capability; --open: none, which lifts an earlier policy
+  sign-again         sign with a new key what an old one said that still stands; needs the old directory's list, not its key
+  show               what a file says, and whether its text and its record agree
+  carry              hand a file to the gateway's node, which takes it if its configuration lists the key, and spreads it
+All but `carry` work on files alone: keep the authority's directory where no node runs.";
+    let mut it = args.into_iter();
+    let verb = it.next().unwrap_or_default();
+    if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
+    if !matches!(verb.as_str(), "keygen" | "remove-member" | "capability-policy" | "sign-again" | "show" | "carry") { eprintln!("{USAGE}"); return 2; }
+    let (mut one, mut many): (std::collections::HashMap<String, String>, Vec<(String, String)>) = Default::default();
+    let (mut file, mut token, mut open, mut json) = (None, std::env::var("MYCELIUM_GATEWAY_TOKEN").ok(), false, false);
+    while let Some(a) = it.next() {
+        let takes: &[&str] = match verb.as_str() {
+            "keygen" => &["--ca", "--out"],
+            "remove-member" => &["--authority", "--node", "--reason", "--out"],
+            "capability-policy" => &["--authority", "--capability", "--reason", "--out"],
+            "sign-again" => &["--authority", "--from", "--out"],
+            "carry" => &["--gateway"],
+            _ => &[],
+        };
+        let repeats: &[&str] = match verb.as_str() { "remove-member" => &["--cert", "--key"], "capability-policy" => &["--role"], _ => &[] };
+        match a.as_str() {
+            "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--format" => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--open" if verb == "capability-policy" => open = true,
+            "--token" if verb == "carry" => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            flag if takes.contains(&flag) || repeats.contains(&flag) => match option_value(&mut it, flag) {
+                Ok(v) if repeats.contains(&flag) => many.push((flag.to_string(), v)),
+                Ok(v) => if one.insert(flag.to_string(), v).is_some() { eprintln!("{flag} is given twice\n{USAGE}"); return 2; },
+                Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; }
+            },
+            f if matches!(verb.as_str(), "show" | "carry") && file.is_none() && !f.starts_with("--") => file = Some(f.to_string()),
+            _ => { eprintln!("unknown argument `{a}` for `authority {verb}`\n{USAGE}"); return 2; }
+        }
+    }
+    #[cfg(feature = "tls")]
+    {
+        match authority_run(&verb, &one, &many, file, token, open, json) {
+            Ok(()) => 0,
+            Err(e) => { eprintln!("authority {verb}: {e}"); 2 }
+        }
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = (one, many, file, token, open, json);
+        eprintln!("mycelium authority needs a binary built with the `tls` feature");
+        2
+    }
+}
+
+#[cfg(feature = "tls")]
+fn authority_run(
+    verb: &str, one: &std::collections::HashMap<String, String>, many: &[(String, String)], file: Option<String>, token: Option<String>, open: bool, json: bool,
+) -> Result<(), String> {
+    use mycelium::authority::{document, record_json, sign_again, Authority};
+    use mycelium::{CapabilityPolicy, MemberRemoval, StandingRecord, Statement};
+    use std::path::Path;
+    let need = |flag: &str| one.get(flag).map(String::as_str).ok_or_else(|| format!("{flag} is required; see `mycelium authority --help`"));
+    let given = |flag: &str| many.iter().filter(|(f, _)| f == flag).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let not_yet = |file: &str| println!("NOT IN FORCE YET: read it, then hand it to any member with `mycelium authority carry {file} --gateway <url>`");
+    let written = |record: &StandingRecord, out: &str| {
+        if json {
+            let mut said = record_json(record);
+            said["file"] = out.into();
+            print_json(&document(verb, serde_json::json!({ "record": said })));
+        } else {
+            let text = record.to_text();
+            println!("{out}:\n{}", text[..text.find("-----BEGIN").unwrap_or(text.len())].trim_end());
+            println!();
+            not_yet(out);
+        }
+    };
+    match verb {
+        "keygen" => {
+            let dir = need("--out")?;
+            let made = Authority::make(Path::new(dir), Path::new(need("--ca")?))?;
+            if json {
+                print_json(&document(verb, serde_json::json!({ "directory": dir, "authority": made.line(), "fleet_id": made.fleet.to_string() })));
+            } else {
+                println!("{dir}: an authority over fleet {}", made.fleet);
+                println!("Every node needs one line, or both, and a restart:");
+                println!("  membership_authorities = [\"{}\"]   # it may remove members", made.line());
+                println!("  capability_authorities = [\"{}\"]   # it may say who provides a capability", made.line());
+                println!("Keep the directory where no node runs, with a copy: whoever has the key in it can remove any member for good.");
+            }
+        }
+        "remove-member" => {
+            let node: mycelium::NodeId = need("--node")?.parse().map_err(|e| format!("--node: {e}"))?;
+            let mut keys = Vec::new();
+            for hex in given("--key") {
+                let id = mycelium_core::sig::KeyId::from_hex(&hex.to_ascii_lowercase()).ok_or_else(|| format!("--key {hex}: it is 64 hex digits, the Ed25519 half of a key"))?;
+                keys.push(*id.as_bytes());
+            }
+            for path in given("--cert") {
+                let text = read_cert_file(Path::new(&path)).map_err(|e| format!("{path}: {e}"))?;
+                let record = mycelium_core::tls::node_record::from_pem(&text).map_err(|e| format!("{path}: {e}"))?;
+                keys.push(mycelium_core::tls::NodeRecord::parse(&record).map_err(|e| format!("{path}: {e}"))?.identity.key);
+            }
+            let out = need("--out")?;
+            let statement = Statement::Removal(MemberRemoval { node, keys, issued_at_ms: 0, reason: need("--reason")?.to_string() });
+            let record = Authority::open(Path::new(need("--authority")?))?.sign(statement, Path::new(out))?;
+            eprintln!("This removal cannot be undone once a member has it. The name joins this fleet never again.");
+            written(&record, out);
+        }
+        "capability-policy" => {
+            let (namespace, name) = need("--capability")?.split_once('/').ok_or("--capability: it is <namespace/name>")?;
+            let roles = given("--role");
+            if roles.is_empty() != open {
+                return Err("give the roles with --role, or --open to lift an earlier policy, and not both".into());
+            }
+            let out = need("--out")?;
+            let statement = Statement::Policy(CapabilityPolicy {
+                namespace: namespace.into(), name: name.into(), required_roles: roles, issued_at_ms: 0, reason: need("--reason")?.to_string(),
+            });
+            let record = Authority::open(Path::new(need("--authority")?))?.sign(statement, Path::new(out))?;
+            written(&record, out);
+        }
+        "sign-again" => {
+            let new = Authority::open(Path::new(need("--authority")?))?;
+            let made = sign_again(&new, Path::new(need("--from")?), Path::new(need("--out")?))?;
+            if json {
+                let records: Vec<_> = made.iter().map(|(file, r)| { let mut said = record_json(r); said["file"] = file.display().to_string().into(); said }).collect();
+                print_json(&document(verb, serde_json::json!({ "authority": new.line(), "records": records })));
+            } else {
+                for (file, r) in &made {
+                    println!("{}: {}", file.display(), r.to_text().lines().next().unwrap_or_default());
+                }
+                println!("{} signed by {}. Hand each to a member with `mycelium authority carry`; take the old key off the nodes' lists after that.", made.len(), new.line());
+            }
+        }
+        "show" => {
+            let path = file.ok_or("give the file")?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let record = StandingRecord::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
+            if json { print_json(&document(verb, serde_json::json!({ "record": record_json(&record) }))); }
+            else {
+                print!("{}", &text[..text.find("-----BEGIN").unwrap_or(text.len())]);
+                println!("The text is what the record says. Whether it counts, a node decides: by its list, and by the signature.");
+            }
+        }
+        _ => {
+            let path = file.ok_or("give the file")?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            StandingRecord::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
+            #[cfg(feature = "gateway")]
+            {
+                let gateway = one.get("--gateway").map_or("http://127.0.0.1:8300", String::as_str);
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+                let said = rt.block_on(mycelium::identity_cli::Gateway::new(gateway, token)?.carry_standing(text))?;
+                if json { print_json(&document(verb, serde_json::json!({ "record": said }))); }
+                else if said["in_force"] == false { println!("{path}: known at {gateway}, where a later record of the same key about the same stands"); }
+                else { println!("{path}: in force at {gateway}, and on its way to every member. See there that it arrived: `mycelium identity revocations --format json`, under `standing`"); }
+                if said["stored"] == false {
+                    eprintln!("{path}: **{gateway} could not put it in the shared store** (is it full?), so no other node learns of it from there: carry the file to each node");
+                }
+            }
+            #[cfg(not(feature = "gateway"))]
+            {
+                let _ = token;
+                return Err("it talks to a gateway, which only a build with the `gateway` feature has".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `mycelium identity revocations` and `mycelium identity revoke` ([`mycelium::identity_cli`]).
 #[cfg(feature = "gateway")]
 fn identity_cli(args: Vec<String>) -> i32 {
@@ -392,7 +581,9 @@ fn identity_cli(args: Vec<String>) -> i32 {
   revocations  the keys that have ended: retired, when a newer key replaced it, or stolen; --records adds each signed record,
                which `mycelium tls renew --revocations` needs
   carry        hand a revocation the fleet's CA made (`mycelium tls revoke`) to the gateway's node, which spreads it
-  revoke       call an earlier key of the gateway's node stolen; <time> is UTC, as 2026-12-26T09:30Z";
+  revoke       call an earlier key of the gateway's node stolen; <time> is UTC, as 2026-12-26T09:30Z. It says whose key it is, since
+               when it stands and whether the node uses it now, before it asks. --key takes the `public key` that `mycelium tls
+               show` prints, or the key's id; without --key it lists the node's keys";
     let mut it = args.into_iter();
     let verb = it.next().unwrap_or_default();
     if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
@@ -441,10 +632,19 @@ fn identity_cli(args: Vec<String>) -> i32 {
             Err(e) => { eprintln!("identity carry: {e}"); 1 }
         };
     }
-    let Some(key) = key.filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())) else {
-        eprintln!("--key is required: 64 hex digits, as `mycelium identity revocations` and `mycelium tls show` print them\n{USAGE}");
+    const WHICH: &str = "the `public key` that `mycelium tls show` prints for the old certificate, or the key as `mycelium identity revocations` lists it";
+    let Some(key) = key else {
+        eprintln!("identity revoke: --key is required: 64 hex digits, {WHICH}");
+        match rt.block_on(gw.own_keys()) {
+            Ok(own) => eprint!("{}", own.text()),
+            Err(e) => eprintln!("{e}\n{USAGE}"),
+        }
         return 2;
     };
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        eprintln!("--key: 64 hex digits, {WHICH}");
+        return 2;
+    }
     let Some(since) = since else {
         eprintln!("identity revoke: --stolen-since is required, and has no default.\n{}", id::COST_OF_THE_TIME);
         return 2;
@@ -453,7 +653,30 @@ fn identity_cli(args: Vec<String>) -> i32 {
         Ok(ms) => ms,
         Err(e) => { eprintln!("--stolen-since: {e}"); return 2; }
     };
-    eprintln!("{}\n\nThis calls key {key} stolen since {}, at the node behind {gateway}. It cannot be taken back.", id::COST_OF_THE_TIME, mycelium_core::tls::utc(since_ms));
+    let own = match rt.block_on(gw.own_keys()) {
+        Ok(own) => own,
+        Err(e) => { eprintln!("identity revoke: {e}"); return 1; }
+    };
+    let Some(named) = own.named(&key) else {
+        eprint!("identity revoke: nothing was sent: {key} is no key of {}, the node behind {gateway}, and a node revokes only its own.\n{}", own.node, own.text());
+        return 1;
+    };
+    // The node refuses it too. Said here, with the other keys: after `tls issue --force` the file shows the new key, not the one it replaced.
+    if named.in_use {
+        eprint!("identity revoke: nothing was sent: {} is the key {} signs with NOW (certified {}), and without it no peer would trust the node.\n\
+                 If an earlier key was stolen, name that one. Is it this one? Replace it first (`mycelium tls issue --force` on the CA's host, copy both files,\n\
+                 restart the node), and then call it stolen.\n{}", named.revoked_key, own.node, mycelium_core::tls::utc(named.first_issued_ms), own.text());
+        return 1;
+    }
+    if own.keys.iter().any(|k| k.in_use && k.first_issued_ms <= named.first_issued_ms) {
+        eprint!("identity revoke: nothing was sent: the CA certified that key after the one the node signs with, so the node cannot end it. The CA can: \
+                 `mycelium tls revoke` on its host.\n{}", own.text());
+        return 1;
+    }
+    let in_use = own.keys.iter().find(|k| k.in_use).map(|k| format!("The node signs with {} now.", k.revoked_key)).unwrap_or_default();
+    eprintln!("{}\n\nThis calls an EARLIER key of {} stolen since {}:\n  {}  {}\n{in_use}\nIt cannot be taken back.", id::COST_OF_THE_TIME, own.node,
+        mycelium_core::tls::utc(since_ms), named.revoked_key, named.standing());
+    let key = named.revoked_key.clone();
     if !yes {
         eprint!("Type `stolen` to go on: ");
         let mut typed = String::new();
@@ -464,12 +687,122 @@ fn identity_cli(args: Vec<String>) -> i32 {
     }
     match rt.block_on(gw.revoke(&key, since_ms, reason.as_deref())) {
         Ok(holds) => {
-            if json { print_json(&id::document("revoke", serde_json::json!({ "revoked_key": key, "stolen_since_ms": holds }))); }
+            if json { print_json(&id::document("revoke", serde_json::json!({ "node": own.node, "revoked_key": key, "stolen_since_ms": holds }))); }
             else if holds == since_ms { println!("key {key} is stolen since {}", mycelium_core::tls::utc(holds)); }
             else { println!("key {key} was called stolen since {} before, and the earlier time stands", mycelium_core::tls::utc(holds)); }
             0
         }
         Err(e) => { eprintln!("identity revoke: {e}"); 1 }
+    }
+}
+
+/// `mycelium audit evidence | note | branch | verify` ([`mycelium::audit_cli`]). `verify` opens the files it is named and nothing else.
+#[cfg(feature = "compliance")]
+fn audit_cli(args: Vec<String>) -> i32 {
+    use mycelium::{audit_cli as au, identity_cli::Gateway};
+    const USAGE: &str = "Usage: mycelium audit verify <file> --ca <ca-cert.pem> [--ca <earlier-ca-cert.pem>]... [--max-mib <n>] [--format text|json]
+       mycelium audit evidence [--node <host:port>] [--out <file>] [--gateway <url>] [--token <bearer>]
+       mycelium audit note [--gateway <url>] [--token <bearer>] [--format text|json]
+       mycelium audit branch --seq <n> --hash <64 hex> [--seq <n> --hash <64 hex>]... --reason <text> [--gateway <url>] [--token <bearer>] [--format text|json]
+  verify    check an evidence file. It reads the file and the CA certificates, and nothing else: no node, no network
+            exit 0: every record stands and follows on from the one before it; 3: so they do, and the node explains a second history;
+            1: not all do, or some are missing; 2: it cannot be read
+            a file over 256 MiB needs --max-mib <n>: it is read into memory whole
+  evidence  a node's audit log, the gateway's own by default, with all that `verify` needs beside the CA's certificate
+  note      ask three other nodes to note the gateway's node's log now, as before planned work
+  branch    end a conflict you can explain: the gateway's node says in its log that the history through each point was its own too, and why
+            the points are `conflict_points` of `GET /gateway/audit` at the node that reports the conflict; the record stays for good";
+    let mut it = args.into_iter();
+    let verb = it.next().unwrap_or_default();
+    if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
+    if !matches!(verb.as_str(), "verify" | "evidence" | "note" | "branch") { eprintln!("{USAGE}"); return 2; }
+    let (mut gateway, mut token) = ("http://127.0.0.1:8300".to_string(), std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
+    let (mut file, mut cas, mut node, mut out, mut json) = (None, Vec::new(), None, None, false);
+    let mut max_mib = au::FILE_MAX_MIB;
+    let (mut seqs, mut hashes, mut reason) = (Vec::<u64>::new(), Vec::new(), None);
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
+        match (verb.as_str(), a.as_str()) {
+            (_, "-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
+            ("evidence" | "note" | "branch", "--gateway") => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
+            ("evidence" | "note" | "branch", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("verify" | "note" | "branch", "--format") => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("branch", "--seq") => match value("--seq") {
+                Ok(v) => match v.parse() { Ok(seq) => seqs.push(seq), Err(_) => { eprintln!("--seq takes a number, not `{v}`\n{USAGE}"); return 2; } },
+                Err(c) => return c,
+            },
+            ("branch", "--hash") => match value("--hash") { Ok(v) => hashes.push(v), Err(c) => return c },
+            ("branch", "--reason") => match value("--reason") { Ok(v) => reason = Some(v), Err(c) => return c },
+            ("evidence", "--node") => match value("--node") { Ok(v) => node = Some(v), Err(c) => return c },
+            ("evidence", "--out") => match value("--out") { Ok(v) => out = Some(v), Err(c) => return c },
+            ("verify", "--max-mib") => match value("--max-mib") {
+                Ok(v) => match v.parse() { Ok(n) => max_mib = n, Err(_) => { eprintln!("--max-mib takes a number, not `{v}`\n{USAGE}"); return 2; } },
+                Err(c) => return c,
+            },
+            ("verify", "--ca") => match value("--ca") { Ok(v) => cas.push(v), Err(c) => return c },
+            ("verify", f) if file.is_none() && !is_option(f) => file = Some(f.to_string()),
+            _ => { eprintln!("unknown argument `{a}` for `audit {verb}`\n{USAGE}"); return 2; }
+        }
+    }
+    if verb == "verify" {
+        let Some(file) = file else { eprintln!("{USAGE}"); return 2; };
+        let read = |path: &str| au::read_file(path, max_mib);
+        let checked = read(&file).and_then(|text| {
+            let cas = cas.iter().map(|c| Ok((c.clone(), read(c)?))).collect::<Result<Vec<_>, String>>()?;
+            au::check(&text, &cas)
+        });
+        return match checked {
+            Ok(report) => {
+                let holds = report.holds();
+                if json { print_json(&au::document("verify", serde_json::json!({ "holds": holds, "report": &report }))); } else { print!("{}", report.text()); }
+                au::exit_code(&report)
+            }
+            Err(e) => { eprintln!("audit verify: {e}"); 2 }
+        };
+    }
+    if verb == "branch" && (reason.is_none() || seqs.is_empty() || seqs.len() != hashes.len()) {
+        eprintln!("audit branch: give a --reason, and a --hash with each --seq\n{USAGE}");
+        return 2;
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => { eprintln!("audit {verb}: {e}"); return 1; }
+    };
+    let gw = match Gateway::new(&gateway, token) {
+        Ok(g) => g,
+        Err(e) => { eprintln!("audit {verb}: {e}"); return 1; }
+    };
+    if verb == "evidence" {
+        return match rt.block_on(au::evidence(&gw, node.as_deref())) {
+            Ok(text) => match out {
+                Some(path) => match std::fs::write(&path, &text) {
+                    Ok(()) => { eprintln!("{}\nwrote {path}: check it with `mycelium audit verify {path} --ca <ca-cert.pem>`", au::LEAVES_THE_FLEET); 0 }
+                    Err(e) => { eprintln!("{path}: {e}"); 1 }
+                },
+                None => { eprintln!("{}", au::LEAVES_THE_FLEET); print!("{text}"); 0 }
+            },
+            Err(e) => { eprintln!("audit evidence: {e}"); 1 }
+        };
+    }
+    if verb == "branch" {
+        let points: Vec<(u64, String)> = seqs.into_iter().zip(hashes).collect();
+        return match rt.block_on(au::branch(&gw, &points, reason.as_deref().unwrap_or_default())) {
+            Ok(v) => {
+                if json { print_json(&au::document("branch", v)); }
+                else if v["waiting"] == true { println!("the node has just started and is fetching its log: it says so after that"); }
+                else { println!("said, in record {}", v["content_hash"].as_str().unwrap_or("?")); }
+                0
+            }
+            Err(e) => { eprintln!("audit branch: {e}"); 1 }
+        };
+    }
+    match rt.block_on(au::note(&gw)) {
+        Ok(v) => {
+            let noted = v["noted_by"].as_u64().unwrap_or(0);
+            if json { print_json(&au::document("note", v)); } else { print!("{}", au::note_text(&v)); }
+            i32::from(noted == 0)
+        }
+        Err(e) => { eprintln!("audit note: {e}"); 1 }
     }
 }
 
@@ -919,7 +1252,7 @@ fn explain_cli(args: Vec<String>) -> i32 {
 /// material, no certificate body. The warnings `tls_writable_by_others` gives go into the document's `warnings`
 /// rather than to stderr; a refusal is on stderr with its exit code and no document.
 fn tls_cli(args: Vec<String>) -> i32 {
-    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]\n       mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]\n       mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] --out <file> [--format text|json]\n       mycelium tls show <file or directory> [--format text|json]";
+    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]\n       mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]\n       mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] [--yes] --out <file> [--format text|json]\n       mycelium tls show <file or directory> [--format text|json]";
     // `--format` is the one flag every subcommand takes; read it out first, so each keeps its own parsing.
     let mut json = false;
     let mut rest = Vec::with_capacity(args.len());
@@ -1019,22 +1352,29 @@ fn tls_cli(args: Vec<String>) -> i32 {
             );
             return 2;
         }
+        // The file is the last place many an operator has the old key's name, and it is written over.
+        let replaced = mycelium::tls_show::show(&existing.with_file_name(format!("{}.cert.pem", node_id.as_str().replace([':', '.'], "_"))))
+            .ok().and_then(|files| files.into_iter().find_map(|f| f.public_key));
         match mycelium::issue_node_cert(std::path::Path::new(&ca_dir), &node_id, std::path::Path::new(&out)) {
             Ok((cert, key)) => {
-                let warnings: Vec<String> = [std::path::Path::new(&ca_dir), std::path::Path::new(&out)]
-                    .into_iter()
-                    .flat_map(mycelium::tls_writable_by_others)
-                    .collect();
+                let warnings = issue_warnings(std::path::Path::new(&ca_dir), std::path::Path::new(&out), &cert);
                 if json {
                     let ca_cert = std::path::Path::new(&ca_dir).join("ca-cert.pem");
-                    return tls_json(serde_json::json!({
+                    let mut doc = serde_json::json!({
                         "command": "issue", "kind": "node", "node": node_id.as_str(),
                         "cert": cert.display().to_string(), "key": key.display().to_string(),
                         "ca_cert": ca_cert.display().to_string(), "warnings": warnings,
                         "fleet_id": fleet_of(&ca_cert),
-                    }), &[("spki_sha256", &cert), ("ca_spki_sha256", &ca_cert)]);
+                    });
+                    if let Some(old) = replaced {
+                        doc["replaced_key"] = old.into();
+                    }
+                    return tls_json(doc, &[("spki_sha256", &cert), ("ca_spki_sha256", &ca_cert)]);
                 }
                 println!("issued {} and {}", cert.display(), key.display());
+                if let Some(old) = replaced {
+                    println!("it replaces the key {old}\nif that one was stolen: restart the node with the new files, then `mycelium identity revoke --key {old} --stolen-since <time>` at its gateway");
+                }
                 println!("fleet {}", fleet_of(&std::path::Path::new(&ca_dir).join("ca-cert.pem")).unwrap_or_default());
                 println!("copy both to the node with {ca_dir}/ca-cert.pem (the certificate only — never ca-key.pem), and set [tls] cert_pem / key_pem");
                 for said in warnings {
@@ -1051,6 +1391,15 @@ fn tls_cli(args: Vec<String>) -> i32 {
         eprintln!("mycelium tls issue needs a binary built with the `tls` feature");
         2
     }
+}
+
+/// What to warn of beside a certificate just issued to `cert`: a directory others may write to, and dates that look wrong.
+#[cfg(feature = "tls")]
+fn issue_warnings(ca_dir: &std::path::Path, out: &std::path::Path, cert: &std::path::Path) -> Vec<String> {
+    let ends = std::fs::read_to_string(cert).ok().and_then(|pem| mycelium::tls_renew::ends_ms(&pem));
+    [ca_dir, out].into_iter().flat_map(mycelium::tls_writable_by_others)
+        .chain(ends.into_iter().flat_map(|ends| mycelium::tls_renew::doubts(ca_dir, ends)))
+        .collect()
 }
 
 /// `mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force]` — issue a **client
@@ -1078,8 +1427,7 @@ fn tls_issue_client(ca_dir: &str, issuer: &str, name: &str, out: &str, force: bo
         match mycelium::issue_client_cert(std::path::Path::new(ca_dir), issuer, name, std::path::Path::new(out)) {
             Ok((cert, key)) => {
                 // The same directories `--node` checks: the CA's, and the one the key was written to (#767's review, L2).
-                let warnings: Vec<String> =
-                    [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let warnings = issue_warnings(std::path::Path::new(ca_dir), std::path::Path::new(out), &cert);
                 let about = std::path::Path::new(out).join(mycelium::client_file_name(issuer, name));
                 let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
@@ -1146,8 +1494,7 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
         };
         match mycelium::issue_consent_cert(std::path::Path::new(ca_dir), issuer, name, &spki, grade, std::path::Path::new(out)) {
             Ok(cert) => {
-                let warnings: Vec<String> =
-                    [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let warnings = issue_warnings(std::path::Path::new(ca_dir), std::path::Path::new(out), &cert);
                 let about = std::path::Path::new(out).join(mycelium::consent_file_name(issuer, name));
                 let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
@@ -1301,7 +1648,8 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
     const USAGE: &str = "Usage: mycelium tls renew --ca-dir <dir> <cert.pem or directory> --out <dir> (--revocations <file> | --without-revocations) [--format text|json]
   --revocations          what the fleet revoked and removed, from any gateway of the fleet:
                          mycelium identity revocations --records --format json --gateway <url> > ended.json
-  --without-revocations  renew without looking; a revoked key stays revoked in the fleet all the same";
+  --without-revocations  renew without looking, as where no node of the fleet runs to ask. A revoked key and a removed
+                         member then get a certificate as well, which the fleet refuses all the same";
     let (mut ca_dir, mut out, mut ended, mut without, mut path) = (None, None, None, false, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -1323,27 +1671,27 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
     }
     #[cfg(feature = "tls")]
     {
-        use mycelium::tls_renew::{certificates, renew, Ended, Outcome};
+        use mycelium::tls_renew::{certificates, doubts, renew, Ended, Outcome};
         use mycelium_core::tls::utc;
         let (ca_dir, out) = (std::path::Path::new(&ca_dir), std::path::Path::new(&out));
         let ended = match ended.map(|f| Ended::read(std::path::Path::new(&f), ca_dir)).transpose() {
             Ok(e) => e.unwrap_or_default(),
             Err(e) => { eprintln!("--revocations {e}"); return 2; }
         };
-        if ended.listed_at_ms > 0 {
-            let old = mycelium_core::sim_seam::wall_now_ms().saturating_sub(ended.listed_at_ms) / 60_000;
-            let age = match old { 0..=119 => format!("{old} minutes"), 120..=2_879 => format!("{} hours", old / 60), _ => format!("{} DAYS", old / 1_440) };
-            eprintln!("the list of what the fleet revoked was made {}, {age} ago; what it revoked since is not on it", utc(ended.listed_at_ms));
-        }
+        if !without { eprintln!("{}", ended.age(mycelium_core::sim_seam::wall_now_ms())); }
         if ended.unproven > 0 { eprintln!("warning: {} revocations in the file prove nothing under this CA and are passed over", ended.unproven); }
+        if without {
+            eprintln!("renewing without the fleet's list: a revoked key or a removed member among these gets a certificate too. The fleet refuses it all the same; take out what should be gone");
+        }
         let files = match certificates(std::path::Path::new(&path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
         if files.is_empty() { eprintln!("{path}: no certificate here to renew"); return 1; }
-        let (mut listed, mut refused, mut written) = (Vec::new(), 0, 0);
+        let (mut listed, mut refused, mut written, mut doubted) = (Vec::new(), 0, 0, std::collections::BTreeSet::new());
         for file in &files {
             let from = file.display().to_string();
             match renew(ca_dir, file, out, &ended) {
                 Outcome::Renewed { to, made } => {
                     written += 1;
+                    doubted.extend(doubts(ca_dir, made.ends_ms));
                     if json {
                         listed.push(serde_json::json!({ "from": from, "outcome": "renewed", "names": made.name, "to": to.display().to_string(), "ended_ms": made.ended_ms, "ends_ms": made.ends_ms, "first_issued_ms": made.first_issued_ms }));
                     } else {
@@ -1363,7 +1711,8 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
             }
         }
         if json { print_json(&tls_doc(serde_json::json!({ "command": "renew", "certificates": listed }))); }
-        else if written > 0 { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes"); }
+        else if written > 0 { println!("put each file in the place of the old one: a running node takes it within a few minutes, and no key file changes. Keep the old files until every node has taken its new one"); }
+        for said in doubted { eprintln!("warning: {said}"); }
         i32::from(refused > 0)
     }
     #[cfg(not(feature = "tls"))]
@@ -1378,17 +1727,19 @@ fn tls_renew(args: Vec<String>, json: bool) -> i32 {
 /// proves itself and a line on the CA's issue list; `mycelium identity carry` hands the file to a member. For a key that its
 /// own node cannot revoke: the one it signs with, one a thief uses, one the CA certified later or under a wrong date.
 fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
-    const USAGE: &str = "Usage: mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] --out <file> [--format text|json]
+    const USAGE: &str = "Usage: mycelium tls revoke --ca-dir <dir> --node <ip:port> (--key <64 hex digits> | --cert <cert.pem>) (--stolen-since <time> | --replaced-at <time>) [--reason <text>] [--yes] --out <file> [--format text|json]
   --key           the key's id, as `mycelium tls show` and the CA's issue list have it, or its Ed25519 half, as `mycelium identity revocations` has it
   --cert          the node's certificate file, for a key that is not on the issue list
   --stolen-since  somebody else may have used it since; --replaced-at: nobody did, and it signs no more from then on
-  <time>          UTC, as 2026-12-26T09:30Z";
-    let (mut ca_dir, mut node, mut key, mut cert) = (None, None, None, None);
+  <time>          UTC, as 2026-12-26T09:30Z
+  --yes           do not ask, where the key is the newest on the CA's list for the node: the one it may sign with now";
+    let (mut ca_dir, mut node, mut key, mut cert, mut yes) = (None, None, None, None, false);
     let (mut stolen, mut replaced, mut reason, mut out) = (None, None, None, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--yes" => { yes = true; continue; }
             "--ca-dir" => &mut ca_dir,
             "--node" => &mut node,
             "--key" => &mut key,
@@ -1420,6 +1771,21 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
         let key = if key.is_some() { RevokedKey::Named(&text) } else { RevokedKey::Certificate(&text) };
         let out = std::path::Path::new(&out);
         if out.exists() { eprintln!("{} exists: give --out another name", out.display()); return 2; }
+        // Before the CA notes anything: what it has revoked it never certifies again.
+        let newest = newest_key(std::path::Path::new(&ca_dir), &node_id, &key);
+        if let Some(first) = newest {
+            eprintln!("THIS IS THE NEWEST KEY on the CA's list for {node_id}, certified {}. If the node signs with it, every member refuses the node once\n\
+                       the revocation is carried in, until it starts with a new key. After `mycelium tls issue --force` the certificate file shows the new key: the one\n\
+                       it replaced was printed then, and `mycelium identity revocations` lists it. The CA never certifies a revoked key again.", mycelium_core::tls::utc(first));
+            if !yes {
+                eprint!("Type `revoke` to end this key: ");
+                let mut typed = String::new();
+                if std::io::stdin().read_line(&mut typed).is_err() || typed.trim() != "revoke" {
+                    eprintln!("\ntls revoke: nothing was changed (without a terminal, pass --yes)");
+                    return 2;
+                }
+            }
+        }
         let signed = match mycelium::revoke_node_key(std::path::Path::new(&ca_dir), &node_id, key, kind, since_ms, reason) {
             Ok(r) => r,
             Err(e) => { eprintln!("{e}"); return 2; }
@@ -1437,6 +1803,9 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
                 mycelium_core::tls::utc(since_ms), mycelium_core::tls::utc(given_ms));
         }
         let revoked: String = signed.revocation.revoked_key.iter().map(|b| format!("{b:02x}")).collect();
+        if newest.is_none() {
+            eprintln!("a newer key stands on the CA's list. If {node_id} has not been restarted with it yet, every member refuses the node from the moment this is carried in");
+        }
         if json {
             print_json(&tls_doc(serde_json::json!({
                 "command": "revoke", "node": node_id.as_str(), "revoked_key": revoked, "kind": kind.as_str(), "cut_off_ms": since_ms,
@@ -1447,15 +1816,30 @@ fn tls_revoke(args: Vec<String>, json: bool) -> i32 {
         println!("{}: the fleet's CA ends key {revoked} of {node_id}, {} {}", out.display(),
             if kind == RevocationKind::Stolen { "stolen since" } else { "replaced at" }, mycelium_core::tls::utc(since_ms));
         println!("NOT IN FORCE YET: hand it to any member with `mycelium identity carry {} --gateway <url>`", out.display());
-        println!("if it is the key the node signs with now, every member refuses the node until it starts with a new one (`mycelium tls issue`)");
         0
     }
     #[cfg(not(feature = "tls"))]
     {
-        let _ = (ca_dir, node, key, cert, stolen, replaced, reason, out, json);
+        let _ = (ca_dir, node, key, cert, stolen, replaced, reason, out, yes, json);
         eprintln!("mycelium tls revoke needs a binary built with the `tls` feature");
         2
     }
+}
+
+/// When the CA first certified `key`, where no key of `node` that stands is newer on its issue list: the one the node may sign with now. `None` for an older
+/// one, and for one that is neither on the list nor a certificate, which the revocation itself refuses.
+#[cfg(feature = "tls")]
+fn newest_key(ca_dir: &std::path::Path, node: &mycelium::NodeId, key: &mycelium::RevokedKey<'_>) -> Option<u64> {
+    use mycelium_core::tls::{issue_list, node_record, NodeRecord};
+    let (list, name) = (issue_list::read(ca_dir).unwrap_or_default(), format!("node:{node}"));
+    let first = match key {
+        mycelium::RevokedKey::Named(text) => list.iter().find(|i| i.name == name && (i.key_id == *text || i.ed25519.as_deref() == Some(*text)))?.first_issued_ms,
+        mycelium::RevokedKey::Certificate(text) => NodeRecord::parse(&node_record::from_pem(text).ok()?).ok()?.first_issued_ms,
+    };
+    // A newer one that is revoked itself is none the node signs with.
+    let ended = |id: &str| list.iter().any(|i| i.key_id == id && i.revoked.is_some());
+    let newer = list.iter().any(|i| i.name == name && i.first_issued_ms > first && !ended(&i.key_id));
+    (!newer).then_some(first)
 }
 
 /// `mycelium tls show <file or dir>` — each certificate, CA and key file: what it is, its fleet, its key's id, when it
@@ -1831,7 +2215,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>… | revoke <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
+        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium effects new <ledger>\n       mycelium effects import <2.x ledger> <new ledger> [--dry-run]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | renew --ca-dir <dir> <cert.pem or dir> --out <dir> --revocations <file> | revoke --ca-dir <dir> --node <ip:port> --key <hex> --stolen-since <time> --out <file> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time> | carry <file>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium audit verify <file> --ca <ca-cert.pem>… | evidence [--node <ip:port>] [--out <file>] | note | branch --seq <n> --hash <hex> --reason <text>  [--gateway <url>] [--token <bearer>] [--format text|json]  (the `compliance` feature)\n       mycelium authority keygen | remove-member | capability-policy | sign-again | show <file> | carry <file>  (who may remove a member, or say who provides a capability)\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>… | revoke <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
          \n\
          Options:\n\
          -c, --config <file>      Load configuration from a TOML file\n\

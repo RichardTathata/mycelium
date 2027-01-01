@@ -41,6 +41,8 @@ this page is the index + the gate.
   for production). → [deployment.md §TLS](deployment.md), [cert-rotation.md](cert-rotation.md)
 - ☐ **Identity persisted** — set `auto_cert_dir` so a restarted node keeps its identity (no re-issue,
   no signature churn). → [cert-rotation.md](cert-rotation.md)
+- ☐ **Certificates renewed every year** — a date in a calendar that somebody owns, and an alert on `gossip_identity_cert_days_left` below 60. After its end a
+  node is believed by nobody and does not start. → [cert-rotation.md § Once a year](cert-rotation.md#once-a-year)
 - ☐ **Rotation rehearsed** — you have run a hot cert/identity rotation with no disruption at least once
   in staging. → [cert-rotation.md](cert-rotation.md)
 - ☐ **KV write signing** decided — Ed25519-signed gossip frames (`SignedData`) if writes
@@ -123,6 +125,9 @@ this page is the index + the gate.
   are listed `not_verifiable_here` and are yours to evidence, with the partner's report. The edge and the clients are
   code attachments, so `mycelium doctor` cannot see them; read the running node's report →
   [federation § Starting under `secure-multi-domain`](federation.md#starting-under-secure-multi-domain).
+- ☐ **Gossip is mutual TLS** — a node whose mesh reaches beyond its own machine refuses to start without `[tls]`, unless
+  `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH`), which warns once at start and leaves `mesh.tls` unmet, so
+  this profile refuses it. **Check that no production node sets it.** → [mesh mTLS](../features/mesh-mtls.md).
 - ☐ **Gateway is not open** — the HTTP gateway has **no auth by default**, and serves that open gateway
   **only on loopback**: a non-loopback `http_addr` (`0.0.0.0`, `::`, a LAN address) with no credential
   model **refuses to start**, naming `http_addr` (2.32.0; plan `post-360-hardening.md` row P1),
@@ -187,9 +192,9 @@ this page is the index + the gate.
   one-release grace ends (2.15.0). Rehearse: revoke a mandate and watch running work stop within its
   class's bound (`cargo run --example authority_drain --features compliance`).
   → [rbac.md §2, §7](rbac.md), [confined-fleet.md §3](confined-fleet.md), guide [21](../guide/21-mandates.md)
-- ☐ **You can remove a member** — an operator authority is configured
-  (`with_membership_authorities`), the CA key is **off every node** (`ca_key_off_node` in the
-  confinement report), and a signed `MemberRemoval` has been rehearsed: the removed keys are refused
+- ☐ **You can remove a member** — an authority's key is made and kept offline, every node lists it
+  (`membership_authorities`; guarantee `id.removal_authority`), the CA key is **off every node** (`ca_key_off_node` in the
+  confinement report), and a removal has been rehearsed on a test fleet: the removed keys are refused
   at the TLS handshake and `sys/membership/removed/` carries the record. And you have decided the
   rule for an electorate member that goes down: **restore it with its latest persistence directory,
   or remove it — never reissue its identity over an empty or older store** (its promises and

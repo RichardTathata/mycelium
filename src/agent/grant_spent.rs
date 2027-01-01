@@ -33,8 +33,7 @@
 //!   neither have minted the id nor have had a decider sign for it); this process recorded the request when it minted it ([`SpentDecisions::note_minted`], in
 //!   memory only, never the KV — a member's write cannot add an entry); the decision's signed `shown` block names
 //!   exactly what was minted (not the KV record, which a member can rewrite); and the decision was signed no earlier
-//!   than the mint less the drift bound ahead. Counted `fence_lifted_minted_here`. An unnamed signed decision (admitted
-//!   under `gateway_accept_unnamed_decisions`) names nothing to compare and stays fenced. The memory of minted
+//!   than the mint less the drift bound ahead. Counted `fence_lifted_minted_here`. The memory of minted
 //!   requests is bounded ([`MINTED_CAP`]): past it, after a prune of the expired, a request is not recorded and stays
 //!   fenced (`minted_unrecorded`) — the safe side.
 //!

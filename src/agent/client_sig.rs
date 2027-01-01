@@ -713,10 +713,6 @@ pub(crate) struct UnsignedActions {
     pub(crate) tools_call: AtomicU64,
     #[cfg(feature = "gateway")]
     pub(crate) skill_invoke: AtomicU64,
-    /// Grant decisions answered naming nothing of what their decider saw, admitted only under
-    /// `gateway_accept_unnamed_decisions` (identity-and-lifecycle I7-S, D2; `deprecations.md` §123).
-    #[cfg(feature = "gateway")]
-    pub(crate) decisions_unnamed: AtomicU64,
     /// Grant decisions refused because what they name is not the request record this node holds — the record
     /// rewritten after the decider read it, or a decision sent for another request (I7-S, `decision_names_another_request`).
     #[cfg(feature = "gateway")]
@@ -744,15 +740,6 @@ impl UnsignedActions {
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_gateway_actions_unsigned_refused_total", "kind" => kind).increment(1);
         tracing::warn!(kind, "refused: a call from a principal with a client certificate on record carried no client signature (cs)");
-    }
-
-    /// Count one grant decision answered naming nothing of what its decider saw (I7-S, D2), under the opt-out.
-    #[cfg(feature = "gateway")]
-    pub(crate) fn note_unnamed(&self, decision: &'static str) {
-        self.decisions_unnamed.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_gateway_decisions_unnamed_total", "decision" => decision).increment(1);
-        tracing::warn!(decision, "a grant decision naming nothing of what its decider saw was answered under gateway_accept_unnamed_decisions (one release; deprecations.md §123)");
     }
 
     /// Count one grant decision refused because the block it names differs from this node's record in `field`.

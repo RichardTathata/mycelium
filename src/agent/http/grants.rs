@@ -154,9 +154,6 @@ struct DecisionActor {
     caller: ResolvedPrincipal,
     /// The signed body and the bearer that carried it.
     relayed: Relayed,
-    /// An issue or refusal naming nothing of what its decider saw, admitted under `gateway_accept_unnamed_decisions`
-    /// (I7-S, D2): counted once it is answered.
-    unnamed: bool,
     /// What the decision names (I7-S): the signed block, compared with the record.
     named: Option<crate::agent::grant_decision::Shown>,
 }
@@ -169,8 +166,7 @@ struct DecisionActor {
 /// bearer holds** (§9 O6, `deprecations.md` §259): a bearer is a credential anyone who holds it can present, and a
 /// grant's authority is a decider's own promise.
 ///
-/// What the decision names (identity-and-lifecycle I7-S) is the block inside `signed`. An issue or refusal naming none is refused `decision_names_nothing` unless
-/// this gateway sets `gateway_accept_unnamed_decisions` (D2); a revocation names none.
+/// What the decision names (identity-and-lifecycle I7-S) is the block inside `signed`. An issue or refusal naming none is refused `decision_names_nothing`; a revocation names none.
 ///
 /// A refusal on authority grounds is recorded, counted and logged ([`record_refusal`], #911), with the bearer that
 /// presented the decision as its subject ([`record_refusal`] says why never the decider).
@@ -400,7 +396,6 @@ fn decision_actor_checked(
     Ok(DecisionActor {
         caller: ResolvedPrincipal { principal: signed.decider.clone(), scopes: vec!["grant:issue".to_string()], subject_token: None },
         relayed: Relayed { signed: signed.clone(), signed_with, relay, decision, ttl_secs, reason: reason.map(str::to_string) },
-        unnamed: decision != "revoke" && signed.shown.is_none(),
         named: signed.shown.clone(),
     })
 }
@@ -503,7 +498,7 @@ fn write_absent(e: &ReceiptError) -> bool {
 /// **Lifted for a request this process minted** (#1068, PR 1; `deprecations.md` §249): a signed issue whose `shown`
 /// block names exactly what this process minted at `key` after its start, under this start's tag, signed no earlier
 /// than the mint less the drift bound ahead (`SpentDecisions::lifted_minted_here`) — no earlier process can have
-/// answered it. Counted. An unnamed signed decision names nothing to compare, and stays fenced.
+/// answered it. Counted.
 fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), GrantRefusal> {
     let Some(r) = relayed else { return Ok(()) };
     let (_, ahead) = gateway_caller::client_issue_time_window(ctx);
@@ -675,12 +670,7 @@ pub(super) async fn gw_grant_decide(
     };
     let decision = if decision_word == "issue" { GrantDecision::Issue { ttl_secs: ttl } } else { GrantDecision::Refuse { reason } };
     match decide_grant(&ctx.agent_ctx, Some(&actor.caller), Some(&actor.relayed), actor.named.as_ref(), &agent, &request, decision).await {
-        Ok(outcome) => {
-            if actor.unnamed {
-                ctx.agent_ctx.unsigned_actions.note_unnamed(decision_word);
-            }
-            Json(outcome.receipt).into_response()
-        }
+        Ok(outcome) => Json(outcome.receipt).into_response(),
         Err(refusal) => refusal.into_response(),
     }
 }
@@ -709,7 +699,7 @@ fn shown_field(shown: &crate::agent::grant_decision::Shown, field: &str) -> Stri
 /// signed block), is compared field by field with the record — the digest byte for byte,
 /// never recomputed — and a difference is `409 decision_names_another_request`, naming the field, counted; a block
 /// whose `request_expires_at_ms` has passed is `410 expired`, from the signed value. The route refuses a decision
-/// naming nothing before this, unless the gateway accepts one (D2); the `grant` fault class passes `None`.
+/// naming nothing before this; the `grant` fault class passes `None`.
 ///
 /// A refusal on authority grounds before the preflight is recorded, counted and logged ([`record_refusal`], #911),
 /// with the bearer as its subject: the relay of a signed decision (`relayed`), else `caller`.

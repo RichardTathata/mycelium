@@ -44,6 +44,19 @@ class A2aError(Exception):
         self.message = message
         self.data = data or {}
 
+    @property
+    def reason(self) -> Optional[str]:
+        """The machine-readable reason, ``data.reason``, where the gateway gave one. ``cancel_not_standing`` after
+        :meth:`A2aClient.cancel`: the cancel is made and its record is written over by another member; the task is kept, cancel it
+        again. ``cancelled``: the call was withdrawn while it ran."""
+        return self.data.get("reason")
+
+    @property
+    def mandate_cause(self) -> Optional[str]:
+        """Why the provider did not take the call's own mandate, ``data.cause``: ``revoked``, ``barred`` (it may have been
+        cancelled, and did not run), ``expired`` and others."""
+        return self.data.get("cause")
+
 
 class ActionRefusedError(A2aError):
     """The gateway's action evaluator refused the call.
@@ -395,6 +408,7 @@ class A2aClient:
             "method":  "tasks/sendSubscribe",
             "params":  _task_params(tid, skill_id, message, mandate, correlation, parent, self.signer),
         }
+        self._pool.look()
         with httpx.stream(
             "POST",
             f"{self._base}/a2a",

@@ -13,11 +13,12 @@ is part of a cluster if two things hold:
 1. **It can reach and gossip with the cluster's nodes.** You bootstrap by connecting to
    `bootstrap_peers`; gossip **peer-exchange** then spreads the full membership (nodes learn
    about peers they were never told about). You're in the cluster if the gossip reaches you.
-2. **It passes admission** — with the `tls` feature, a peer is admitted only if it presents a
-   certificate signed by the cluster's **CA** (`tls.ca_cert`). *That CA is the real definition
+2. **It passes admission** — with `[tls]`, a peer is admitted only if it presents a
+   certificate signed by the cluster's **CA** (`ca_cert_pem`). *That CA is the real definition
    of "this cluster"*: the set of mutually-reachable nodes holding a cert from the same CA.
    Without TLS there is no cryptographic gate — any node that can reach the port and speak its wire
-   version joins.
+   version joins — so a node refuses to start without it beyond one machine, unless
+   `allow_plaintext_mesh` says that the network is the boundary.
 
 > **`cluster_name` does NOT define membership.** It is a **label only** — surfaced on `/stats`,
 > as a `/metrics` `cluster` label, and in AgentFacts. It has *no effect on gossip or identity*.
@@ -98,7 +99,7 @@ fully formed is invisible to existing members.
 ### 1 — Single seed (simplest, not HA)
 
 ```rust
-config.bootstrap_peers = vec![NodeId::new("seed.internal", 7947)?];
+config.bootstrap_peers = vec![NodeId::new("10.0.0.4", 7947)?];
 ```
 
 Every worker dials the seed. Once membership propagates, workers discover

@@ -13,7 +13,7 @@ REASON = "payload of 11534336 bytes does not fit a frame; the limit here is 1042
 CALLS = [
     lambda: TupleSpace("127.0.0.1", 1).put("s", b"x"),
     lambda: TupleSpace("127.0.0.1", 1).put_keyed("s", "k", b"x"),
-    lambda: TupleSpace("127.0.0.1", 1).complete(1, "s", b"x"),
+    lambda: TupleSpace("127.0.0.1", 1).complete("00000000000000000000000000000001.0", "s", b"x"),
     lambda: Blackboard("127.0.0.1", 1).post({"k": "v"}, b"x"),
 ]
 

@@ -341,6 +341,7 @@ shapes; the SDK READMEs carry the receipt narrative, this table carries the wire
 | Route | Body → answer | What it proves |
 |---|---|---|
 | `GET /gateway/kv?key=K` | → `{"found": true, "value_b64": "…"}` or `{"found": false}`; **403** `{"ok": false, "error": "protected_key", "message"}` for a key in a namespace the substrate or a companion owns, the message naming the route that reads it ([deprecations §99](deprecations.md)) | a local read of an application key |
+| `GET /health` | → `{"status", "api": 3, "node_id", …}`, without a bearer | `api`: the generation of this HTTP API. An SDK refuses another one before its first call, and so should your client |
 | `POST /gateway/kv` | `{"key", "value_b64"}` → `{"ok": true, "operation_id", "local_durability", "local_durability_error"?}` | the write's **receipt**: rung 1, and rung 2 as `local_durability` (`on_disk` · `buffered` · `not_configured` · `failed`, the SDKs' vocabulary) — added 2026-09-26; before it the route answered a bare `{"ok": true}`; a missing `value_b64` is **400 and no mutation** since 2.14.0; `""` writes an empty value. A key in a namespace the substrate or a companion owns (`src/lib.rs` § KV namespace ownership; `ckpt/`, `ckptw/`, `manifest/`, `schemas/` and `agent/{node}/provision/…` excepted) is **403** `{"error": "protected_key", "message": <the route that owns it>}` whatever the token (2.27.0; `sys/`/`consensus/` since 2.26.0) — the same for `DELETE`, `/kv/quorum` and `consistent/set` |
 | `POST /gateway/kv/quorum` | `{"key", "value_b64", "min_acks", "timeout_secs"}` → `{"ok", "acks_received"}` or `{"ok": false, "error": "timeout", "acks_received", "unknown_peers"}` | rung 3: `unknown_peers` is *silence*, not refusal — `DeliveryUnknown` in the receipt vocabulary |
 | consensus commits (`/gateway/overlay/consistent/set`, …) | → `{"ok": true, "local_durability", "local_durability_error"?}` | rung 2 for the commit: `on_disk`, `not_configured` (nothing was promised) or `failed` (committed, not established on that node's disk; the error says why). Not committed: **409** `{"ok": false, "error": "superseded"}` (`SupersededError` in both SDKs) (the slot was decided for another value — the normal answer to a concurrent loser), 409 `topology_unsatisfied` (and `electorate_unavailable` from lock and elect), **504** on a timeout |
@@ -355,7 +356,7 @@ that names a kind — `emit`, `rpc_call` / `rpcCall`, `deliver_event` / `deliver
 `emitReliable`, `rpc_serve` / `rpcServe`, `on_signal` / `onSignal` and `mailbox` (the last in both, and `onSignal`
 in TypeScript, since `mycelium-py` 0.2.16 and `mycelium-ts` 0.2.10). The gateway answers it for protected work
 (`mcp.invoke`, `skill.invoke`, `llm.invoke`, `protected_rpc_kinds`), for **the substrate's own kinds** — the four
-`consensus.*` kinds, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `invoke.bulk` and anything starting `consensus.` or
+`consensus.*` kinds, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `sys.process-ask.v1`, `sys.process-is.v1`, `sys.call-busy.v1`, `invoke.bulk` and anything starting `consensus.` or
 `sys.` — at every one of those doors, for the reply kinds `rpc.result` and `bulk.result` (answer a served request
 with `rpc_respond` / `rpcRespond`), and for a hosted capability's `cap.invoke/…` on the signal and mailbox
 streams and the send verbs (call a component as a tool through `/mcp`)
@@ -504,7 +505,7 @@ when:
 Use Rust directly when:
 - You need maximum throughput (no HTTP hop, no serialization)
 - You're embedding Mycelium inside a larger Rust service
-- You need the mutually-authenticated gossip transport (`--features tls` — mTLS is the Rust
+- You need the mutually-authenticated gossip transport (`[tls]` — mTLS is the Rust
   binary's; the gateway's server-side TLS is reachable from the SDKs with `scheme="https"`)
 
 **SDK method count.** `mycelium-py` and `mycelium-ts` each mirror 28+ methods

@@ -345,9 +345,7 @@ async fn mailbox_task(
     loop {
         tokio::select! { biased;
             _ = &mut cancel_rx => break,
-            result = shutdown_rx.changed() => {
-                if result.is_err() || *shutdown_rx.borrow() { break; }
-            }
+            _ = super::capability_ops::await_shutdown(&mut shutdown_rx) => break,
             _ = watcher.changed() => {
                 if !drain_or_stop(&ctx, &prefix, &kind, &sink, &mut cancel_rx, &mut shutdown_rx).await { break; }
             }

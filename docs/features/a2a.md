@@ -28,7 +28,7 @@ node has an `http_port` — its default features exclude `a2a`, and it is not pu
 - [`gateway_a2a`](../reference/configuration.md#gateway_a2a) (`GOSSIP_GATEWAY_A2A`): `start()` mounts the card and
   `/a2a` as `with_a2a` does, once. Off by default; `validate()` refuses it without an `http_port`, and a build without
   `a2a` refuses it at start by name rather than accept it and serve nothing. `mycelium doctor` reads it as `start()`
-  would: the warning below, and `a2a.admission` applicable.
+  would: the refusal and the warning below, and `a2a.admission` applicable.
 - [`with_a2a`](../../src/agent/mod.rs): the same mount in code; beside the switch, or called twice, it mounts nothing
   more.
 - [`http_port`](../reference/configuration.md#http_port): the gateway that serves them.
@@ -45,8 +45,11 @@ node has an `http_port` — its default features exclude `a2a`, and it is not pu
   skill, or the start is refused.
 - [`with_action_evaluator`](../../src/agent/mod.rs), or [`[authority]`](declared-authority.md) for a node built from
   configuration: what decides each send; deny anonymous principals there to close the route
-  ([authorising actions](action-authorisation.md)). Mounted without one, `start()` warns once.
-- `a2a_is_anonymous_dispatch_whatever_bearer_is_configured`, `the_a2a_switch_mounts_the_card_and_a2a_at_start`,
+  ([authorising actions](action-authorisation.md)). Mounted without one, `start()` refuses where `http_addr` is not a
+  loopback address, since no token closes this route, unless
+  [`gateway_allow_unauthenticated`](../reference/configuration.md#gateway_allow_unauthenticated) waives it; on loopback it
+  warns once, also where a proxy makes that loopback address reachable.
+- `a2a_is_anonymous_dispatch_whatever_bearer_is_configured`, `a2a_beyond_loopback_with_no_evaluator_refuses_to_start`, `the_a2a_switch_mounts_the_card_and_a2a_at_start`,
   `the_a2a_switch_in_a_build_without_a2a_refuses_the_start`, `the_a2a_default_skill_field_reaches_its_skill_through_start`,
   `the_a2a_default_skill_field_is_refused_by_name_where_it_would_do_nothing` and
   `the_a2a_default_skill_in_a_build_without_a2a_refuses_the_start`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
@@ -70,7 +73,8 @@ is a manual run with a real model.
   [§114](../guide/deprecations.md)): on a gateway that mints `call:` mandates, the call's term is revoked and
   recorded on disk before `canceled` is answered, then forwarded to the provider; only the task's creator can cancel
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
-  starts no second call. The answer says what the gateway did, never that the provider stopped —
+  starts no second call. A cancel that is made, and whose record another member writes over, is answered `-32603` with
+  `data.reason` `cancel_not_standing`: the task is kept, cancel it again. The answer says what the gateway did, never that the provider stopped —
   that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`. **After the gateway has restarted**
   the creator can still cancel, under `[persistence]` ([mandates](mandates.md)); a caller without an identity cannot.
 - **A call withdrawn while it runs is an error, not a result.** When a call's authority lapses, by a cancel or by its caller's

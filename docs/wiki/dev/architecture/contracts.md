@@ -66,7 +66,7 @@ SDKs raise a *distinct exception type* for it so it cannot be caught alongside o
 
 The `floor_*` tests and the golden on-disk fixtures under
 `tests/fixtures/persistence/` (replayed by
-`persistence.rs::golden_fixture_replays_every_released_on_disk_format`) are **executable pins of
+`persistence.rs::golden_fixture_replays_every_on_disk_format_of_this_major`) are **executable pins of
 what today's acknowledgements mean**. The discipline they exist for is visible in their own
 history: PR 1 pinned the `>=` propagation rule, and **PR 4a changed that meaning by changing the
 pin**, in the open, in a diff (the verb it pinned went at 3.0.0, and the pin with it).

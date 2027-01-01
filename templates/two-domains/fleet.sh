@@ -8,6 +8,7 @@
 #   bash fleet.sh doctor <node>       what start() would say about that node, with its attachments
 #   bash fleet.sh connect <gateway>   that gateway fetches its partner's signed catalogue
 #   bash fleet.sh call <gateway> <export> [text]  a call at that gateway, by its named local caller, across the edge
+#   bash fleet.sh renew               once a year: every certificate again, for the same keys; a running node takes it
 #   bash fleet.sh guarantees <node>   the node's own report, from its running gateway
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -45,6 +46,17 @@ case "${1:-}" in
       "$BIN" tokens "$g"                                   # the gateway's named local callers, from federation.toml
     done
     echo "setup: exchange/ holds what the two operators hand each other: $(ls exchange | tr '\n' ' ')"
+    ;;
+  renew)
+    # Each domain's CA certifies its nodes' keys again, and each file takes the place of the old one: a running node takes it within a
+    # minute. In production add what the fleet revoked (`--revocations`, docs/operations/cert-rotation.md, Renewing a certificate).
+    new=$(mktemp -d)
+    for n in $NODES; do
+      "$M" tls renew --ca-dir "ca/$(domain_of "$n")" "$(cert_of "$n")" --without-revocations --out "$new/$n"
+      made="$new/$n/$(basename "$(cert_of "$n")")"
+      [ ! -f "$made" ] || mv "$made" "$(cert_of "$n")"   # none where the one there lasts as long
+    done
+    rm -rf "$new"
     ;;
   start)
     n=$2; mkdir -p data
@@ -92,6 +104,6 @@ case "${1:-}" in
     "$BIN" get "$2" /gateway/guarantees
     ;;
   *)
-    sed -n '2,12p' "$0"; exit 2
+    sed -n '2,13p' "$0"; exit 2
     ;;
 esac
