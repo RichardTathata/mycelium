@@ -563,6 +563,89 @@ async fn a_folder_that_holds_something_else_is_refused_untouched() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// ── A rolling restart under work ─────────────────────────────────────────────
+
+const WORKERS: u8 = 8;
+
+/// Three nodes with logs, each stopped and started again in turn, as an upgrade of the node does it, while a client goes on putting and finishing.
+/// Every item that was accepted is finished, none twice, and nobody waits long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
+    let ns = "rolling";
+    let ports: Vec<u16> = (0..3).map(|_| mycelium::test_util::alloc_port()).collect();
+    let dirs: Vec<PathBuf> = (0..3).map(|i| temp_wal(&format!("{ns}-{i}"))).collect();
+    let mut nodes: Vec<Option<Node>> = Vec::new();
+    for i in 0..3 {
+        nodes.push(Some(Node::start(ports[i], ports[0], cfg(ns, TupleRole::Auto, Some(&dirs[i]))).await));
+    }
+    let settled = |nodes: &[Option<Node>]| {
+        let n = |f: fn(&Node) -> bool| nodes.iter().flatten().filter(|n| f(n)).count();
+        n(|n| n.ts.is_primary()) == 1 && n(|n| n.ts.is_secondary()) == 2
+    };
+    assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "one serves, two mirror");
+    // the client knows all three, so that it loses none of its ways
+    let client = Node::start(mycelium::test_util::alloc_port(), ports[0], cfg(ns, TupleRole::Client, None)).await;
+    for p in &ports[1..] {
+        client.agent.connect_peer(NodeId::new("127.0.0.1", *p).unwrap());
+    }
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let left = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let workers: Vec<_> = (0..WORKERS).map(|w| {
+        let (ts, over, left) = (Arc::clone(&client.ts), Arc::clone(&over), Arc::clone(&left));
+        client.rt.spawn(async move {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
+            let mut since = Instant::now();
+            loop {
+                if !over.load(Relaxed) {
+                    left.fetch_add(1, Relaxed);
+                    let begun = Instant::now();
+                    put.insert(ts.put("s", Bytes::from(vec![w; 4])).await.unwrap_or_else(|e| panic!("a put, after {:?}: {e}", begun.elapsed())));
+                    longest = longest.max(begun.elapsed());
+                } else if left.load(Relaxed) == 0 {
+                    return (put, done, longest);
+                }
+                // a take waits for its own timeout, which may end while the primary changes
+                match ts.take("s", Duration::from_secs(1)).await {
+                    Ok((id, _)) => {
+                        let begun = Instant::now();
+                        ts.ack(id).await.unwrap_or_else(|e| panic!("an ack, after {:?}: {e}", begun.elapsed()));
+                        longest = longest.max(begun.elapsed());
+                        left.fetch_sub(1, Relaxed);
+                        done.push(id);
+                        since = Instant::now();
+                    }
+                    Err(TupleError::Timeout) => assert!(since.elapsed() < Duration::from_secs(30), "nothing came; {} are left", left.load(Relaxed)),
+                    Err(e) => panic!("a take: {e}"),
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    }).collect();
+    for i in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        nodes[i].take().unwrap().stop().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        nodes[i] = Some(Node::start_with(ports[i], ports[(i + 1) % 3], cfg(ns, TupleRole::Auto, Some(&dirs[i])), false).await);
+        assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "after node {i}: {:?}", nodes.iter().flatten().map(Node::role).collect::<Vec<_>>());
+    }
+    over.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
+    for worker in workers {
+        let (p, d, l) = worker.await.unwrap();
+        put.extend(p);
+        done.extend(d);
+        longest = longest.max(l);
+    }
+    let once: BTreeSet<_> = done.iter().copied().collect();
+    assert_eq!(done.len(), once.len(), "something was finished twice");
+    assert_eq!(once, put);
+    assert!(put.len() > 200 && longest < Duration::from_secs(8), "{} items, the longest wait {longest:?}", put.len());
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 // ── What is refused at the start ─────────────────────────────────────────────
 
 async fn refused(cfg: TupleConfig) -> String {

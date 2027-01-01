@@ -1392,6 +1392,8 @@ jobs:
       # Python SDK reads every route the TypeScript one got wrong correctly). Its own node, because
       # the reason nodes above are built without the binary's default features.
       - run: cargo build --bin mycelium
+      # The node for the companions' clients (PR 6 of #1176): a tuple space and a blackboard behind one gateway.
+      - run: cargo build --example companions_node --features gateway
       - name: mycelium-py live gateway suite
         run: |
           GOSSIP_HTTP_PORT=9312 ./target/debug/mycelium --port 9302 > "$RUNNER_TEMP/py-node.log" 2>&1 &
@@ -1408,9 +1410,16 @@ jobs:
             if [ "$i" -eq 60 ]; then echo "the node never published its caller-context marker"; cat "$RUNNER_TEMP/py-node.log"; exit 1; fi
             sleep 1
           done
+          ./target/debug/examples/companions_node 9332 9333 > "$RUNNER_TEMP/py-companions.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/py-companions.pid"
+          for i in $(seq 1 60); do
+            curl -sf "http://127.0.0.1:9333/gateway/bb/depth" > /dev/null && curl -sf "http://127.0.0.1:9333/gateway/tuple/depth" > /dev/null && break
+            if [ "$i" -eq 60 ]; then echo "the companions never served"; cat "$RUNNER_TEMP/py-companions.log"; exit 1; fi
+            sleep 1
+          done
           # The live directory, not a file: a new live suite runs the day it lands. MYCELIUM_LIVE_REQUIRED
           # makes a missing node a failure rather than an all-skipped green run.
-          MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest mycelium-py/tests/live -v
+          MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 MYCELIUM_COMPANIONS_PORT=9333 pytest mycelium-py/tests/live -v
       # The Strands session store (post-360 row O) against three meshed `mycelium` nodes, which vote: the
       # store claims each record and message index by a consensus write, so its live suite needs a quorum.
       # Its directory, with MYCELIUM_STRANDS_LIVE_REQUIRED, so a step that lost its fleet fails, not skips.
@@ -1436,7 +1445,7 @@ jobs:
           for n in a b; do
             [ -f "$RUNNER_TEMP/node-$n.pid" ] && kill "$(cat "$RUNNER_TEMP/node-$n.pid")" 2>/dev/null || true
           done
-          [ -f "$RUNNER_TEMP/py-node.pid" ] && kill "$(cat "$RUNNER_TEMP/py-node.pid")" 2>/dev/null || true
+          for n in py-node py-companions; do [ -f "$RUNNER_TEMP/$n.pid" ] && kill "$(cat "$RUNNER_TEMP/$n.pid")" 2>/dev/null; done; true
           for n in 1 2 3; do
             [ -f "$RUNNER_TEMP/strands-node-$n.pid" ] && kill "$(cat "$RUNNER_TEMP/strands-node-$n.pid")" 2>/dev/null || true
           done
@@ -1635,6 +1644,8 @@ jobs:
           save-if: "false"
       - run: cargo build --bin mycelium
         working-directory: .
+      - run: cargo build --example companions_node --features gateway
+        working-directory: .
       - name: Start a node for the live suite
         working-directory: .
         run: |
@@ -1654,6 +1665,13 @@ jobs:
             if [ "$i" -eq 60 ]; then echo "the node never published its caller-context marker"; cat "$RUNNER_TEMP/ts-node.log"; exit 1; fi
             sleep 1
           done
+          ./target/debug/examples/companions_node 9334 9335 > "$RUNNER_TEMP/ts-companions.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/ts-companions.pid"
+          for i in $(seq 1 60); do
+            curl -sf "http://127.0.0.1:9335/gateway/bb/depth" > /dev/null && curl -sf "http://127.0.0.1:9335/gateway/tuple/depth" > /dev/null && break
+            if [ "$i" -eq 60 ]; then echo "the companions never served"; cat "$RUNNER_TEMP/ts-companions.log"; exit 1; fi
+            sleep 1
+          done
       - name: Live suite
         # The live directory, not a file (verification policy rule 3); MYCELIUM_LIVE_REQUIRED fails the
         # step if the node variable is missing rather than letting every live test skip green.
@@ -1662,10 +1680,11 @@ jobs:
           MYCELIUM_LIVE_REQUIRED: "1"
           MYCELIUM_TEST_HOST: 127.0.0.1
           MYCELIUM_TEST_PORT: 9311
+          MYCELIUM_COMPANIONS_PORT: 9335
       - name: Stop the node
         if: always()
         working-directory: .
-        run: '[ -f "$RUNNER_TEMP/ts-node.pid" ] && kill "$(cat "$RUNNER_TEMP/ts-node.pid")" 2>/dev/null || true'
+        run: 'for n in ts-node ts-companions; do [ -f "$RUNNER_TEMP/$n.pid" ] && kill "$(cat "$RUNNER_TEMP/$n.pid")" 2>/dev/null; done; true'
 
   fuzz:
     name: Fuzz (wire + capability decoders, time-boxed)

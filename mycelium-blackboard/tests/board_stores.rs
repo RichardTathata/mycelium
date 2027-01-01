@@ -452,6 +452,64 @@ async fn a_mirror_of_two_primaries_has_the_work_of_both() {
     assert_eq!(drain(serves).await, live);
 }
 
+// ── A rolling restart under work ─────────────────────────────────────────────
+
+/// Three nodes with logs, each stopped and started again in turn, as an upgrade of the node does it, while a client goes on posting and acking.
+/// Every fact that was accepted is acked, none twice, and nobody waits long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rolling_restart_under_work_loses_nothing_and_repeats_nothing() {
+    let ns = "rolling";
+    let ports: Vec<u16> = (0..3).map(|_| mycelium::test_util::alloc_port()).collect();
+    let dirs: Vec<PathBuf> = (0..3).map(|i| temp_wal(&format!("{ns}-{i}"))).collect();
+    let mut nodes: Vec<Option<Node>> = Vec::new();
+    for i in 0..3 {
+        nodes.push(Some(Node::start(ports[i], ports[0], cfg(ns, BoardRole::Auto, Some(&dirs[i]))).await));
+    }
+    let settled = |nodes: &[Option<Node>]| {
+        let n = |f: fn(&Node) -> bool| nodes.iter().flatten().filter(|n| f(n)).count();
+        n(|n| n.bb.is_primary()) == 1 && n(|n| n.bb.is_secondary()) == 2
+    };
+    assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "one serves, two mirror");
+    // the client knows all three, so that it loses none of its ways
+    let client = Node::start(mycelium::test_util::alloc_port(), ports[0], cfg(ns, BoardRole::Client, None)).await;
+    for p in &ports[1..] {
+        client.agent.connect_peer(NodeId::new("127.0.0.1", *p).unwrap());
+    }
+    let (bb, over) = (Arc::clone(&client.bb), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let stop = Arc::clone(&over);
+    let work = client.rt.spawn(async move {
+        let (mut put, mut done, mut longest) = (BTreeSet::new(), Vec::new(), Duration::ZERO);
+        for n in 0u32.. {
+            let begun = Instant::now();
+            if !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                put.insert(bb.post(named(n), Bytes::new()).await.unwrap());
+            }
+            let Some(Claimed { claim, fact }) = bb.claim(&Predicate::new()).await.unwrap() else { break };
+            bb.ack(claim).await.unwrap();
+            done.push(fact.id);
+            longest = longest.max(begun.elapsed());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        (put, done, longest)
+    });
+    for i in 0..3 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        nodes[i].take().unwrap().stop().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        nodes[i] = Some(Node::start_with(ports[i], ports[(i + 1) % 3], cfg(ns, BoardRole::Auto, Some(&dirs[i])), false).await);
+        assert!(eventually(Duration::from_secs(60), || settled(&nodes)).await, "after node {i}: {:?}", nodes.iter().flatten().map(Node::role).collect::<Vec<_>>());
+    }
+    over.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (put, done, longest) = work.await.unwrap();
+    let once: BTreeSet<_> = done.iter().copied().collect();
+    assert_eq!(done.len(), once.len(), "something was finished twice");
+    assert_eq!(once, put);
+    assert!(put.len() > 200 && longest < Duration::from_secs(8), "{} facts, the longest wait {longest:?}", put.len());
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 // ── What is refused at the start ─────────────────────────────────────────────
 
 async fn refused(cfg: BoardConfig) -> String {

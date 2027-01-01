@@ -3,14 +3,14 @@ Integration tests for the mycelium-py HTTP gateway client.
 
 Requires a running Mycelium node with http_port configured.
 
-Run with (CI's recipe; MYCELIUM_LIVE_REQUIRED makes a missing node an error, not an all-skipped run):
+Run with (CI adds MYCELIUM_LIVE_REQUIRED, which makes a missing node an error, and runs the whole directory):
     # terminal 1 — start a Mycelium node
     GOSSIP_HTTP_PORT=9312 cargo run --bin mycelium -- --port 9302
 
     # terminal 2
     cd mycelium-py
     pip install -e ".[dev]"
-    MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest tests/live -v
+    MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9312 pytest tests/live/test_gateway.py -v
 """
 
 import asyncio
