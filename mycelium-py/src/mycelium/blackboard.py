@@ -45,7 +45,7 @@ from ._pool import ClientPool, PoolOwner, base_url, raise_for_refusal
 
 
 class BlackboardNotFoundError(Exception):
-    """Unknown claim id — already acked, released, re-queued by the deadline, or never claimed."""
+    """The fact is acked already, here or by another that claimed it, or the board does not know it. For a release: nobody has it claimed."""
 
 
 class Blackboard(PoolOwner):
@@ -65,9 +65,9 @@ class Blackboard(PoolOwner):
         self._ns = ns
         self._pool = ClientPool(self._base_url, token=token, ca_file=ca_file)
 
-    async def post(self, attributes: dict[str, str], payload: bytes) -> int:
+    async def post(self, attributes: dict[str, str], payload: bytes) -> str:
         """Post a fact (Linda ``out``) — non-destructive; readable + claimable cluster-wide.
-        Returns the fact id."""
+        Returns the fact's id, a string of 32 hexadecimal digits."""
         async with self._pool.asy() as c:
             r = await c.post("/gateway/bb/post", json={
                 "ns": self._ns,
@@ -75,11 +75,11 @@ class Blackboard(PoolOwner):
                 "payload_b64": base64.b64encode(payload).decode(),
             })
         raise_for_refusal(r)
-        return int(r.json()["id"])
+        return str(r.json()["id"])
 
     async def read(
         self, eq: Optional[dict[str, str]] = None, present: Optional[list[str]] = None
-    ) -> list[tuple[int, dict[str, str], bytes]]:
+    ) -> list[tuple[str, dict[str, str], bytes]]:
         """Non-destructive read (Linda ``rd``): all facts matching the predicate
         (attribute equality ``eq`` + presence ``present``). Returns
         ``[(id, attributes, payload), …]``."""
@@ -93,7 +93,7 @@ class Blackboard(PoolOwner):
     async def claim(
         self, eq: Optional[dict[str, str]] = None, present: Optional[list[str]] = None,
         *, correlation: Optional[str] = None, parent: Optional[str] = None,
-    ) -> Optional[tuple[int, dict[str, str], bytes]]:
+    ) -> Optional[tuple[str, dict[str, str], bytes]]:
         """Competitive destructive claim (Linda ``in``): claim one fact matching the
         predicate, or ``None`` if none match. Returns ``(id, attributes, payload)``.
         ``correlation`` and ``parent`` (adopter-surface Y11) ride in ``_meta``, read only when an exposure rule
@@ -108,15 +108,16 @@ class Blackboard(PoolOwner):
             return None
         return _decode_fact(body["fact"])
 
-    async def ack(self, fact_id: int) -> None:
-        """Terminal ack: the claimed fact was consumed."""
+    async def ack(self, fact_id: str) -> None:
+        """Terminal ack: the claimed fact was consumed. Also taken after the claim's time was up; if another claimer acked it first, this
+        raises :class:`BlackboardNotFoundError`: both did the work, and the first ack counts."""
         async with self._pool.asy() as c:
             r = await c.post("/gateway/bb/ack", json={"ns": self._ns, "id": fact_id})
         if r.status_code == 404:
             raise BlackboardNotFoundError(f"unknown claim id {fact_id}")
         raise_for_refusal(r)
 
-    async def release(self, fact_id: int) -> None:
+    async def release(self, fact_id: str) -> None:
         """Release a claim: the fact returns to claimable (the abort path)."""
         async with self._pool.asy() as c:
             r = await c.post("/gateway/bb/release", json={"ns": self._ns, "id": fact_id})
@@ -133,5 +134,5 @@ class Blackboard(PoolOwner):
         return int(body["available"]), int(body["inflight"])
 
 
-def _decode_fact(f: dict) -> tuple[int, dict[str, str], bytes]:
-    return int(f["id"]), dict(f["attributes"]), base64.b64decode(f["payload_b64"])
+def _decode_fact(f: dict) -> tuple[str, dict[str, str], bytes]:
+    return str(f["id"]), dict(f["attributes"]), base64.b64decode(f["payload_b64"])

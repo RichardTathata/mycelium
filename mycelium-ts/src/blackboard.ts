@@ -27,14 +27,14 @@ import { withCausal } from "./wire";
  */
 
 export class BlackboardNotFoundError extends Error {
-  constructor(id: number) {
+  constructor(id: string) {
     super(`unknown claim id ${id}`);
     this.name = "BlackboardNotFoundError";
   }
 }
 
 /** A fact: `[id, attributes, payload]`. */
-export type Fact = [number, Record<string, string>, Uint8Array];
+export type Fact = [string, Record<string, string>, Uint8Array];
 
 function toB64(data: Uint8Array): string {
   return Buffer.from(data).toString("base64");
@@ -42,7 +42,7 @@ function toB64(data: Uint8Array): string {
 function fromB64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
-function decodeFact(f: { id: number; attributes: Record<string, string>; payload_b64: string }): Fact {
+function decodeFact(f: { id: string; attributes: Record<string, string>; payload_b64: string }): Fact {
   return [f.id, f.attributes, fromB64(f.payload_b64)];
 }
 
@@ -63,7 +63,7 @@ export class Blackboard {
   }
 
   /** Post a fact (Linda `out`) — non-destructive. Returns the fact id. */
-  async post(attributes: Record<string, string>, payload: Uint8Array): Promise<number> {
+  async post(attributes: Record<string, string>, payload: Uint8Array): Promise<string> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/post`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -71,7 +71,7 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
     if (!r.ok) throw await refusal("blackboard post", r);
-    return ((await r.json()) as { id: number }).id;
+    return ((await r.json()) as { id: string }).id;
   }
 
   /** Non-destructive read (Linda `rd`): all facts matching the predicate. */
@@ -83,7 +83,7 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
     if (!r.ok) throw await refusal("blackboard read", r);
-    const body = (await r.json()) as { facts: { id: number; attributes: Record<string, string>; payload_b64: string }[] };
+    const body = (await r.json()) as { facts: { id: string; attributes: Record<string, string>; payload_b64: string }[] };
     return body.facts.map(decodeFact);
   }
 
@@ -100,12 +100,12 @@ export class Blackboard {
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw await refusal("blackboard claim", r);
-    const body = (await r.json()) as { claimed: boolean; fact?: { id: number; attributes: Record<string, string>; payload_b64: string } };
+    const body = (await r.json()) as { claimed: boolean; fact?: { id: string; attributes: Record<string, string>; payload_b64: string } };
     return body.claimed && body.fact ? decodeFact(body.fact) : null;
   }
 
   /** Terminal ack: the claimed fact was consumed. */
-  async ack(id: number): Promise<void> {
+  async ack(id: string): Promise<void> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
@@ -117,7 +117,7 @@ export class Blackboard {
   }
 
   /** Release a claim: the fact returns to claimable. */
-  async release(id: number): Promise<void> {
+  async release(id: string): Promise<void> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },

@@ -10,7 +10,7 @@
  * - **One `scatterGather` default**: `minOk` 1, the gateway's own and the Python SDK's.
  */
 import * as sdk from "../src/index";
-import { MyceliumAgent, PromptSkillClient, TupleSpace, Wiki } from "../src/index";
+import { MyceliumAgent, Blackboard, PromptSkillClient, TupleSpace, Wiki } from "../src/index";
 
 // A stand-in when the SDK predates the error, so the fail-first run reaches the behaviour (a plain
 // `Error`) instead of stopping at the import.
@@ -247,4 +247,16 @@ test("a tuple's id is a string, handed on as the gateway gave it", async () => {
   expect(await ts.complete(taken, "t", new Uint8Array())).toBe(next);
   await ts.ack(next);
   expect(seen.slice(-2).map((s) => s.body.id)).toEqual([at, next]);
+});
+
+test("a fact's id is a string, handed on as the gateway gave it", async () => {
+  const id = "0199f0a1b2c3d4e5f60718293a4b5c6d", fact = { id, attributes: { kind: "surplus" }, payload_b64: "" };
+  stub({ id, facts: [fact], claimed: true, fact });
+  const bb = new Blackboard("127.0.0.1", 1);
+  expect(await bb.post({ kind: "surplus" }, new Uint8Array())).toBe(id);
+  expect((await bb.read({ kind: "surplus" }))[0][0]).toBe(id);
+  expect((await bb.claim({ kind: "surplus" }))?.[0]).toBe(id);
+  await bb.ack(id);
+  await bb.release(id);
+  expect(seen.slice(-2).map((s) => s.body.id)).toEqual([id, id]);
 });
