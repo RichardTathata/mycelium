@@ -37,10 +37,30 @@ itself: the doors, a lease from another store, a new term.
 | | what happens | nobody serves for |
 |---|---|---|
 | the primary **stops** (`stop`) | it hands over, and its mirror serves | no longer than a pause without a stop: a few messages |
-| the primary **dies** | its advertisement lapses after three looks, and the mirror acts after two more | four to five looks: 30 to 50 s with a look of 10 s |
+| the primary **dies** | its advertisement lapses after three looks, and the mirror acts after two more | three to five looks: 13 s (median) with the look of 3 s that is the default |
 | the primary dies and **is back at once**, with its log | it reads the log, makes one pass over its mirrors and serves | the time to read the log and the pass |
 
 `DriverConfig::look` moves the second one, and only that. No setting is needed for the first.
+
+## The look
+
+A store's own, apart from the node's health tick, and 3 s unless it is set. What it costs and what it brings, on real nodes:
+
+| look | nobody serves after a kill: median (range), runs | a stall of 5 / 8 / 15 s moves the role, and items done twice | sent by each node, for each store |
+|---|---|---|---|
+| 2 s | 9.3 s (7.0 to 10.9), 10 | never / 1 of 2, 8 / 2 of 2, 14 and 8 | 2.5 KB/s |
+| **3 s** | 13.0 s (9.4 to 14.6), 10 | never / never / 1 of 2, 8 | 1.4 KB/s |
+| 10 s | 37.7 s (31.6 to 48.2), 6 | not run / not run / never, one run | 0.5 KB/s |
+
+- **A primary that is killed and back at once keeps the role**, at 2 s and at 3 s, in 10 runs of 10 each.
+- **No stall lost an item**, and both stores were equal afterwards, in all 13 runs. The one that stalled does not know it, and goes on
+  where it was: what it had out may be done twice.
+- **The traffic is the price.** Every node is told of every store, so each node sends about **1.4 KB/s for each store in the fleet**,
+  idle: measured with 100 stores, each on two of 20 nodes. With hundreds of stores take a longer look.
+- **What is a time stays one.** Only what counts missed advertisements goes by looks: an advertisement lapses after 3, a primary is gone
+  after 2 more, a worse mirror waits 2 longer, one that gives way waits 2, and one that is not seen is told after 3. In seconds are:
+  100 s to fill without progress and 300 s in all, 100 s for a primary that was never seen, 30 s between two compares, 30 s for a log
+  that refuses, 120 s until a silent node counts for nothing.
 
 Three nodes with logs, 10,000 items waiting, each stopped, down for 1 s and started again in turn, while a caller puts, takes and
 finishes: 22,004 items handed out with a look of 10 s, none twice, none lost, and the longest pause was 0.5 s; with a look of 1 s

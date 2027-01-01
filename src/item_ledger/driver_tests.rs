@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 const LOOK: Duration = Duration::from_millis(300);
+/// What takes ten looks by default takes as many here.
+const HURRY: u64 = 33;
 
 /// A companion with one lane.
 #[derive(Default)]
@@ -94,6 +96,7 @@ impl One {
         let agent = Arc::new(GossipAgent::new(id.clone(), config));
         let mut store = DriverConfig::new("shop", "orders", start.part);
         store.look = LOOK;
+        store.hurry = HURRY;
         (start.config)(&mut store);
         let (a, s, name) = (Arc::clone(&agent), Arc::clone(&shop) as Arc<dyn Companion<Text>>, id.to_string());
         let task = runtime.spawn(async move {
@@ -200,6 +203,7 @@ fn pair(primary: Start, mirror: impl FnOnce(&NodeId) -> Start) -> (One, One) {
 /// Two looks take longer than the first hearing of a primary that restarts: its mirror does not take over meanwhile.
 fn slow(c: &mut DriverConfig) {
     c.look = Duration::from_secs(3);
+    c.hurry = 3;
 }
 fn slow_empty(c: &mut DriverConfig) {
     slow(c);
@@ -578,7 +582,7 @@ fn beside_a_primary_with_a_damaged_log_the_whole_mirror_serves() {
 
     let mut a = One::start(&name, Start::new(Part::Primary, &[]).disk(&alone));
     wait("it fills", || a.stand() == Stand::Filling);
-    std::thread::sleep(LOOK * (role::FILL_LOOKS as u32 + 3));
+    std::thread::sleep(Duration::from_millis(role::FILL_MS / HURRY) + 3 * LOOK);
     let status = a.status();
     assert_eq!((status.stand, status.needs_a_whole_store), (Stand::Filling, true));
     let left = alone.after_a_kill();

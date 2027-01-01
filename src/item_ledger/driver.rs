@@ -41,6 +41,8 @@ pub const STOP_MS: u64 = 2_000;
 const HEARD_MS: u64 = 100;
 /// A node that starts asks its peers for their state again after this long.
 const ASK_AGAIN_MS: u64 = 500;
+/// See [`DriverConfig::look`].
+pub const DEFAULT_LOOK: Duration = Duration::from_secs(3);
 /// A store that stops looks this often at how far it is.
 const STEP_MS: u64 = 50;
 /// Between two rounds of the log's upkeep.
@@ -88,8 +90,12 @@ pub struct DriverConfig {
     /// The store's name in it, e.g. `orders`: it advertises `tuple/orders.{life}.store`.
     pub name: String,
     pub part: Part,
-    /// Between two looks, and the refresh of the advertisement.
+    /// Between two looks, and the refresh of the advertisement: this store's own, apart from the node's health tick. After a node
+    /// died its mirror serves about five of them later. Each node of the fleet is told of each store this often: about 1.4 KB/s for each
+    /// store at 3 s, so a fleet with hundreds of stores takes a longer look.
     pub look: Duration,
+    /// See [`RoleConfig::hurry`]: 1, but in a test.
+    pub hurry: u64,
     /// Without it the store lives as long as the process.
     pub log: Option<LogConfig>,
     /// Serve at once though the store is empty: a new namespace.
@@ -105,7 +111,8 @@ impl DriverConfig {
             namespace: namespace.into(),
             name: name.into(),
             part,
-            look: Duration::from_secs(10),
+            look: DEFAULT_LOOK,
+            hurry: 1,
             log: None,
             start_empty: false,
             accept_incomplete: None,
@@ -211,6 +218,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
 
         let look_ms = config.look.as_millis() as u64;
         let mut role = RoleConfig::new(node.clone(), format!("{}/{}.primary", config.namespace, config.name), config.part, config.look);
+        role.hurry = config.hurry.max(1);
         role.logged = store.log().is_some();
         role.start_empty = config.start_empty;
         role.accept_incomplete = config.accept_incomplete.clone();

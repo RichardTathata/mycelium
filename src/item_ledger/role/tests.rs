@@ -30,6 +30,13 @@ impl Leases for Table {
 }
 
 const LOOK: u64 = 10_000;
+// the times as looks of that length
+const FILL_LOOKS: u64 = FILL_MS / LOOK;
+const FILL_TOTAL_LOOKS: u64 = FILL_TOTAL_MS / LOOK;
+const NEVER_SEEN_LOOKS: u32 = (NEVER_SEEN_MS / LOOK) as u32;
+const COMPARE_LOOKS: u64 = COMPARE_MS / LOOK;
+const REFUSED_LOOKS: u32 = (REFUSED_MS / LOOK) as u32;
+const SILENT_LOOKS: u64 = SILENT_MS / LOOK;
 const WALL: u64 = 1_800_000_000_000;
 
 struct One {
@@ -2956,4 +2963,45 @@ fn a_mirror_that_hears_the_last_message_late_follows_the_heir_at_once() {
     net.step(from, Input::Reply { call, reply });
     net.drain();
     assert_eq!((net.stands()[heir], net.status(to).follows), (Serving, Some(net.nodes[heir].id.clone())));
+}
+
+/// What is meant as a time does not shrink with the look. What counts advertisements that were missed does.
+#[test]
+fn a_shorter_look_shortens_no_time() {
+    for look_ms in [2_000, 3_000, 10_000] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| {
+            c.start_empty = true;
+            c.look_ms = look_ms;
+        });
+        // how long, and how many looks: a message that is lost takes its time here
+        let run = |net: &mut Net, until: &dyn Fn(&Net) -> bool, who: &[usize]| {
+            let (start, mut looks) = (net.now, 0);
+            while !until(net) {
+                looks += 1;
+                net.now += look_ms;
+                who.iter().for_each(|i| net.look(*i));
+                net.drain();
+                assert!(net.now - start < 1_000_000);
+            }
+            (net.now - start, looks)
+        };
+        run(&mut net, &|n| n.stands()[0] == Serving, &[0, 1]);
+        net.put(0, 1);
+        run(&mut net, &|n| n.equal(), &[0, 1]);
+        run(&mut net, &|n| n.status(0).waiting_for.is_empty(), &[0, 1]);
+        // the primary comes back, and its mirror advertises and does not answer
+        net.reopen(0, Part::Primary, None, |c| c.look_ms = look_ms);
+        let mirror = Claim { ended: None, ..net.here(1, |m, h| m.claim(h)) };
+        net.says.insert(1, mirror);
+        net.carries = Box::new(|_, _, _| false);
+        let (filled, _) = run(&mut net, &|n| n.stands()[0] == Serving, &[0]);
+        assert!((FILL_MS..FILL_MS + 3 * look_ms + 20_000).contains(&filled), "a look of {look_ms}: {filled} ms");
+        // and a mirror that sees nobody takes over after so many looks
+        net.says.clear();
+        net.carries = Box::new(|_, _, _| true);
+        run(&mut net, &|n| n.status(0).waiting_for.is_empty() && n.equal(), &[0, 1]);
+        net.nodes[0].gone = true;
+        let (_, gone) = run(&mut net, &|n| n.stands()[1] == Serving, &[1]);
+        assert_eq!(gone, GONE_LOOKS);
+    }
 }

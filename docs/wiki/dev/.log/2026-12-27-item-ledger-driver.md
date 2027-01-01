@@ -13,3 +13,7 @@
 - **A rule about what a node sees is as good as what it has heard.** "One pass before it opens" held in every simulator. On real nodes
   a primary that came back had heard nobody in 6 of 8 starts: the node asks for the others' state up to 5 s after it starts, and the
   primary listened for 2 s. The first guess, a reply lost to a restarted peer, was wrong; the same test on that fix said so.
+- **Two kinds of limits were counted in one unit.** With a shorter look the time a store may take to fill would have shrunk with it.
+  What counts missed advertisements stays in looks, what is a time is in milliseconds.
+- **A store under a harness that is still working is not comparable.** The first stall runs reported a few lost items, also where
+  nothing had happened. With the caller halted before the count there was none.

@@ -49,11 +49,11 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   mirror, one that reads its log, or one that stands for the role with a history. A log is some seconds old by then, and what was
   finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
   their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
-- **The wait has two limits.** Ten looks in which nothing new came: what a mirror takes, or that it is slow to take it, is no
-  progress, as this node is as ready without. And for a node with a history 30 looks in all, though it is still given something:
+- **The wait has two limits.** 100 s in which nothing new came: what a mirror takes, or that it is slow to take it, is no
+  progress, as this node is as ready without. And for a node with a history 300 s in all, though it is still given something:
   it can serve, and the rest comes while it does. Then it opens, and names who is missing. In 3,000
   simulated runs a store opened so beside a mirror it had heard of in 3 without damage, and in 2 of these handed items out twice;
-  with damaged logs in 18 and 6. A mirror whose answers take almost a look can hold it up for as long as the second limit, 33 looks
+  with damaged logs in 18 and 6. A mirror whose answers take almost a look can hold it up for as long as the second limit, 33 looks of 10 s
   in one case. A node with a history does not
   wait for a mirror that says it is empty. An empty one does: that mirror may have been given something since.
 - **One whose log refuses leaves the role to another.** Beside a node that lost nothing, holds something and can take in work, it
@@ -65,7 +65,7 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   advertisement tells the two apart: only a life that goes on writes it again, and from then on, a look later, it is believed. Messages
   never count for this, however often they are repeated. Two old advertisements that arrive late in a row do look so, but only while the
   present life misses its turn, and until it writes next.
-  Otherwise its mirror would not know it for 12 looks, and take the role beside it.
+  Otherwise its mirror would not know it for two minutes, and take the role beside it.
 - **What that pass costs.** Each question covers up to 4,096 entries and waits for the answer to the one before. Stores in step with
   100,000 items take 25 round trips, 4.7 MB and about 10 ms of computing: some 25 ms at 1 ms a round trip, and **1.3 s at 50 ms, plus
   the time to carry the bytes, at every restart**; ten times that with a million items. Nobody serves meanwhile. Questions of one pass
@@ -74,8 +74,8 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
 - **A mirror that has not taken in its primary fills before it serves.** New work reaches it before its first pass is over, so
   it can look up to date and still hold an item that was completed while it was away. It waits for that primary to come back
   and names it. After the fill limit it serves, still naming it, and then such an item can be offered again. The cost is a
-  later takeover: with a primary that died just after the mirror came back, up to 16 looks (3 until its advertisement lapses, 2
-  that it is missed, the fill limit of 10, and one to act). A mirror that restarts while no primary is there does not know what
+  later takeover: with a primary that died just after the mirror came back, up to 6 looks and the fill limit of 100 s (3
+  looks until its advertisement lapses, 2 that it is missed, and one to act). A mirror that restarts while no primary is there does not know what
   it lacks, and does not wait for this. The same wait follows for a mirror whose list was given up, or that knew only an
   earlier life of its primary: neither holds all of it.
 - **What lands at a mirror and is not from its primary takes "ended" back.** A caller's write, or one from the primary before,
