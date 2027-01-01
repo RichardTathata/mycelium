@@ -121,11 +121,35 @@ is a manual run with a real model.
 - **Evidence:** the ledger row
   [an unmodified A2A client reaches a node's skills](../operations/what-is-proven.md#unmodified-a2a-client-reaches-node-s).
 
+### Check that nobody gets in without a name
+
+`/mcp` asks for the right `mcp:invoke`. `/a2a` has **no such floor**: a caller without an `Authorization` header is anonymous, and a
+token that you configured only identifies the callers who send it. Without an evaluator, an anonymous caller reaches the skill. One of
+three things refuses it:
+
+- an `ActionEvaluator` whose policy refuses anonymous callers (`with_action_evaluator`),
+- a [federation edge](federation.md), for calls that carry a partner's credential; it does not refuse a call without one,
+- a proxy in front, which refuses requests without a credential before they reach the node.
+
+Then try it. Send a `tasks/send` without a credential, and name a real skill from `/.well-known/agent-card.json`. It must be refused,
+and the skill must not have run. Naming a prompt skill proves nothing, since that is refused with `-32001` in any case, and neither
+does an unknown method, which gets `-32601`. The node warns at start when `/a2a` is mounted without an evaluator.
+`cargo run --example a2a_skill_authority --features tls,a2a` shows the refusal.
+
+### What a message becomes
+
+A message can still name a skill, in `metadata.skillId` (the message's or the request's); without a default,
+one that names none is refused `-32602`. The first part is the skill's input — its text, or its `data`
+re-serialised as compact JSON (keys in sorted order; an integer beyond 64 bits, or a decimal, goes through an `f64`
+and may be rounded — send exact values as text). A mandate's possession proof digests `{"text": <that input>}`, so a holder sending a `data` part
+signs over the re-serialised form. A mandate and an operation id go in the request's `metadata._meta`. Each message is its own task, complete
+when the send returns: a message naming a `taskId` is refused `-32004`.
+
 ## Go deeper
 
-- **Guide:** [08, A2A interop](../guide/08-a2a-interop.md);
+- **Guide:** [give agents tools, and let agents call each other](../develop/tools-and-agents.md);
   [20 § The other door](../guide/20-authorising-actions.md#the-other-door-and-why-it-is-the-one-that-matters).
-- **Runbook:** [production readiness](../operations/production-readiness.md), where `/a2a`'s exposure is stated.
+- **Runbook:** [before go-live](../operate/before-go-live.md), where `/a2a`'s exposure is stated.
 - **Design:** no design record; row N of the [post-360 plan](../plans/post-360-hardening.md) is the record of the
   current protocol versions.
 - **Code:** [`src/agent/a2a.rs`](../../src/agent/a2a.rs) (the card, the methods, `dispatch_send`).

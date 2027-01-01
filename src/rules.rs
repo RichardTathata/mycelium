@@ -162,7 +162,7 @@ pub static RULES: &[RuleDescriptor] = &[
         outcomes: &[Outcome { kind: Action, reasons: &["identified", "anonymous"] }, Outcome { kind: Refusal, reasons: &["credential_invalid"] }],
         effects: &["a principal whose scopes are dropped; the AE preflight decides the rest"],
         guards: &[], may_trigger: &["ae.preflight"], may_inhibit: &[], depends_on: &[],
-        symbol: "http::a2a_optional_auth", docs: "docs/operations/production-readiness.md",
+        symbol: "http::a2a_optional_auth", docs: "docs/operate/before-go-live.md",
         tests: &["a2a_is_anonymous_dispatch_whatever_bearer_is_configured"], trace: CatalogueOnly,
         summary: "An absent credential is anonymous and a present bearer's scopes are dropped: a bearer does not gate this route, an evaluator does.",
     },

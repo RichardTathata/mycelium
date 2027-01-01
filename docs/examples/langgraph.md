@@ -217,7 +217,7 @@ Six smaller scripts lead up to this one. Each shows one thing. The
   on elsewhere with a few more.
 - [Operations](../operate/README.md): switch a machine off without losing the work that ran against it.
 - Go deeper: [the saver](../../langgraph-checkpoint-mycelium/README.md) and
-  [the guide on reasoning](../guide/15-reasoning-and-langgraph.md).
+  [the guide on reasoning](../develop/sdks-and-frameworks.md).
 - Before: [ask for a model, and not for a machine](fleet-reasoning.md). Another framework:
   [several agents, one plan](strands-fleet.md).
 

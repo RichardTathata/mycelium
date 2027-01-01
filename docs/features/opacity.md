@@ -62,7 +62,7 @@ through the code of [`stigmergy`](../../examples/README.md#the-capability-matrix
 ## Go deeper
 
 - **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md#leave-a-busy-node-alone)
-  (opacity versus inhibition, signals versus pheromone trails); [11, semantic coordination](../guide/11-semantic-coordination.md).
+  (opacity versus inhibition, signals versus pheromone trails); [work with what others say](../develop/meaning-and-knowledge.md).
 - **Runbook:** [admission control](../operate/stability-and-control.md).
 - **Design:** [`adaptive-stability.md`](../design/adaptive-stability.md) for the release spacing.
 - **Code:** [`src/agent/opacity.rs`](../../src/agent/opacity.rs) and `OpacityHint` in

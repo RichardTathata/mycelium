@@ -1,6 +1,6 @@
 //! # Semantic Coordination
 //!
-//! Guide chapter: docs/guide/11-semantic-coordination.md
+//! Guide chapter: docs/develop/meaning-and-knowledge.md
 //!
 //! Demonstrates three capability-layer features drawn from the L8/L9 agent
 //! communication paper (Cisco Research, arXiv 2511.19699):

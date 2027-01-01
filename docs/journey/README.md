@@ -15,7 +15,7 @@ watch or run, and the page that explains the idea.
 | 7. Secure | Who is in, and what another organisation may reach | [Two domains](../../templates/two-domains/README.md) | [Security in the library](../guide/09-security.md), [federation](../guide/17-federation.md) |
 | 8. Operate | See what the fleet does, and what it is missing | [The Ops Console](../../examples/ops_console/README.md) | [Operations](../operate/README.md) |
 | 9. Audit and prove | Answer an auditor's questions, and replay a run | [Replay a decision](../guide/tutorials/05-replay-a-decision.md) | [Replay](../guide/19-replay-and-simulation.md) |
-| 10. Extend | Share work from a board or a queue, and add agents and other languages | [A microgrid with no dispatcher](../examples/microgrid.md) | [Other languages](../guide/10-language-bridges.md) |
+| 10. Extend | Share work from a board or a queue, and add agents and other languages | [A microgrid with no dispatcher](../examples/microgrid.md) | [Other languages](../develop/sdks-and-frameworks.md) |
 
 ## If you read for one theme
 

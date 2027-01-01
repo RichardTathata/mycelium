@@ -65,9 +65,10 @@ the first two questions still work, but the node does not notice things that go 
 
 ### Read the caveat first
 
-The answer is what one node believes. If it hears only a part of the fleet, or is overloaded itself, it says so in `caveat`.
-Then ask another node. No finding from a node that hears nobody does not mean that all is well. When the fleet is settled,
-all nodes give the same findings. If they do not, one of them is cut off.
+The answer is what one node believes. If it hears only a part of the fleet, or is overloaded itself, it usually says
+so in `caveat`. A node that has been cut off for a while may have forgotten the others and give no caveat at all. So always ask a
+second node. When the fleet is settled, all nodes with the same settings give the same findings. If they do not, one of them is
+cut off or overloaded.
 
 ### A service is not found
 
@@ -77,7 +78,7 @@ all nodes give the same findings. If they do not, one of them is cut off.
    before you start ([wire-check](../features/unit-files-and-wire-check.md)).
 4. Should a stem install it? It does so only if its file allows the kind, trusts the publisher and
    [names what that publisher may provide](../reference/unit-file.md#hosts), and if it has room. Start the stem with
-   `--trace-dir <dir>`; after it stops, `mycelium explain <dir>/decisions.jsonl` says for each round why it did or did not
+   `--trace-dir <dir>`; after you stop it in order, `mycelium explain <dir>/decisions.jsonl` says for each round why it did or did not
    install.
 
 ### A service is found, and calls fail
@@ -100,13 +101,14 @@ leave. Stop the one or the other. In `governed_groups`, `flaps` shows which grou
 
 ### Many nodes are too busy
 
-`opacity_storm`: a third or more of the nodes say that they are overloaded, so the rest gets all the work. Add nodes, or
+`opacity_storm`: more than a third of the nodes say that they are overloaded, so the rest gets all the work. Add nodes, or
 send less. The finding names who sends most. `opacity_oscillation`: nodes change between busy and free all the time, since
 the load is right at the limit. Smooth the load.
 
 ### One node does everything
 
-`role_concentration`: one node is the primary for most of the queues, boards and wikis. Nothing is broken, and that is why
+`role_concentration`: queues, boards and wikis each have one node that does their writing, and one node has most of these
+jobs. Nothing is broken, and that is why
 you would not notice until this node goes down. Let other nodes run these parts too. In a fleet of three nodes a high number
 is ordinary. 0 from a node that hears few others means that it cannot say.
 
@@ -117,10 +119,13 @@ is ordinary. 0 from a node that hears few others means that it cannot say.
 | `reason` | What it means | What to do |
 |---|---|---|
 | `no_voters` | nobody answered | mend the connection; see that every member listens |
-| `promise_short`, `quorum_short` | some answered, fewer than half | bring members back, or relieve them |
+| `promise_short`, `quorum_short` | some answered, but not enough | bring members back, or relieve them; see that `quorum_size` is not set too high |
 | `all_opaque` | every member is overloaded | relieve them |
-| `contended` | somebody else was faster | nothing; try again |
+| `contended` | somebody else was faster | nothing; try again. If it goes on, let fewer nodes propose the same thing |
 | `unrecorded` | this node could not write its vote to disk | look at the disk |
+| `blocked` | a member knows that something was accepted, and not what | try again; bring back the members that took part |
+| `empty_groups` | no group was named | mend the call |
+| `ballot_exhausted` | the counter of this question stands at its end, which does not happen by itself | look for a member that wrote a false record |
 
 A refusal is not a fault of the network. The error names it, and
 [the list of refusals](../features/consensus-electorates.md#refused-electorate_unavailable) says what to do about each.
@@ -129,6 +134,12 @@ A refusal is not a fault of the network. The error names it, and
 Bring back nodes in the missing places. If you cannot wait, an operator may lift the rule for this group with
 `POST /gateway/govern/topology-override`, and must set it back later, since it does not end by itself
 ([more](../features/consensus-electorates.md#refused-topology_unsatisfied)).
+
+### A lock does not come free
+
+`GET /consensus/lock/<name>` on any gateway shows whether the lock is held, and `lease_expired` whether its time is up. The lock
+of a node that died ends by itself after the lease. Wait for that, and do not try to break it: another holder would then work at
+the same time as the first. If it is renewed again and again, its holder is alive.
 
 ### Two answers were decided
 

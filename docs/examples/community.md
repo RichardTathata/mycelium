@@ -188,7 +188,7 @@ nobody called it, because it is not in the list of tools.
 ## Where this matters
 
 - [Developer](../develop/README.md): give each agent one task, and let agents find each other by what they do.
-- Go deeper: [the guide on skills](../guide/05-skills.md), [skills](../features/skills.md) and
+- Go deeper: [the guide on skills](../develop/tools-and-agents.md), [skills](../features/skills.md) and
   [A2A](../features/a2a.md).
 - Before: [hand a question to one node](mailbox-llm.md), where the prompt lives in a Rust program.
 

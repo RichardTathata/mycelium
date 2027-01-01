@@ -1,6 +1,6 @@
 //! Multi-role demo binary — LLM chat cluster and consistency overlay cluster.
 //!
-//! Guide chapters: docs/develop/agreeing.md · docs/guide/10-language-bridges.md
+//! Guide chapters: docs/develop/agreeing.md · docs/develop/sdks-and-frameworks.md
 //!
 //! # What this demonstrates
 //!

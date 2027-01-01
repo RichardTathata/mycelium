@@ -31,7 +31,7 @@ is a minimal manifest.
 
 - The manifest's `[node]` (`bind_port`, `bootstrap_peers`), `[capability]` (`ns`, `name`, and a `policy`) and `[skill]`
   (the prompt, `tools`, and `[skill.llm]` with the endpoint and model)
-  ([guide 5 § Reference — SkillRunner](../guide/05-skills.md#reference--skillrunner)).
+  ([give agents tools, and let agents call each other](../develop/tools-and-agents.md#make-an-agent-a-node)).
 - Call it from any node with `rpc_call(provider, "skill.invoke", …)` after resolving its capability, or through `/a2a`.
 - `[capability.policy] authorized_callers`: who may call the skill; an empty list is everybody. The node that is called
   checks it **only in a build with `compliance`**; in any other build the list is read and not enforced there.
@@ -65,7 +65,7 @@ In CI the model is a stand-in.
 
 ## Go deeper
 
-- **Guide:** [05, skills](../guide/05-skills.md); the full manual is
+- **Guide:** [give agents tools, and let agents call each other](../develop/tools-and-agents.md); the full manual is
   [`reference/skillrunner.html`](../reference/skillrunner.html).
 - **Runbook:** no runbook of its own; [rbac](../operations/rbac.md) for the scopes a gateway needs to reach one.
 - **Design:** no design record; the guide is the record.

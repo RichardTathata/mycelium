@@ -23,7 +23,7 @@ hosts and signs the report. This kit is how that run starts, not a substitute fo
 
 ## 0 · The first checkpoint: the hour, on the published node
 
-Before the two domains, the one-node path: [tutorial 7, *the first hour*](../../guide/tutorials/07-the-first-hour.md),
+Before the two domains, the one-node path: [tutorial 7, *the first hour*](../../develop/first-hour.md),
 which CI's `one-hour` job walks on each release from the published binary, with no toolchain. It needs:
 - the network, to download a release tarball and its `SHA256SUMS` from GitHub;
 - `pip`, to install the Python SDK from the release's source archive;

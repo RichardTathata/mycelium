@@ -22,10 +22,16 @@
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
 "docs/develop/a-fleet-that-grows.md" = { state = "refreshed", fate = "new" }
 "docs/develop/agreeing.md" = { state = "refreshed", fate = "new" }
+"docs/develop/building-on-it.md" = { state = "refreshed", fate = "new" }
 "docs/develop/events-and-scopes.md" = { state = "refreshed", fate = "new" }
+"docs/develop/first-hour.md" = { state = "refreshed", fate = "new" }
 "docs/develop/logs-and-schemas.md" = { state = "refreshed", fate = "new" }
+"docs/develop/meaning-and-knowledge.md" = { state = "refreshed", fate = "new" }
+"docs/develop/one-picture.md" = { state = "refreshed", fate = "new" }
+"docs/develop/sdks-and-frameworks.md" = { state = "refreshed", fate = "new" }
 "docs/develop/service-calls.md" = { state = "refreshed", fate = "new" }
 "docs/develop/sharing-state.md" = { state = "refreshed", fate = "new" }
+"docs/develop/tools-and-agents.md" = { state = "refreshed", fate = "new" }
 "docs/examples/card-feed.md" = { state = "refreshed", fate = "new" }
 "docs/examples/catalog.md" = { state = "refreshed", fate = "new" }
 "docs/examples/community.md" = { state = "refreshed", fate = "new" }
@@ -140,17 +146,17 @@
 "docs/guide/02-capabilities.md" = { state = "refreshed", fate = "split", into = ["docs/develop/a-fleet-that-grows.md", "docs/develop/service-calls.md"] }
 "docs/guide/03-signals.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/events-and-scopes.md"] }
 "docs/guide/04-consensus.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/agreeing.md"] }
-"docs/guide/05-skills.md" = { state = "old", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
-"docs/guide/06-tool-discovery.md" = { state = "old", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
+"docs/guide/05-skills.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
+"docs/guide/06-tool-discovery.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
 "docs/guide/07-pipelines.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
-"docs/guide/08-a2a-interop.md" = { state = "old", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
+"docs/guide/08-a2a-interop.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/tools-and-agents.md"] }
 "docs/guide/09-security.md" = { state = "old", fate = "split", into = ["docs/secure/security-in-one-picture.md", "docs/secure/who-is-in.md", "docs/audit/the-audit-trail.md"] }
-"docs/guide/10-language-bridges.md" = { state = "old", fate = "replaced", into = ["docs/develop/sdks-and-frameworks.md"] }
-"docs/guide/11-semantic-coordination.md" = { state = "old", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
+"docs/guide/10-language-bridges.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/sdks-and-frameworks.md"] }
+"docs/guide/11-semantic-coordination.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
 "docs/guide/12-schema-lifecycle.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/logs-and-schemas.md"] }
 "docs/guide/13-cluster-topology.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/membership-and-topology.md"] }
 "docs/guide/14-patterns-and-pitfalls.md" = { state = "old", fate = "split", into = ["docs/develop/coordinating-work.md", "docs/develop/building-on-it.md"] }
-"docs/guide/15-reasoning-and-langgraph.md" = { state = "old", fate = "split", into = ["docs/develop/tools-and-agents.md", "docs/develop/sdks-and-frameworks.md"] }
+"docs/guide/15-reasoning-and-langgraph.md" = { state = "refreshed", fate = "split", into = ["docs/develop/tools-and-agents.md", "docs/develop/sdks-and-frameworks.md"] }
 "docs/guide/16-guardrails.md" = { state = "old", fate = "replaced", into = ["docs/secure/guardrails.md"] }
 "docs/guide/17-federation.md" = { state = "old", fate = "split", into = ["docs/secure/who-is-in.md", "docs/operate/federation-in-operation.md"] }
 "docs/guide/18-contracts-and-receipts.md" = { state = "old", fate = "split", into = ["docs/develop/what-an-answer-means.md", "docs/audit/what-an-ack-proves.md"] }
@@ -158,13 +164,13 @@
 "docs/guide/20-authorising-actions.md" = { state = "old", fate = "split", into = ["docs/secure/what-an-actor-may-do.md", "docs/secure/enforcing-where-work-runs.md", "docs/audit/one-run-across-nodes.md", "docs/audit/what-a-node-enforces.md"] }
 "docs/guide/21-mandates.md" = { state = "old", fate = "split", into = ["docs/secure/mandates-and-lapse.md", "docs/audit/endings-on-the-record.md"] }
 "docs/guide/22-stability-and-control.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/stability-and-control.md"] }
-"docs/guide/23-knowledge.md" = { state = "old", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
+"docs/guide/23-knowledge.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
 "docs/guide/24-commitments.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
 "docs/guide/README.md" = { state = "old", fate = "merged", into = ["docs/develop/README.md", "docs/journey/README.md"] }
-"docs/guide/agentic-control-plane.md" = { state = "old", fate = "merged", into = ["docs/develop/one-picture.md"] }
+"docs/guide/agentic-control-plane.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/one-picture.md"] }
 "docs/guide/building-on-mycelium.md" = { state = "old", fate = "kept" }
-"docs/guide/cookbook.md" = { state = "old", fate = "merged", into = ["docs/develop/building-on-it.md"] }
-"docs/guide/error-handling.md" = { state = "old", fate = "merged", into = ["docs/develop/building-on-it.md"] }
+"docs/guide/cookbook.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
+"docs/guide/error-handling.md" = { state = "refreshed", fate = "merged", into = ["docs/develop/building-on-it.md"] }
 "docs/guide/faq.md" = { state = "old", fate = "kept" }
 "docs/guide/installation.md" = { state = "old", fate = "kept" }
 "docs/guide/tutorials/01-first-stem-fleet.md" = { state = "old", fate = "merged", into = ["docs/examples/first-stem-fleet.md"] }
@@ -173,14 +179,16 @@
 "docs/guide/tutorials/04-authority-boundaries.md" = { state = "old", fate = "merged", into = ["docs/secure/enforcing-where-work-runs.md"] }
 "docs/guide/tutorials/05-replay-a-decision.md" = { state = "old", fate = "merged", into = ["docs/audit/replaying-a-decision.md"] }
 "docs/guide/tutorials/06-declared-versus-observed.md" = { state = "old", fate = "merged", into = ["docs/audit/declared-versus-observed.md"] }
-"docs/guide/tutorials/07-the-first-hour.md" = { state = "old", fate = "replaced", into = ["docs/develop/first-hour.md"] }
+"docs/guide/tutorials/07-the-first-hour.md" = { state = "refreshed", fate = "replaced", into = ["docs/develop/first-hour.md"] }
 "docs/guide/tutorials/README.md" = { state = "old", fate = "merged", into = ["docs/journey/README.md"] }
 "docs/index.md" = { state = "refreshed", fate = "new" }
 "docs/journey/README.md" = { state = "refreshed", fate = "new" }
 "docs/operate/README.md" = { state = "refreshed", fate = "new" }
+"docs/operate/before-go-live.md" = { state = "refreshed", fate = "new" }
 "docs/operate/capability-lifecycle.md" = { state = "refreshed", fate = "new" }
 "docs/operate/declaring-a-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/operate/diagnosing.md" = { state = "refreshed", fate = "new" }
+"docs/operate/federation-in-operation.md" = { state = "refreshed", fate = "new" }
 "docs/operate/get-and-start-a-node.md" = { state = "refreshed", fate = "new" }
 "docs/operate/how-a-fleet-runs.md" = { state = "refreshed", fate = "new" }
 "docs/operate/membership-and-topology.md" = { state = "refreshed", fate = "new" }
@@ -203,13 +211,13 @@
 "docs/operations/diagnostics.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/diagnosing.md"] }
 "docs/operations/dynamic-scaling.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
 "docs/operations/engagement-kit.md" = { state = "old", fate = "kept" }
-"docs/operations/federation.md" = { state = "old", fate = "replaced", into = ["docs/operate/federation-in-operation.md"] }
+"docs/operations/federation.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/federation-in-operation.md"] }
 "docs/operations/gateway-tls.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
 "docs/operations/metrics.md" = { state = "old", fate = "kept" }
 "docs/operations/observability.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/watching-the-fleet.md"] }
 "docs/operations/pilot-kit/README.md" = { state = "old", fate = "kept" }
 "docs/operations/pilot-kit/report-template.md" = { state = "old", fate = "kept" }
-"docs/operations/production-readiness.md" = { state = "old", fate = "replaced", into = ["docs/operate/before-go-live.md"] }
+"docs/operations/production-readiness.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/before-go-live.md"] }
 "docs/operations/rbac.md" = { state = "old", fate = "split", into = ["docs/secure/securing-the-gateway.md", "docs/secure/grants-and-consent.md", "docs/secure/who-is-calling.md", "docs/secure/records-you-can-trust.md"] }
 "docs/operations/shared-responsibility-matrix.md" = { state = "old", fate = "kept" }
 "docs/operations/sso.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
@@ -289,16 +297,8 @@
 "docs/audit/the-audit-trail.md" = "the signed chain"
 "docs/audit/what-a-node-enforces.md" = "the guarantee report"
 "docs/audit/what-an-ack-proves.md" = "the rungs of a receipt, for an auditor"
-"docs/develop/building-on-it.md" = "errors, recipes and pitfalls"
 "docs/develop/coordinating-work.md" = "queues, boards, offers, and which to use"
-"docs/develop/first-hour.md" = "the first hour, without a toolchain"
-"docs/develop/meaning-and-knowledge.md" = "coordination by meaning, and shared knowledge"
-"docs/develop/one-picture.md" = "the library in one picture"
-"docs/develop/sdks-and-frameworks.md" = "Python, TypeScript and the framework adapters"
-"docs/develop/tools-and-agents.md" = "MCP, A2A, skills and agents"
 "docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
-"docs/operate/before-go-live.md" = "the readiness checklist"
-"docs/operate/federation-in-operation.md" = "running a link to another domain"
 "docs/operate/persistence-and-recovery.md" = "disk, backup, restore"
 "docs/operate/upgrading.md" = "from one release to the next"
 "docs/secure/confinement-and-egress.md" = "what work can reach"

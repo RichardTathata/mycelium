@@ -8,7 +8,7 @@ or any OpenAI-compatible engine), routing inference, exposing it as an OpenAI-co
 endpoint, and rehealing a model dependency across a node failure — all on the **public API**,
 no private hooks. The Python ladder that *drives* two of them lives next door in
 [`../../examples/langgraph/`](../../examples/langgraph/README.md); the concept walkthrough is
-guide [ch. 15](../../docs/guide/15-reasoning-and-langgraph.md).
+guide [use Python, TypeScript or an agent framework](../../docs/develop/sdks-and-frameworks.md).
 
 Every example runs against an **echo/mock model by default** (`EchoBackend` — output is
 `echo: {input}`), so no API key is needed. To serve a real backend, run Ollama (or any

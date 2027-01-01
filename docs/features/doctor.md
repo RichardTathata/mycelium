@@ -114,10 +114,29 @@ words), `the_effective_configuration_names_each_fields_source`,
 - The plan row is [`adopter-surface.md`](../plans/adopter-surface.md) X1; the source by presence is the engineering
   review's ER46 ([plan](../plans/external-engineering-review-2026-11-26.md)).
 
+### Why a start is refused
+
+`start()` refuses rather than run degraded, each as `InvalidField` naming the
+setting — the full list, by `field`:
+
+| `field` | Refused when |
+|---|---|
+| `gateway_named_tokens` / `gateway_scoped_tokens` / `oidc` | set in a build without `compliance` (it would ignore them and run an open gateway) |
+| `tls` / `gateway_tls` | set in a build without `tls` (it would run plaintext) |
+| `gateway_consent_principals` | set in a build without `gateway` and `tls`, or in a build that reads no consent certificate while the grade OID is provisional (it would accept the table and admit no consent decider) |
+| `http_port` / `gateway_tls` | set in a build without `gateway` (it would run no gateway) |
+| `oidc` | the issuer, or a configured `jwks_uri`, is not on a non-empty `egress.allow_hosts` |
+| `audit_sink` | an audit sink is attached (`compliance`) without `[tls]` — nothing would be sealed |
+| `gateway` | the gateway cannot bind its port or load its certificate |
+| `http_addr` | the gateway binds a non-loopback address with no credential model (no token, no token table, no `[oidc]`) and `gateway_allow_unauthenticated` is unset |
+| `persistence` | unreadable state; a second owner of the directory, or a failed startup snapshot; a directory that cannot be created — `docs/operations/deployment.md` § *Persistence start refusals* |
+| `profile` | a guarantee the configured profile requires is unmet; the message names each |
+| `http_addr` / `bind_address` | not a valid IP address |
+
 ## Go deeper
 
 - Runbook: [get a node and start it](../operate/get-and-start-a-node.md#ask-before-you-start) and the
-  [production-readiness checklist](../operations/production-readiness.md), whose node-level items `doctor` answers.
+  [checklist before go-live](../operate/before-go-live.md), whose node-level items `doctor` answers.
 - Reference: [the configuration reference](../reference/configuration.md) (the fields and their sources) and the
   [guarantee catalogue](../reference/guarantee-catalogue.md).
 - No guide chapter and no design record; the plan row is the record.

@@ -132,10 +132,10 @@ Five application patterns build on this substrate:
 
 | Pattern | What it does | Guide chapter |
 |---------|-------------|---------------|
-| Skills | LLM agents as mesh nodes; TOML manifests; skill→skill composition | [05-skills.md](05-skills.md) |
-| MCP Tool Discovery | LLM discovers tools dynamically from the KV store; zero-restart addition | [06-tool-discovery.md](06-tool-discovery.md) |
+| Skills | LLM agents as mesh nodes; TOML manifests; skill→skill composition | [give agents tools, and let agents call each other](../develop/tools-and-agents.md) |
+| MCP Tool Discovery | LLM discovers tools dynamically from the KV store; zero-restart addition | [give agents tools, and let agents call each other](../develop/tools-and-agents.md) |
 | Fluid Pipelines | Fixed worker pool flows to the deepest tuple-space stage (pull, canonical); coordinator-dispatch baseline retained as `PIPELINE_MODE=push` | [07-pipelines.md](07-pipelines.md) |
-| A2A Interop | LangChain / AutoGen agents discover Mycelium skills via `/.well-known/agent-card.json` | [08-a2a-interop.md](08-a2a-interop.md) |
+| A2A Interop | LangChain / AutoGen agents discover Mycelium skills via `/.well-known/agent-card.json` | [give agents tools, and let agents call each other](../develop/tools-and-agents.md) |
 | TupleSpace (companion crate) | Pull-based pipeline buffer: workers `take()` when ready, WAL durability, primary/secondary failover driven by capability evaporation. Built entirely on the public API — see the [`mycelium-tuple-space/`](../../mycelium-tuple-space/) crate docs; integration scenario 13 is the runnable reference | [07-pipelines.md](07-pipelines.md) (lanes + How It Works) |
 | Blackboard (companion crate) | Shared working memory: many agents `read` facts non-destructively (`rd`), a finite fact is `claim`ed by exactly one by *content* predicate (`in`) — competitive, exactly-once, with primary/secondary failover. The content-routed sibling of the tuple space, on the public API — see the [`mycelium-blackboard/`](../../mycelium-blackboard/) crate docs + the `microgrid` example | [00-concepts.md](00-concepts.md) ("tuple space vs. blackboard") |
 
@@ -154,7 +154,7 @@ live outside `examples/` and are easy to miss:
 
 ## Chapters
 
-> **In a hurry?** The [Cookbook](cookbook.md) answers "how do I…?" task by task
+> **In a hurry?** The [Cookbook](../develop/building-on-it.md) answers "how do I…?" task by task
 > (embed, advertise a capability, build a skill, call across nodes, federate,
 > ship an artifact, scale), each pointing at a runnable demo. Operators: see
 > [docs/operations/](../operations/).
@@ -166,17 +166,17 @@ live outside `examples/` and are easy to miss:
 | [call a service by what it does](../develop/service-calls.md) | Capability discovery — find nodes by what they do | `cargo run --example hello_capability` | 30 s |
 | [send an event to the nodes it concerns](../develop/events-and-scopes.md) | Signal mesh — ephemeral scoped events | `cargo run -p mycelium-coop-examples --bin mailbox_llm` | 30 s |
 | [agree where only one answer may stand](../develop/agreeing.md) | Consensus overlay — quorum agreement on demand, and its supported profile | overlay scenarios in `three_node_demo` | 2 min |
-| [05](05-skills.md) | Skills — LLM agents on the mesh | `cd examples/community && ./demo.sh` | 5 min |
-| [06](06-tool-discovery.md) | MCP tool discovery — LLM finds tools dynamically | `./examples/chat/demo.sh` | 5 min |
+| [give agents tools, and let agents call each other](../develop/tools-and-agents.md) | Skills — LLM agents on the mesh | `cd examples/community && ./demo.sh` | 5 min |
+| [give agents tools, and let agents call each other](../develop/tools-and-agents.md) | MCP tool discovery — LLM finds tools dynamically | `./examples/chat/demo.sh` | 5 min |
 | [07](07-pipelines.md) | Fluid pipelines — Agentic Flow Networks | `docker compose up --scale worker=10` | 3 min |
-| [08](08-a2a-interop.md) | A2A interop — LangChain / AutoGen integration | `python langchain_agent.py` | 3 min |
+| [give agents tools, and let agents call each other](../develop/tools-and-agents.md) | A2A interop — LangChain / AutoGen integration | `python langchain_agent.py` | 3 min |
 | [09](09-security.md) | Security & compliance — mTLS, Ed25519, signed KV, RBAC + OAuth2 gateway ACLs, OIDC SSO, tamper-evident audit, data-at-rest/egress, hot key rotation | `--features tls` / `compliance` | — |
-| [10](10-language-bridges.md) | Language bridges — Python and TypeScript SDKs | `pip install mycelium-py` | 5 min |
-| [11](11-semantic-coordination.md) | Semantic coordination — schema versioning, payload schemas, sender auth | `cargo run --example semantic_coordination` | 5 min |
+| [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md) | Language bridges — Python and TypeScript SDKs | `pip install mycelium-py` | 5 min |
+| [work with what others say](../develop/meaning-and-knowledge.md) | Semantic coordination — schema versioning, payload schemas, sender auth | `cargo run --example semantic_coordination` | 5 min |
 | [keep a log, and change its format later](../develop/logs-and-schemas.md) | Schema lifecycle — publish, conflict detection, CI gate, versioning | `agent.schemas().publish_schema(...)` | 10 min |
 | [who is in the fleet, and who talks to whom](../operate/membership-and-topology.md) | Cluster topology — seeds, partial mesh, sizing, partition recovery | — | 10 min |
 | [14](14-patterns-and-pitfalls.md) | **Patterns & pitfalls** — the right way vs the anti-pattern, grounded in the coop examples (with the *why*) | the [coop suite](../../examples/coop/) | 10 min |
-| [15](15-reasoning-and-langgraph.md) | **Reasoning & LangGraph** — LangGraph *on* Mycelium: routed inference (with the OpenAI-compatible endpoint any client can point at), fleet traces, the checkpointer, and the deploy/reheal flagship (a model that follows its thread across node death) | the [`examples/langgraph/`](../../examples/langgraph/) ladder | 15 min |
+| [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md) | **Reasoning & LangGraph** — LangGraph *on* Mycelium: routed inference (with the OpenAI-compatible endpoint any client can point at), fleet traces, the checkpointer, and the deploy/reheal flagship (a model that follows its thread across node death) | the [`examples/langgraph/`](../../examples/langgraph/) ladder | 15 min |
 | [16](16-guardrails.md) | **Guardrails** — structural, coordinator-free guardrails: *what an agent may do*, the three strength tiers (hard-prevention / self-imposed / transition), the policy API, and proving a guardrail fired from the tamper-evident chain | `cargo run -p mycelium-guardrails --features compliance --example guardrail_wedge` | 12 min |
 | [17](17-federation.md) | **Federation — two edges, kept apart.** *Part 1, public discovery:* self-certified AgentFacts anyone may pull, where trust is the fetcher's decision. *Part 2, federated domains:* who may invoke what between named partners — credentials bound to one export, filtered catalogues, budgets, partition and reconnect. The rule that separates them, and the invariant that federation **never joins the transports** | `cargo run -p mycelium-coop-examples --bin federation_facts` | 12 min |
 | [18](18-contracts-and-receipts.md) | **Contracts & receipts** — what an acknowledgement actually proves: the four rungs, why `Buffered` is not a softer `OnDisk`, operation identity and the retry rule, and why a timeout is `DeliveryUnknown` rather than a failure | `cargo run --example receipt_ladder` | 12 min |
@@ -184,12 +184,12 @@ live outside `examples/` and are easy to miss:
 | [20](20-authorising-actions.md) | **Authorising actions at gateway, provider and resource** — a preflight before dispatch with your own policy engine: three verdicts and why indeterminate is never permit, the envelope the enforcement point assembles from verified facts, the evidence journal, and what a gateway check can and cannot promise | `ReferenceEvaluator` + `with_evidence_journal` | 15 min |
 | [21](21-mandates.md) | **Mandates** — is the caller still the one who was appointed? The decisive invariant, why a superseded mandate is *not* a conflict (the retry loop would launder the revocation), the fence as one transaction rather than two operations, and history inherited as history rather than as conclusions | `cargo run -p mycelium-wiki --example curator_handover --features git-store` | 12 min |
 | [keep the fleet from overreacting](../operate/stability-and-control.md) | **Stability & control** — deciding when *not* to act: why an isolated node is uncertain rather than fresh, the five action classes split by which mistake costs more, the four-rung profile ladder, and why a right cannot be soft state | `cargo run --example control_envelope_viz` | 15 min |
-| [23](23-knowledge.md) | **Knowledge** — keeping disagreement instead of resolving it: why judging is split from recording, why a self-assessment cannot count, the four verdicts (and why *we do not know* is not *we looked and it is bad*), and standing | `make gate-knowledge` | 12 min |
+| [work with what others say](../develop/meaning-and-knowledge.md) | **Knowledge** — keeping disagreement instead of resolving it: why judging is split from recording, why a self-assessment cannot count, the four verdicts (and why *we do not know* is not *we looked and it is bad*), and standing | `make gate-knowledge` | 12 min |
 | [24](24-commitments.md) | **Commitments — the contract net** — the third coordination model beside chapter 14's tuple space and blackboard: routing by *negotiation*, why an award is a receipt-bearing operation rather than a write, and why a pure award rule lets an award be checked rather than trusted | `cargo run -p mycelium-commitment --example redistribution_cn` | 12 min |
 | [Artifacts & deploy](../operations/artifacts.md#solutiondev--authoring--publishing-an-artifact) | **Deploying & installing artifacts** — publish to the gossip catalogue, then a node **discovers → pulls the bytes over the mesh → verifies provenance → installs** (surviving the publisher's death). Dev walkthrough + full API live in operations (no separate chapter) | `cargo run -p mycelium-coop-examples --features wasm --bin catalog` | 10 min |
 | [Deprecations](deprecations.md) | **What is on the way out, and what to do about it** — the adopter-facing half of the `3.0.0` removal ledger: the replacement for each entry, the migration, and whether the compiler will warn you (mostly it will not). Nothing listed is removed on 2.x | — | 6 min |
-| [Error handling](error-handling.md) | Error type taxonomy, recoverability, propagation strategy | — | — |
-| [Agentic control plane](agentic-control-plane.md) | **The enterprise control-plane mapping** — which slot Mycelium fills beside a deterministic workflow engine (Temporal-class): the five pillars, what ships vs. what the adopter owns, adoption triggers | — | 8 min |
+| [Error handling](../develop/building-on-it.md) | Error type taxonomy, recoverability, propagation strategy | — | — |
+| [Agentic control plane](../develop/one-picture.md) | **The enterprise control-plane mapping** — which slot Mycelium fills beside a deterministic workflow engine (Temporal-class): the five pillars, what ships vs. what the adopter owns, adoption triggers | — | 8 min |
 
 Read chapters 01–04 to build the mental model. Jump to 05–08 for the application
 pattern that matches your use case. Chapter 09 covers the security and compliance

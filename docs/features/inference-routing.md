@@ -65,7 +65,7 @@ names it and where it runs.
 ## Go deeper
 
 - **Guide:** [20 § Deciding where data may go](../guide/20-authorising-actions.md#deciding-where-data-may-go-inference-routing-as-policy);
-  [15, reasoning and LangGraph](../guide/15-reasoning-and-langgraph.md) for the router itself.
+  [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md) for the router itself.
 - **Runbook:** none specific to routing. Each candidate's decision is an evidence record:
   [audit § 10, Evidence export](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer).
 - **Design:** no design record; row R of the post-360 plan (above) is the record. Upgrade notes:

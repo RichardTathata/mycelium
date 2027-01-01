@@ -89,7 +89,7 @@ your build, next to your tests. `--format json` is for programs, and `--format d
 | a Python or TypeScript program | sends it to a node: `mycelium declare <project> --watch` does it again on each change, as long as the check passes ([declare](../features/declare.md)) |
 | a Rust program | makes its offers in code, or reads the file and calls `run_capability_probes` |
 
-The program `mycelium` itself does not read it. The parts on rules, mandates and lanes are read by the check, and for rules by a
+The program `mycelium` itself does not read it. The parts on rules, mandates and lanes (steps that hand work to each other) are read by the check, and for rules by a
 node that is [told to enforce them](../features/declared-authority.md). To write a rule down does not turn it on.
 
 ### Declare work that comes back every day

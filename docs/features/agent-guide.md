@@ -57,7 +57,7 @@ which pins the guide's rule for reading output against the binary.
 - The guide adds no guarantee to a fleet. What it promises is about itself: its walk is the `one-hour` job's
   commands, its subcommands are the binary's, its schema ids are the reference's, each by a test that fails when
   either side moves alone.
-- The walk is the Python path of [the first hour](../guide/tutorials/07-the-first-hour.md). The job that times it runs
+- The walk is the Python path of [the first hour](../develop/first-hour.md). The job that times it runs
   against a published release, not a checkout, so the test compares the texts; it does not run the six steps.
 - **Not gated:** a subcommand's sub-verbs and flags (`tls ca`, `skills list`, `--watch`). The guide names a few, and
   no test compares them with the binary; `--help` on the subcommand is the reference.
@@ -74,6 +74,6 @@ which pins the guide's rule for reading output against the binary.
 
 - The guide's source: [`docs/reference/agent-skills/fleet.md`](../reference/agent-skills/fleet.md).
 - Reference: [the CLI's JSON documents](../reference/cli-json.md).
-- Guide: [the first hour](../guide/tutorials/07-the-first-hour.md), the walk as a tutorial.
+- Guide: [the first hour](../develop/first-hour.md), the walk as a tutorial.
 - No runbook and no design record; the plan row is the record.
 - Code: [`src/agent_guide.rs`](../../src/agent_guide.rs), [`src/main.rs`](../../src/main.rs).

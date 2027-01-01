@@ -305,4 +305,4 @@ end-to-end without Docker (3 local nodes, 24 items, fresh cluster per mode)
 and is wired into CI as the `afn-smoke` job — the reference for running the
 pipeline as plain processes.
 
-→ Next: [08-a2a-interop.md](08-a2a-interop.md) — LangChain and AutoGen agents discovering Mycelium skills.
+→ Next: [give agents tools, and let agents call each other](../develop/tools-and-agents.md) — LangChain and AutoGen agents discovering Mycelium skills.

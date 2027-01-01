@@ -531,4 +531,4 @@ deleted, and are lost with every replica. For regulatory retention (e.g. 7-year
 HIPAA requirement), configure a WAL-backed audit sink or hook the audit records
 into an external SIEM via a scan loop.
 
-→ Next: [10-language-bridges.md](10-language-bridges.md) — calling Mycelium from Python and TypeScript.
+→ Next: [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md) — calling Mycelium from Python and TypeScript.
