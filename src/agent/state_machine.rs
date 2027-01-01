@@ -1114,8 +1114,18 @@ pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8
 /// `fdatasync` the node's `sync_mode` would not otherwise make. A node with no `[persistence]` has no disk to
 /// reach: the write is in memory, as every write there is, and `Ok` says only that (`grants.md` § A restart re-waits).
 /// A write the store refuses at its live-entry cap is `Err` on either path (`store_full`, engineering review ER43).
+///
+/// **`Ok` says that the store held this value when it was read back** (#1225): one that another member's newer write beat is written over
+/// that, and is `Err` where it still does not stand. The caller goes on from the record being there.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) async fn write_owned_kv_durable(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<(), String> {
+    let bytes = Bytes::from(value.clone());
+    write_owned_kv_once(ctx, key, value).await?;
+    if super::grant_revocations::stands(ctx, key, &bytes) { Ok(()) } else { Err(format!("another member keeps writing over {key}")) }
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+async fn write_owned_kv_once(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<(), String> {
     if ctx.wal.get().is_none() {
         if write_owned_kv(ctx, key, value) == mycelium_core::receipt::LocalApplication::Refused {
             return Err(mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(key), cap: ctx.kv_state.max_store_entries }.to_string());
