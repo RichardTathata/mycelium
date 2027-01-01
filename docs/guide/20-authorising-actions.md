@@ -474,8 +474,8 @@ handler returns. No built-in protected kind's consumer depends on arrival order 
 exact fleet limit.
 
 *A seat admits once a window.* A seat's lease is fixed when the claim is proposed, and the call is admitted after the
-round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 19 225 ms. That covers
-four ballots that each wait out both 2 s phases, the convergence poll, and a 2 s allowance for the claim's local work.
+round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 23 025 ms. That covers
+four ballots that each wait out both 2 s phases and a pause of up to a second, the convergence poll, and a 2 s allowance for the claim's local work.
 That allowance is not a timeout; nothing stops local work that runs past it. A seat whose remaining lease is less than
 a whole window at admission is refused (`Indeterminate`, the seat held until its lease ends). The same is checked on
 the monotonic clock, so a backward wall-clock step cannot admit a slow claim. Otherwise a slow claim's seat could

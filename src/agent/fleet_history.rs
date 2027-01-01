@@ -140,9 +140,10 @@ const CLAIM_PHASE_TIMEOUT: std::time::Duration = std::time::Duration::from_milli
 /// A claim's ballots for one seat, at most.
 #[cfg(feature = "consensus")]
 const CLAIM_MAX_BALLOTS: u32 = 4;
-/// The most a claim sleeps before a ballot retry (the consensus jitter, set here so the bound below holds).
+/// The most a claim sleeps before a ballot retry, at random (set here so the bound below holds). Several times what a ballot takes whose promises and votes go to disk before they are
+/// answered: a node that decides across the fleet has `[persistence]`. With a pause shorter than that the rivals stay in step until each has spent its ballots, and nobody gets a seat.
 #[cfg(feature = "consensus")]
-const CLAIM_RETRY_JITTER_MS: u64 = 50;
+const CLAIM_RETRY_JITTER_MS: u64 = 1_000;
 /// How long a committed claim polls for the converged decision record, and how often.
 #[cfg(feature = "consensus")]
 const CLAIM_CONVERGE_BUDGET_MS: u64 = 1_000;
