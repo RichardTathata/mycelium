@@ -319,6 +319,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A group's definition stays when the node that declared it stops** (`deprecations.md` §307). The stopping node wrote a
+  retraction that usually did not leave it, and could come out when it started again from its disk; a pool without its
+  definition is healed by nobody. Now only a dropped `CapabilityGroupHandle` retracts it, and for certain when a stop follows at once.
+- **A node that stays full no longer reads as free at its peers.** The three long-held opacity marks (the governor's, an
+  unmet requirement's, a group requirement's) were stamped once, and every peer's reader counts a mark only while its
+  stamp is young: after `max_age`, or two health intervals in the consensus counters, a node still full was chosen again.
+  Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
+  `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
+  see such a node as full for as long as it is (`deprecations.md` §307).
 - **Rights whose allocation is in doubt are not given out twice** (#1191). When the disk did not answer in time, `RightsLedger` told
   the allocator `DeliveryUnknown` and went on. If the record landed after all, the next open counted it as live, beside the right the
   allocator had given to somebody else instead. The ledger now refuses every further change of rights as `LedgerRefusal::Unsettled`

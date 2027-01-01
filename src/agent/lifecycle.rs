@@ -2150,7 +2150,7 @@ impl GossipAgent {
         // (`gcap/{group}/{ns}/{name}/{self}`). Their own tasks tombstone them only when the shutdown
         // signal wakes them, after the flush below, so with a handle still live the tombstone never
         // left and peers kept routing to this node until the entry's TTL (#611's review; `gcap/` found
-        // by enumerating every soft-state task). `cap-group/` stays excluded, as said below.
+        // by enumerating every soft-state task). `cap-group/` stays out: see below.
         let own_suffix = format!("/{}", self.node_id);
         let mut agent_owned_keys: Vec<String> = self.kv_state.store.pin()
             .iter()
@@ -2172,11 +2172,8 @@ impl GossipAgent {
         }
         #[cfg(all(feature = "gateway", feature = "consensus"))]
         super::http::leave_log_groups(&self.task_ctx).await;
-        // `cap-group/{name}` definitions are gossiped by whichever node
-        // currently owns the CapabilityGroupHandle. We cannot tell ownership
-        // from the key alone; rely on the persist task's own tombstone path
-        // for graceful retract. On crash the def persists until TTL — this
-        // is intentional (the niche outlives one individual).
+        // `cap-group/{name}` is left: a definition is the fleet's, and the governors need it after its definer has gone.
+        // Only a handle dropped while the node runs retracts one (`KeptKey`), and its tombstone is queued by now.
         let _ = self.state.compare_exchange(
             AgentState::Running as u8, AgentState::Stopped as u8,
             Ordering::AcqRel, Ordering::Acquire,

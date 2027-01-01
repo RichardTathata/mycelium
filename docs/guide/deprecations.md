@@ -235,6 +235,7 @@ the notice.
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
+| 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13545,3 +13546,22 @@ the name of the process it is for, and any other refuses it ([service calls](../
 - ***Check:*** `cargo test --lib --features tls -- process_name_tests`.
 - **Code:** `mycelium-core/src/process.rs`, `mycelium-core/src/ops.rs` (`name_for_call`), `mycelium-core/src/connection.rs`
   (`refuse_for_another_process`), `src/agent/tasks.rs` (`run_gossip_shard`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs` (`named_in`).
+
+## 307. A full node stays full at its peers, and a group definition outlives its definer (3.0.0)
+
+**What changes.**
+
+- **A node that is full reads as full for as long as it is.** Its mark was stamped once, so a peer read it as free once the stamp was older than
+  the peer's `max_age`, or than two health intervals in the consensus counters. Now whoever holds a mark stamps it again, every 3.3 s at the
+  defaults, one gossiped KV write per held mark. That is the governor's mark, a requirement's and a group requirement's.
+- **A node's stop no longer retracts the group definitions it declared.** Only dropping the `CapabilityGroupHandle` while the node runs does.
+
+**Who sees it.** Callers of `is_node_opaque`, `peer_load` and `suggest_leader`, and the gauge of opaque nodes: a node with a requirement nobody
+meets stays opaque there until it is met. With `count_opaque_as_absent` set, such a node is counted out of a quorum for as long as it is full, not
+for the first two health intervals only.
+
+**What you do.** Give `max_age` no less than ten seconds at the default settings. Drop the handle before the stop if the group is to end with the
+program. [Governed membership](../features/governed-membership.md) says how to remove a definition nobody declares any more.
+
+- ***Check:*** `cargo test --lib -- full_mark_tests`, `cargo test --lib -- group_definition_tests`.
+- **Code:** `src/agent/opacity.rs` (`mark_renewal_ms`), `mycelium-core/src/kv_persist.rs` (`run_kv_persist_task_kept`).

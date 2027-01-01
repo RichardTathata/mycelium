@@ -926,8 +926,8 @@ writers also stop. A tombstone built after the signal is not delivered. So **eve
 its own id is tombstoned by the sweep, before the flush**: `cap/{self}/`, `req/{self}/`, `sys/load/{self}/…`,
 `cap/{self}/locality/self`, and `svc/`, `tools/`, `gcap/` keys ending `/{self}`. A new soft-state family (a new
 caller of `run_kv_persist_task`, or a task that tombstones on exit) adds itself to the sweep, or a peer keeps routing
-to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (ownership is not readable from the
-key), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
+to a stopped node until the entry's TTL. Excluded on purpose: `cap-group/{name}` (the fleet's, not its
+definer's: `run_kv_persist_task_kept`, where only the handle's `KeptKey`, dropped before the gate closes, withdraws), `grp/` membership, and `sys/health/{self}` (a self-report, not routing state). **And the tasks are stopped first:**
 shutdown closes `CoreCtx::soft_state_gate` before it sweeps, and every re-assert of a swept family writes through
 `soft_state_gate.write(..)`, so no tick between the sweep and the signal can write a swept key live again. A new
 periodic writer of a swept family goes through the gate too. (Without it, #627's review measured 20/20 shutdowns
@@ -1263,7 +1263,10 @@ ever and the three callers discarding the error unlogged; a failed snapshot is n
 `persistence` mark alone against the fleet's freshness bound (`opaque_freshness_ms`, two
 health-check intervals, the static interval) — a requirement's or the governor's mark is a
 transition its owner lowers, so `is_self_opaque` still reads those unaged and agrees with
-`CapabilityHandle::is_opaque` (the adversarial review of #584). The writer's refusing state is on
+`CapabilityHandle::is_opaque` (the adversarial review of #584). **A peer does age them, so whoever holds a mark
+stamps it again** (`opacity::mark_renewal_ms`: a third of the shortest bound the library's readers use) — a new holder
+of a `sys/load/{self}/…` mark renews it too, through `write_mark` or `HeldKey::reassert`, or a node still full reads as
+free at its peers (`src/full_mark_tests.rs`). The writer's refusing state is on
 `/health` (`persistence.wal_refusing_appends`) and in `gossip_wal_appends_refused_total`. Pins: `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`
 (`spawn_wal_writer_with_fault`, the WAL's `open_with_fault`),
 `a_failed_snapshot_lowers_the_self_opacity_mark_and_the_next_timer_snapshot_runs`,

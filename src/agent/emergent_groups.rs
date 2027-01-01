@@ -517,8 +517,15 @@ async fn run_group_membership_task(
     };
     #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
     let mut wake_at = next_change(initial_judged);
+    // A requirement's mark still held is stamped again, or the peers read this member as free once it is old. Ticked
+    // only while one is held.
+    let mut renew = mycelium_core::sim_seam::interval_ms(
+        format!("group/requires-renew/{}", opacity_keys.first().map_or("", |k| k.key())),
+        super::opacity::mark_renewal_ms(&ctx.config), time::MissedTickBehavior::Skip,
+    );
 
     'main: loop {
+        let held = opaque_written.iter().any(|w| *w);
         let sleep = wake_at.map(|at| super::capability_ops::expiry_sleep_ms(at, super::capability_ops::now_ms()));
         tokio::select! { biased;
             _ = &mut cancel_rx                   => break 'main,
@@ -527,6 +534,10 @@ async fn run_group_membership_task(
                 for (key, cap) in gcap_keys.iter().zip(&provides) {
                     write_provide(key, cap);
                 }
+                continue 'main;
+            }
+            _ = renew.tick(), if held => {
+                for (key, _) in opacity_keys.iter().zip(&opaque_written).filter(|(_, w)| **w) { write_opaque(key); }
                 continue 'main;
             }
             r = cap_rx.changed()  => { if r.is_err() { break 'main; } }

@@ -7,7 +7,7 @@ as a unit file's `[[group]]`. A group can be governed: an operator publishes an 
 between `min` and `max` members, drain these nodes — and each candidate node runs a membership governor that decides
 for itself whether to join or leave, spacing and settling its moves, so the group holds the band without a controller
 choosing who. The intent lives in gossip for a window; if the operator goes away the band still holds until it
-evaporates. Over HTTP, a governed group's membership moves only through `/gateway/govern/group`: the plain
+evaporates. The group's definition is the fleet's too: it stays when the node that declared it stops or dies. Over HTTP, a governed group's membership moves only through `/gateway/govern/group`: the plain
 `/gateway/mesh/group` routes refuse it (403 `governed_group`). In code, `mesh().join_group` and `leave_group` do not
 check, and the governor never rolls an electorate group.
 
@@ -64,6 +64,14 @@ goes offline, and a member is killed; the governors self-elect and heal the coun
   `ConsensusConfig` its votes are unaffected; under `abstain_when_opaque` a member with an unwired `requires` abstains
   on every ballot, an electorate group's included, up to `max_abstain_ballots`, and under `count_opaque_as_absent` it
   is counted out of a non-electorate group's quorum.
+- **The definition outlives the node that declared it**, stopped or crashed; only dropping its handle while that node
+  runs retracts it, and a stop right after still delivers the retraction. Nothing ages it out. The node's own
+  requirements and capabilities go with it: withdrawn at a stop, aged out after a crash. To remove a definition nobody
+  declares any more, declare a unit with a `[[group]]` of that name through `POST /gateway/units/declare` and delete the
+  `handle_id` it returns (`DELETE /gateway/capability/{handle_id}`); while a band governs the group the first answers
+  403 `governed_group`, so let the band evaporate first. In code: define the name and drop the handle.
+- **With the band evaporated and the definition still there, the governors do nothing**: the group is emergent again,
+  and every node that matches the filter is in it, with no upper bound. Keep the band published to keep the bound.
 - **An inverted band governs nothing** (ER31, R9-10): `publish_membership_intent` refuses `min > max` (`false`,
   nothing published) and `POST /gateway/govern/membership` answers 400. Any member can write the key, so every reader
   reads such an intent as absent — the governor (which counts it, `membership_intents_inverted` on `/stats`), the

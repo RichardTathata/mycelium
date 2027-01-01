@@ -45,6 +45,14 @@ dispatcher reads the trail and routes around the busy one, and the depot rejoins
   ([adaptive stability](adaptive-stability.md)). Resolution does not skip an opaque provider —
   [`cap.match`](../reference/rule-catalogue.md#capmatch) does not consult opacity — so routing around one is the
   reader's own choice, made with `is_node_opaque` or `peer_load`.
+- **A node that stays full reads as full for as long as it is** (the governor's mark, a requirement's and a group
+  requirement's): whoever holds the mark stamps it again every third of the shortest bound the library's own readers use
+  — ten seconds, two `health_check_interval_secs`, `signal_window_secs` — so about every 3.3 s at the defaults, with no
+  second boundary-opaque signal. That is one gossiped KV write per held mark each time: a hundred nodes full for one kind
+  write thirty a second across the fleet. A node that died full is not renewed and ages out. **Give `max_age` no less
+  than that bound** (ten seconds at the defaults), and allow for the skew between the two nodes' clocks: below it a full
+  node can read as free between two renewals. A snapshot's own mark is stamped once; a snapshot longer than the bound
+  reads as over at the peers.
 - **A restarted node does not replay its own marks from its own disk**: at start, once persistence has replayed, it
   clears its own `sys/load/{self}/…` marks and its watchers and governor derive them again; another node's marks are
   left alone (the ER11 enumeration's F1, the maintainer's decision of 2026-11-28). The requirement watcher reconciles
