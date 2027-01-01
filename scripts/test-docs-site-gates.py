@@ -268,6 +268,18 @@ def a_file_of_an_example_that_is_a_directory_may_be_quoted():
 
 
 @case
+def a_unit_file_whose_folder_the_matrix_declares_may_be_quoted():
+    page = SNIP['docs/p.md'].replace('examples/a.rs', 'examples/units/a/n.toml')
+    marked = '# ANCHOR: one\nlet x = 1;\n# ANCHOR_END: one\n'
+    row = ROW.format('·').rstrip()
+    assert row.endswith('· |'), row
+    for cell, fine in (('[✓](units/a/)', True), ('[✓](units/b/)', False), ('·', False)):
+        with repo({'examples/README.md': row[:-3] + cell + ' |\n', 'docs/p.md': page, 'examples/units/a/n.toml': marked}) as root:
+            problems = snippets.sync(root, ['docs/p.md'])[0]
+            assert (not problems) == fine, (cell, problems)
+
+
+@case
 def every_snippet_in_the_repository_is_its_source():
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = snippets.main(['--check'])
