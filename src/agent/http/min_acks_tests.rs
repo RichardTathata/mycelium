@@ -98,7 +98,7 @@ async fn a_write_that_finds_a_newer_value_is_not_ok() {
     let mut questions = b.mesh().signal_rx(crate::agent::replica_sync::RPC_KIND);
     for min_acks in [0, 1, 9] {
         // Written by a node whose clock is a minute ahead of every stamp this one has seen.
-        let ahead = a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0);
+        let ahead = crate::hlc::pack(a.task_ctx.hlc.decision_now_ms() + 60_000, 0);
         let key = format!("app/{min_acks}/{WAIT}");
         let newer = mycelium_core::framing::make_gossip_update_stamped(b.node_id(), 1, key.as_str().into(), bytes::Bytes::from_static(b"newer"), false, ahead);
         crate::store::apply_and_notify(&a.task_ctx.kv_state, &newer);
