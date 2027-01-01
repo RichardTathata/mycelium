@@ -20260,6 +20260,7 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
             other => panic!("{bind} {peer:?} without [tls] must be refused, got {other:?}"),
         }
         cfg.allow_plaintext_mesh = true;
+        cfg.advertise_address = Some("127.0.0.1".into());
         assert!(matches!(mesh_exposure(&cfg), MeshExposure::Waived(_)), "{bind} {peer:?}");
         GossipAgent::new(id, cfg.clone()).preflight().unwrap_or_else(|e| panic!("{bind} {peer:?} named: {e}"));
         cfg.allow_plaintext_mesh = false;
@@ -20271,10 +20272,11 @@ async fn a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named()
     let mut cfg = GossipConfig::default();
     cfg.bind_address = "0.0.0.0".into();
     cfg.bind_port = port;
-    let id = NodeId::new("0.0.0.0", port).unwrap();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
     let err = GossipAgent::new(id.clone(), cfg.clone()).start().await.expect_err("refused");
     assert!(matches!(err, GossipError::InvalidField { field: "tls", .. }), "{err}");
     cfg.allow_plaintext_mesh = true;
+    cfg.advertise_address = Some("127.0.0.1".into());
     let agent = GossipAgent::new(id, cfg);
     agent.start().await.expect("named, it starts");
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -20399,6 +20401,36 @@ async fn a_node_with_tls_and_one_without_say_so_of_each_other() {
         a.shutdown_with_timeout(Duration::from_secs(5)).await;
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **`0.0.0.0` is no node's name.** A node that binds every interface starts only when it is told the address the others reach it at, and is
+/// known by that; a name that is another than the configuration gives is refused. Seen failing first: it started as `0.0.0.0:<port>`, as
+/// every other container of its image.
+#[tokio::test]
+async fn a_node_bound_to_every_interface_needs_a_name_of_its_own() {
+    let node = |bind: &str, advertise: Option<&str>, id: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_address = bind.into();
+        cfg.bind_port = alloc_port();
+        cfg.allow_plaintext_mesh = true;
+        cfg.advertise_address = advertise.map(String::from);
+        let named = cfg.node_id().map(|n| n.to_string()).ok();
+        (GossipAgent::new(NodeId::new(id, cfg.bind_port).unwrap(), cfg), named)
+    };
+    for (bind, advertise, id) in [("0.0.0.0", None, "0.0.0.0"), ("::", None, "::"), ("0.0.0.0", Some("::"), "0.0.0.0"), ("127.0.0.1", Some("0.0.0.0"), "127.0.0.1")] {
+        let (a, named) = node(bind, advertise, id);
+        assert_eq!(named, None, "{bind} {advertise:?}");
+        match a.start().await {
+            Err(GossipError::InvalidField { field: "advertise_address", reason }) => assert!(reason.contains("GOSSIP_ADVERTISE_ADDRESS"), "{reason}"),
+            other => panic!("{bind} {advertise:?} names no machine, got {other:?}"),
+        }
+    }
+    let (a, _) = node("0.0.0.0", Some("127.0.0.1"), "0.0.0.0");
+    assert!(matches!(a.start().await, Err(GossipError::NodeIdMismatch { .. })), "the name is the configuration's");
+    let (a, named) = node("0.0.0.0", Some("127.0.0.1"), "127.0.0.1");
+    assert_eq!(named.as_deref(), Some(a.node_id().as_str()));
+    a.start().await.expect("named, it starts");
+    a.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
 
 /// **A node whose word others act on after its restart does not start without `[persistence]`**: one that is told which

@@ -260,7 +260,8 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     // twice printed its warnings twice (#665's review, D3). A configuration that fails it is refused
     // at the `preflight` stage, naming its field.
     d.persistence = cfg.persistence.as_ref().map(|p| inspect_persistence(&p.base_path));
-    let node = match NodeId::new(&cfg.bind_address, cfg.bind_port) {
+    // Where the configuration gives the node no name of its own `preflight()` refuses, in its order.
+    let node = match cfg.node_id().or_else(|_| NodeId::new(&cfg.bind_address, cfg.bind_port)) {
         Ok(n) => n,
         Err(e) => {
             d.refusal = Some(refusal("node", &e));
@@ -1000,8 +1001,9 @@ mod tests {
     fn doctor_refuses_what_start_refuses_of_an_exposed_or_forgetful_node() {
         let port = crate::test_util::alloc_port();
         for (name, lines, field, says, mended) in [
-            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "allow_plaintext_mesh = true"),
+            ("plain-bind", "bind_address = \"0.0.0.0\"", "tls", "allow_plaintext_mesh", "advertise_address = \"127.0.0.1\"\nallow_plaintext_mesh = true"),
             ("plain-peer", "bootstrap_peers = [\"192.0.2.9:7946\"]", "tls", "GOSSIP_TLS_CERT_PEM", "allow_plaintext_mesh = true"),
+            ("nameless", "bind_address = \"0.0.0.0\"\nallow_plaintext_mesh = true", "advertise_address", "GOSSIP_ADVERTISE_ADDRESS", "advertise_address = \"127.0.0.1\""),
             ("forgetful", "consensus_electorate = \"council\"", "persistence", "base_path", "[persistence]\nbase_path = \"/tmp/mycelium-doctor-memory\""),
         ] {
             let text = format!("bind_port = {port}\n{lines}\n");

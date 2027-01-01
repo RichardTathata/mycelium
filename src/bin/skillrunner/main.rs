@@ -46,8 +46,8 @@ async fn main() {
 }
 
 async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
-    let node_id = NodeId::new(&sf.node.bind_address, sf.node.bind_port)?;
     let config  = build_gossip_config(&sf)?;
+    let node_id = config.node_id()?;
     let builder = GossipAgent::new(node_id, config);
     #[cfg(feature = "a2a")]
     let builder = if sf.node.http_port.is_some() { builder.with_a2a() } else { builder };
@@ -177,6 +177,7 @@ async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
 fn build_gossip_config(sf: &SkillFile) -> Result<GossipConfig, GossipError> {
     let mut cfg = GossipConfig::default();
     cfg.bind_address = sf.node.bind_address.clone();
+    cfg.advertise_address = sf.node.advertise_address.clone();
     cfg.bind_port    = sf.node.bind_port;
     cfg.http_port    = sf.node.http_port;
     cfg.allow_plaintext_mesh = sf.node.allow_plaintext_mesh;

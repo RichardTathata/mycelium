@@ -603,6 +603,11 @@ impl GossipAgent {
             }
             super::guarantee::MeshExposure::Tls => {}
         }
+        // The node's name: an address of its own, never every interface's.
+        let named = self.config.node_id()?;
+        if self.node_id != named {
+            return Err(GossipError::NodeIdMismatch { node_id: self.node_id.to_string(), bind_addr: named.to_string() });
+        }
         // A node whose word others act on after it has restarted must remember what it said.
         if let Some(why) = super::guarantee::needs_memory(&self.task_ctx) {
             return Err(GossipError::InvalidField {
@@ -802,8 +807,8 @@ impl GossipAgent {
     /// `guard` does not own and undo. Returns what [`Self::start_commit`] needs.
     async fn start_prepare(&self, guard: &mut StartGuard<'_>) -> Result<Prepared, GossipError> {
         self.preflight()?;
-        // The bind address and the node id, checked with the rest of the configuration — before the state or the
-        // boundary is touched (#1069's review, finding 5).
+        // The bind address, checked with the rest of the configuration — before the state or the boundary is touched (#1069's
+        // review, finding 5). The node id was checked in `preflight()`.
         let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
             GossipError::InvalidField {
                 field:  "bind_address",
@@ -811,12 +816,6 @@ impl GossipAgent {
             }
         })?;
         let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
-        if self.node_id.to_socket_addr() != bind_addr {
-            return Err(GossipError::NodeIdMismatch {
-                node_id:   self.node_id.to_string(),
-                bind_addr: bind_addr.to_string(),
-            });
-        }
         // I5: a verifying node fetches its IdP's keys now, so they are held before the first exchanged token arrives —
         // here, not in `preflight()`, which `mycelium doctor` runs without starting the node (#759's confirm round, N2).
         #[cfg(feature = "compliance")]

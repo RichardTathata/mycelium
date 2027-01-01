@@ -16,8 +16,8 @@ publish the gateway port your configuration sets. The image sets `GOSSIP_BIND_AD
 listener is reachable from outside the container (loopback inside a container reaches nothing). **Environment
 overrides apply after the file** (`GossipConfig::load_from_file` parses the file, then `apply_env_overrides`), so inside
 the image the gossip listener binds every address **whatever the file's `bind_address` says** — pass
-`-e GOSSIP_BIND_ADDRESS=…` to change it. A node is known by the address it binds, and its certificate names that address,
-so in a fleet give each container its own. **On any address but loopback a node starts only with `[tls]`**, in the file or
+`-e GOSSIP_BIND_ADDRESS=…` to change it. A node is known by its address and port, and `0.0.0.0` is nobody's: **give each container `GOSSIP_ADVERTISE_ADDRESS`**, the
+address the others reach it at (the machine's, where the port is published on it), or it does not start. Its certificate is issued for that address. **On any address but loopback a node starts only with `[tls]`**, in the file or
 from `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM`; `GOSSIP_ALLOW_PLAINTEXT_MESH=1` waives that
 on a network that is itself the boundary. The gateway is separate: it binds loopback unless the file sets `http_addr`, and
 off loopback it refuses to start without a credential (`gateway_auth_token`, or under `compliance` a
@@ -27,6 +27,7 @@ off loopback it refuses to start without a credential (`gateway_auth_token`, or 
 
 ```sh
 docker run --rm -p 8080:8080/tcp -p 8080:8080/udp -p 8300:8300 \
+  -e GOSSIP_ADVERTISE_ADDRESS=10.0.0.5 \
   -v "$PWD/node.toml:/etc/mycelium/node.toml:ro" -v mycelium-data:/var/lib/mycelium \
   "ghcr.io/richardtathata/mycelium:${MYCELIUM_RELEASE_TAG#v}" -c /etc/mycelium/node.toml   # the image tag has no v
 ```

@@ -1044,6 +1044,22 @@ jobs:
           sed -e '/^\[tls\]/,/^key_pem/d' -e 's/^bind_address.*/bind_address = "192.0.2.7"/' fleet/one/node.toml > plain.toml
           if "$MYCELIUM" doctor plain.toml > plain.log; then cat plain.log; exit 1; fi
           grep -q allow_plaintext_mesh plain.log
+      - name: Two containers that bind every address have two names, and one without a name does not start
+        run: |
+          set -euo pipefail
+          docker network create --subnet 172.31.77.0/24 two-names
+          trap 'docker logs name-a 2>&1 | tail -n 30; docker logs name-b 2>&1 | tail -n 30; docker rm -f name-a name-b >/dev/null 2>&1; docker network rm two-names' EXIT
+          node() { docker run "$@"; }
+          printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libssl3 ca-certificates\n' | docker build -q -t two-names -
+          IMG=two-names; COMMON=(--network two-names -v "$PWD/target/debug/mycelium:/mycelium:ro" -e GOSSIP_BIND_ADDRESS=0.0.0.0 -e GOSSIP_ALLOW_PLAINTEXT_MESH=1 -e GOSSIP_HTTP_PORT=8300)
+          if node --rm "${COMMON[@]}" $IMG /mycelium > nameless.log 2>&1; then cat nameless.log; exit 1; fi
+          grep -q GOSSIP_ADVERTISE_ADDRESS nameless.log || { cat nameless.log; exit 1; }
+          node -d --name name-a --ip 172.31.77.10 "${COMMON[@]}" -e GOSSIP_ADVERTISE_ADDRESS=172.31.77.10 $IMG /mycelium
+          node -d --name name-b --ip 172.31.77.11 "${COMMON[@]}" -e GOSSIP_ADVERTISE_ADDRESS=172.31.77.11 $IMG /mycelium -r 172.31.77.10:8080
+          stats() { docker exec "$1" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8300; printf "GET /stats HTTP/1.0\r\n\r\n" >&3; cat <&3'; }
+          for _ in $(seq 1 60); do stats name-a | grep -q '"peers":1' && stats name-b | grep -q '"peers":1' && break; sleep 1; done
+          stats name-a | grep -q '"172.31.77.10:8080"'; stats name-b | grep -q '"172.31.77.11:8080"'
+          stats name-a | grep -q '"peers":1'; stats name-b | grep -q '"peers":1'
       - name: Two-domain template — four nodes under secure-multi-domain, the cross-edge call and each refusal (Y8)
         # Adopter-surface Y8: two fleets, each its own domain — CAs minted and certificates issued off-node by this
         # job's `mycelium` (`tls ca`, `tls issue`, `tls pin`), named tokens, egress lists naming the partner, a pinned

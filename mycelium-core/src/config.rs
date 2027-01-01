@@ -1344,6 +1344,12 @@ pub const PEER_WRITE_STALL_DEFAULT_MS: u64 = 1_140_000;
 pub struct GossipConfig {
     /// IP address the node binds its TCP listener to.
     pub bind_address: String,
+    /// **The address the others reach this node at**, where it is not `bind_address`: an IP address, with `bind_port` the node's name in
+    /// the fleet ([`node_id`](Self::node_id)), the one its certificate is issued for. `None` (default): `bind_address`. Required where
+    /// that is `0.0.0.0` or `::`, which every machine has, so two nodes would bear one name: `start()` refuses without it.
+    /// Set via `GOSSIP_ADVERTISE_ADDRESS`.
+    #[serde(default)]
+    pub advertise_address: Option<String>,
     /// TCP port the node listens on. Must be non-zero.
     pub bind_port: u16,
     /// **Optional cluster / environment name** (e.g. `"prod-eu"`, `"staging"`). Purely a label for
@@ -2635,6 +2641,7 @@ impl Default for GossipConfig {
     fn default() -> Self {
         Self {
             bind_address: "127.0.0.1".to_string(),
+            advertise_address: None,
             bind_port: 8080,
             cluster_name: None,
             bootstrap_peers: Vec::new(),
@@ -3517,6 +3524,28 @@ impl GossipConfig {
         out
     }
 
+    /// The node's name in the fleet: [`advertise_address`](Self::advertise_address), or else `bind_address`, with `bind_port`. Refused for
+    /// an address that is no one machine's (`0.0.0.0`, `::`).
+    pub fn node_id(&self) -> Result<NodeId, GossipError> {
+        let (field, address) = match &self.advertise_address {
+            Some(a) => ("advertise_address", a),
+            None => ("bind_address", &self.bind_address),
+        };
+        let ip: std::net::IpAddr = address.parse().map_err(|_| GossipError::InvalidField { field, reason: format!("'{address}' is not a valid IP address") })?;
+        if ip.to_canonical().is_unspecified() {
+            return Err(GossipError::InvalidField {
+                field: "advertise_address",
+                reason: format!(
+                    "the node would be known as `{address}:{}`, which is every interface of any machine and no node's name: two such \
+                     nodes would be one to the fleet. Set `advertise_address` (GOSSIP_ADVERTISE_ADDRESS) to the address the \
+                     others reach this node at, or bind that address",
+                    self.bind_port
+                ),
+            });
+        }
+        NodeId::new(address, self.bind_port)
+    }
+
     /// The set `GOSSIP_*` environment variables no reader consumes ([`unknown_env_vars_in`](Self::unknown_env_vars_in)
     /// over this process's environment). [`apply_env_overrides`](Self::apply_env_overrides) logs each once at `warn!`
     /// and goes on — a variable is warned about, never refused (`deprecations.md` §221) — and `mycelium doctor` reports
@@ -3532,6 +3561,7 @@ impl GossipConfig {
     /// (engineering review ER46). `env_overrides_table_names_every_variable_read` holds it equal to the function.
     pub const ENV_OVERRIDES: &'static [(&'static str, &'static str)] = &[
     ("GOSSIP_BIND_ADDRESS", "bind_address"),
+    ("GOSSIP_ADVERTISE_ADDRESS", "advertise_address"),
     ("GOSSIP_BIND_PORT", "bind_port"),
     ("GOSSIP_CLUSTER_NAME", "cluster_name"),
     ("GOSSIP_PROPAGATION_WINDOW_SECS", "propagation_window_secs"),
@@ -3667,6 +3697,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_BIND_ADDRESS") {
             self.bind_address = v;
+        }
+        if let Ok(v) = env::var("GOSSIP_ADVERTISE_ADDRESS") {
+            self.advertise_address = Some(v);
         }
         if let Ok(v) = env::var("GOSSIP_BIND_PORT") {
             self.bind_port = v.parse().map_err(GossipError::Parse)?;

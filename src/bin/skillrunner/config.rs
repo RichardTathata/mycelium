@@ -11,6 +11,9 @@ pub(crate) struct SkillFile {
 pub(crate) struct NodeSection {
     #[serde(default = "default_bind_address")]
     pub bind_address:    String,
+    /// The address the others reach this node at, required where `bind_address` is `0.0.0.0` or `::`
+    /// (`GossipConfig::advertise_address`).
+    pub advertise_address: Option<String>,
     pub bind_port:       u16,
     #[serde(default)]
     pub bootstrap_peers: Vec<String>,
