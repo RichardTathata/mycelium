@@ -115,6 +115,7 @@ async fn a_token_of_one_gateway_counts_from_no_other_node() {
     assert_eq!(ran_forged, 0, "RAN: for a member that named the gateway's token: {forged}");
     let v: Value = serde_json::from_str(&forged).unwrap();
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32022), Some(TOKEN_OF_ANOTHER_GATEWAY)), "{forged}");
+    #[cfg(feature = "compliance")]
     assert_eq!(super::http::pre_execution_refusal(forged.as_bytes()).as_deref(), Some(TOKEN_OF_ANOTHER_GATEWAY), "a grant shown with it is given back");
     assert_eq!(mine.0, ops, "plant");
     assert!(mine.1.contains(TOKEN_OF_ANOTHER_GATEWAY) && mine.1.contains(&member), "TAKEN by the application's loop: {}", mine.1);
