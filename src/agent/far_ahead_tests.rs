@@ -379,3 +379,49 @@ async fn entries_from_ahead_in_damaged_files_and_on_a_disk_that_takes_no_snapsho
     assert_eq!(read, (Some("ahead".into()), None), "up to the damage");
     assert_eq!(after.as_deref(), Some("later"));
 }
+
+/// **Files that are damaged and a start that is refused, whatever for: the directory stays as it was**, so what could be read of it is there for the next start. Here a
+/// second file refuses, the grant-use journal. And where only the first snapshot fails, once the files are set aside, the node runs with what it read. Seen failing first:
+/// the next start read nothing.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_refused_start_leaves_damaged_files_in_their_place() {
+    let dir = std::env::temp_dir().join(format!("far-refused-{}", alloc_port()));
+    let mut cfg = config(alloc_port(), &[], Some(dir.clone()));
+    cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+    let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+    let kv = dir.join(id.to_string()).join("kv");
+    let n = Node::start(cfg.clone(), 0).await;
+    n.set("k/before", "right").await;
+    n.clock(366 * DAY).await;
+    for k in ["k/one", "k/two", "k/three"] {
+        n.set(k, "ahead").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    n.killed().await;
+    let log = kv.join("wal.bin");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let at = bytes.windows(5).position(|w| w == b"k/two").unwrap();
+    bytes[at] ^= 1;
+    std::fs::write(&log, &bytes).unwrap();
+
+    let uses = super::grant_journals::uses_path(&dir, &id);
+    let kept = uses.with_extension("kept");
+    let there = std::fs::rename(&uses, &kept).is_ok();
+    std::fs::create_dir_all(&uses).unwrap(); // a journal that cannot be opened
+    let refused = GossipAgent::new(id, cfg.clone()).start().await.map(|_| ()).map_err(|e| e.to_string());
+    let same = std::fs::read(&log).ok() == Some(bytes) && crate::persistence::files_set_aside(&kv).is_empty() && crate::persistence::votes_withheld(&kv).unwrap().is_none();
+    std::fs::remove_dir(&uses).unwrap();
+    if there { std::fs::rename(&kept, &uses).unwrap(); }
+
+    std::fs::create_dir_all(kv.join("snapshot.tmp")).unwrap();
+    let n = Node::start(cfg, 0).await;
+    let read = (n.get("k/before"), n.get("k/one"));
+    n.killed().await;
+    let aside = crate::persistence::files_set_aside(&kv);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(refused.as_ref().is_err_and(|e| e.contains("grant-use journal")), "{refused:?}");
+    assert!(same, "a refused start changed the directory");
+    assert_eq!(read, (Some("right".into()), Some("ahead".into())), "what the damaged files still said");
+    assert!(aside.iter().any(|f| f.starts_with("wal.bin")), "{aside:?}");
+}

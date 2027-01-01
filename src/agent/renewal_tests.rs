@@ -709,6 +709,7 @@ async fn a_restart_ends_what_a_clock_that_ran_ahead_did_to_a_node() {
     // The peer's clock was never wrong: it starts now.
     let (_, b) = started(config(peer_port, beside(&ca), vec![], None)).await;
     let refused = within(60, || b.task_ctx.transport_bounds.kv_stamps_refused() > 0).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await; // and so is what comes after the first
     let reached = at(&b, "k/then").is_some() || b.kv().get(&cap).is_some();
     let running = days_ahead(&n);
     n.shutdown().await;

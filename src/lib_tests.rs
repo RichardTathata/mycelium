@@ -2429,6 +2429,17 @@ async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal()
     }
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 5, "garbage, bare, proof, tombstone and the unchained record");
     assert_eq!(bounds.kv_identity_exempt.load(Ordering::Relaxed), 2, "and the two exempt frames are counted");
+    // Such a record says nothing of who sent the frame, or when: two of them from two made-up senders, stamped a year ahead, are refused and are no sign that
+    // this node's clock is behind. Seen failing first: it said so.
+    for (i, seed) in [80u8, 81].into_iter().enumerate() {
+        let (sk, node) = (SigningKey::from_bytes(&[seed; 32]), NodeId::new("127.0.0.1", 7480 + i as u16).unwrap());
+        let mut far = send(format!("sys/identity-signed/{node}"), sealed_record(&[sk.verifying_key().to_bytes()], &sk), false, &node);
+        let WireMessage::Data(u) = &mut far else { unreachable!() };
+        u.timestamp = crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 365 * 86_400_000, 0);
+        send_wire(&mut writer, &far).await;
+    }
+    poll_until(|| bounds.kv_stamps_refused() == 2, 1000).await;
+    assert_eq!((bounds.kv_stamps_refused(), bounds.clock_behind()), (2, false), "made-up senders say nothing about this node's clock");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

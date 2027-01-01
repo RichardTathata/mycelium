@@ -1055,7 +1055,13 @@ impl GossipAgent {
         // What the audit is to say of it, once it can: a tail that was cut, or files set aside.
         #[cfg(feature = "compliance")]
         let mut kv_to_tell: Option<(String, serde_json::Value)> = None;
+        let withheld = |dir: &std::path::Path, e: std::io::Error, what: &str| GossipError::InvalidField {
+            field: "persistence",
+            reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
+        };
         let mut wal_dir: Option<(std::path::PathBuf, crate::persistence::OwnershipLock)> = None;
+        // Why the files there are to be set aside (`quarantine`), once nothing but the first snapshot can refuse the start.
+        let mut unreadable: Option<String> = None;
         if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
             let kv_state     = Arc::clone(&self.kv_state);
             let intern_keys  = self.config.intern_keys;
@@ -1092,11 +1098,7 @@ impl GossipAgent {
             let cipher = self.data_at_rest_cipher.get().cloned();
 
             // A start before this one set files aside: the node has voted since as nobody, and goes on so.
-            let withheld = |e: std::io::Error, what: &str| GossipError::InvalidField {
-                field: "persistence",
-                reason: format!("{what} {}: {e}; whether this node may vote cannot be told, so it does not start", dir.join(crate::persistence::VOTES_WITHHELD).display()),
-            };
-            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(e, "cannot read"))? {
+            if let Some(why) = crate::persistence::votes_withheld(&dir).map_err(|e| withheld(&dir, e, "cannot read"))? {
                 self.withhold_votes(why);
                 let aside = crate::persistence::files_set_aside(&dir);
                 if !aside.is_empty() {
@@ -1131,19 +1133,10 @@ impl GossipAgent {
                     crate::config::OnUnreadable::Quarantine => {
                         // What the node wrote before the damage is not newer than what it writes next, its clock set back or not.
                         self.task_ctx.hlc.observe(ahead.newest);
-                        // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
-                        crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
-                        self.withhold_votes(e.to_string());
-                        let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
-                        })?;
+                        // Nothing is moved yet: a start that is refused further on leaves the directory as it found it. But this process votes no more from here on.
+                        let _ = self.task_ctx.votes_withheld.set(e.to_string());
                         ahead.date_again(&self.task_ctx, intern_keys, intern_max);
-                        warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
-                        #[cfg(feature = "compliance")]
-                        {
-                            kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": e.to_string(), "files": moved })));
-                        }
+                        unreadable = Some(e.to_string());
                     }
                 },
             }
@@ -1257,6 +1250,20 @@ impl GossipAgent {
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
             (Some(pcfg), Some((dir, ownership))) => {
                 let kv_dir = dir.clone();
+                if let Some(why) = &unreadable {
+                    // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
+                    crate::persistence::withhold_votes(&dir, why).map_err(|e| withheld(&dir, e, "cannot write"))?;
+                    self.withhold_votes(why.clone());
+                    let moved = crate::persistence::quarantine_unreadable(&dir).map_err(|e| GossipError::InvalidField {
+                        field: "persistence",
+                        reason: format!("the files that cannot be read could not be set aside: {e}; the node does not start, or its next snapshot would be written over them. Those that were moved before are back in their place, unless this says otherwise. It is marked as one that takes part in no vote any more"),
+                    })?;
+                    warn!("persistence: {why}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
+                    #[cfg(feature = "compliance")]
+                    {
+                        kv_to_tell = Some((super::audit::KV_SET_ASIDE_TARGET.to_string(), serde_json::json!({ "why": why, "files": moved })));
+                    }
+                }
                 let kv_state = Arc::clone(&self.kv_state);
                 let node_id  = self.node_id.clone();
                 // Inject the Layer-II opacity check the snapshot loop uses to defer
@@ -1293,7 +1300,8 @@ impl GossipAgent {
                 // `quarantine`, a warning: the files are readable, so nothing is moved aside.
                 if let Err(e) = handle.trigger_snapshot().await {
                     // What was dated again is on the disk under its old stamps only, until a snapshot is: the next start would date it after what is written from here on.
-                    let dated_again = self.task_ctx.transport_bounds.kv_dated_again.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                    // Not where this start set the files aside: nothing reads them again, and a refusal would leave the next start with nothing.
+                    let dated_again = unreadable.is_none() && self.task_ctx.transport_bounds.kv_dated_again.load(std::sync::atomic::Ordering::Relaxed) > 0;
                     match if dated_again { crate::config::OnUnreadable::Refuse } else { pcfg.on_unreadable } {
                         crate::config::OnUnreadable::Refuse if dated_again => {
                             return Err(GossipError::InvalidField {

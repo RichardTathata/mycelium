@@ -1523,7 +1523,12 @@ pub async fn handle_connection(
                 // Absorb the remote HLC stamp so any locally-originated update we
                 // emit afterwards strictly dominates this one — preserves causal
                 // happens-before across the cluster even under wall-clock skew.
-                if !admitted(&task_ctx, &hlc, crate::bounds::StampDoor::Data, update.timestamp, Some(update.sender)) {
+                // A record that proves itself says nothing of who sent the frame, or when.
+                #[cfg(feature = "tls")]
+                let said_by = (identity_frame != IdentityFrame::Exempt).then_some(update.sender);
+                #[cfg(not(feature = "tls"))]
+                let said_by = Some(update.sender);
+                if !admitted(&task_ctx, &hlc, crate::bounds::StampDoor::Data, update.timestamp, said_by) {
                     // Passed on as any other: another node's clock may say otherwise, and this one may be the slow one.
                     stamp_alive(&task_ctx, update.sender);
                     forward_data(&mut recv_buf, &update, max_ttl, n_shards, &gossip_txs, &kv_state.dropped_frames, &peer_addr);
