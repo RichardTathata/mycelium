@@ -29,5 +29,5 @@ fi
 echo "@@case@@ examples/first_fleet/ci_smoke.sh::the_page"
 source ./page.sh
 cd "$work"
-# What the page promises at its two turns, beside the comparison of its printed blocks.
+# An answer that did not come has stopped the script before this line: `ask.sh SEED SECONDS` fails then.
 echo "first example: PASS"

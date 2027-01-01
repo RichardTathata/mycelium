@@ -1,1 +1,1 @@
-{"toml": "principal = \"desk\"\n\n[[requirement]]\nns = \"seeds\"\nname = \"lookup\"\n", "interval_secs": 5}
+{"toml": "principal = \"desk\"\n\n[[requirement]]\nns = \"tool\"\nname = \"seeds-lookup\"\n", "interval_secs": 5}

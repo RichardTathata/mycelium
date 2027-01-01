@@ -5,4 +5,4 @@ principal = "stem"
 kinds = ["wasm-component"]
 # The only key whose lines these machines install, and the only name it may provide. Put your own here.
 trusted_publishers = ["pair:YOUR-KEY"]
-publisher_namespaces = { "pair:YOUR-KEY" = ["seeds/lookup"] }
+publisher_namespaces = { "pair:YOUR-KEY" = ["tool/seeds-lookup"] }
