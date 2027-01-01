@@ -142,8 +142,6 @@ capabilities. `mycelium` contains the same code and the same calls. Take the sma
   grows old, an entry that is too large, and a node that was off.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-1): a signed entry is written on one node, and
   three others read it from their own copy.
-- [`hello_mesh`](../../examples/hello_mesh.rs): one node writes a key, and a second one, which knows only the first
-  one's address, reads it. Run `cargo run --example hello_mesh`.
 - <a id="conway"></a>[`conway`](../../examples/conway.rs): 256 nodes in one process, one cell of the Game of Life each.
   Every node reads its neighbours from its own copy. Run `cargo run --example conway`, open
   <http://localhost:8090> and choose "Live (Rust)". It needs several hundred open files and raises that limit itself.

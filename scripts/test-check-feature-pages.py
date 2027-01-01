@@ -83,7 +83,7 @@ ROUTING = 'docs/features/inference-routing.md'
 REG = 'docs/features/registry.toml'
 PLANTED = 'planted-example.md'
 
-# A page with a real example: hello_mesh, a row of the capability matrix.
+# A page with a real example: fridge_board, a row of the capability matrix.
 EXAMPLE_PAGE = """# Planted example
 
 ## What it is
@@ -101,7 +101,7 @@ A page the mutation suite plants, so the gate's example branch runs.
 
 ## See it work
 
-[`hello_mesh`](../../examples/README.md#the-capability-matrix) in the example index.
+[`fridge_board`](../../examples/README.md#the-capability-matrix) in the example index.
 
 ## What it guarantees, and what it does not
 
@@ -111,7 +111,7 @@ Nothing.
 
 Nothing.
 """
-EXAMPLE_ENTRY = f'[[feature]]\nname = "Planted example"\npage = "{PLANTED}"\nexample = "hello_mesh"\nids = []\n\n'
+EXAMPLE_ENTRY = f'[[feature]]\nname = "Planted example"\npage = "{PLANTED}"\nexample = "fridge_board"\nids = []\n\n'
 
 
 def run(edits=None, pages=None, dirs=()):
@@ -211,7 +211,7 @@ passes(edits, pages)
 case('crate-linked')
 edits, pages = with_example([('A page the mutation suite plants', 'A page about `mycelium-commitment` the mutation suite plants')],
                             [('ids = ["concept:award", "crate:mycelium-commitment"]', 'ids = ["concept:award"]'),
-                             ('example = "hello_mesh"\nids = []', 'example = "hello_mesh"\nids = ["crate:mycelium-commitment"]')])
+                             ('example = "fridge_board"\nids = []', 'example = "fridge_board"\nids = ["crate:mycelium-commitment"]')])
 passes(edits, pages)
 
 # (a)
@@ -586,12 +586,12 @@ with tempfile.TemporaryDirectory() as logs:
 # (h)
 case('example-for-none-feature')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
-                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ●',
+                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](fridge_board.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ●')]})
 case('example-row-tight')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
-                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ●',
+                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](fridge_board.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ●')]})
 case('example-absent-from-index')
 fails('records the example `routing_demo`, which is not a row',
       {REG: [('page = "inference-routing.md"\nexample = "none"', 'page = "inference-routing.md"\nexample = "routing_demo"')]})
@@ -599,11 +599,11 @@ case('example-missing')
 fails('has a page but records no example', {REG: [('page = "inference-routing.md"\nexample = "none"\n', 'page = "inference-routing.md"\n')]})
 case('example-row-without-status')
 edits, pages = with_example(other={'examples/README.md': [
-    ('[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |',
-     '[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
-fails('the row `hello_mesh` has no CI status', edits, pages)
+    ('[`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ● | · | · | · | Intro | CLI | · | · | · | ✓ | · |',
+     '[`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
+fails('the row `fridge_board` has no CI status', edits, pages)
 case('see-without-index-link')
-edits, pages = with_example([('[`hello_mesh`](../../examples/README.md#the-capability-matrix) in the example index.', '`hello_mesh` runs it.')])
+edits, pages = with_example([('[`fridge_board`](../../examples/README.md#the-capability-matrix) in the example index.', '`fridge_board` runs it.')])
 fails('See it work does not link the example index', edits, pages)
 case('none-without-sentence')
 fails('does not open with "No runnable example exists"', {ROUTING: [('No runnable example exists', 'There is no example')]})
@@ -615,7 +615,7 @@ case('concept-not-linked')
 fails('does not link concept:history-scope', {FLEET: [('[history scope](../guide/00-concepts.md#history-scope)', 'history scope')]})
 case('crate-not-linked')
 edits, pages = with_example(reg_edits=[('ids = ["concept:award", "crate:mycelium-commitment"]', 'ids = ["concept:award"]'),
-                                       ('example = "hello_mesh"\nids = []', 'example = "hello_mesh"\nids = ["crate:mycelium-commitment"]')])
+                                       ('example = "fridge_board"\nids = []', 'example = "fridge_board"\nids = ["crate:mycelium-commitment"]')])
 fails('does not link crate:mycelium-commitment', edits, pages)
 case('guarantee-not-linked')
 fails('does not link guarantee:ae.authorised_at_seam',

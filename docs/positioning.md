@@ -128,9 +128,9 @@ The first choice a reader makes is **by role and intent**, not by audience page.
 The five steps' text lives here — edit it here first; the check compares every copy against it:
 
 <!-- path:start -->
-1. **`hello_mesh`** — two embedded agents share state by gossip: 30 seconds, no setup.
-2. **`hello_capability`** — one node says what it does, another finds it by name and calls it: no registry, no addresses.
-3. **Your first stem fleet** — generic hosts discover and install a signed echo component, answer a call, and restore a declared provider floor after graceful removal.
+1. **`first_fleet`** — from the published programs, with no compiler: a spare machine installs a component you signed, because somebody asks for it, and a second one takes over when it stops.
+2. **`fridge_board`** — in a program of your own: three nodes keep one list with nobody in charge of it, and one that was switched off catches up.
+3. **`provisioning`** — work waits while no depot can do it; a depot installs what is missing, the work goes through, and another depot takes over when that one is stopped.
 4. **guide 20 with `authority_drain`** — what an agent may do, checked where the work happens, and stopped when its authority lapses.
 5. **`what-is-proven.md`** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->

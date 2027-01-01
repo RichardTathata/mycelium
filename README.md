@@ -34,10 +34,10 @@ Every row has a runnable starting point and its limits in the [capability map](d
 ## Build a fleet — five steps
 
 <!-- path:start -->
-1. **[`hello_mesh`](examples/hello_mesh.rs)** — two embedded agents share state by gossip: 30 seconds, no setup.
-2. **[`hello_capability`](examples/hello_capability.rs)** — one node says what it does, another finds it by name and calls it: no registry, no addresses.
-3. **[Your first stem fleet](docs/guide/tutorials/01-first-stem-fleet.md)** — [generic hosts](docs/guide/00-concepts.md#fleet-growth) discover and install a signed echo component, answer a call, and restore a declared provider floor after graceful removal.
-4. **[guide 20](docs/guide/20-authorising-actions.md) with [`authority_drain`](examples/authority_drain.rs)** — what an agent may do, checked where the work happens, and stopped when its authority lapses.
+1. **[`first_fleet`](docs/examples/first-fleet.md)** — from the published programs, with no compiler: a spare machine installs a component you signed, because somebody asks for it, and a second one takes over when it stops.
+2. **[`fridge_board`](docs/examples/fridge-board.md)** — in a program of your own: three nodes keep one list with nobody in charge of it, and one that was switched off catches up.
+3. **[`provisioning`](examples/coop/README.md#04--provisioning--the-flagship)** — work waits while no depot can do it; a depot installs what is missing, the work goes through, and another depot takes over when that one is stopped.
+4. **[guide 20](docs/guide/20-authorising-actions.md) with [`authority_drain`](docs/examples/authority-drain.md)** — what an agent may do, checked where the work happens, and stopped when its authority lapses.
 5. **[`what-is-proven.md`](docs/operations/what-is-proven.md)** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->
 
@@ -58,15 +58,15 @@ partition and heal, edge and on-prem meshes, systems where *who is in charge* mu
 recallable. The sentence at the top is the project's one description ([`docs/positioning.md`](docs/positioning.md));
 what it can prove, and what it cannot yet, is one page: [`what-is-proven.md`](docs/operations/what-is-proven.md).
 
-## Hello, mesh — 30 seconds, no setup
+## In a program of your own
 
 ```sh
-cargo run --example hello_mesh
+cargo run --example fridge_board
 ```
 
-Two embedded agents on loopback: one writes a value, the other learns it **by gossip** — no
-broker, no config, no LLM, no features to enable. That's Layer I, the shared KV store everything
-else builds on. It's ~25 readable lines — start there: [`examples/hello_mesh.rs`](examples/hello_mesh.rs).
+Three nodes in one program keep one list: a change on one reaches the others **by gossip**, with no broker, no
+configuration files, no LLM and no features to enable. That is Layer I, the shared store that everything else builds on.
+[Three fridges, one list](docs/examples/fridge-board.md) goes through the code.
 
 Then `cargo run --example hello_capability` ([source](examples/hello_capability.rs)) shows the value
 proposition itself — one node advertises what it *does*, another finds it *by name* and calls it over

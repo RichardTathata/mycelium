@@ -39,10 +39,10 @@ The developer's five steps — the same five as the root README's *Build a fleet
 [Developer pages](../docs/develop/README.md) ([`docs/positioning.md`](../docs/positioning.md)):
 
 <!-- path:start -->
-1. **[`hello_mesh`](hello_mesh.rs)** — two embedded agents share state by gossip: 30 seconds, no setup.
-2. **[`hello_capability`](hello_capability.rs)** — one node says what it does, another finds it by name and calls it: no registry, no addresses.
-3. **[Your first stem fleet](../docs/guide/tutorials/01-first-stem-fleet.md)** — generic hosts discover and install a signed echo component, answer a call, and restore a declared provider floor after graceful removal.
-4. **[guide 20](../docs/guide/20-authorising-actions.md) with [`authority_drain`](authority_drain.rs)** — what an agent may do, checked where the work happens, and stopped when its authority lapses.
+1. **[`first_fleet`](../docs/examples/first-fleet.md)** — from the published programs, with no compiler: a spare machine installs a component you signed, because somebody asks for it, and a second one takes over when it stops.
+2. **[`fridge_board`](../docs/examples/fridge-board.md)** — in a program of your own: three nodes keep one list with nobody in charge of it, and one that was switched off catches up.
+3. **[`provisioning`](coop/README.md#04--provisioning--the-flagship)** — work waits while no depot can do it; a depot installs what is missing, the work goes through, and another depot takes over when that one is stopped.
+4. **[guide 20](../docs/guide/20-authorising-actions.md) with [`authority_drain`](../docs/examples/authority-drain.md)** — what an agent may do, checked where the work happens, and stopped when its authority lapses.
 5. **[`what-is-proven.md`](../docs/operations/what-is-proven.md)** — what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- path:end -->
 
@@ -68,8 +68,8 @@ Every step is a run doc that follows the **tutorial contract** at the end of thi
 
 | Reader goal | Sequence | Finish with |
 |---|---|---|
-| **Understand the substrate** | [`hello_mesh`](../docs/develop/sharing-state.md) → [`hello_capability`](../docs/develop/service-calls.md) → [`stigmergy`](coop/README.md) | change a capability's advertisement and watch discovery converge |
-| **Integrate an existing application** | a [Python](a2a_langchain/README.md) or [TypeScript](../mycelium-ts/README.md) client, or [`hello_mesh`](../docs/develop/sharing-state.md) in Rust → your tool through MCP or A2A ([`two_doors`](../docs/examples/two-doors.md)) → the authority check refusing a call | one customer function runs through a named, observable boundary, and one refused call proves the boundary is there |
+| **Understand the substrate** | [`fridge_board`](../docs/examples/fridge-board.md) → [`hello_capability`](../docs/develop/service-calls.md) → [`stigmergy`](coop/README.md) | change a capability's advertisement and watch discovery converge |
+| **Integrate an existing application** | a [Python](a2a_langchain/README.md) or [TypeScript](../mycelium-ts/README.md) client, or [`fridge_board`](../docs/examples/fridge-board.md) in Rust → your tool through MCP or A2A ([`two_doors`](../docs/examples/two-doors.md)) → the authority check refusing a call | one customer function runs through a named, observable boundary, and one refused call proves the boundary is there |
 | **Demonstrate adaptive operations** | [`provisioning_viz`](coop/README.md) → kill the active node → recovery → [`diagnostics`](coop/README.md) | recovery *and* the evidence of its limits, on one screen |
 | **Demonstrate governed autonomy** | [`procurement_authority`](coop/README.md) → a real gateway with an evaluator ([`two_doors`](../docs/examples/two-doors.md)) → resource-side enforcement ([`authority_drain`](../docs/design/authority-at-execution.md)) → the effect refused where it commits ([`composed_commit`](../docs/design/composed-effect.md)) → the consumer's evidence | permission, execution and outcome visibly distinguished; a bypass evidenced |
 | **Operate across organisations** | [`foodbank_federation`](../docs/examples/foodbank-federation.md) → [`federation_trust_is_not_transitive`](../docs/guide/17-federation.md) | independent domains stay independent, and a revoked partner stays revoked |
@@ -130,7 +130,6 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | **Start here** — the zero-setup ladder, one file each | | | | | | | | | | | |
 | [`first_fleet`](../docs/examples/first-fleet.md) · [src](first_fleet) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`fridge_board`](../docs/examples/fridge-board.md) · [src](fridge_board.rs) | ● | · | · | · | Intro | CLI | · | · | · | ✓ | · |
-| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
 | [`hello_capability`](../docs/develop/service-calls.md#examples-that-show-this) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
 | [`repair_manuals`](../docs/examples/repair-manuals.md) · [src](../mycelium-wasm-host/examples/repair_manuals.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`why_not_installed`](../docs/examples/why-not-installed.md) · [src](../mycelium-wasm-host/examples/why_not_installed.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
@@ -304,7 +303,7 @@ own one-line build; it does **not** re-explain the install — it links here.
 
 **Rust toolchain** (all examples). The pinned toolchain builds automatically:
 ```bash
-cargo build --example hello_mesh     # or the specific --example / --bin an example names
+cargo build --example fridge_board     # or the specific --example / --bin an example names
 ```
 
 **Ollama** (LLM examples — free, no API key). Any OpenAI-compatible endpoint works instead.

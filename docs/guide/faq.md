@@ -53,9 +53,9 @@ see the [coordination approaches](../design/coordination-approaches.md) and the
 
 ## Where do I start — hello world?
 
-1. **`cargo run --example hello_mesh`** — two agents share a value by gossip, no setup, no LLM.
-   Read the ~25 lines ([`examples/hello_mesh.rs`](../../examples/hello_mesh.rs)): that's the whole
-   Layer-I substrate everything else builds on.
+1. Without a compiler: [a fleet that grows, in fifteen minutes](../examples/first-fleet.md). In a program of your own:
+   **`cargo run --example fridge_board`**, three nodes that share one list, with no setup and no LLM
+   ([three fridges, one list](../examples/fridge-board.md)).
 2. Read guide [00-concepts.md](00-concepts.md) for the three-layer model and the
    sub-handle API (`kv()`, `mesh()`, `capabilities()`, `consensus()`).
 3. Skim a runnable example close to your problem from the capability map.

@@ -210,6 +210,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The examples have new first steps.** `first_fleet`, `fridge_board`, `provisioning`, `authority_drain`, and then what is
+  proven. Gone are the programs `hello_mesh` (now `fridge_board`), `mcp_tool_authority` and `a2a_skill_authority` (now
+  `two_doors`), and `federated_domains` (now `foodbank_federation`).
 - **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
   store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**

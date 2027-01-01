@@ -9,7 +9,7 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="st1"></a>Embed the library in a program, and leave out what it does not need | — | [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
+| <a id="st1"></a>Embed the library in a program, and leave out what it does not need | — | [`fridge_board`](../examples/fridge-board.md) |
 | <a id="st2"></a>Run the published node | [Published node](../features/published-node.md) | [`first_fleet`](../examples/first-fleet.md) |
 | <a id="st3"></a>`mycelium init`: a project to start from | [Init](../features/init.md) | [`first_fleet`](../examples/first-fleet.md) |
 | <a id="st4"></a>`mycelium doctor`: what a node enforces, before it starts | [Doctor](../features/doctor.md) | [`first_fleet`](../examples/first-fleet.md) |
@@ -20,7 +20,7 @@ example shows it on its own.
 
 | Capability | Feature page | Example |
 |---|---|---|
-| <a id="kv1"></a>Shared state that every node holds: the later write wins, and gaps repair themselves | [Gossip KV](../features/gossip-kv.md) | [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`conway`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv1"></a>Shared state that every node holds: the later write wins, and gaps repair themselves | [Gossip KV](../features/gossip-kv.md) | [`conway`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv2"></a>Entries that expire | — | [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv3"></a>A limit on the size of a write, refused by name | — | [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv4"></a>State that survives a restart | [Persistence](../features/persistence.md) | [`receipt_ladder`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
@@ -30,7 +30,7 @@ example shows it on its own.
 | <a id="kv8"></a>Schemas, and changing them | — | [`harvest_log`](../examples/harvest-log.md) |
 | <a id="kv9"></a>A manifest of the mesh | — | [`harvest_log`](../examples/harvest-log.md) |
 | <a id="kv10"></a>Who owns which keys, and how a stray write is noticed | — | — |
-| <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`hello_mesh`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
+| <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv12"></a>Noticing that a node has failed | [Failure detection (SWIM, local-health aware)](../features/failure-detector.md) | [`fridge_board`](../examples/fridge-board.md) |
 | <a id="kv13"></a>Nearest first | [Topology locality](../features/locality.md) | — |
 

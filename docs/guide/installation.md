@@ -5,7 +5,7 @@ choices over the same substrate, not different architecture layers.
 
 | Mode | What you deploy | First working path | Operations |
 |---|---|---|---|
-| Rust embed | Your application containing `GossipAgent` | [Integrator contract](building-on-mycelium.md), then `cargo run --example hello_mesh` from a source checkout | [Deployment](../operations/deployment.md) |
+| Rust embed | Your application containing `GossipAgent` | [Integrator contract](building-on-mycelium.md), then `cargo run --example hello_capability` from a source checkout | [Deployment](../operations/deployment.md) |
 | Python or TypeScript | Your application plus a Rust node exposing the HTTP gateway | [Language bridges](../develop/sdks-and-frameworks.md), [Python SDK](../../mycelium-py/README.md), [TypeScript SDK](../../mycelium-ts/README.md) | [Gateway TLS](../operations/gateway-tls.md) (the SDKs reach it with `scheme="https"` / `{ scheme: "https" }` — [bridges § TLS](../develop/sdks-and-frameworks.md#connect)), [readiness](../operate/before-go-live.md) |
 | Published binary or image | The released `mycelium` node (and `mycelium-stem`), downloaded or pulled — no Rust toolchain | [The download block below](#the-published-node), then an SDK README | [Deployment](../operations/deployment.md#get-the-node) |
 | Generic stem host | `mycelium-stem`, unit declarations and configured artifact/runtime dependencies | [Wasm host](../../mycelium-wasm-host/README.md), [co-op examples](../../examples/coop/README.md) | [Capability lifecycle](../operate/capability-lifecycle.md) |
@@ -24,7 +24,7 @@ For a reproducible example checkout:
 MYCELIUM_RELEASE_TAG="v2.46.0"   # a release anchor: moved by the release script with building-on-mycelium.md §1
 git clone --branch "$MYCELIUM_RELEASE_TAG" https://github.com/RichardTathata/mycelium.git
 cd mycelium
-cargo run --example hello_mesh
+cargo run --example hello_capability
 ```
 
 The tag you choose is a known baseline, not a claim that it is the latest release; the integrator contract carries the current one and is updated at each release. Record the actual commit

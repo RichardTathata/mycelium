@@ -4,8 +4,8 @@
 
 The [share state between nodes](../../docs/develop/sharing-state.md) convergence visual at scale: **256 agents**,
 each owning one cell of Conway's Life, share state purely by gossip KV while a wgpu compute
-shader renders the board. Demonstrates that Layer I convergence behaves identically whether 2
-agents share one value ([`hello_mesh`](../hello_mesh.rs)) or 256 agents share a live grid — and
+shader renders the board. Demonstrates that Layer I convergence behaves identically whether 3
+agents share one list ([`fridge_board`](../../docs/examples/fridge-board.md)) or 256 agents share a live grid — and
 that a render loop can treat the gossiped KV as its single source of truth.
 
 ## How to run

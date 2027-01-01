@@ -8,13 +8,13 @@
 # An example page names its capabilities in its front matter.
 
 [capability]
-ST1 = { chapter = 1, name = "Embed the library in a program, and leave out what it does not need", examples = ["hello_mesh", "fridge_board"] }
+ST1 = { chapter = 1, name = "Embed the library in a program, and leave out what it does not need", examples = ["fridge_board"] }
 ST2 = { chapter = 1, name = "Run the published node", features = ["published-node"], surfaces = ["bin:mycelium"], examples = ["first_fleet"] }
 ST3 = { chapter = 1, name = "`mycelium init`: a project to start from", features = ["init"], surfaces = ["cli:init"], examples = ["first_fleet"] }
 ST4 = { chapter = 1, name = "`mycelium doctor`: what a node enforces, before it starts", features = ["doctor"], surfaces = ["cli:doctor"], examples = ["first_fleet"] }
 ST5 = { chapter = 1, name = "`mycelium skills get fleet`: the guide for a coding agent", features = ["agent-guide"], surfaces = ["cli:skills"], examples = ["first_fleet"] }
 ST6 = { chapter = 1, name = "Choose what is built in", examples = ["operators_morning"] }
-KV1 = { chapter = 2, name = "Shared state that every node holds: the later write wins, and gaps repair themselves", features = ["gossip-kv"], surfaces = ["route:/gateway/kv", "route:/gateway/kv/keys", "py:get", "py:set", "py:delete", "py:keys", "py:scan_prefix", "ts:get", "ts:set", "ts:delete", "ts:keys", "ts:scanPrefix"], examples = ["hello_mesh", "conway", "fridge_board"] }
+KV1 = { chapter = 2, name = "Shared state that every node holds: the later write wins, and gaps repair themselves", features = ["gossip-kv"], surfaces = ["route:/gateway/kv", "route:/gateway/kv/keys", "py:get", "py:set", "py:delete", "py:keys", "py:scan_prefix", "ts:get", "ts:set", "ts:delete", "ts:keys", "ts:scanPrefix"], examples = ["conway", "fridge_board"] }
 KV2 = { chapter = 2, name = "Entries that expire", examples = ["fridge_board"] }
 KV3 = { chapter = 2, name = "A limit on the size of a write, refused by name", examples = ["fridge_board"] }
 KV4 = { chapter = 2, name = "State that survives a restart", features = ["persistence"], examples = ["receipt_ladder", "fridge_board", "pledge_receipts"] }
@@ -24,7 +24,7 @@ KV7 = { chapter = 2, name = "Logs that nodes append to and follow", features = [
 KV8 = { chapter = 2, name = "Schemas, and changing them", examples = ["harvest_log"] }
 KV9 = { chapter = 2, name = "A manifest of the mesh", examples = ["harvest_log"] }
 KV10 = { chapter = 2, name = "Who owns which keys, and how a stray write is noticed", examples = ["private_mesh"] }
-KV11 = { chapter = 2, name = "How nodes find each other", examples = ["three_node_demo", "hello_mesh", "fridge_board"] }
+KV11 = { chapter = 2, name = "How nodes find each other", examples = ["three_node_demo", "fridge_board"] }
 KV12 = { chapter = 2, name = "Noticing that a node has failed", features = ["failure-detector"], examples = ["fridge_board"] }
 KV13 = { chapter = 2, name = "Nearest first", features = ["locality"], examples = ["seed_exchange_calls"] }
 SG1 = { chapter = 3, name = "Signals to everyone, a group or one node", features = ["signal-mesh"], surfaces = ["route:/signals/{kind}"], examples = ["semantic_coordination", "ride_share_signals"] }

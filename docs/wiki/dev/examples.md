@@ -63,12 +63,10 @@ is [`examples-layer-matrix.html`](examples-layer-matrix.html).
 Layer explainers: gossip-KV [share state between nodes](../../develop/sharing-state.md) · signal-mesh
 [send an event to the nodes it concerns](../../develop/events-and-scopes.md) · consensus [agree where only one answer may stand](../../develop/agreeing.md).
 
-- **Starter ladder (zero-LLM, the junior-dev entry point).** `hello_mesh`
-  (`examples/hello_mesh.rs`, ~25 lines: two agents on loopback share a KV value by gossip) →
-  `hello_capability` (`examples/hello_capability.rs`, ~45 lines: one node advertises `math/double`
-  and serves it, another resolves it *by name* and calls it over RPC — broker-less discovery in one
-  file) → `llm_agent` (the richer, LLM-driven capability version). The README front-door leads with
-  `hello_mesh`; guide chapters 01–02 explain them. Added #142/#143.
+- **The five steps** (`docs/positioning.md` holds the text; the root README, the Developer hub and the example index repeat
+  it, and `check-positioning.sh` compares them): `first_fleet` from the published programs → `fridge_board` in a program of
+  one's own → `provisioning` → guide 20 with `authority_drain` → `what-is-proven.md`. `hello_capability` stays as the smallest
+  call by name; `fridge_board` took the place of `hello_mesh`.
 - **The v3 contracts axis' decisive demonstrations** (plan §12.1) — one per item, each a single
   file that walks its item's lifecycle and **ends by printing what it did not demonstrate**:
   `receipt_ladder` (the same write four ways — `set` · `set_with_receipt` · `set_requiring_sync` ·

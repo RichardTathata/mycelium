@@ -140,7 +140,6 @@ back.
   other. Later one loses power, and the others notice.
 - [Three stems install a service](../examples/first-stem-fleet.md#step-4): three nodes start with the address of one, and find
   each other.
-- [`hello_mesh`](../../examples/README.md#the-capability-matrix): the smallest fleet, two nodes.
 
 ## Reference
 
