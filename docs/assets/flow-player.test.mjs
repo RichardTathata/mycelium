@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as R from './viz/microgrid.js';
-import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget } from './flow-player.js';
+import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget, ownKey } from './flow-player.js';
 
 let failures = 0;
 function test(name, fn) {
@@ -164,6 +164,13 @@ test('a trace with no header is refused', () => {
 
 test('time going backwards is refused', () => {
   assert.throws(() => parseTrace('{"format":"mycelium-flow-trace","version":1}\n{"t":5}\n{"t":3}\n'), /backwards/);
+});
+
+test('the browser keeps its keys, and a link and a disclosure keep theirs', () => {
+  const on = (match) => ({ closest: (s) => (match && s.split(', ').includes(match) ? {} : null) });
+  assert.ok(ownKey({ target: on(null) }));
+  for (const k of ['altKey', 'ctrlKey', 'metaKey']) assert.ok(!ownKey({ target: on(null), [k]: true }), k);
+  for (const tag of ['a', 'summary']) assert.ok(!ownKey({ target: on(tag) }), tag);
 });
 
 test('the label names the commit', () => {

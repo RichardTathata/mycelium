@@ -171,6 +171,11 @@ function el(tag, attrs = {}, text) {
   return e;
 }
 
+/** Whether a key is the player's: not with Alt, Ctrl or Meta, which are the browser's, nor on a link or a disclosure. */
+export function ownKey(e) {
+  return !(e.altKey || e.ctrlKey || e.metaKey) && !(e.target.closest && e.target.closest('a, summary'));
+}
+
 export class FlowPlayer {
   constructor(root, trace, renderer) {
     this.root = root;
@@ -262,7 +267,7 @@ export class FlowPlayer {
   }
 
   onKey(e) {
-    if (e.target === this.selSpeed || e.target === this.scrub) return; // native keys there
+    if (!ownKey(e) || e.target === this.selSpeed || e.target === this.scrub) return; // native keys there
     if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); this.playing ? this.pause() : this.play(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.pause(); this.seek(this.index - 1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.pause(); this.advanceTo(this.index + 1); }
@@ -498,7 +503,7 @@ export class ScenePlayer {
   }
 
   onKey(e) {
-    if (e.target === this.selSpeed || e.target === this.scrub) return;
+    if (!ownKey(e) || e.target === this.selSpeed || e.target === this.scrub) return;
     const n = this.tl.model.steps.length;
     if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); this.playing ? this.pause(true) : this.play(true); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.stepBy(-1); }
@@ -721,6 +726,13 @@ if (typeof document !== 'undefined') document.addEventListener('click', (e) => {
   const id = stepLinkTarget(a.href || a.getAttribute('href') || '', location.href);
   if (jumpTo(Number(a.dataset.flowStep), id)) e.preventDefault();
 });
+
+// Before printing, the text of every step opens; afterwards it is as the reader had it.
+if (typeof window !== 'undefined') {
+  let closed = [];
+  window.addEventListener('beforeprint', () => { closed = [...document.querySelectorAll('.flow-player__text:not([open])')]; for (const d of closed) d.open = true; });
+  window.addEventListener('afterprint', () => { for (const d of closed) d.open = false; closed = []; });
+}
 
 // Material's instant navigation swaps the page without reloading scripts; document$ fires per page.
 if (typeof document === 'undefined') {

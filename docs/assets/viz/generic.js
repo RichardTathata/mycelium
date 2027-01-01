@@ -79,6 +79,12 @@ export function prepare(trace) {
   const { header } = trace;
   const fail = (m) => { throw new SceneError(m); };
   if (!Array.isArray(header.components) || !header.components.length) fail('the header has no components');
+  // One line each: these go into the figure's source and into attributes.
+  const line = (v, where) => { if (v !== undefined && (typeof v !== 'string' || /[\r\n]/.test(v))) fail(`${where} is not one line of text`); };
+  for (const k of ['title', 'descr']) line(header[k], `the header's ${k}`);
+  for (const x of [...(header.components || []), ...(header.groups || []), ...(header.domains || [])]) line(x.label, `the label of ${x.id}`);
+  for (const s of header.steps || []) line(s.label, `the label of step ${s.n}`);
+  for (const e of trace.events) for (const k of ['label', 'reason', 'rule']) line(e[k], `event seq ${e.seq}: ${k}`);
   const comps = new Map();
   for (const c of header.components) {
     if (typeof c.id !== 'string' || !c.id) fail('a component has no id');
@@ -93,6 +99,7 @@ export function prepare(trace) {
   const groups = new Map();
   for (const g of header.groups || []) {
     if (comps.has(g.id) || groups.has(g.id)) fail(`group ${g.id} reuses an id`);
+    if (g.layer !== undefined && !LAYERS.includes(g.layer)) fail(`group ${g.id}: layer ${JSON.stringify(g.layer)} is not a colour token`);
     if (!Array.isArray(g.members) || !g.members.every((m) => comps.has(m))) fail(`group ${g.id}: a member is not a component`);
     for (const d of g.decorations || []) {
       checkDeco(d.deco, d, `group ${g.id}`, null);
