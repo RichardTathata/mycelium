@@ -100,10 +100,10 @@ SE11 = { chapter = 7, name = "Credentials added on the way out", features = ["cr
 SE12 = { chapter = 7, name = "Agents that reach nothing but their gateway", features = ["confined-fleet"], examples = ["confined_fleet_node", "egress_guard"] }
 SE13 = { chapter = 7, name = "Roles, and who may use a capability", examples = ["identity_one_record", "private_mesh"] }
 SE14 = { chapter = 7, name = "Key exchange that also resists a quantum computer", examples = ["private_mesh"] }
-SE15 = { chapter = 7, name = "Calls between separate organisations", features = ["federation"], surfaces = ["route:/gateway/federation/*", "py:federation", "ts:federation"], examples = ["federated_domains", "foodbank_federation"] }
+SE15 = { chapter = 7, name = "Calls between separate organisations", features = ["federation"], surfaces = ["route:/gateway/federation/*", "py:federation", "ts:federation"], examples = ["foodbank_federation"] }
 SE16 = { chapter = 7, name = "Trust that does not pass through a third party", examples = ["federation_trust_is_not_transitive", "foodbank_federation"] }
-SE17 = { chapter = 7, name = "AgentFacts: what an organisation says in public about its agents", features = ["agentfacts"], examples = ["federation_facts", "foodbank_federation"] }
-SE18 = { chapter = 7, name = "The profile for several organisations", features = ["multi-domain-profile"], examples = ["foodbank_federation"] }
+SE17 = { chapter = 7, name = "AgentFacts: what an organisation says in public about its agents", features = ["agentfacts"], examples = ["federation_facts"] }
+SE18 = { chapter = 7, name = "The profile for several organisations", features = ["multi-domain-profile"], without_example = "the project `two-domains`, which `mycelium init` writes, runs four nodes under it; it is a project of its own, not an example" }
 SE19 = { chapter = 7, name = "Records checked against their owner's signature when read", examples = ["private_mesh"] }
 OP1 = { chapter = 8, name = "Metrics, traces and health", features = ["metrics-and-tracing"], surfaces = ["route:/stats", "route:/metrics", "route:/health", "route:/ready", "py:health", "py:stats", "py:node_id", "ts:health", "ts:stats", "ts:nodeId"], examples = ["observed_fleet", "operators_morning"] }
 OP2 = { chapter = 8, name = "The Ops Console", features = ["ops-console"], examples = ["ops_console", "operators_morning"] }
@@ -120,7 +120,7 @@ AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["au
 AU2 = { chapter = 9, name = "Every rule, and the trace of what each decided", features = ["rule-catalogue-and-decision-trace"], surfaces = ["cli:rules", "cli:explain"], examples = ["why_not_installed"] }
 AU3 = { chapter = 9, name = "Replaying a recorded run", features = ["replay"], examples = ["replay_a_bundle"] }
 AU4 = { chapter = 9, name = "Looking up one decision and its evidence", surfaces = ["route:/gateway/records/*", "route:/gateway/transparency", "route:/gateway/explain"], without_example = "no example asks these routes yet; `why_not_installed` reads a trace on its own host" }
-AU5 = { chapter = 9, name = "What is proven, and the model of the consensus", examples = ["replay_a_bundle"] }
+AU5 = { chapter = 9, name = "What is proven, and the model of the consensus", without_example = "it is a page and a job of CI, not something a program shows" }
 AU6 = { chapter = 9, name = "The comparisons behind the papers", without_example = "research programs, run from the research guide" }
 EX1 = { chapter = 10, name = "The tuple space: a queue with stages", features = ["tuple-space"], surfaces = ["route:/gateway/tuple/*"], examples = ["llm_pipeline", "redistribution"] }
 EX2 = { chapter = 10, name = "The blackboard: facts that many read and one uses", features = ["blackboard"], surfaces = ["route:/gateway/bb/*"], examples = ["microgrid"] }
@@ -152,7 +152,6 @@ kitchen_budgets = "the kitchen's limits on its models; takes in control_envelope
 private_mesh = "two sites and one certificate authority; takes in identity_one_record"
 member_portal = "the co-op's member portal"
 egress_guard = "agents that may call one supplier"
-foodbank_federation = "two organisations work together; takes in the three federation examples"
 operators_morning = "an operator's first hour; takes in observed_fleet"
 seed_knowledge = "seed-saving knowledge; takes in knowledge_layer"
 local_models = "models on the kitchen's own machine; takes in ollama_serve, openai_serve"

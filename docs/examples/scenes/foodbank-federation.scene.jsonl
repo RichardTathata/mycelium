@@ -1,0 +1,16 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Two organisations, one service between them","descr":"The food bank shows the kitchen the one service it may use, and books a delivery for it. A friend of the kitchen is a stranger to the bank. Another gateway at the bank's address is asked nothing. When the bank ends the link, the next call is refused.","patterns":["P23"],"anchors":["src/rules.rs","src/federation/call.rs","src/federation/client.rs","examples/foodbank_federation.rs"],"example":"foodbank_federation","duration_ms":14350,"components":[{"id":"k","kind":"client","label":"kitchen","layer":"gateway","x":0.12,"y":0.3,"x2":0.22,"y2":0.12},{"id":"c","kind":"client","label":"garden club","layer":"gateway","x":0.12,"y":0.8,"x2":0.78,"y2":0.12},{"id":"g","kind":"gateway","label":"bank's gateway","layer":"gateway","x":0.5,"y":0.3,"x2":0.3,"y2":0.5},{"id":"o","kind":"gateway","label":"somebody else","layer":"gateway","x":0.5,"y":0.8,"x2":0.8,"y2":0.5},{"id":"b","kind":"provider","label":"bank's office","layer":"IV","x":0.86,"y":0.3,"x2":0.3,"y2":0.86}],"domains":[{"id":"db","label":"the food bank's fleet","members":["g","b"]}],"edges":[{"id":"k-g","from":"k","to":"g"},{"id":"g-b","from":"g","to":"b"},{"id":"c-g","from":"c","to":"g"},{"id":"k-o","from":"k","to":"o"}],"steps":[{"n":1,"label":"shown","t":0,"at":"g","alt":"The kitchen asks what there is. The bank's gateway knows its key and shows it one service. It does not say that there are others."},{"n":2,"label":"booked","t":2950,"at":"b","alt":"The kitchen books a delivery. The credential is made for this call and this bank, and the office is told which partner asks."},{"n":3,"label":"a stranger","t":7550,"at":"c","alt":"The garden club is a friend of the kitchen. The bank has no key of it, so it is a stranger here."},{"n":4,"label":"not them","t":9650,"at":"o","alt":"Somebody else answers at the address. Its key is not the one the bank handed over, so the kitchen ends the connection and asks nothing."},{"n":5,"label":"the end","t":11750,"at":"g","alt":"The bank takes the kitchen off its list. The next call is refused at the gateway."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"k","to":"g"}
+{"t":1000,"seq":3,"ev":"msg","kind":"receipt","from":"g","to":"k","label":"delivery/book"}
+{"t":2950,"seq":4,"ev":"step","n":2}
+{"t":3100,"seq":5,"ev":"msg","kind":"call","from":"k","to":"g","label":"delivery/book"}
+{"t":3950,"seq":6,"ev":"msg","kind":"call","from":"g","to":"b"}
+{"t":4800,"seq":7,"ev":"msg","kind":"receipt","from":"b","to":"g"}
+{"t":5600,"seq":8,"ev":"msg","kind":"receipt","from":"g","to":"k","label":"booked"}
+{"t":7550,"seq":9,"ev":"step","n":3}
+{"t":7700,"seq":10,"ev":"msg","kind":"call","from":"c","to":"g","outcome":"refused","reason":"UnknownDomain"}
+{"t":9650,"seq":11,"ev":"step","n":4}
+{"t":9800,"seq":12,"ev":"msg","kind":"call","from":"k","to":"o","outcome":"refused","reason":"PinMismatch"}
+{"t":11750,"seq":13,"ev":"step","n":5}
+{"t":11900,"seq":14,"ev":"state","on":"g","set":{"value":"link ended"}}
+{"t":12400,"seq":15,"ev":"msg","kind":"call","from":"k","to":"g","outcome":"refused","reason":"UnknownDomain"}

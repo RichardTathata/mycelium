@@ -344,10 +344,10 @@ domain, or one minted for another export, is refused *at the partner's gateway* 
 Run it:
 
 ```bash
-cargo run --example federated_domains --features tls
+cargo run --example foodbank_federation --features tls,a2a
 ```
 
-The example walks the whole lifecycle and prints what each step decided *and why*.
+[A food bank and a kitchen](../examples/foodbank-federation.md) goes through it step by step.
 
 ### Three domains — the question two cannot ask
 
@@ -401,8 +401,7 @@ compose** (gamma is refused at alpha's auth layer before any catalogue is comput
 hold is **not re-exported** by holding it, a catalogue is filtered *per asker* with three askers to
 tell apart, non-merger holds **pairwise** over all three meshes, and a hub's slots are per partner
 so a busy neighbour is not a denial of service on everyone else. Streaming under a
-credential is refused (federated calls are unary); `examples/federated_domains.rs` still runs the
-lifecycle in one process and says so. The invocation edge **is A2A** (D5) with domain-bound origin
+credential is refused (federated calls are unary). The invocation edge **is A2A** (D5) with domain-bound origin
 credentials — not a second call protocol, because two invocation edges with different auth models is
 the drift v2.4.1 and v2.4.2 were spent removing.
 

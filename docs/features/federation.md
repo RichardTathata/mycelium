@@ -47,14 +47,11 @@ published node mounts neither `/a2a` nor an edge.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`federated_domains`](../../examples/README.md#the-capability-matrix): the lifecycle in one process — descriptors,
-trust, the filtered catalogue, a call, the same credential at another domain, a revocation. CI runs it, and
-[`federation_trust_is_not_transitive`](../../examples/README.md#the-capability-matrix). The second panics on any wrong
-outcome — trust arriving through a third domain, a grant re-exported, a credential spent at a domain it was not made
-for — so CI fails if it breaks; [`federated_domains`](../../examples/README.md#the-capability-matrix)
-prints each decision and asserts none, so its checks are the tests, `three_domains_compose_without_trust_composing` in
-[`src/lib_tests.rs`](../../src/lib_tests.rs) among them. The two-mesh Docker suite,
+[`foodbank_federation`](../../examples/README.md#the-capability-matrix) in the [example index](../../examples/README.md#the-capability-matrix), which is
+[a food bank and a kitchen](../examples/foodbank-federation.md): one service for one partner over pinned HTTPS, a stranger, a
+wrong key at the address, and the end of the link. [`federation_trust_is_not_transitive`](../../examples/README.md#the-capability-matrix)
+asks what a third domain changes: trust does not arrive through a partner, a grant is not passed on, and a credential is good
+only at the domain it was made for. CI runs both, and each stops with an error on a wrong outcome. The two-mesh Docker suite,
 `make test-federation`, cuts the link at the network layer and asserts the meshes never merge.
 
 ## What it guarantees, and what it does not

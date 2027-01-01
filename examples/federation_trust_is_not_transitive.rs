@@ -6,8 +6,8 @@
 //!
 //! # The claim this exists to make checkable
 //!
-//! [`federated_domains`](federated_domains.rs) tells the two-domain story: identity, a filtered
-//! catalogue, an authenticated call, budgets, revocation. Two domains cannot ask the question that
+//! [`foodbank_federation`](foodbank_federation.rs) tells the two-domain story: identity, a filtered
+//! catalogue, an authenticated call, the end of the link. Two domains cannot ask the question that
 //! matters most once a federation is real, because it needs a **third**:
 //!
 //! > Alpha trusts Beta. Beta trusts Gamma. **Does Alpha trust Gamma?**

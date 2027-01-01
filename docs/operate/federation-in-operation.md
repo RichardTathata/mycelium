@@ -160,7 +160,7 @@ Both sides run the same major release. Agree on a time, since the link is down f
 ## Examples that show this
 
 - [The index](../../examples/README.md#the-capability-matrix): `federation_trust_is_not_transitive` is the program above, with three
-  domains. `federated_domains` goes from the first key to the end of the link.
+  domains. [A food bank and a kitchen](../examples/foodbank-federation.md) goes from the first key to the end of the link.
 - [`two-domains`](../../templates/two-domains/README.md): a project with two fleets that call each other, ready to change.
 
 ## Reference

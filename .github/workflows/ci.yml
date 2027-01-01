@@ -322,7 +322,7 @@ jobs:
       # reader's checkpoint, and each verdict asserted — including `Unknown` for a missing record and for
       # a reader with no checkpoint, the cases where "unknown is never eligible" is the whole point.
       - run: scripts/example-case.sh cargo run --example strict_eligibility --features tls
-      - run: scripts/example-case.sh cargo run --example federated_domains --features tls
+      - run: scripts/example-case.sh cargo run --example foodbank_federation --features tls,a2a
       # The third domain: the question two domains cannot ask. Each act asserts, so "trust does
       # not compose" stays a property rather than a paragraph.
       - run: scripts/example-case.sh cargo run --example federation_trust_is_not_transitive --features tls

@@ -276,7 +276,7 @@ invariant, and it is why there is deliberately no `federation/` key prefix. Agai
 trust is the reader's decision and nothing is granted. They are one model, not two: a domain
 descriptor's public subset is serialised as an AgentFacts profile through the existing serialiser,
 so there is no second well-known document. → [17 · Federation](17-federation.md),
-[`federated_domains`](../../examples/federated_domains.rs).
+[`foodbank_federation`](../examples/foodbank-federation.md).
 
 **Announcement · offer · award · report · assessment (the contract net).** Five records, one
 mechanism each. The **award** is the one to understand: it is a *receipt-bearing operation*, never a
@@ -523,7 +523,7 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 | <a id="strict-eligibility"></a>Strict eligibility · coverage · `Unknown` | native | a verdict per configured incumbency rule (consecutive terms · cumulative tenure · cooling-off) from a `TermHistory` whose coverage was verified from chained terms; `Unknown` is never eligible; `ready` = the handover journal read **and** every rule decided in favour | guide [21](21-mandates.md) § Eligibility · `strict_eligibility` |
 | <a id="egress-allow-list"></a>Egress allow-list | native | a **hostname** list each node enforces on the substrate's own outbound calls — the first URL and every redirect hop (≤ 5, never https → http); an object store on the endpoint it dials; names, not addresses | `operations/crown-jewel.md` § 2 |
 | <a id="allocated-right"></a>Allocated right | native | exclusive units in a node-local fsynced journal, never gossiped and never reclaimed because a holder went quiet (contracts axis item 4) | `design/adaptive-stability.md` |
-| <a id="domain"></a>Domain | native | one independently admitted mesh; federation exports *services* between domains and never joins the transports | `federated_domains` |
+| <a id="domain"></a>Domain | native | one independently admitted mesh; federation exports *services* between domains and never joins the transports | [`foodbank_federation`](../examples/foodbank-federation.md) |
 | <a id="award"></a>Award | native | the contract net's accepted offer — a receipt-bearing operation, one per requirement, a second is refused | `redistribution_cn` |
 | <a id="indeterminate"></a>`Indeterminate` | native | authority could not be **established** — never a permit, and never the same as a deny | `design/action-envelope-ae0.md` |
 | <a id="no-control-plane"></a>"No control plane" | definition | *Control decisions live in participating nodes: enabled governors and provisioners act locally, subject to configured consensus and resource-side authority checks. No separate Mycelium control-plane service is required.* — no *separate* service to run, not the absence of control | `positioning.md` |

@@ -131,8 +131,8 @@ example shows it on its own.
 | <a id="se12"></a>Agents that reach nothing but their gateway | [Confined fleet (agent pods reach only their gateway)](../features/confined-fleet.md) | [`confined_fleet_node`](../../examples/README.md#the-capability-matrix) |
 | <a id="se13"></a>Roles, and who may use a capability | — | [`identity_one_record`](../../examples/README.md#the-capability-matrix) |
 | <a id="se14"></a>Key exchange that also resists a quantum computer | — | — |
-| <a id="se15"></a>Calls between separate organisations | [Federated domains](../features/federation.md) | [`federated_domains`](../../examples/README.md#the-capability-matrix) |
-| <a id="se16"></a>Trust that does not pass through a third party | — | [`federation_trust_is_not_transitive`](../../examples/README.md#the-capability-matrix) |
+| <a id="se15"></a>Calls between separate organisations | [Federated domains](../features/federation.md) | [`foodbank_federation`](../examples/foodbank-federation.md) |
+| <a id="se16"></a>Trust that does not pass through a third party | — | [`federation_trust_is_not_transitive`](../../examples/README.md#the-capability-matrix), [`foodbank_federation`](../examples/foodbank-federation.md) |
 | <a id="se17"></a>AgentFacts: what an organisation says in public about its agents | [AgentFacts (public discovery across domains)](../features/agentfacts.md) | [`federation_facts`](../../examples/README.md#the-capability-matrix) |
 | <a id="se18"></a>The profile for several organisations | [The multi-domain profile](../features/multi-domain-profile.md) | — |
 | <a id="se19"></a>Records checked against their owner's signature when read | — | — |
@@ -159,9 +159,9 @@ example shows it on its own.
 |---|---|---|
 | <a id="au1"></a>The audit trail, and exporting it | [Audit trail and audit export](../features/audit-trail.md) | [`auditor_questions`](../../examples/README.md#the-capability-matrix) |
 | <a id="au2"></a>Every rule, and the trace of what each decided | [Rule catalogue and decision trace](../features/rule-catalogue-and-decision-trace.md) | [`why_not_installed`](../examples/why-not-installed.md) |
-| <a id="au3"></a>Replaying a recorded run | [Replay bundles](../features/replay.md) | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |
+| <a id="au3"></a>Replaying a recorded run | [Replay bundles](../features/replay.md) | [`replay_a_bundle`](../examples/replay-a-bundle.md) |
 | <a id="au4"></a>Looking up one decision and its evidence | — | — |
-| <a id="au5"></a>What is proven, and the model of the consensus | — | [`replay_a_bundle`](../../examples/README.md#the-capability-matrix) |
+| <a id="au5"></a>What is proven, and the model of the consensus | — | — |
 | <a id="au6"></a>The comparisons behind the papers | — | — |
 
 ## 10. Extend

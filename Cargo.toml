@@ -255,10 +255,10 @@ required-features = ["gateway", "test-util"]
 
 
 [[example]]
-name              = "federated_domains"
-path              = "examples/federated_domains.rs"
-# The whole item-2 contract needs signature verification.
-required-features = ["tls"]
+name              = "foodbank_federation"
+path              = "examples/foodbank_federation.rs"
+# Signatures and pinned HTTPS need `tls`; the call between organisations travels over `/a2a`.
+required-features = ["tls", "a2a"]
 
 [[example]]
 name              = "federation_node"

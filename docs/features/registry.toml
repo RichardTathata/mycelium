@@ -607,7 +607,7 @@ plans = ["docs/plans/adopter-surface.md Y7", "docs/plans/adopter-surface.md D25"
 [[feature]]
 name = "Federated domains"
 page = "federation.md"
-example = "federated_domains"
+example = "foodbank_federation"
 ids = ["concept:domain"]
 plans = ["docs/plans/post-quantum.md PQ1"]
 

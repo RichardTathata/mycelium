@@ -71,13 +71,13 @@ Every step is a run doc that follows the **tutorial contract** at the end of thi
 | **Integrate an existing application** | a [Python](a2a_langchain/README.md) or [TypeScript](../mycelium-ts/README.md) client, or [`hello_mesh`](../docs/develop/sharing-state.md) in Rust → your tool through MCP or A2A ([`two_doors`](../docs/examples/two-doors.md)) → the authority check refusing a call | one customer function runs through a named, observable boundary, and one refused call proves the boundary is there |
 | **Demonstrate adaptive operations** | [`provisioning_viz`](coop/README.md) → kill the active node → recovery → [`diagnostics`](coop/README.md) | recovery *and* the evidence of its limits, on one screen |
 | **Demonstrate governed autonomy** | [`procurement_authority`](coop/README.md) → a real gateway with an evaluator ([`two_doors`](../docs/examples/two-doors.md)) → resource-side enforcement ([`authority_drain`](../docs/design/authority-at-execution.md)) → the effect refused where it commits ([`composed_commit`](../docs/design/composed-effect.md)) → the consumer's evidence | permission, execution and outcome visibly distinguished; a bypass evidenced |
-| **Operate across organisations** | [`federated_domains`](../docs/guide/17-federation.md) → disconnect → reconnect → revoke → [`federation_trust_is_not_transitive`](../docs/guide/17-federation.md) | independent domains stay independent, and a revoked partner stays revoked |
+| **Operate across organisations** | [`foodbank_federation`](../docs/examples/foodbank-federation.md) → [`federation_trust_is_not_transitive`](../docs/guide/17-federation.md) | independent domains stay independent, and a revoked partner stays revoked |
 
 **By outcome** (the matrix's layer dots say *what a demo exercises*; these say *what it shows*):
 **recovery** — `provisioning`, `reheal_deploy`, `rotation`, `diagnostics`, `curator_handover` ·
 **authority** — `procurement_authority`, `two_doors`, `authority_drain`, `composed_commit`,
 `coordinator_by_accretion` · **evidence** — `procurement_authority` (acts 5–6), `card_feed`, `auditor_questions`,
-`receipt_ladder`, `replay_a_bundle` · **domain isolation** — `federated_domains`,
+`receipt_ladder`, `replay_a_bundle` · **domain isolation** — `foodbank_federation`,
 `federation_trust_is_not_transitive`, `federation_facts`. A demo that is all-· in the matrix
 (`replay_a_bundle`, `curator_handover`) is not exercising *nothing*; it is exercising a contract that
 cuts across the layers, which is what these tags are for.
@@ -149,12 +149,12 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`observed_fleet`](ops_console/README.md#how-to-run) · [src](observed_fleet.rs) | ● | · | · | ● | Adv | Web | · | · | ● | ✓ | · |
 | **The v3 contracts axis** — one decisive demonstration per item | | | | | | | | | | | |
 | [`receipt_ladder`](../docs/guide/18-contracts-and-receipts.md#run-the-ladder) · [src](receipt_ladder.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
-| [`replay_a_bundle`](../docs/guide/19-replay-and-simulation.md#run-it) · [src](../mycelium-sim/examples/replay_a_bundle.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
+| [`replay_a_bundle`](../docs/examples/replay-a-bundle.md) · [src](../mycelium-sim/examples/replay_a_bundle.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`curator_handover`](../docs/examples/curator-handover.md) · [src](../mycelium-wiki/examples/curator_handover.rs) | · | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`strict_eligibility`](../docs/examples/strict-eligibility.md) · [src](strict_eligibility.rs) | ○ | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`control_envelope_viz`](../docs/operate/stability-and-control.md#examples-that-show-this) · [src](control_envelope_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
 | [`knowledge_layer`](../docs/design/knowledge-layer.md#7-what-lands-next) · [src](knowledge_layer.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
-| [`federated_domains`](../docs/guide/17-federation.md#encrypting-the-link-the-pin-is-the-anchor) · [src](federated_domains.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`foodbank_federation`](../docs/examples/foodbank-federation.md) · [src](foodbank_federation.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`procurement_authority`](../docs/examples/procurement-authority.md) · [src](coop/src/bin/procurement_authority.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`card_feed`](../docs/examples/card-feed.md) · [src](coop/src/bin/card_feed.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`two_doors`](../docs/examples/two-doors.md) · [src](two_doors.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | [✓](units/two_doors/) |

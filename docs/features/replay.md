@@ -35,9 +35,9 @@ in `mycelium-sim`). Without it the seams compile to the calls they replaced.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`replay_a_bundle`](../../examples/README.md#the-capability-matrix): a bundle recorded and replayed, and a changed
-build caught at its first departure. CI runs it, and CI also records the co-op fleet through the node binary's
+[`replay_a_bundle`](../../examples/README.md#the-capability-matrix) in the [example index](../../examples/README.md#the-capability-matrix), which is
+[play an evening again](../examples/replay-a-bundle.md): a bundle recorded and replayed, and a mistake in the code caught at
+the first decision it changes. CI runs it, and CI also records the co-op fleet through the node binary's
 `test --faults replay` and replays it decision for decision.
 
 ## What it guarantees, and what it does not
