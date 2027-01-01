@@ -36,6 +36,8 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+/// So many of the messages that wait are read before a look that may open the store: a flood of them does not put it off.
+const MOST_WAITING: usize = 64;
 /// How long a store that stops goes on sending what its mirrors lack.
 pub const STOP_MS: u64 = 2_000;
 /// After another node is heard, its other entries get this long to arrive before the view is read.
@@ -240,6 +242,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             old: HashMap::new(),
             _only: only,
             linked: HashSet::new(),
+            look_now: false,
             requests: HashMap::new(),
             next_token: 0,
             events: events.clone(),
@@ -428,6 +431,8 @@ struct Task<B: Stored> {
     look: Duration,
     /// Nodes to which this task keeps a direct link: a message that is relayed may come too late for its answer.
     linked: HashSet<NodeId>,
+    /// The machine asked for a look.
+    look_now: bool,
     /// Requests that have no answer yet.
     requests: HashMap<u64, RpcRequest>,
     next_token: u64,
@@ -471,6 +476,16 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
                     }
                     break;
                 }
+            }
+            if std::mem::take(&mut self.look_now) && leave_by.is_none() {
+                // what has come and was not read yet: one of them may say that it serves
+                for _ in 0..MOST_WAITING {
+                    let waits = tokio::select! { biased; request = requests.recv() => request, _ = std::future::ready(()) => None };
+                    let Some(request) = waits else { break };
+                    self.request(request).await;
+                }
+                self.look(&heard).await;
+                continue;
             }
             hearing = hearing && self.machine.look_at_ms().is_some();
             let due = leave_by.map(|by| by.min(now_ms() + STEP_MS)).or(extra.filter(|_| hearing));
@@ -618,6 +633,7 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
                     }
                 }
                 Effect::Advertise => self.says.claim(&self.claim),
+                Effect::Look => self.look_now = true,
                 Effect::Doors(doors) => {
                     self.companion.doors(&self.store.0, &doors);
                     self.doors.send_replace(doors);

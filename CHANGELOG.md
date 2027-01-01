@@ -180,7 +180,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
   mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
   whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
-  by step against a model of the design (`mycelium-model`).
+  by step against a model of the design (`mycelium-model`). A store that fills opens in a look alone, and never
+  at a message: another may have begun to serve since it asked.
 
 - **`item_ledger::driver`** (2026-12-27, #1176, #1181): runs a companion's store on a live node: it advertises the store's state
   under `{name}.{life}.store`, talks to the other nodes, opens and shuts the doors for callers, and keeps the log. A primary
