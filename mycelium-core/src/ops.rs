@@ -220,9 +220,12 @@ fn process_record_holds(ctx: &CoreCtx, peer: &crate::node_id::NodeId, value: &By
     use crate::sig;
     let Some(tls) = ctx.tls.get() else { return true };
     if ctx.names.is_unread(peer, value) { return false; }
+    // Its key may be a moment behind its record: absent until then, and nothing is wrong with the record.
+    let keys = ctx.trusted_public_keys(peer);
+    if keys.is_empty() { return false; }
     let payload = crate::process::record_payload(peer.as_str(), name, started);
     let holds = signature.and_then(|s| sig::Signature::from_base64(s).ok())
-        .is_some_and(|s| sig::verify(&sig::domain::IDENTITY_PROCESS, tls.fleet(), &ctx.trusted_public_keys(peer), &payload, &s).is_ok());
+        .is_some_and(|s| sig::verify(&sig::domain::IDENTITY_PROCESS, tls.fleet(), &keys, &payload, &s).is_ok());
     if !holds { ctx.names.note_unread(peer, value.clone()); }
     holds
 }
@@ -260,15 +263,22 @@ fn link_stands(ctx: &CoreCtx, peer: &crate::node_id::NodeId) -> bool {
 /// **The process a call to `peer` names**, chosen before the call is signed: the one this node knows; or, where no direct link stands and the
 /// call may need relays, the peer's answer to a question, awaited `wait_ms` at most. Without either the call goes straight or not at all.
 pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms: u64) -> CallName {
+    // What can be said at once, before any clock is read: most calls end here, whether or not the name is known, and a recording holds the same
+    // for them either way.
+    let at_once = || match known_process(ctx, peer) {
+        _ if *peer == ctx.node_id => Some(CallName::StraightOnly),
+        Some(name) => Some(CallName::Process(name)),
+        None => link_stands(ctx, peer).then_some(CallName::StraightOnly),
+    };
+    if let Some(name) = at_once() { return name; }
     let started = crate::sim_seam::mono_now_ns();
     loop {
-        if *peer == ctx.node_id { return CallName::StraightOnly; }
-        if let Some(name) = known_process(ctx, peer) { return CallName::Process(name); }
         let waited = u64::try_from(crate::sim_seam::mono_since(started).as_millis()).unwrap_or(u64::MAX);
-        if link_stands(ctx, peer) || waited >= wait_ms { return CallName::StraightOnly; }
+        if waited >= wait_ms { return CallName::StraightOnly; }
         ask_process(ctx, peer);
         // The answer, the record or a link: whichever is there first is seen at the next look.
         crate::sim_seam::sleep_ms("process/name", (wait_ms - waited).clamp(1, 10)).await;
+        if let Some(name) = at_once() { return name; }
     }
 }
 

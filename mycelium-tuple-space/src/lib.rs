@@ -209,7 +209,7 @@ pub enum TupleError {
     Io(std::io::Error),
     Rpc(String),
     /// The primary restarted while the call was under way: **unknown**, its last process may have carried it out
-    /// ([`RpcError::CalleeRestarted`](mycelium::RpcError::CalleeRestarted)). `504 callee_restarted` over HTTP.
+    /// ([`RpcError::CalleeRestarted`]). `504 callee_restarted` over HTTP.
     CalleeRestarted,
     /// Refused at the take door (adopter-surface Y11): an exposure rule selected the take, and the action evaluator or
     /// the exposure gate refused it. Nothing was taken. Only [`take_in`](TupleSpace::take_in) and

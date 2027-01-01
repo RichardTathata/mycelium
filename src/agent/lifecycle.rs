@@ -1500,8 +1500,9 @@ impl GossipAgent {
                 if *srx.borrow() { return; }
                 // Already written by an advertisement, if one came first (#794's review, K2).
                 let _ = key;
-                super::gateway_caller::publish_caller_context_marker(&ctx);
+                // The name first: whoever chooses this node by its marker then knows which process a call is for.
                 super::gateway_caller::publish_process_name(&ctx);
+                super::gateway_caller::publish_caller_context_marker(&ctx);
                 // #802's review, M1: the marker now decides whether a gateway chooses this node at all, and any member
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
                 // store holds this node's value), so a tombstone hides the node for at most one period, not until a

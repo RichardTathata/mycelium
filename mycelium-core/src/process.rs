@@ -34,7 +34,7 @@ const KNOWN_MAX: usize = 16_384;
 
 /// How many questions are open at a time, one for each peer.
 const OPEN_MAX: usize = 256;
-/// How long a record that did not verify is not looked at again: the key of its node may still come.
+/// How long a record that did not verify is not looked at again: its node may have a newer key that is not here yet.
 #[cfg(feature = "tls")]
 const UNREAD_NS: u64 = 1_000_000_000;
 
