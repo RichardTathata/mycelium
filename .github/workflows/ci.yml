@@ -64,6 +64,8 @@ jobs:
       - run: python3 scripts/check-capabilities.py
       - run: python3 scripts/check-metrics.py
       - run: python3 scripts/test-check-metrics.py
+      - run: python3 scripts/check-configuration.py
+      - run: python3 scripts/test-check-configuration.py
       - run: python3 scripts/check-coverage-map.py --base HEAD^1 --summary
       - run: python3 scripts/check-scene-names.py
       - run: python3 scripts/test-check-scene-names.py
@@ -1880,6 +1882,7 @@ jobs:
           python3 scripts/test-check-feature-pages.py --list
           python3 scripts/test-check-no-history.py --list
           python3 scripts/test-check-metrics.py --list
+          python3 scripts/test-check-configuration.py --list
           python3 scripts/test-docs-site-gates.py --list
           python3 scripts/test-check-lock-order.py --list
           python3 scripts/test-check-identifiers.py --list

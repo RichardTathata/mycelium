@@ -256,7 +256,7 @@
 "docs/reference/agent-skills/fleet.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/capabilities.md" = { state = "refreshed", fate = "new" }
 "docs/reference/cli-json.md" = { state = "refreshed", fate = "kept" }
-"docs/reference/configuration.md" = { state = "old", fate = "kept" }
+"docs/reference/configuration.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/oid-arcs.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/signatures.md" = { state = "old", fate = "kept" }
 "docs/reference/skillrunner.html" = { state = "old", fate = "kept" }

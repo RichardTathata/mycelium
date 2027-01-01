@@ -126,7 +126,7 @@ A second connection to a node, for what must not wait, such as a cancel. What go
 | `gossip_local_write_slow_waits_total` | Writes that waited longer than a second. The same `wait`, without `wal_queue` | the same, earlier |
 | `gossip_wal_wait_timeouts_behind_snapshot_total` | Of the first, those during a snapshot | the store is large: raise `wal_ack_timeout_ms` ([how far](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)) |
 | `gossip_wal_inbound_in_flight` | Gauge. Entries from others that are not yet in the log | stays above 0: the disk is too slow. While it is, this node confirms to nobody that it has written |
-| `gossip_wal_inbound_lead_waits_total` | With `sync_mode = "flush"`: receiving waited for the disk | rises steadily: the same |
+| `gossip_wal_inbound_lead_waits_total` | With `sync_mode = "Flush"`: receiving waited for the disk | rises steadily: the same |
 | `gossip_wal_syncs_total` | Times the disk was told to write at once | |
 | `gossip_wal_batches_total`, `gossip_wal_batch_appends_total` | Groups of writes, and writes in them | the second divided by the first is how many share one |
 | `gossip_dir_syncs_passed_over_total` | Directories above the data that this system cannot make safe | look in the log which one. If your data is in it, a power cut can lose the file |
