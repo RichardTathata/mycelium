@@ -71,7 +71,7 @@ nav:
           - Service calls: docs/develop/service-calls.md
           - Coordinate by meaning: docs/guide/11-semantic-coordination.md
       - Agree and share work:
-          - Consensus: docs/guide/04-consensus.md
+          - Agreement: docs/develop/agreeing.md
           - Pipelines: docs/guide/07-pipelines.md
           - Commitments: docs/guide/24-commitments.md
           - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
@@ -108,15 +108,17 @@ nav:
       - Run a fleet: docs/operate/README.md
       - The operations runbooks: docs/operations/README.md
       - Bring it up:
+          - How a fleet runs: docs/operate/how-a-fleet-runs.md
+          - Get a node and start it: docs/operate/get-and-start-a-node.md
+          - Membership and topology: docs/operate/membership-and-topology.md
           - Deployment: docs/operations/deployment.md
           - Before go-live: docs/operations/production-readiness.md
           - Kubernetes: deploy/kubernetes/README.md
           - Terraform: deploy/terraform/README.md
-          - Topology: docs/guide/13-cluster-topology.md
           - Artifacts: docs/operations/artifacts.md
           - Companions: docs/operations/companions.md
       - Watch and repair:
-          - Observability: docs/operations/observability.md
+          - Watching the fleet: docs/operate/watching-the-fleet.md
           - Metrics: docs/operations/metrics.md
           - Diagnostics: docs/operations/diagnostics.md
           - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
