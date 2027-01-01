@@ -93,20 +93,30 @@ async fn a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires() {
     let demand = caps.watch_demand(filter.clone());
     assert!(matches!(events.recv().await, Some(CapabilityEvent::Added { .. })));
     assert_eq!(demand.borrow().demanding_nodes, vec![demander.clone()]);
-    // Refresh every 150 ms for 1.2 s — twice the lifetime: nothing is removed.
-    for _ in 0..8 {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+    // Refreshed every 150 ms for 1.2 s, twice the lifetime: nothing is removed. A machine that holds a refresh for most of a lifetime lets
+    // the entry end, rightly, so the rounds go on until one had no such gap.
+    let by = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
         seed(&agent, &p, 200);
         assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
+        assert!(until(|| caps.resolve(&filter).len() == 1 && demand.borrow().demanding_nodes.len() == 1, Duration::from_secs(20)).await);
+        while events.try_recv().is_ok() {}
+        let (mut last, mut gap) = (tokio::time::Instant::now(), Duration::ZERO);
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            seed(&agent, &p, 200);
+            assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
+            gap = gap.max(last.elapsed());
+            last = tokio::time::Instant::now();
+        }
+        let removed = std::iter::from_fn(|| events.try_recv().ok()).find(|e| matches!(e, CapabilityEvent::Removed { .. }));
+        let demands = demand.borrow().demanding_nodes == vec![demander.clone()];
+        if removed.is_none() && demands { break; }
+        assert!(gap > Duration::from_millis(400), "refreshed within {gap:?}, and reported gone: {removed:?}, still demanded {demands}");
+        assert!(tokio::time::Instant::now() < by, "no round without a gap");
     }
-    match events.try_recv() {
-        Err(_) => {}
-        Ok(CapabilityEvent::Added { .. }) => {} // a refresh of an unchanged value is not re-reported, but tolerate it
-        Ok(other) => panic!("a refreshed advertisement was reported gone: {other:?}"),
-    }
-    assert_eq!(demand.borrow().demanding_nodes, vec![demander.clone()], "a refreshed requirement still demands");
     // Quiet now.
-    let removed = tokio::time::timeout(Duration::from_millis(2_500), async {
+    let removed = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match events.recv().await {
                 Some(CapabilityEvent::Removed { node_id, .. }) => return node_id,
@@ -118,7 +128,7 @@ async fn a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires() {
     .await
     .expect("a quiet advertisement expires at the watch");
     assert_eq!(removed, p);
-    assert!(until(|| demand.borrow().demanding_nodes.is_empty(), Duration::from_secs(1)).await,
+    assert!(until(|| demand.borrow().demanding_nodes.is_empty(), Duration::from_secs(20)).await,
         "a quiet requirement leaves demand: {:?}", *demand.borrow());
     agent.shutdown().await;
 }
@@ -341,12 +351,12 @@ async fn every_standing_watch_follows_its_filters_max_age() {
     assert!(matches!(&*wiring.borrow(), WiringStatus::Wired { providers } if providers.len() == 2));
     assert_eq!(demand.borrow().providers.len(), 2);
 
-    let removed = tokio::time::timeout(Duration::from_secs(3), events.recv()).await
+    let removed = tokio::time::timeout(Duration::from_secs(20), events.recv()).await
         .expect("watch_capabilities heard of the max_age expiry").unwrap();
     assert!(matches!(&removed, CapabilityEvent::Removed { node_id, .. } if *node_id == p), "{removed:?}");
-    assert!(until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(3)).await,
+    assert!(until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(20)).await,
         "watch_wiring: {:?}", *wiring.borrow());
-    assert!(until(|| demand.borrow().providers.is_empty(), Duration::from_secs(3)).await,
+    assert!(until(|| demand.borrow().providers.is_empty(), Duration::from_secs(20)).await,
         "watch_demand: {:?}", *demand.borrow());
     agent.shutdown().await;
 }
@@ -571,7 +581,7 @@ async fn the_first_wake_comes_from_the_initial_judgement_however_late_it_compute
     let requirement = caps.watch_requirement(filter.clone());
     let wiring = caps.watch_wiring(filter.clone());
     let demand = caps.watch_demand(filter.clone());
-    let removed = tokio::time::timeout(Duration::from_secs(3), async {
+    let removed = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match events.recv().await {
                 Some(CapabilityEvent::Removed { node_id, .. }) => return node_id,
@@ -582,9 +592,9 @@ async fn the_first_wake_comes_from_the_initial_judgement_however_late_it_compute
     }).await;
     let missed: Vec<&str> = [
         ("watch_capabilities", removed.is_ok()),
-        ("watch_requirement", until(|| matches!(&*requirement.borrow(), RequirementStatus::Unsatisfied { .. }), Duration::from_secs(1)).await),
-        ("watch_wiring", until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(1)).await),
-        ("watch_demand", until(|| demand.borrow().providers.is_empty(), Duration::from_secs(1)).await),
+        ("watch_requirement", until(|| matches!(&*requirement.borrow(), RequirementStatus::Unsatisfied { .. }), Duration::from_secs(20)).await),
+        ("watch_wiring", until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(20)).await),
+        ("watch_demand", until(|| demand.borrow().providers.is_empty(), Duration::from_secs(20)).await),
     ].into_iter().filter(|(_, heard)| !heard).map(|(w, _)| w).collect();
     assert!(missed.is_empty(), "missed {p}'s expiry: {missed:?}");
     unlag(agent).await;

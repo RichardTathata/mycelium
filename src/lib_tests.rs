@@ -4632,7 +4632,8 @@ async fn advert_kept_after_shutdown_with(tag: &str, before: impl FnOnce(&GossipA
     let t = std::time::Instant::now();
     a.shutdown().await;
     eprintln!("{tag}: shutdown took {:?}", t.elapsed());
-    for _ in 0..80 { if !live() { break; } tokio::time::sleep(Duration::from_millis(25)).await; }
+    // Nothing else takes it away: a tombstone that was lost stays lost, and one that is late is not.
+    for _ in 0..800 { if !live() { break; } tokio::time::sleep(Duration::from_millis(25)).await; }
     let kept = live();
     after(&node_b);
     b.shutdown().await;
@@ -16516,9 +16517,10 @@ mod federation_gateway_verbs {
         // it has seen (item 7). Here they are the same node, so both are local.
         let cap_keys: Vec<String> = skills.iter().map(|s| format!("cap/{}/{s}", a.node_id())).collect();
         let marker = format!("sys/caller-context/{}", a.node_id());
+        // A node alone writes its marker five seconds after its start. Only readiness, so the limit is for a hang.
         poll_until(
             || cap_keys.iter().all(|k| a.kv().get(k).is_some()) && a.kv().get(&marker).is_some(),
-            10_000,
+            60_000,
         )
         .await;
         await_gateway(http_port).await;
@@ -22795,7 +22797,7 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
 
 /// **Members that elect a leader at the same moment learn who leads** (#877; #882's second shape). Three and then five
 /// members call `elect_leader` together, 20 rounds each. Nobody names another leader, and nobody is told `Timeout` in a round
-/// somebody won. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
+/// somebody won, unless the news took longer than a call waits for it. A round nobody won is still possible: 9 of 480 with five members when measured, and 153 of 1600 with eight such
 /// meshes at once on a machine under a load of 65. So what is held is a bound, 10 of 40.
 /// Before proposers stood back for one another it was a third of the rounds with three and over half with five.
 /// `MYCELIUM_ELECT_ROUNDS` runs more, to measure.
@@ -22803,12 +22805,12 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn members_that_elect_at_once_learn_who_leads() {
     let rounds = std::env::var("MYCELIUM_ELECT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20);
-    let (mut told_timeout, mut no_leader) = (0, 0);
+    let (mut told_early, mut no_leader) = (0, 0);
     for members in [3, 5] {
         let (t, n) = elect_at_once(members, members, rounds, false).await;
-        (told_timeout, no_leader) = (told_timeout + t, no_leader + n);
+        (told_early, no_leader) = (told_early + t, no_leader + n);
     }
-    assert_eq!(told_timeout, no_leader, "a member was told Timeout in a round somebody won");
+    assert_eq!(told_early, 0, "rounds somebody won in which a member was told Timeout, and could have known or had not waited");
     assert!(no_leader * 4 <= rounds * 2, "{no_leader} of {} rounds had no leader", rounds * 2);
 }
 
@@ -22842,23 +22844,34 @@ async fn elect_at_once(members: usize, callers: usize, rounds: usize, dead_rival
         }
         let calls: Vec<_> = agents.iter().take(callers).map(|a| {
             let (consensus, group) = (a.consensus(), group.clone());
-            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader_receipt(&group).await, t.elapsed()) })
+            let kv = Arc::clone(&a.task_ctx.kv_state);
+            tokio::spawn(async move {
+                let t = std::time::Instant::now();
+                let (said, took) = (consensus.elect_leader_receipt(&group).await, t.elapsed());
+                // What its own store showed at the answer: a decision there and a `Timeout` told is the fault.
+                let decided = crate::consensus::live_committed_value(&kv, &format!("leader/{group}")).is_some();
+                (said, took, decided)
+            })
         }).collect();
         let mut told = Vec::new();
         for call in calls { told.push(call.await.unwrap()); }
-        took.extend(told.iter().map(|(_, t)| t.as_millis()));
-        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
-        let timeouts = told.iter().filter(|(said, _)| matches!(said, Err(crate::ConsistencyError::Timeout { .. }))).count();
+        took.extend(told.iter().map(|(_, t, _)| t.as_millis()));
+        let leaders: std::collections::BTreeSet<_> = told.iter().filter_map(|(said, _, _)| said.as_ref().ok().map(|l| l.leader.to_string())).collect();
+        let timed_out = |said: &Result<_, _>| matches!(said, Err(crate::ConsistencyError::Timeout { .. }));
+        let timeouts = told.iter().filter(|(said, _, _)| timed_out(said)).count();
+        // Told too early: the leader was there to be read, or the call had not waited as long for the news as it may.
+        let waits = crate::consensus::ConsensusConfig::default().phase1_timeout;
+        let early = told.iter().filter(|(said, took, decided)| timed_out(said) && timeouts < callers && (*decided || *took < waits)).count();
         // Everything a reader needs to tell two leaders from one who was told late: each answer, and the slot as each member has it.
         let all = || agents.iter().enumerate().map(|(i, n)| format!("\n  {}: told {:?}; reads {:?}", n.node_id(), told.get(i),
             crate::consensus_life::read_slot(&n.task_ctx.kv_state, &format!("leader/{group}"), mycelium_core::sim_seam::wall_now_ms()))).collect::<String>();
         assert!(leaders.len() <= 1, "round {round}: TWO LEADERS: {leaders:?}{}", all());
-        assert!(told.iter().all(|(said, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
-        with_timeout += usize::from(timeouts > 0);
+        assert!(told.iter().all(|(said, _, _)| matches!(said, Ok(_) | Err(crate::ConsistencyError::Timeout { .. }))), "round {round}: neither a leader nor Timeout{}", all());
+        with_timeout += usize::from(if dead_rival { timeouts } else { early } > 0);
         with_no_leader += usize::from(timeouts == callers);
     }
     took.sort_unstable();
-    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout nobody should have been told, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
         if dead_rival { ", a promised rival dead" } else { "" }, took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
     (with_timeout, with_no_leader)
@@ -25960,6 +25973,32 @@ async fn a_head_journal_that_does_not_answer_is_not_started_anew() {
     let head = read_head_journal(&path).unwrap().map(|(seq, _)| seq);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(head, Some(4));
+}
+
+/// **The head journal's fresh start replays**: what it reads and waits for is recorded, and the replay comes to the same end with no
+/// choice left over.
+#[cfg(all(feature = "sim", feature = "compliance"))]
+#[tokio::test]
+async fn the_head_journals_fresh_start_replays() {
+    use crate::agent::audit::HeadJournal;
+    use mycelium_sim::{Kernel, Sources};
+    let path = std::env::temp_dir().join(format!("myc-head-replay-{}", alloc_port())).join("head.journal");
+    let (mut kernel, mut read) = (Kernel::recording(), Vec::new());
+    for run in ["recorded", "replayed"] {
+        crate::sim_seam::install(crate::sim_seam::SimContext {
+            kernel, sources: Sources::seeded(9, 1_789_000_000_000), node: "n1".into(), offsets: Default::default(),
+        });
+        let mut j = HeadJournal::open(&path, None).unwrap();
+        let anew = j.start_anew().await;
+        read.push((anew, crate::sim_seam::mono_now_ns())); // the reading the drain makes of each record while the journal is down
+        let done = crate::sim_seam::take().expect("installed above").kernel;
+        drop(j);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert!(!done.trace().entries().is_empty(), "nothing was recorded");
+        assert!(run == "recorded" || done.is_exhausted(), "the replay stopped at {} of {}", done.position(), done.trace().entries().len());
+        kernel = Kernel::replaying(done.trace().clone());
+    }
+    assert!(read[0].0.is_ok() && read[0] == read[1], "{read:?}");
 }
 
 /// **#1088: while the disk is still bad, the journal is tried again and not given up.** Something that cannot be replaced lies

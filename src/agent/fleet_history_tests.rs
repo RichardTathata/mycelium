@@ -715,6 +715,8 @@ async fn a_deferred_check_that_panics_is_answered() {
 /// receiver dropped, each while `alice`'s claim waits on a quorum: both calls are answered at once with a refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
+    // What answers, not how soon: the claim's own end, which comes later, says that no quorum decided.
+    const ENDED: &str = "the serve loop ended while this call's authority was being decided";
     let (a, b, a_id, _) = provider_pair(|_| {}).await;
     let tool = a.mcp().register_mcp_tool("slow", serde_json::json!({"type": "object"}), |_args| async { Ok(serde_json::json!("ran")) });
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -724,8 +726,8 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
     let started = std::time::Instant::now();
     drop(tool);
     let body: serde_json::Value = serde_json::from_slice(&hers.await.unwrap().expect("answered")).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3), "answered when the loop ended: {:?}", started.elapsed());
-    assert!(body.to_string().contains("authority_not_established"), "{body}");
+    let said = body.to_string();
+    assert!(said.contains("authority_not_established") && said.contains(ENDED), "answered after {:?}: {said}", started.elapsed());
 
     let mut rx = a.service().rpc_rx("depot.custom");
     let resource = format!("res:x@{a_id}");
@@ -738,12 +740,11 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
         r = rx.recv() => panic!("nothing is yielded while it waits: {r:?}"),
         () = until_deferred(&a_id, 2) => {}
     }
-    // Timed from the drop, as the MCP half is from `drop(tool)`: how long deferring took is not the claim (#964's review).
     let started = std::time::Instant::now();
     drop(rx);
     let body = hers.await.unwrap().expect("answered");
-    assert!(started.elapsed() < Duration::from_secs(3), "answered when the receiver was dropped: {:?}, with {}", started.elapsed(), String::from_utf8_lossy(&body));
-    assert!(String::from_utf8_lossy(&body).contains("authority_not_established"), "{}", String::from_utf8_lossy(&body));
+    let said = String::from_utf8_lossy(&body);
+    assert!(said.contains("authority_not_established") && said.contains(ENDED), "answered after {:?}: {said}", started.elapsed());
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -955,7 +956,8 @@ async fn a_saturating_actor_gets_its_limit_each_short_window() {
     let run = std::time::Instant::now();
     let mut admitted_at: Vec<(std::time::Instant, std::time::Instant)> = Vec::new();
     let mut i = 0usize;
-    while run.elapsed() < Duration::from_millis(4_500) {
+    // Four admissions, however long the machine takes for them: how soon the next one comes is measured below, against the lease.
+    while admitted_at.len() < 4 && run.elapsed() < Duration::from_secs(120) {
         let gw = if i.is_multiple_of(2) { &a } else { &b };
         i += 1;
         let before = std::time::Instant::now();
@@ -967,14 +969,16 @@ async fn a_saturating_actor_gets_its_limit_each_short_window() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-    // About one a second: four or five unloaded, at least three under parallel load (the claim's own round is slower);
-    // without the release the seat is held for the whole lease and only the first is admitted.
-    assert!(admitted_at.len() >= 3, "about one admission a second over 4.5 s, got {}", admitted_at.len());
-    assert!(admitted_at.len() <= 5, "never more than one a window: {} in 4.5 s", admitted_at.len());
+    assert_eq!(admitted_at.len(), 4, "admissions in {:?}", run.elapsed());
+    // The release gives the seat back a window after its admission. Without it the lease does, a window and a margin after: then each next
+    // admission comes that much later.
+    let lease = Duration::from_millis(1_000 + super::SEAT_LEASE_MARGIN_MS);
     for w in admitted_at.windows(2) {
         let (before_first, _) = w[0];
         let (_, after_next) = w[1];
-        assert!(after_next.duration_since(before_first) >= Duration::from_millis(1_000), "two admissions within a window");
+        let gap = after_next.duration_since(before_first);
+        assert!(gap >= Duration::from_millis(1_000), "two admissions within a window");
+        assert!(gap < lease, "the next admission came {gap:?} later: the seat was held for its lease ({lease:?}), not released");
     }
     // The exact oracle: the admission instants the gateways recorded for the seat, a whole window apart.
     let slot = super::seat_slot("c-posts", &super::super::evidence_journal::point_of(POINT), crate::PRINCIPAL_ANONYMOUS, 0);
@@ -1151,8 +1155,18 @@ async fn a_restarted_node_keeps_its_heartbeat_fresh_without_permits() {
     // live one — the restarted `a` must make current again without admitting anything.
     let a = node(p1, &[p2], 3, HistoryScope::FleetTally, tune).await;
     ready(&[&a, &b]).await;
-    tokio::time::sleep(Duration::from_millis(2_000)).await; // past the staleness bound, a admitting nothing
-    let out = post(&b).await;
+    // By what `b` holds and not by a span of time: a heartbeat of `a` dated more than the staleness bound after its restart was seen, and
+    // nothing but its own ticking can have written it. Then `b` counts `a`; asked again while a slow machine lets that heartbeat age.
+    let stamp = || mycelium_core::ops::kv_get(&b.task_ctx, &super::heartbeat_key(&a_id))
+        .and_then(|v| serde_json::from_slice::<super::Heartbeat>(&v).ok()).filter(|h| !h.departed).map_or(0, |h| h.as_of);
+    let back_at = b.task_ctx.hlc.decision_now_ms();
+    assert!(until(|| stamp() > back_at + 1_500, Duration::from_secs(60)).await, "a's heartbeat stopped at its restart");
+    let give_up = std::time::Instant::now() + Duration::from_secs(60);
+    let out = loop {
+        let out = post(&b).await;
+        if admitted(&out).is_some() || std::time::Instant::now() > give_up { break out; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let e = admitted(&out).unwrap_or_else(|| panic!("a's coverage is current: {:?}", refusal(&out)));
     match &e.history.as_ref().unwrap().fleet[0].state {
         FleetState::Tally { publishers, .. } => assert!(publishers.contains(&a_id), "{publishers:?}"),

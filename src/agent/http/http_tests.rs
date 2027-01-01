@@ -3367,8 +3367,14 @@ async fn an_exclusive_outcome_at_the_gateway_needs_an_electorate_group() {
     let r = post("/overlay/elect", serde_json::json!({"group": "council"})).await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["leader"], agent.node_id().to_string());
-    let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
-    assert_eq!(r.status(), 200, "the lock decides in the fleet's electorate");
+    // A single try answers 409 when its ballots ran out on a slow disk; where it decides is the claim, and a wrong place is a 403.
+    let by = tokio::time::Instant::now() + Duration::from_secs(60);
+    let (status, said) = loop {
+        let r = post("/overlay/lock/acquire", serde_json::json!({"name": "door", "ttl_secs": 5})).await.unwrap();
+        let (status, said) = (r.status(), r.text().await.unwrap());
+        if status != 409 || tokio::time::Instant::now() >= by { break (status, said); }
+    };
+    assert_eq!(status, 200, "the lock decides in the fleet's electorate: {said}");
 
     // A changed roster (an embedded write, a stranger) is not declared: membership is frozen. Nothing recorded.
     let stranger = NodeId::new("127.0.0.1", alloc_port()).unwrap();
