@@ -53,6 +53,8 @@ pub(super) struct Opts {
     /// I4, PR 3: this node also serves `unstoppable` (30 s) with `register_mcp_tool_unstoppable`, and the A2A skill
     /// `depot/dispatch` through an `rpc_rx` receiver that declared it stops; the gateway mounts `/a2a`.
     pub(super) more_doors: bool,
+    /// The skill's receiver has not declared that it stops.
+    pub(super) no_promise: bool,
     /// I4, PR 3a (#799's review, M1): the provider in `pair` has an execution authority and **no** provider
     /// enforcement.
     pub(super) no_enforce: bool,
@@ -154,7 +156,7 @@ pub(super) async fn node(opts: Opts) -> N {
     ];
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]
-    let a = if opts.more_doors { a.with_a2a() } else { a };
+    let a = if opts.more_doors { a.with_a2a().with_federation_edge(crate::federation_call_tests::edge("depot/dispatch")) } else { a };
     let a = Arc::new(a);
     // `Lenient` (#926): these tests are of minting, admission and cancellation, not of evidence durability, and none
     // reads the journal. Under `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the
@@ -206,7 +208,8 @@ pub(super) async fn node(opts: Opts) -> N {
         }));
         // The A2A skill, served by a receiver that declared it stops: it races `authority_lapsed()`.
         std::mem::forget(a.capabilities().advertise_capability(crate::capability::Capability::new("depot", "dispatch"), Duration::from_secs(60)));
-        let mut rx = a.service().rpc_rx("skill.invoke").stops_when_authority_lapses();
+        let rx = a.service().rpc_rx("skill.invoke");
+        let mut rx = if opts.no_promise { rx } else { rx.stops_when_authority_lapses() };
         let (a2, s, f) = (Arc::clone(&a), Arc::clone(&started), Arc::clone(&finished));
         tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
@@ -226,6 +229,15 @@ pub(super) async fn node(opts: Opts) -> N {
                             // the work to end when a re-sent forward arrives).
                             if req.payload().as_ref() == b"linger" {
                                 tokio::time::sleep(Duration::from_millis(800)).await;
+                            }
+                            // `slow to stop` takes longer than the provider waits for it.
+                            if req.payload().as_ref() == b"slow to stop" {
+                                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                            }
+                            // `deaf` goes on, and answers its result.
+                            if req.payload().as_ref() == b"deaf" {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                return a3.service().rpc_respond(&req, b"dispatched".to_vec());
                             }
                             a3.service().rpc_respond(&req, b"stopped: authority lapsed".to_vec())
                         }
@@ -341,12 +353,12 @@ pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathB
 }
 
 async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
-    let (plain, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
+    let (plain, no_promise, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.no_promise, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = test_dir(&format!("ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
+    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, no_promise, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");
@@ -453,9 +465,9 @@ async fn only_a_gateway_with_minting_on_mints_a_call_mandate() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **Exit 11, the durable writes.** At a gateway with `[persistence]`, each mint's checkpoint and window record are
-/// on the WAL — fsynced — before the envelope is sent: the added admission latency is measured here (both writes, n =
-/// 20, printed). With the WAL writer poisoned, the client's call is refused **`call_mandate_not_durable`** (-32025): no
+/// **Exit 11, the durable writes.** At a gateway with `[persistence]`, each mint's entry is in the
+/// gateway's journal — fsynced — before the envelope is sent: the added admission latency is measured here (n = 20,
+/// printed). With the journal's disk gone, the client's call is refused **`call_mandate_not_durable`** (-32025): no
 /// envelope is sent (the tool never starts), no record is written, nothing is held as issued; and a revoke is
 /// answered `NotDurable`, never acknowledged, while the disk is gone (the same write). Seen failing first: with the
 /// writes on `kv_set_with_receipt` (no sync), the poisoned call was sent and ran.
@@ -469,14 +481,16 @@ async fn the_mints_records_are_on_disk_before_the_call_is_sent_or_nothing_is_sen
     let mut took = call_issuer::test_hooks::record_latencies(n.a.node_id());
     took.sort();
     assert_eq!(took.len(), 20);
-    eprintln!("i4-pr2 exit 11: the mint's two durable writes, SyncMode::Flush, n = 20: p50 {:?}, p95 {:?}, max {:?}", took[10], took[18], took[19]);
+    eprintln!("i4-pr2 exit 11: the mint's journal entry and its two KV records, n = 20: p50 {:?}, p95 {:?}, max {:?}", took[10], took[18], took[19]);
     let (keys, issued) = (n.call_keys().len(), n.ctx().call_issuer.issued_terms().len());
     assert_eq!((keys, issued), (40, 20), "two records per call, each held as issued");
-    n.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    n.ctx().call_issuer.journal.fail_for_test(&n.dir);
     let v = n.client_call("quick").await;
     // `/mcp` answers a dispatch the gateway refused as a JSON-RPC error: -32025, its reason by name.
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32025), Some("call_mandate_not_durable")), "{v}");
     assert_eq!(n.finished.load(Ordering::SeqCst), 20, "the refused call was never sent");
+    let journal = &n.ctx().call_issuer.journal;
+    assert_eq!((journal.is_open(), journal.takes_entries()), (true, false), "`/stats` says that it takes no more");
     assert_eq!((n.call_keys().len(), n.ctx().call_issuer.issued_terms().len()), (keys, issued), "nothing written, nothing held");
     // The cancel is acknowledged only once its checkpoint is on disk: refused by name while the disk is gone.
     let term = n.ctx().call_issuer.issued_terms().pop().unwrap();
@@ -513,17 +527,14 @@ async fn a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_an
     assert!(released(old).await, "the previous instance let go of its context (its WAL and journals)");
     restore_start_snapshot(&kv_dir);
     let n = node(opts).await;
-    assert!(n.ctx().call_issuer.issued_terms().is_empty(), "nothing issued is kept in memory across a restart (D-4)");
+    assert_eq!(n.ctx().call_issuer.issued_terms().len(), 2, "both calls are held again, from the gateway's journal");
     assert_eq!(n.authority.view_sizes().2, 0, "no window table is persisted");
     let v = n.send(&me, cancelled).await;
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["cause"].as_str()), (Some(-32031), Some("revoked")), "{v}");
     let v = n.send(&me, kept).await;
     assert!(v["error"].is_null(), "the call minted before the restart is established after it: {v}");
     assert_eq!(n.finished.load(Ordering::SeqCst), 1, "only the kept call ran");
-    // The term is known again from the gateway's own verified records, so a cancel after the restart answers it — by
-    // writing the revoking checkpoint durably again: this process cannot know the KV's copy is on its disk (K1).
-    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(true), "written again after the restart");
-    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(false), "and then on record");
+    assert_eq!(call_issuer::revoke_call(n.ctx(), &term).await, Ok(false), "the cancel is on record, in the journal");
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -767,6 +778,88 @@ async fn what_a_node_wrote_stays_its_own_over_a_rotation_and_not_over_a_theft() 
     assert_eq!(after_theft, [false; 2], "nothing under a stolen key");
 }
 
+/// **The records of a grant issued before a rotation are collected after their retention, and no live grant's or revocation's are**
+/// (#1219), whoever kept the replaced key: with it a member writes a grant that ended long ago over a live one, which the node remembers
+/// issuing, and over one it does not remember; no checkpoint goes before its own age says that its grant has ended. Seen failing first:
+/// nothing issued before the rotation was ever collected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grants_issued_before_a_rotation_are_collected_and_no_live_one_is() {
+    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
+    use crate::mandate::grant::SignedMandateGrant;
+    let n = node(Opts { collect: true, ..Opts::default() }).await;
+    let ctx = n.ctx();
+    let me = crate::mandate::PrincipalId::new(super::gateway_caller::node_principal(n.a.node_id())).unwrap();
+    let grant = |request: &str, from: u64, until: u64| Mandate {
+        holder: crate::mandate::PrincipalId::new("token:fleet/x").unwrap(), established_by: me.clone(), purpose: "a test's".into(), scope: format!("grant:{request}"),
+        operations: vec!["tools/call:tool:deploy".into()], epoch: 1, term: TermId::new(request).unwrap(), valid_from_ms: from, valid_until_ms: until,
+    };
+    let checkpoint = |request: &str, seq: u64, at: u64| RevocationCheckpoint {
+        authority: me.clone(), scope: format!("grant:{request}"), seq, issued_at_ms: at, revoked: if seq == 2 { std::iter::once(TermId::new(request).unwrap()).collect() } else { Default::default() },
+    };
+    let base = |request: &str| format!("grant/{}/{request}", grant_holder_segment("token:fleet/x"));
+    let now = n.now();
+    let hour = GRANT_TTL_CAP_SECS * 1_000;
+    let (old, ended) = rotated(&n).await;
+    let write = |request: &str, g: &SignedMandateGrant, c: &SignedRevocationCheckpoint| {
+        super::state_machine::write_owned_kv(ctx, &format!("{}/issued", base(request)), serde_json::to_vec(g).unwrap());
+        super::state_machine::write_owned_kv(ctx, &format!("{}/checkpoint", base(request)), serde_json::to_vec(c).unwrap());
+    };
+    let sign = |g| crate::mandate::test_sign::grant(&old, g, n.fleet());
+    let sign_cp = |c| crate::mandate::test_sign::checkpoint(&old, c, n.fleet());
+    write("before", &sign(grant("before", now, now + 60_000)), &sign_cp(checkpoint("before", 2, now)));
+    // Live ones, each with a grant that ended long ago in its place. One is in the journal.
+    let retention = ctx.config.grant_retention_secs * 1_000;
+    let long_ago = |request: &str| sign(grant(request, 1, 2));
+    ctx.grant_decisions_spent.record_issue(&base("remembered"), &sign(grant("remembered", ended, ended + hour)), ended + hour, ended).await.unwrap();
+    write("remembered", &long_ago("remembered"), &sign_cp(checkpoint("remembered", 2, ended)));
+    write("forgotten", &long_ago("forgotten"), &sign_cp(checkpoint("forgotten", 2, ended)));
+    let live = call_issuer::collect(ctx, ended + 1).await.grant_records;
+    let left = |request: &str| ["issued", "checkpoint"].map(|r| n.kv(&format!("{}/{r}", base(request))).is_some());
+    let while_live = [left("before"), left("remembered"), left("forgotten")];
+    // Past the retention and an hour after the last revocation, all of it goes.
+    call_issuer::collect(ctx, ended + retention.max(hour) + 2 * SKEW_MS + 60_001).await;
+    let after = [left("before"), left("remembered"), left("forgotten")];
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!(while_live, [[true, true]; 3], "what was written over a live grant goes no sooner than the revocation beside it may; {live}");
+    assert_eq!(after, [[false, false]; 3], "its retention over");
+}
+
+/// **A rotation leaves no call records behind** (the review of point 6). A call's window ends, the gateway replaces its key, and only then are
+/// the call's records due: both are deleted, by the end the gateway remembers, also after a restart in between. Seen failing first:
+/// the gateway had forgotten the call at its window's end, and both stayed for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_ended_before_a_rotation_is_collected_after_it() {
+    for restart in [false, true] {
+        let port = crate::test_util::alloc_port();
+        let opts = Opts { mint: true, persist: true, tools: true, gossip_port: Some(port), ttl_secs: Some(1), ..Opts::default() };
+        let dir = test_dir(&port.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut n = node(opts.clone()).await;
+        let me = n.a.node_id().clone();
+        let (_framed, term) = n.framed(&me, "quick").await;
+        let window = call_window_key(&n.gateway(), &term);
+        let ends = call_issuer::verified_window(n.ctx(), &window, &n.kv(&window).unwrap()).unwrap().valid_until_ms;
+        assert!(until(|| n.now() > ends + 2 * SKEW_MS, Duration::from_secs(20)).await);
+        assert_eq!(call_issuer::collect(n.ctx(), n.now()).await.call_records, 0, "over, and not due yet");
+        rotated(&n).await;
+        if restart {
+            n.a.shutdown().await;
+            let old = Arc::downgrade(&n.a.task_ctx);
+            drop(n);
+            assert!(released(old).await);
+            n = node(opts.clone()).await;
+        }
+        let unverifiable = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
+        let due = ends + 2 * SKEW_MS + n.ctx().config.max_drain_secs * 1_000;
+        let swept = [call_issuer::collect(n.ctx(), due).await.call_records, call_issuer::collect(n.ctx(), due + 1).await.call_records];
+        let unverifiable = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) - unverifiable;
+        n.a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((swept, unverifiable), ([0, 2], 0), "restart: {restart}");
+    }
+}
+
 /// **Whoever kept a copy of a key this gateway has replaced hides no cancel** (the review of point 6, H1): a call runs, and a member writes
 /// a checkpoint of sequence 9 at its key, under the old key and dated back to when it still counted. The gateway writes its own
 /// again and the provider stops the call. Seen failing first: it took the forged one as its own, and the call ran on.
@@ -974,6 +1067,7 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
 /// - as the issuer it deletes its own `issued` and `checkpoint` — each signed under its key — past the later of the
 ///   window + 2·skew and the issue + `grant_retention_secs`, and keeps them before;
 /// - as a door it deletes the use marker it signed past its `at_ms` + the retention + 2·skew;
+/// - the refusal it signed goes past its `at_ms` + the retention + 2·skew;
 /// - it deletes nothing else: another door's marker (signed by another node), a forged marker naming this node, the
 ///   request, `consumed`, `revoked`, and every record of a grant whose `issued` another key signed — even far past;
 /// - and the holder's status route then answers the request **`expired`**, from the request record it kept, not
@@ -1013,7 +1107,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
             (format!("{base}/issued"), serde_json::to_vec(&g).unwrap()),
             (format!("{base}/checkpoint"), sign_checkpoint(signer, request)),
             (format!("{base}/consumed"), b"{}".to_vec()),
-            (format!("{base}/revoked"), b"{}".to_vec()),
         ] {
             super::state_machine::write_owned_kv(ctx, &k, v);
         }
@@ -1035,6 +1128,12 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     fake.door = "relay".into();
     fake.sign_with(&other, ctx.tls.get().unwrap().fleet());
     super::state_machine::write_owned_kv(ctx, &marker(&genuine, "relay"), fake.to_bytes());
+    // Two refusals: this node's, and its signature under a request it did not refuse (#1222).
+    let [refused, not_ours] = ["r3", "r4"].map(|r| format!("grant/{}/{r}", grant_holder_segment(holder)));
+    let ours = super::grant_refusals::Refusal::signed(ctx, &refused, "token:gw/bob", "no".into(), now).unwrap();
+    super::state_machine::write_owned_kv(ctx, &format!("{refused}/refused"), serde_json::to_vec(&ours).unwrap());
+    let theirs = super::grant_refusals::Refusal { grant: not_ours["grant/".len()..].into(), ..ours };
+    super::state_machine::write_owned_kv(ctx, &format!("{not_ours}/refused"), serde_json::to_vec(&theirs).unwrap());
     let held = |k: &str| n.kv(k).is_some();
     let retention = ctx.config.grant_retention_secs * 1_000;
     let floor = now + retention;
@@ -1042,9 +1141,10 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     assert_eq!(call_issuer::collect(ctx, floor).await.grant_records, 0, "kept for its retention");
     let marker_floor = own.at_ms + retention + 2 * SKEW_MS;
     let past = floor.max(marker_floor) + 1;
-    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 3, "its issued, its checkpoint and its own marker");
+    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 4, "its issued, its checkpoint, its own marker and its refusal");
+    assert!(!held(&format!("{refused}/refused")) && held(&format!("{not_ours}/refused")), "a refusal this node did not sign is left alone");
     assert!(!held(&format!("{genuine}/issued")) && !held(&format!("{genuine}/checkpoint")) && !held(&marker(&genuine, "provider")));
-    for k in [genuine.clone(), format!("{genuine}/consumed"), format!("{genuine}/revoked"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
+    for k in [genuine.clone(), format!("{genuine}/consumed"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
         assert!(held(&k), "{k}: another agent's, unsigned, or forged — left alone");
     }
     for k in [forged.clone(), format!("{forged}/issued"), format!("{forged}/checkpoint")] {
@@ -1052,11 +1152,6 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     }
     assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
-    let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
-    let status = resp.status().as_u16();
-    let v: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!((status, v["state"].as_str()), (200, Some("revoked")), "the unsigned revoked record still answers: {v}");
-    mycelium_core::ops::kv_delete(ctx, Arc::from(format!("{genuine}/revoked").as_str()));
     let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
     let v: serde_json::Value = resp.json().await.unwrap();
@@ -1177,7 +1272,7 @@ async fn rev794_a_revoke_is_not_acknowledged_while_the_disk_is_gone_whatever_the
     let me = n.a.node_id().clone();
     let (_framed, term) = n.framed(&me, "quick").await;
     let cp = call_checkpoint_key(&n.gateway(), &term);
-    n.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    n.ctx().call_issuer.journal.fail_for_test(&n.dir);
     assert!(matches!(call_issuer::revoke_call(n.ctx(), &term).await, Err(call_issuer::RevokeRefusal::NotDurable(_))), "the first revoke is refused");
     // A member writes at the key (anything): the gateway's watcher re-asserts what it holds — the revoking checkpoint.
     let before = n.ctx().call_issuer.reasserted.load(Ordering::Relaxed);

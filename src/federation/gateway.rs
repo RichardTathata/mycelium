@@ -140,6 +140,7 @@ impl GatewayPool {
         if let Some(g) = self.gateways.iter_mut().find(|g| g.id == gateway_id)
             && let Some(n) = g.in_flight.get_mut(partner)
         {
+            debug_assert!(*n > 0, "a slot at {gateway_id} is given back twice");
             *n = n.saturating_sub(1);
         }
     }

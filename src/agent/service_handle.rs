@@ -125,7 +125,13 @@ impl ServiceHandle {
     ///
     /// Echoes the correlation nonce from `request` back to the caller and emits
     /// `"rpc.result"` as `SignalScope::Individual(request.sender())`.
+    ///
+    /// A `skill.invoke`, `mcp.invoke` or `llm.invoke` whose authority has lapsed is answered `cancelled` in place of `result`
+    /// ([`RpcRequest::authority_lapsed`]).
     pub fn rpc_respond(&self, request: &RpcRequest, result: impl Into<Bytes>) {
+        let result = result.into();
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        let result = super::provider_enforcement::answer_or_cancelled(request, result);
         rpc_respond_ctx(&self.ctx, request, result);
     }
 

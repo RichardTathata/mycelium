@@ -86,7 +86,7 @@ pub(super) async fn gw_cap_advertise(
     if ns == MODEL_META_NS {
         return refuse_model_meta(&ns, &name);
     }
-    if let Some(problem) = crate::capability::reserved_capability_namespace(&ns) {
+    if let Some(problem) = crate::capability::reserved_capability(&ns, &name) {
         return refuse_reserved(&ns, &name, problem);
     }
     let (interval_secs, lease_secs) = match (timer_secs(&body, "interval_secs"), timer_secs(&body, "lease_secs")) {
@@ -251,8 +251,8 @@ pub(super) async fn gw_units_declare(
     if let Some(c) = units.capabilities.iter().find(|c| c.ns == MODEL_META_NS) {
         return refuse_model_meta(&c.ns, &c.name);
     }
-    // The unit loader refuses a reserved namespace already; said again here, where the ad would be written.
-    if let Some((c, problem)) = units.capabilities.iter().find_map(|c| crate::capability::reserved_capability_namespace(&c.ns).map(|p| (c, p))) {
+    // The unit loader refuses a reserved name already; said again here, where the ad would be written.
+    if let Some((c, problem)) = units.capabilities.iter().find_map(|c| crate::capability::reserved_capability(&c.ns, &c.name).map(|p| (c, p))) {
         return refuse_reserved(&c.ns, &c.name, problem);
     }
     // ER10 (R21): a node publishes one requirement record per name, so two filters for one name are refused by name.

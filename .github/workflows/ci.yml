@@ -175,7 +175,7 @@ jobs:
       # feature this line lacks (`decision_trace_replay`, `sim`) compiles empty here and runs below.
       - run: cargo test --features tls,a2a,provisional-consent-grade --test '*'
       # `mycelium identity revoke` against a node: its route is there under `compliance`, which the line above lacks.
-      - run: cargo test --features compliance --test cli_json
+      - run: cargo test --features compliance --test cli_json --test dev_consent_cli
       # The skillrunner binary's unit tests and the crate's doctests ran in no step until 2026-10-06 — one
       # doctest (`lock_service`'s `with_lock`) had stopped compiling. `check-test-inventory.py` found both.
       - run: cargo test --features tls,a2a,provisional-consent-grade --bins
@@ -479,6 +479,8 @@ jobs:
       # draw under the replay seams (draw-count equivalence) — hand-run only until doc-coverage run 19.
       # Its own step: `sim` turns the replay seams on, and no other root integration test runs under it.
       - run: cargo test --features sim,test-util --test decision_trace_replay
+      # Who may read what the binary records of a run.
+      - run: cargo test --features cli,sim,test-util --test recorded_run_files
       # Adopter-surface Y2's last promise: a node holding a `[[schedule]]`, deciding a missed run and running it,
       # recorded into the corpus (`tests/replay-corpus/y2-schedule-run/`) and replayed here — by another process, so a
       # per-process seed on the replay path diverges — decision for decision; a recording from another feature set or shard

@@ -6607,10 +6607,10 @@ mod tests {
     /// cache — `mycelium::capability::is_plumbing_capability`, the list the A2A card reads. Each is a node's promise about
     /// its own role, written by its own loop; a trusted publisher's line must not make it for the installing node.
     /// Refused `reserved_namespace` on both passes, counted and traced; nothing installs. Seen failing first: before M1
-    /// all four lines were eligible.
+    /// the first four lines were eligible.
     #[tokio::test]
     async fn a_line_claiming_a_plumbing_mark_is_refused_at_eligibility() {
-        const MARKS: [(&str, &str); 4] = [("tuple", "orders.primary"), ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")];
+        const MARKS: [(&str, &str); 5] = [("tuple", "orders.primary"), ("tuple", "orders.store"), ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")];
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let publisher = PairKey::for_demo(78);

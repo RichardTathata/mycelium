@@ -22,7 +22,7 @@ features = ["tls", "metrics", "compliance"]
 [features]
 default = []
 # mTLS transport, Ed25519 node identity, signed KV/consensus payloads, hot rotation.
-tls = ["dep:aws-lc-rs", "dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:getrandom", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256", "dep:rustix"]
+tls = ["dep:aws-lc-rs", "dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:getrandom", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256"]
 # Prometheus gauge/counter emission from the store/connection paths (no-op without).
 metrics = ["dep:metrics"]
 # Signed-identity surface the compliance layer builds on (audit/RBAC live upstream).
@@ -127,9 +127,9 @@ metrics = { version = "0.24", optional = true }
 
 # The developer's software consent key (`consent_key`, identity-and-lifecycle I7): this process's uid, to check a key
 # file's owner, and the `O_NOFOLLOW` / `O_NONBLOCK` constants — safe wrappers, since this crate denies `unsafe`.
-# Under `tls`. Already in the workspace's lockfile (mycelium-wasm-host; reqwest's tree).
+# And `owner_only`, in every build: files opened from a directory's handle and never through a link. Already in the workspace's lockfile (mycelium-wasm-host; reqwest's tree).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process", "fs"], optional = true }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 proptest = "1"

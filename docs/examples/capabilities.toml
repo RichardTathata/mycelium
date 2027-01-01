@@ -116,7 +116,7 @@ OP8 = { chapter = 8, name = "A fleet that reports the model card its agent runs"
 OP9 = { chapter = 8, name = "Deploying with Compose or Kubernetes", examples = ["fluid_pipeline", "operators_morning"] }
 OP10 = { chapter = 8, name = "Advice on settings from the fleet itself", examples = ["operators_morning"] }
 OP11 = { chapter = 8, name = "Counters that say what the next release will refuse", examples = ["operators_morning"] }
-AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["audit-trail"], surfaces = ["route:/gateway/audit"], examples = ["auditor_questions"] }
+AU1 = { chapter = 9, name = "The audit trail, and exporting it", features = ["audit-trail"], surfaces = ["route:/gateway/audit", "route:/gateway/audit/branch"], examples = ["auditor_questions"] }
 AU2 = { chapter = 9, name = "Every rule, and the trace of what each decided", features = ["rule-catalogue-and-decision-trace"], surfaces = ["cli:rules", "cli:explain"], examples = ["why_not_installed"] }
 AU3 = { chapter = 9, name = "Replaying a recorded run", features = ["replay"], examples = ["replay_a_bundle"] }
 AU4 = { chapter = 9, name = "Looking up one decision and its evidence", surfaces = ["route:/gateway/records/*", "route:/gateway/transparency", "route:/gateway/explain"], examples = ["why_not_installed"] }

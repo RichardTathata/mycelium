@@ -284,10 +284,10 @@ service account for work it never asked for. On a gateway with no token model th
 `anonymous`, which is honest and rarely what you want in a partner's records.
 
 **A refusal answers two questions, not one.** `sent` says a byte *may have* crossed — `false` only when none can have
-(a repeatable call's pin mismatch or egress refusal may follow a failover, so it is `true`); `delivery` names the rung:
+(a pin mismatch or an egress refusal that follows a failover is `true`: the silent gateway before it may have run the call); `delivery` names the rung:
 `none` · `refused` · `completed` · `unknown`. Both SDKs raise a *distinct type* for `unknown`
 (`DeliveryUnknown` / `DeliveryUnknownError`) so it cannot be swept up with ordinary failures and
-retried — it means the call may already have run. That is the receipt vocabulary of
+retried — it means the call may already have run: a gateway went silent, or the partner answered that it does not know. That is the receipt vocabulary of
 [chapter 18](18-contracts-and-receipts.md), at a domain boundary.
 
 ### Encrypting the link: the pin is the anchor

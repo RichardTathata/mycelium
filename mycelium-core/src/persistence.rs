@@ -1153,7 +1153,7 @@ impl OwnershipLock {
     /// Take the lock for `file` (the lock file is `<file>.lock` beside it). Startup-only.
     pub fn acquire(file: &std::path::Path) -> io::Result<Self> {
         let lock_path = PathBuf::from(format!("{}.lock", file.display()));
-        let f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path)?;
+        let f = crate::owner_only::open(std::fs::OpenOptions::new().create(true).write(true).truncate(false), &lock_path)?;
         match f.try_lock() {
             Ok(()) => Ok(Self { _file: f, lock_path }),
             Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
@@ -1174,7 +1174,7 @@ impl OwnershipLock {
     }
 }
 
-/// Create `dir` and any missing ancestor, then sync the directory holding **every** component of
+/// Create `dir` and any missing ancestor ([`owner_only::create_dir_all`](crate::owner_only::create_dir_all)), then sync the directory holding **every** component of
 /// the path, outermost first — so a power loss cannot keep a durable file's bytes and lose a
 /// directory it lives in (external review 2026-10-31 F7, plan row R6). Returns the directories
 /// synced, in order. Every call syncs every component, not only the ones it created: a directory
@@ -1224,7 +1224,7 @@ pub fn create_dir_all_synced_observed(
             existed.insert(d.to_path_buf());
         }
     }
-    std::fs::create_dir_all(dir)
+    crate::owner_only::create_dir_all(dir)
         .map_err(|e| io::Error::new(e.kind(), format!("creating directory {}: {e}", dir.display())))?;
     let components: Vec<&std::path::Path> =
         dir.ancestors().filter(|d| !d.as_os_str().is_empty()).collect();
@@ -2026,11 +2026,9 @@ const WAL_OWNERSHIP: &str = "wal.bin#ownership";
 
 
 async fn open_wal(path: &std::path::Path) -> io::Result<tfs::File> {
-    tfs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await
+    let path = path.to_path_buf();
+    let opened = tokio::task::spawn_blocking(move || crate::owner_only::open(std::fs::OpenOptions::new().create(true).append(true), &path));
+    Ok(tfs::File::from_std(opened.await.map_err(io::Error::other)??))
 }
 
 /// Appends one record; `fdatasync`s it when `sync` is set — the one-record shape the writer's batch
