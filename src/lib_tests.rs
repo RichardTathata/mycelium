@@ -179,6 +179,7 @@ fn spawn_handler_on(
     });
     let (shutdown_tx_inner, _) = tokio::sync::watch::channel(false);
     let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
         #[cfg(feature = "tls")]
         sig_keys: Default::default(),
         node_id: node_id.clone(),
@@ -1608,7 +1609,7 @@ fn door_handler_stopping(reader: TcpStream, depth: usize, prefill: usize, keep: 
 /// A signal frame of kind `door.probe` with `ttl`, `scope` and `nonce`, from a peer.
 fn door_signal(ttl: u8, scope: SignalScope, nonce: u64) -> WireMessage {
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
+        ttl, nonce, from: 1, to: 0, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
         kind: Arc::from("door.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -2185,7 +2186,7 @@ async fn a_removed_members_refused_frames_are_counted_by_frame() {
             WireMessage::Ping { sender: from.clone(), known_peers: vec![] },
             WireMessage::StateRequest { sender: from.clone(), store_hash: 0, bucket_hashes: vec![] },
             WireMessage::Signal {
-                ttl: 1, nonce: next(), sender: from.clone(), scope: SignalScope::Cluster,
+                ttl: 1, nonce: next(), from: 1, to: 0, sender: from.clone(), scope: SignalScope::Cluster,
                 kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
             },
             WireMessage::Data(data),
@@ -2236,7 +2237,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
 
     let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 1, nonce: 74_441, sender: gone.clone(), scope: SignalScope::Cluster,
+        ttl: 1, nonce: 74_441, from: 1, to: 0, sender: gone.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     poll_until(|| a.system_stats().removed_member_frames_refused == 1, 10_000).await;
@@ -5268,7 +5269,7 @@ async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
         bytes::BufMut::put(&mut buf, f);
         let req = crate::RpcRequest::from(crate::signal::Signal {
             kind: Arc::from("k"), scope: crate::signal::SignalScope::Individual(to.clone()),
-            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7,
+            payload: buf.freeze(), sender: a.node_id().clone(), nonce: 7, process: 0, named: 0
         });
         x.receive_gateway_caller(&req).map(|_| ()).map_err(|e| e.code())
     };
@@ -5530,8 +5531,10 @@ async fn test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one() {
 
 /// A `Signal` frame of kind `ttl960`, from a peer this test makes up.
 fn ttl960_signal(ttl: u8, nonce: u64, scope: SignalScope) -> WireMessage {
+    // To a node that is not the reader, as a relay passes it on: with a name. The reader itself has drawn none.
+    let to = u64::from(!matches!(&scope, SignalScope::Individual(n) if n.to_socket_addr().port() == 0));
     WireMessage::Signal {
-        ttl, nonce, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
+        ttl, nonce, from: 1, to, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
         kind: Arc::from("ttl960"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }
 }
@@ -5553,7 +5556,7 @@ fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHi
             ForwardHint::All => "all".to_string(),
             ForwardHint::Group(g) => format!("group:{g}"),
             ForwardHint::Individual(n) => format!("individual:{n}"),
-            ForwardHint::Request(n, _) => format!("request:{n}"),
+            ForwardHint::Own(n, ..) => format!("own:{n}"),
         };
         if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
     }
@@ -5850,6 +5853,7 @@ async fn test_subscribe_notified_via_gossip() {
         });
         let (shutdown_tx_inner2, _) = tokio::sync::watch::channel(false);
         let core_ctx = Arc::new(CoreCtx {
+            names: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id: node_id.clone(),
@@ -6156,7 +6160,7 @@ async fn under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_
 
     let signaller = NodeId::new("127.0.0.1", 9101).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_000, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_000, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     for i in 0..BURST {
@@ -6238,7 +6242,7 @@ async fn a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader
     // evidence for) still takes the hold, and reaches the writer only once it is released.
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("held.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     let h = Arc::clone(&held);
@@ -6278,7 +6282,7 @@ async fn quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossipe
     send_wire(&mut writer, &WireMessage::Data(data_update("o11/fill", b"v", 8_000, false))).await;
     let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
     send_wire(&mut writer, &WireMessage::Signal {
-        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        ttl: 3, nonce: 7_100, from: 1, to: 0, sender: signaller.clone(), scope: SignalScope::Cluster,
         kind: Arc::from("o11.capped"), payload: Bytes::from_static(b"p"), hlc_seq: None,
     }).await;
     // An overwrite of the live key passes the cap: once it is applied, the reader is past the signal.
@@ -9180,6 +9184,8 @@ async fn forwarding_is_unconditional_through_non_member_relay() {
         send_wire(&mut sock, &WireMessage::Signal {
             ttl:     3,
             nonce:   fastrand::u64(1..),
+            from:    1,
+            to:      0,
             sender:  fake_sender.clone(),
             scope:   SignalScope::Group(Arc::from("relay-grp")),
             kind:    Arc::from("relay.probe"),
@@ -16326,7 +16332,7 @@ mod identity_proof_default {
         let ack = |value: Vec<u8>| ConsensusMsg::PrepareAckTerm {
             slot: Arc::from("leader/g"), ballot: 2, voter: victim.clone(),
             accepted_ballot: 1, accepted_digest: Some([0u8; 32]),
-            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None,
+            accepted: Some(Bytes::from(value)), accepted_is_envelope: true, committed_digest: None, asked_by: 0,
         };
         // Where the value lands in the encoding, found with a marker rather than assumed.
         let marker = vec![0xABu8; 64];
@@ -21099,15 +21105,15 @@ async fn votes_from_outside_the_electorate_are_not_counted() {
     let value = Bytes::from_static(b"forged-quorum");
     let forger = crate::agent::electorate::engine(&d.task_ctx);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (dctx, aid, v, halt) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop));
+    let (dctx, aid, v, halt, asked_by) = (Arc::clone(&d.task_ctx), a.node_id().clone(), value.clone(), Arc::clone(&stop), a.task_ctx.names.mine());
     let forging = tokio::spawn(async move {
         while !halt.load(std::sync::atomic::Ordering::Relaxed) {
             for ballot in 1..=8u64 {
                 for msg in [
                     ConsensusMsg::PrepareAckTerm { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None },
+                        accepted_ballot: 0, accepted_digest: None, accepted: None, accepted_is_envelope: false, committed_digest: None, asked_by },
                     ConsensusMsg::VoteForValue { slot: Arc::from("work/w"), ballot, voter: dctx.node_id.clone(),
-                        value_digest: value_digest(&v), locality: None },
+                        value_digest: value_digest(&v), locality: None, asked_by },
                 ] {
                     mycelium_core::ops::emit_signal(&dctx, Arc::from(consensus_kind::VOTE),
                         SignalScope::Individual(aid.clone()), forger.sign_payload(encode_consensus_msg(&msg)));
@@ -21284,7 +21290,7 @@ async fn an_electorate_certificate_verifies_under_tls() {
     let votes: Vec<Bytes> = [a, b].iter().map(|named| {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot: 1, voter: named.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&envelope), locality: None,
+            value_digest: crate::consensus::value_digest(&envelope), locality: None, asked_by: 1,
         };
         c_engine.sign_payload(crate::consensus::encode_consensus_msg(&vote))
     }).collect();
@@ -21545,7 +21551,7 @@ async fn a_slot_that_names_a_group_is_decided_only_in_that_group() {
     if let Some((ballot, crate::consensus::Accepted::Envelope(env))) = held {
         let vote = crate::consensus::ConsensusMsg::VoteForValue {
             slot: Arc::from(slot.as_str()), ballot, voter: a.node_id().clone(),
-            value_digest: crate::consensus::value_digest(&env), locality: None,
+            value_digest: crate::consensus::value_digest(&env), locality: None, asked_by: 1,
         };
         let signed = engine.sign_payload(crate::consensus::encode_consensus_msg(&vote));
         let cert = mycelium_core::serde_fixint::to_vec(&(env, vec![signed])).unwrap();

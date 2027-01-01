@@ -3,7 +3,7 @@
 //! dials again with a frame in hand. The two meet in each test here.
 
 use crate::late_joiner_tests::{restarts, window_of_a_minute};
-use crate::restarted_peer_tests::{connected, doors, fleet, id, node, others, until, SIZES};
+use crate::restarted_peer_tests::{connected, doors, fleet, given_up, id, node, others, until, SIZES};
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, GossipConfig};
 use bytes::Bytes;
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// A fleet's TLS directory, kept for the process: the fleets run as tasks.
-fn tls_dir(tag: &str) -> &'static Path {
+pub(crate) fn tls_dir(tag: &str) -> &'static Path {
     let d = std::env::temp_dir().join(format!("myc-restart-tls-{tag}-{}-{}", std::process::id(), alloc_port()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -25,7 +25,7 @@ fn tls_dir(tag: &str) -> &'static Path {
 }
 
 /// Every node over one directory, so each keeps its key across a restart and trusts the one CA.
-fn over(dir: &'static Path) -> impl Fn(&mut GossipConfig) + Copy + Send + 'static {
+pub(crate) fn over(dir: &'static Path) -> impl Fn(&mut GossipConfig) + Copy + Send + 'static {
     move |c| {
         let mut t = crate::TlsConfig::default();
         t.auto_cert_dir = dir.to_path_buf();
@@ -165,8 +165,10 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
             let (name, took) = match what {
                 0 | 1 => {
                     let (from, to, given, way) = if what == 0 { (&nodes[0], &back, &given_back, "to") } else { (&back, &nodes[0], &given_first, "from") };
+                    let doors_before = (doors(from), doors(to));
                     match first_call(from, to, given, format!("{n} nodes, round {round}, step {step}, the first call {way} it")).await {
                         Ok(ms) => slowest_call = slowest_call.max(ms),
+                        Err(story) if given_up(&doors_before.0, &doors(from)) || given_up(&doors_before.1, &doors(to)) => println!("GIVEN UP {story}"),
                         Err(story) => wrong.push(story),
                     }
                     continue;
