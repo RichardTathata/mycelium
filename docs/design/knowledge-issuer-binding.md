@@ -31,11 +31,17 @@ whoever presents it.
 | **Member** | `node:{node_id}`, from `IssuerId::for_node` | The reader's retained identity keys for that node (`peer_keys`, learned from `sys/identity/`), with validated revocations reported separately | The node is admitted, and the key is its identity key |
 | **Configured external** | Any name **outside** `node:` | `TrustedExternalIssuers`, set by the reader | The reader configured it: operators, auditors, outside observers |
 
-Anything else is `Authenticity::Unverifiable`, with one of four reasons:
+**What is signed names the path** (2026-12-27). A member's record and head are signed in the member's fleet, an outside issuer's in
+none ([the format](../reference/signatures.md#what-a-knowledge-record-signs)). The reader takes the form from the issuer's name and the
+fleet from itself, never either from the record: so a member's record counts in no other fleet, and one signed in the other path's form
+fails.
+
+Anything else is `Authenticity::Unverifiable`, with one of these reasons:
 - `UnknownMember`: a member this reader has no keys for;
 - `MalformedMemberIssuer`: a `node:` name that does not parse;
 - `UntrustedExternal`: an unconfigured external issuer;
-- `BadSignature`: a known issuer whose keys do not verify the signature.
+- `BadSignature`: a known issuer whose keys do not verify the signature, or one made for another fleet;
+- `NoFleet`: a member's record, at a reader with no `[tls]` identity, which is in no fleet.
 
 It is never a silent drop and never a pass.
 
@@ -45,9 +51,7 @@ It is never a silent drop and never a pass.
 - **The member namespace is reserved.** `TrustedExternalIssuers::trust` refuses any `node:` name
   (`ExternalIssuerError::MemberNamespace`), so configuration can never stand in for a member's identity.
 - **A node signs only as itself.** `GossipAgent::sign_knowledge_record` refuses a record naming any issuer but
-  `node:{self}` (`SignAsMemberError::NotThisMember`). A key holder can still sign arbitrary bytes with
-  `sign_with_identity`, but such a signature verifies only under its own keys, so it cannot make the signer another
-  issuer.
+  `node:{self}` (`SignAsMemberError::NotThisMember`), and `sign_knowledge_head` a head of another's stream.
 
 ## 3. Decision (P1): authentic is not current
 
@@ -63,7 +67,28 @@ and audit chains, would make a revoked-key record *unattributable*, erasing *who
 posture rule 5: attribution outlives authority. Whether a `Revoked` record counts toward a present decision is the
 resolver's call (plan item K1b). This module only reports the difference.
 
-Rotation is not revocation. A signature under a retained, unrevoked older key is `Current`.
+Rotation is not revocation. A record under a key its member has replaced is `Current` if it is dated up to the replacement
+(`MemberKeys::retired`), and `Unverifiable(AfterKeyEnded)` if later (2026-12-27). The date is its signer's word, so a back-dated one
+counts: a replaced key is not a stolen one, and whoever fears a copy calls it stolen. A statement of the **present** needs the present
+key: a stream's head and a cohort declaration under a replaced one are `Retired` and do not count. The heads below one under the present
+key still link, since it names them by digest.
+
+**A node signs its newest heads again from what it holds** (`src/agent/own_heads.rs`), never from the shared store, where somebody with its
+old key could have put one.
+
+**Support withdrawn under a key since called stolen stays out** (2026-12-27, `classify_eligible`, `WithdrawnUnderStolenKey`), where the reader held
+the withdrawal before it learned of the theft. It may be the member's word or the thief's, and the reader takes the more careful
+reading, so a challenge or a disowning withdrawn so counts again. One that arrives later counts for nothing, or a thief could go on
+withdrawing. The member confirms it by signing the withdrawal again and lifts it by withdrawing it, under a key replaced since
+only if the lift is dated no earlier than the withdrawal (such a key can still sign with an earlier date). Signing the withdrawn record again does
+neither, since a member that signs its records again and has forgotten its withdrawals does just that. Two readers can differ, by what each
+held. `classify`, `standing` and the context selector have no key view and do not ask. An outside issuer has no such rule: its reader takes a
+key out without saying why.
+
+**A stolen key's records are `Revoked` whatever their dates** (2026-12-27). A record's `at_ms` is its signer's word, and a record stands
+in no chain that others witnessed, so a date before the theft shows nothing. The cost is the honest node's: it signs again what should
+still count. A store that holds the record then takes the new signature for the old
+(`KnowledgeStore::put_signed`); the id and every link stand, since a record's identity is its content.
 
 ## 4. What P1 does not claim
 

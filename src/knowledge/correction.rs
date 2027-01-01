@@ -125,6 +125,11 @@ impl DependencyIndex {
         index
     }
 
+    /// The index of these withdrawals and nothing else: which record, and by which issuer.
+    pub(crate) fn of_withdrawals(withdrawn: impl IntoIterator<Item = (RecordId, IssuerId)>) -> Self {
+        Self { retracted: withdrawn.into_iter().collect(), ..Self::default() }
+    }
+
     /// Was this record withdrawn by its issuer?
     pub fn retracted_by(&self, id: &RecordId) -> Option<&IssuerId> {
         self.retracted.get(id)

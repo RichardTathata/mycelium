@@ -62,9 +62,10 @@
 //!
 //! # What is not here
 //!
-//! The CA's endorsement of a node's key and its revocation of one, a node's revocation of its own, the consensus
-//! messages, a gateway's caller envelope with its window, a grant's use, the federation's statements (`mycelium::federation`),
-//! AgentFacts (`mycelium-agentfacts`) and the contract net's (`mycelium-commitment`) are signed in this form. Each other kind moves here in a
+//! Of the substrate's records, the CA's endorsement of a node's key and its revocation of one, a node's revocation of its own, the consensus
+//! messages, a gateway's caller envelope with its window, a grant, its use and an authority's checkpoint, the federation's
+//! statements (`mycelium::federation`), AgentFacts (`mycelium-agentfacts`), the contract net's (`mycelium-commitment`), and the
+//! knowledge layer's records, heads and cohorts with the rights ledger's head are signed in this form. Each other kind moves here in a
 //! change of its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
@@ -841,7 +842,7 @@ impl serde::Serialize for Signature {
 impl<'de> serde::Deserialize<'de> for Signature {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Signature, D::Error> {
         struct Bytes;
-        impl serde::de::Visitor<'_> for Bytes {
+        impl<'de> serde::de::Visitor<'de> for Bytes {
             type Value = Signature;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a signature: suite, key hint, signature bytes")
@@ -852,8 +853,14 @@ impl<'de> serde::Deserialize<'de> for Signature {
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Signature, E> {
                 Signature::from_bytes(v).map_err(E::custom)
             }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> Result<Signature, A::Error> {
+                Err(serde::de::Error::custom(
+                    "this is a list of numbers, as Mycelium 2.x wrote a signature: 3.0 reads one base64 string, and what 2.x signed has to be signed again",
+                ))
+            }
         }
-        if d.is_human_readable() { d.deserialize_str(Bytes) } else { d.deserialize_bytes(Bytes) }
+        // `any`, not `str`: so that a list reaches the visitor, which says what it is.
+        if d.is_human_readable() { d.deserialize_any(Bytes) } else { d.deserialize_bytes(Bytes) }
     }
 }
 
