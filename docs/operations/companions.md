@@ -82,8 +82,9 @@ namespace change together; another namespace can wait.
 2. **Stop the workers, then the nodes.** Look once more before the last node goes.
 3. **Look into the log of each secondary that showed work, and of each secondary of a board.** One after the other, with nothing else of that namespace running: start the 2.x node
    alone, on a copy of its log, as `Primary` and without bootstrap peers. Now its own `depth` says what it holds.
-   - **The log does not say whether that work was done.** It may never have reached the present primary, and then nobody did it. Or it was done, and the secondary was not told, as a
-     2.x primary sends a change twice and then gives up. So look each one up where its effect would be.
+   - **The log does not say whether that work was done, and 2.x logs no warning of it.** It may never have reached the present primary, and then nobody did it. Or it was done, and the
+     secondary was never told. Three clean stops in turn were enough for either, and one log held both kinds. So look each one up where its effect would be: done again it would be done twice,
+     and thrown away it may be lost.
    - **To take it out:** `take` or `claim` each, and `ack` it. What was not done, keep, and put it into 3.0 in step 7. Where doing it twice does no harm, let the workers finish it here.
 4. **Keep every 2.x log.** Move `wal_path` and `wal_path.lock` aside on every node, and delete them only when you miss nothing: 2.x can still read them, and 3.0 cannot. Set `wal_path`
    to a folder, or leave it: 3.0 makes the folder there. If a file is left, the node says `is a tuple-space log of Mycelium 2.x` (or `a blackboard log`), names it, and does not
