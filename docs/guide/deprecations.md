@@ -242,7 +242,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
-| 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler |
+| 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13830,6 +13830,9 @@ was the caller's to say, and anybody who could hand the caller bytes could say i
 |---|---|
 | `agent.sign_with_identity(bytes)` | `agent.sign_app("name", bytes)`: signed as `app/name`, in the node's fleet |
 | `tls::verify_bytes(&key, bytes, &sig)` on such a signature | `sig::verify_app(fleet, &AppName::new("name")?, &keys, bytes, &sig)`, with the fleet's id (`GossipAgent::fleet_id`) and the keys you trust for that node |
+
+`knowledge::issuer::verify_signed_by` is gone too: nothing in the library is signed in the form it read. For a member's or an authority's record use
+`verify_record_by` with the record's domain, for an application's data `sig::verify_app`.
 
 `mycelium_core::tls::sign_bytes` and `tls::verify_bytes` are hidden from the documentation and are about to become private. Do not call
 them, nor what is in `mycelium_core::unenveloped`, which makes the three records of this library that are

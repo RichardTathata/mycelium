@@ -94,7 +94,6 @@
 2 src/agent/revocation.rs mycelium_core::unenveloped::identity_history_is_by  # this node's own identity record, read back for the keys it names
 1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
-1 src/knowledge/issuer.rs mycelium_core::tls::verify_bytes  # bytes signed outside the envelope, for a caller of its own; nothing in the library calls it
 12 src/lib_tests.rs ed25519_dalek::Signer::sign
 2 src/lib_tests.rs mycelium_core::sig::forge::raw  # records of other kinds and an unframed message, signed by hand to see them refused
 1 src/mandate/grant.rs mycelium_core::sig::forge::raw  # a grant signed bare, without the envelope, is refused
