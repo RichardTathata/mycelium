@@ -167,8 +167,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`item_ledger::driver`** (2026-12-27, #1176, #1181): runs a companion's store on a live node: it advertises the store's state
   under `{name}.{life}.store`, talks to the other nodes, opens and shuts the doors for callers, and keeps the log. A primary
   that is stopped hands over to its mirror in a few messages; one that dies is replaced after its advertisement has lapsed,
-  in 13 s at the default look of 3 s. Neither
-  companion uses it yet.
+  in 13 s at the default look of 3 s, up to some 20 s on a busy machine. One whose disk is full gives the role to a mirror that
+  has room. One that was stalled asks its mirrors before it hands out again. A second driver of one store on a node is
+  refused (`StartError::Runs`). Neither companion uses it yet.
 
 - **The detector of a coordinator that nobody declared counts a store that serves** (2026-12-27): `role_concentration_pct`
   reads the state in a `{name}.store` advertisement, and counts no mirror.

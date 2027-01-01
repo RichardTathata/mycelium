@@ -1758,6 +1758,8 @@ pub struct GossipAgent {
     /// which degrades RPC-heavy Individual-scoped traffic to flood-relay; a pinned peer keeps a
     /// direct route so those RPCs (e.g. tuple-space secondary → primary) don't time out (#150).
     pub(super) pinned_peers: Arc<papaya::HashMap<NodeId, ()>>,
+    /// The names of the item stores that this node drives (`item_ledger::driver`): one driver for each.
+    pub(crate) driven_stores: Arc<papaya::HashMap<String, ()>>,
     /// Cached count of live (non-tombstone) store entries. Updated by the GC task;
     /// up to one GC interval stale but O(1) to read via system_stats().
     pub(super) live_entries: Arc<AtomicUsize>,
@@ -2366,6 +2368,7 @@ impl GossipAgent {
             gossip_rxs: std::sync::Mutex::new(Some(gossip_rxs_inner)),
             peer_writers: peer_writers_arc,
             pinned_peers,
+            driven_stores: Arc::new(papaya::HashMap::new()),
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,

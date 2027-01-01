@@ -139,6 +139,10 @@ struct Driven {
     /// Puts that passed the doors and are not applied or refused yet. An advance or a completion is among the marked.
     puts: usize,
     wake: Arc<Notify>,
+    /// How long after a look its view counts, and until when that is. A process that was stopped, or a runtime that is starved, has
+    /// not looked: another store may serve by now, and callers wait for the next look.
+    counts_ms: u64,
+    counts_until_ms: u64,
 }
 
 impl<B> Inner<B> {
@@ -147,6 +151,7 @@ impl<B> Inner<B> {
         match &self.driven {
             Some(Driven { doors: Doors::Shut { why, ask_instead }, .. }) => Err(StoreError::Shut { why: *why, ask_instead: ask_instead.clone() }),
             Some(Driven { stopping: true, .. }) => Err(StoreError::Shut { why: Stand::Serving, ask_instead: None }),
+            Some(driven) if now_ms() > driven.counts_until_ms => Err(StoreError::Shut { why: Stand::Serving, ask_instead: None }),
             _ => Ok(()),
         }
     }
@@ -260,8 +265,8 @@ impl<B: Stored> Store<B> {
 
     /// From here on the doors are the machine's, and shut until it opens them. `wake` is notified when a caller has changed
     /// something.
-    pub(super) fn begin_to_drive(&self, wake: Arc<Notify>) {
-        self.inner.lock().driven = Some(Driven { doors: Doors::Shut { why: Stand::Candidate, ask_instead: None }, stopping: false, changed: Vec::new(), puts: 0, wake });
+    pub(super) fn begin_to_drive(&self, wake: Arc<Notify>, look_ms: u64) {
+        self.inner.lock().driven = Some(Driven { doors: Doors::Shut { why: Stand::Candidate, ask_instead: None }, stopping: false, changed: Vec::new(), puts: 0, wake, counts_ms: super::role::view_counts_ms(look_ms), counts_until_ms: u64::MAX });
     }
 
     /// No more callers, whatever the role is: what was accepted can still go to the mirrors.
@@ -280,11 +285,14 @@ impl<B: Stored> Store<B> {
     /// Give the machine what callers changed and then `input`, in one step of the store: doors, leases and a new term take
     /// effect before anybody else sees the store.
     pub(super) fn step(&self, machine: &mut Machine<B>, input: Option<Input<B>>) -> Stepped<B> {
-        let (log_accepts, incomplete) = self.log.as_ref().map_or((true, false), |log| (log.refusing().is_none(), log.is_incomplete()));
+        let (log_accepts, incomplete) = self.log.as_ref().map_or((true, false), |log| (log.accepts(), log.is_incomplete()));
         let (now_ms, wall_ms) = (now_ms(), sim_seam::wall_now_ms());
         let mut inner = self.inner.lock();
         let inner = &mut *inner;
         let changed = inner.driven.as_mut().map(|d| std::mem::take(&mut d.changed)).unwrap_or_default();
+        if let (Some(Input::Look(_)), Some(driven)) = (&input, &mut inner.driven) {
+            driven.counts_until_ms = now_ms.saturating_add(driven.counts_ms);
+        }
         let mut inputs = Vec::with_capacity(3);
         inputs.extend(input);
         inputs.extend((!changed.is_empty()).then_some(Input::Changed(changed)));
@@ -316,7 +324,7 @@ impl<B: Stored> Store<B> {
 
     /// What the machine's operator sees.
     pub(super) fn status(&self, machine: &Machine<B>) -> super::role::Status {
-        let (log_accepts, incomplete) = self.log.as_ref().map_or((true, false), |log| (log.refusing().is_none(), log.is_incomplete()));
+        let (log_accepts, incomplete) = self.log.as_ref().map_or((true, false), |log| (log.accepts(), log.is_incomplete()));
         let (now_ms, wall_ms) = (now_ms(), sim_seam::wall_now_ms());
         let inner = self.inner.lock();
         let leases = At { table: &inner.leases, now_ms };
@@ -441,6 +449,7 @@ impl<B: Stored> Store<B> {
     /// every second. After a rewrite that failed it passes over 2, 4, 8 … up to 64 calls.
     pub fn maintain(&self) -> Result<Maintained, LogError> {
         let Some(log) = &self.log else { return Ok(Maintained::default()) };
+        log.look_for_room();
         let synced = if log.refusing().is_none() { log.sync() } else { Ok(()) };
         let due = {
             let mut inner = self.inner.lock();

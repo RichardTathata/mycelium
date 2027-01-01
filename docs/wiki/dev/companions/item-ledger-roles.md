@@ -49,6 +49,13 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   mirror, one that reads its log, or one that stands for the role with a history. A log is some seconds old by then, and what was
   finished in them would be offered again; a rolling restart is just that. It says to them at once that it leads, and they begin
   their pass on that message, so it costs messages and no looks. One that it has not heard of it cannot wait for.
+- **A primary whose look is late asks again.** It was stopped for longer than its advertisement counts, or the machine slept, so a
+  mirror may serve, and may have finished what it would hand out. It makes the same pass over the mirrors in sight, in the same term,
+  and opens after it (`Counters::woke_late`). Late by either clock counts: a steady one may stand still while a machine sleeps. In
+  between the store refuses callers by itself, as nobody has looked. This ends the time in which both serve after a stall. What the mirror had not heard
+  of when it took over is handed out twice all the same.
+- **How often a node has written is counted for the node and never falls.** What an earlier life wrote is removed while the present
+  one runs. Counted by what is in sight, the number would fall, and the present life would not be believed for as long.
 - **The wait has two limits.** 100 s in which nothing new came: what a mirror takes, or that it is slow to take it, is no
   progress, as this node is as ready without. And for a node with a history 300 s in all, though it is still given something:
   it can serve, and the rest comes while it does. Then it opens, and names who is missing. In 3,000

@@ -37,7 +37,7 @@ itself: the doors, a lease from another store, a new term.
 | | what happens | nobody serves for |
 |---|---|---|
 | the primary **stops** (`stop`) | it hands over, and its mirror serves | no longer than a pause without a stop: a few messages |
-| the primary **dies** | its advertisement lapses after three looks, and the mirror acts after two more | three to five looks: 13 s (median) with the look of 3 s that is the default |
+| the primary **dies** | its advertisement lapses after three looks, and the mirror acts after two more | three to six looks: 13 to 15 s (medians of two measurements) and up to 20 s with the look of 3 s that is the default |
 | the primary dies and **is back at once**, with its log | it reads the log, makes one pass over its mirrors and serves | the time to read the log and the pass |
 
 `DriverConfig::look` moves the second one, and only that. No setting is needed for the first.
@@ -49,14 +49,20 @@ A store's own, apart from the node's health tick, and 3 s unless it is set. What
 | look | nobody serves after a kill: median (range), runs | a stall of 5 / 8 / 15 s moves the role, and items done twice | sent by each node, for each store |
 |---|---|---|---|
 | 2 s | 9.3 s (7.0 to 10.9), 10 | never / 1 of 2, 8 / 2 of 2, 14 and 8 | 2.5 KB/s |
-| **3 s** | 13.0 s (9.4 to 14.6), 10 | never / never / 1 of 2, 8 | 1.4 KB/s |
+| **3 s** | 13.0 s (9.4 to 14.6), 10; on a busier machine 15.0 s (12.1 to 19.3) | never / never / 1 of 2, 8 | 1.4 KB/s |
 | 10 s | 37.7 s (31.6 to 48.2), 6 | not run / not run / never, one run | 0.5 KB/s |
 
 - **A primary that is killed and back at once keeps the role**, at 2 s and at 3 s, in 10 runs of 10 each.
-- **No stall lost an item**, and both stores were equal afterwards, in all 13 runs. The one that stalled does not know it, and goes on
-  where it was: what it had out may be done twice.
+- **No stall lost an item**, and both stores were equal afterwards, in all 13 runs. 
+- **A stall that moved the role has work done twice:** whatever the mirror had not heard of when it took over. That is a handful where
+  little was waiting, and grows with the work under way; there is no bound. The primary that wakes finds that its look is late by more
+  than an advertisement counts, and asks its mirrors before it hands anything out again. It does not for the length of a look serve
+  beside the other.
+- **Of two results for one item one is dropped.** Both that had it may hand in a next hop, and callers of both were told that it is
+  accepted. When the stores meet, one content stands in both, and the other is reported to the companion as a `Conflict`.
 - **The traffic is the price.** Every node is told of every store, so each node sends about **1.4 KB/s for each store in the fleet**,
-  idle: measured with 100 stores, each on two of 20 nodes. With hundreds of stores take a longer look.
+  idle: measured with 100 empty stores, each on two of 20 nodes, all 20 in one process over loopback. Work that is replicated comes on top.
+  With hundreds of stores take a longer look.
 - **What is a time stays one.** Only what counts missed advertisements goes by looks: an advertisement lapses after 3, a primary is gone
   after 2 more, a worse mirror waits 2 longer, one that gives way waits 2, and one that is not seen is told after 3. In seconds are:
   100 s to fill without progress and 300 s in all, 100 s for a primary that was never seen, 30 s between two compares, 30 s for a log
@@ -84,9 +90,19 @@ That is the disk's speed, and grows with the log.
 A step does not grow with the store: with a million items and four mirrors a look takes 0.8 µs of computing, the status 0.1 µs, and the
 advertisement 1.5 µs (medians), and with a thousand items no less. A pass does, and reading the log.
 
+## A disk that is full
+
+A write that does not fit fails, is taken back, and its caller is told. The log then says that it does not accept, until a write as
+large as the largest that failed fits again; the upkeep tries that about every second. Smaller writes may still fit and change
+nothing about it. After 30 s the role goes to a mirror that holds everything and accepts. A mirror that has not tried does not know
+that its own disk is full, so the role may move once more than it helps, and not to and fro.
+
 ## Limits
 
-- One node runs one store of a name. A second one takes the key over, and the first says `blind`.
+- One node runs one store of a name. A second driver of it is refused by name.
+- **Two processes must not run under one node id.** For every other node they are two lives of one, and neither sees the other. Without
+  logs both serve, their mirror goes from one to the other, and nothing comes to rest: work that was accepted is lost. Nothing
+  detects it. With a log in one folder the second does not start.
 - What a caller was told is accepted is not on a disk yet: the log is synced about every second.
 - With a look of 1 s or less, a primary that restarts may lose the role to its mirror.
 - **A mirror that joins for the first time may start to copy a look later:** it follows a primary once it has seen its advertisement.

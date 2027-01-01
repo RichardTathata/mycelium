@@ -710,6 +710,50 @@ fn a_primary_whose_log_refuses_lets_its_mirror_take_over() {
     assert_eq!((status.log_accepts, status.counters.stepped_down), (false, 1));
 }
 
+/// A full disk: what does not fit fails, and is taken back. Nothing is wrong with the file, and no work can be taken in. The mirror has
+/// room, and takes over. Small writes still fit, and change nothing about that.
+#[test]
+fn a_primary_whose_disk_is_full_lets_its_mirror_take_over() {
+    let disk = Mem::new();
+    let (a, b) = pair(Start::new(Part::Primary, &[]).disk(&disk).config(empty), |a| Start::new(Part::Mirror, &[a]));
+    let ids: BTreeSet<ItemId> = (0..20).map(|i| a.put(&format!("{i}"))).collect();
+    wait("the mirror has the same", || same(&a, &b));
+    disk.full(Some(200));
+    let large = || Text("x".repeat(1_000));
+    assert!(a.store().put(large()).is_err());
+    wait("the mirror serves", || {
+        let _ = a.store().put(large());
+        b.stand() == Stand::Serving && a.stand() == Stand::Mirror
+    });
+    assert_eq!((b.live(), a.status().log_accepts, a.status().counters.stepped_down), (ids, false, 1));
+    b.store().put(large()).unwrap();
+    // room again: it says so without anybody trying to write
+    disk.full(None);
+    wait("its log accepts again", || a.status().log_accepts);
+    wait("and it has what came meanwhile", || same(&a, &b));
+}
+
+/// Both disks are full. The role moves once at most, as the mirror has not tried yet, and not to and fro.
+#[test]
+fn two_full_disks_do_not_pass_the_role_to_and_fro() {
+    let (one, two) = (Mem::new(), Mem::new());
+    let (a, b) = pair(Start::new(Part::Primary, &[]).disk(&one).config(empty), |a| Start::new(Part::Mirror, &[a]).disk(&two));
+    a.put("one");
+    wait("the mirror has the same", || same(&a, &b));
+    one.full(Some(200));
+    two.full(Some(200));
+    let begun = Instant::now();
+    while begun.elapsed() < 30 * LOOK {
+        for store in [a.store(), b.store()] {
+            let _ = store.put(Text("x".repeat(1_000)));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let moved = a.status().counters.stepped_down + b.status().counters.stepped_down;
+    assert!(moved <= 1, "{moved} times");
+    assert_eq!([&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count(), 1);
+}
+
 /// One peer's clock is a day ahead, and draws every hybrid clock along. An advertisement counts while it is renewed.
 #[test]
 fn a_clock_far_ahead_makes_nobody_blind() {
@@ -909,4 +953,52 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
     let names = || crate::agent::capability_ops::entries_of(&a.agent.task_ctx.kv_state, "shop", |n| n.starts_with("theirs")).into_iter().map(|e| e.1.to_string()).collect::<Vec<_>>();
     wait("the other one is there", || names().iter().any(|k| k.ends_with("/theirs")));
     assert!(!names().iter().any(|k| k.ends_with(".store")), "{:?}", names());
+}
+
+/// A node that dies leaves what it said at its peers, under the name of that life. Back again it removes that, once it has not been
+/// written for as long as an advertisement counts; and its mirror, that saw the old one written many times, knows the new life at once.
+#[test]
+fn what_dead_lives_said_does_not_pile_up() {
+    let y = id();
+    let (mut a, b) = {
+        let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
+        wait("it serves", || a.stand() == Stand::Serving);
+        let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
+        wait("the mirror has compared", || a.sees(&b.id).is_some_and(|c| c.ended.is_some()));
+        (a, b)
+    };
+    std::thread::sleep(10 * LOOK);
+    for _ in 0..3 {
+        a.kill();
+        a = One::start(&a.id.clone(), Start::new(Part::Primary, &[&y]));
+        let term = a.store().read(|_, ids| ids.term());
+        let took = wait("the mirror knows that life", || b.sees(&a.id).is_some_and(|c| c.term == Some(term)));
+        assert!(took < 8 * LOOK, "{took:?}");
+    }
+    let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
+    wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
+    wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+}
+
+/// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
+#[test]
+fn a_second_driver_of_one_store_is_refused() {
+    let mut a = One::start(&id(), Start::new(Part::Primary, &[]).config(empty));
+    wait("it serves", || a.stand() == Stand::Serving);
+    let second = |name: &str| {
+        let mut config = DriverConfig::new("shop", name, Part::Primary);
+        empty(&mut config);
+        let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
+        a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await })
+    };
+    let why = second("orders").err().expect("one runs already").to_string();
+    assert!(why.contains("shop/orders") && why.contains("already"), "{why}");
+    assert!(second("returns").is_ok(), "another name is another store");
+    let first = a.driver.take().unwrap();
+    a.runtime.as_ref().unwrap().block_on(first.stop());
+    let mut config = DriverConfig::new("shop", "orders", Part::Primary);
+    empty(&mut config);
+    let (agent, shop) = (Arc::clone(&a.agent), Arc::clone(&a.shop) as Arc<dyn Companion<Text>>);
+    let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
+    assert!(again.is_ok(), "{:?}", again.err());
 }

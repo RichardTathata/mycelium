@@ -94,6 +94,8 @@ pub(super) struct Mem {
     read: Arc<std::sync::atomic::AtomicU64>,
     files: Arc<Mutex<Files>>,
     plan: Arc<Mutex<Plan>>,
+    /// What is larger than this does not fit any more.
+    full: Arc<Mutex<Option<usize>>>,
     hook: Arc<Mutex<Option<Hook>>>,
 }
 struct MemFile {
@@ -120,10 +122,13 @@ impl Mem {
         Mem::of(Files::default())
     }
     fn of(files: Files) -> Mem {
-        Mem { read: Arc::default(), files: Arc::new(Mutex::new(files)), plan: Arc::new(Mutex::new(Box::new(|_, _| Fault::None))), hook: Arc::default() }
+        Mem { read: Arc::default(), files: Arc::new(Mutex::new(files)), plan: Arc::new(Mutex::new(Box::new(|_, _| Fault::None))), full: Arc::default(), hook: Arc::default() }
     }
     pub(super) fn plan(&self, plan: impl FnMut(usize, &str) -> Fault + Send + 'static) {
         *self.plan.lock().unwrap() = Box::new(plan);
+    }
+    pub(super) fn full(&self, fits: Option<usize>) {
+        *self.full.lock().unwrap() = fits;
     }
     pub(super) fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         *self.hook.lock().unwrap() = Some(Arc::new(hook));
@@ -297,6 +302,10 @@ impl DiskFile for MemFile {
                 n.seen.extend(bytes);
             }
         };
+        if self.disk.full.lock().unwrap().is_some_and(|fits| bytes.len() > fits) {
+            self.disk.effect(format!("write a part of {}", self.name()), |_| {}, write(&bytes[..bytes.len() / 2]))?;
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
         self.disk.effect(format!("write {}", self.name()), write(&bytes[..bytes.len() / 2]), write(bytes))
     }
     fn sync(&self) -> io::Result<()> {
@@ -517,6 +526,45 @@ fn a_failed_sync_refuses_changes_until_a_rewrite() {
     store.maintain().unwrap();
     store.put(text("third")).unwrap();
     assert!(known(&open(&disk.after_power_loss(Left::Nothing)).0).contains_key(&t.at.id));
+}
+
+/// A disk that is full fails a write, and the file is as before. The log says so until as much fits again: what is smaller may fit, and
+/// says nothing about the rest.
+#[test]
+fn a_full_disk_is_said_until_there_is_room() {
+    let disk = Mem::new();
+    let (store, _) = open(&disk);
+    let accepts = || store.log().unwrap().accepts();
+    let first = store.put(text("first")).unwrap();
+    disk.full(Some(200));
+    assert!(accepts(), "nobody has tried");
+    assert!(store.put(Text("x".repeat(1_000))).is_err() && !accepts());
+    store.put(text("small")).unwrap();
+    store.maintain().unwrap();
+    assert!(!accepts(), "a small one fits");
+    disk.full(None);
+    store.maintain().unwrap();
+    assert!(accepts());
+    store.finish(first.at).unwrap();
+    assert_eq!(known(&open(&disk.after_a_kill()).0), known(&store), "what was tried left nothing behind");
+}
+
+/// The power goes while the room is tried. What was tried is behind the last record, and nothing of it is taken for one.
+#[test]
+fn what_was_tried_for_room_is_no_damage() {
+    for left in [Left::Nothing, Left::All, Left::Some(1), Left::Some(2), Left::Some(3)] {
+        let disk = Mem::new();
+        let (store, _) = open(&disk);
+        store.put(text("first")).unwrap();
+        disk.full(Some(200));
+        assert!(store.put(Text("x".repeat(3_000))).is_err());
+        store.maintain().unwrap();
+        disk.full(None);
+        disk.plan(|_, what| if what.starts_with("cut") { Fault::PowerLoss } else { Fault::None });
+        let _ = store.maintain();
+        let (again, opening) = open(&disk.after_power_loss(left));
+        assert_eq!((known(&again), opening.history), (known(&store), History::Whole), "{left:?}");
+    }
 }
 
 /// A store with two items, one of them done, all synced and marked; its file, where each record ends, and how far a mark

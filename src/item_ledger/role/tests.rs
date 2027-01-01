@@ -59,6 +59,10 @@ type Rule = Box<dyn FnMut(usize, usize, &Request<Blob>) -> bool>;
 struct Net {
     nodes: Vec<One>,
     now: u64,
+    /// The wall clock went on by this much while the steady one stood still.
+    slept: u64,
+    /// One that is gone does not run at all. Else it is cut off, and if it serves it goes on looking, and sees nobody.
+    asleep: bool,
     queue: VecDeque<(usize, usize, u64, Request<Blob>, u64)>,
     /// Whether a request gets through, with its answer.
     carries: Rule,
@@ -103,7 +107,7 @@ impl Net {
                 }
             })
             .collect();
-        Net { nodes, now: 0, queue: VecDeque::new(), carries: Box::new(|_, _, _| true), sent: Vec::new(), says: HashMap::new(), blind: Default::default(), page_ms: 0, refuse: HashMap::new(), alone: false }
+        Net { nodes, now: 0, slept: 0, asleep: false, queue: VecDeque::new(), carries: Box::new(|_, _, _| true), sent: Vec::new(), says: HashMap::new(), blind: Default::default(), page_ms: 0, refuse: HashMap::new(), alone: false }
     }
 
     /// Open the store of `i` again, with this configuration: what it holds stays.
@@ -123,7 +127,7 @@ impl Net {
 
     fn here<R>(&self, i: usize, f: impl FnOnce(&Machine<Blob>, &Here<'_, Blob>) -> R) -> R {
         let n = &self.nodes[i];
-        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now })
+        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept })
     }
 
     fn status(&self, i: usize) -> Status {
@@ -163,7 +167,7 @@ impl Net {
         while let Some(input) = inputs.pop_front() {
             let n = &mut self.nodes[i];
             n.leases.1 = self.now;
-            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now };
+            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept };
             for e in n.machine.step(&here, input) {
                 match e {
                     Effect::Send { call, to, request, wait_ms } => {
@@ -235,6 +239,9 @@ impl Net {
             .map(|j| (self.nodes[j].id.clone(), self.says.get(&j).cloned().unwrap_or_else(|| self.here(j, |m, h| m.claim(h))), self.now))
             .collect();
         let heard = !others.is_empty();
+        if self.nodes[i].gone && !self.asleep && self.nodes[i].machine.stand() == Stand::Serving {
+            self.step(i, Input::Look(Look { others: Vec::new(), heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        }
         if !self.nodes[i].gone {
             let look = Look { others, heard: heard || self.alone, alone: self.alone, settle_ms: 2 * LOOK, sees_itself: !self.blind.contains(&i) };
             self.step(i, Input::Look(look));
@@ -578,6 +585,7 @@ fn a_mirror_that_promotes_beside_its_living_primary() {
     for _ in 0..3 {
         net.nodes[0].gone = true;
         net.now += LOOK;
+        net.look(0);
         net.look(1);
         net.nodes[0].gone = false;
     }
@@ -3005,3 +3013,83 @@ fn a_shorter_look_shortens_no_time() {
         assert_eq!(gone, GONE_LOOKS);
     }
 }
+
+// ── a primary that slept ──
+
+/// It wakes after more than an advertisement counts. Its mirror serves by now, or has heard of it: before it hands out again it asks.
+#[test]
+fn a_primary_that_wakes_late_asks_before_it_goes_on() {
+    for taken_over in [false, true] {
+        for by_the_wall in [false, true] {
+            let mut net = three();
+            let at = net.nodes[0].ledger.live().next().unwrap().0.at;
+            if taken_over {
+                (net.nodes[0].gone, net.asleep) = (true, true);
+                net.now += 2 * LOOK; // until its advertisement lapses
+                while !net.stands()[1..].contains(&Serving) {
+                    net.now += LOOK;
+                    net.look(1);
+                    net.look(2);
+                    net.drain();
+                }
+                let other = net.stands().iter().rposition(|s| *s == Serving).unwrap();
+                net.finish(other, at);
+                net.drain();
+                net.nodes[0].gone = false;
+            } else {
+                net.now += 5 * LOOK;
+            }
+            if by_the_wall {
+                // the machine slept, and its steady clock with it
+                net.slept = 5 * LOOK;
+            }
+            net.look(0);
+            assert!(net.stands()[0] != Serving, "taken over {taken_over}, by the wall {by_the_wall}");
+            net.drain();
+            if taken_over {
+                net.run(2);
+                assert_eq!((net.stands()[0], net.nodes[0].ledger.body(at).is_none()), (Mirrors, true));
+            } else {
+                assert_eq!(net.stands()[0], Serving, "its mirrors had nothing new, and it took their messages and no look");
+            }
+        }
+    }
+}
+
+/// Alone it has nobody to ask, and a look that is a little late is nothing.
+#[test]
+fn one_that_wakes_alone_or_a_little_late_goes_on() {
+    let mut net = three();
+    net.now += LAPSE_LOOKS * LOOK;
+    net.look(0);
+    assert_eq!(net.stands()[0], Serving);
+    let mut net = Net::new(&[Part::Primary], |_, c| c.start_empty = true);
+    net.alone = true;
+    net.run(3);
+    net.put(0, 1);
+    net.now += 50 * LOOK;
+    net.look(0);
+    assert_eq!(net.stands()[0], Serving);
+}
+
+/// The count of a node's writings never falls, also when what an earlier life wrote is removed.
+#[test]
+fn a_node_has_written_as_often_as_it_has() {
+    let net = three();
+    let (me, other) = (net.nodes[0].id.clone(), net.nodes[1].id.clone());
+    let (new, old) = (claim(&net, 1), Claim { term: Some(Term::for_test(1, None, 1)), ..claim(&net, 1) });
+    let mut sight = Sight::new(me, LOOK);
+    let (mut now, mut last) = (0, 0);
+    let mut look = |adverts: Vec<(u64, &Claim)>| {
+        now += LOOK;
+        let adverts = adverts.into_iter().map(|(stamp, c)| Advert { node: other.clone(), stamp, claim: c.clone() }).collect();
+        let writes = sight.look(adverts, None, false, 2 * LOOK, now).others[0].2;
+        assert!(writes >= last, "{writes} after {last}");
+        last = writes;
+    };
+    (1..8).for_each(|k| look(vec![(k, &old)]));
+    look(vec![(8, &old), (9, &new)]);
+    look(vec![(10, &new)]);
+    look(vec![(11, &new)]);
+}
+

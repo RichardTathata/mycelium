@@ -4,9 +4,16 @@ use super::claim::Claim;
 use super::machine::Look;
 use crate::NodeId;
 use crate::item_ledger::Term;
+use std::collections::HashMap;
 
 /// An advertisement that is not renewed for this many looks is over.
 pub const LAPSE_LOOKS: u64 = 3;
+
+/// How long what a node saw at a look counts for itself: as long as an advertisement counts for others, and 3 s at least, which a busy
+/// machine may take.
+pub fn view_counts_ms(look_ms: u64) -> u64 {
+    (LAPSE_LOOKS * look_ms).max(3_000)
+}
 
 /// What this node's store holds under one node's key for one of its lives: read as it is, whether or not it resolves.
 #[derive(Clone, Debug)]
@@ -28,14 +35,13 @@ pub struct Advert {
 ///
 /// **Each life of a node has a key of its own**, so that what an earlier one wrote, with a stamp of a clock that was ahead,
 /// cannot stand in the way of what the present one says. Of several that a node has, the one written last counts.
-/// One key: the stamp, when it was first seen here, and how many were.
+/// One key: the stamp, and when it was first seen here.
 #[derive(Debug)]
 struct Watched {
     node: NodeId,
     term: Option<Term>,
     stamp: u64,
     since: u64,
-    writes: u64,
 }
 
 #[derive(Debug)]
@@ -43,13 +49,16 @@ pub struct Sight {
     node: NodeId,
     look_ms: u64,
     seen: Vec<Watched>,
+    /// How often each node has written since it was first seen, in all its lives. It never falls, also when what an earlier life wrote
+    /// is removed.
+    writes: HashMap<NodeId, u64>,
     looked: bool,
     heard: bool,
 }
 
 impl Sight {
     pub fn new(node: NodeId, look_ms: u64) -> Sight {
-        Sight { node, look_ms, seen: Vec::new(), looked: false, heard: false }
+        Sight { node, look_ms, seen: Vec::new(), writes: HashMap::new(), looked: false, heard: false }
     }
 
     /// One look. `term`: this node's present life, `None` while it reads its log. `alone`: there is nobody to hear.
@@ -60,9 +69,10 @@ impl Sight {
                 known => {
                     // what was there at the first look may be from this node's own log: nobody was heard by that
                     self.heard |= self.looked && *node != self.node;
+                    *self.writes.entry(node.clone()).or_default() += 1;
                     match known {
-                        Some(seen) => (seen.stamp, seen.since, seen.writes) = (*stamp, now_ms, seen.writes + 1),
-                        None => self.seen.push(Watched { node: node.clone(), term: claim.term, stamp: *stamp, since: now_ms, writes: 1 }),
+                        Some(seen) => (seen.stamp, seen.since) = (*stamp, now_ms),
+                        None => self.seen.push(Watched { node: node.clone(), term: claim.term, stamp: *stamp, since: now_ms }),
                     }
                 }
             }
@@ -78,7 +88,7 @@ impl Sight {
             let last = self.seen.iter().filter(counts).filter(|s| s.node == *node).max_by_key(|s| (s.since, s.term));
             let Some(last) = last else { continue };
             // a node that began another life was not away: each of its lives counts as writing on
-            let writes = self.seen.iter().filter(|s| s.node == *node).map(|s| s.writes).sum();
+            let writes = self.writes.get(node).copied().unwrap_or_default();
             let of_last = adverts.iter().find(|a| a.node == *node && a.claim.term == last.term);
             others.push((node.clone(), of_last.map_or(claim, |a| &a.claim).clone(), writes));
         }

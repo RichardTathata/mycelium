@@ -16,16 +16,17 @@
 //! # What it does not
 //!
 //! - That what a caller was told is accepted is on a disk, here or at a mirror. The log is synced about every second.
-//! - That a node runs one store of a name. The second one takes the advertisement over, and the first says
-//!   [`blind`](Status::blind). With a log the second does not open.
+//! - **That one process runs under a node id.** A second driver of a name is refused on one node. Two processes under one id are two
+//!   lives of one node for everybody else, and do not see each other: without logs both serve, and
+//!   nothing comes to rest. With a log in one folder the second does not open.
 
 use super::role::advert;
-use super::role::{Advert, Claim, Doors, Effect, Input, Machine, Part, Reply, RoleConfig, Sight, Status, Warning};
+use super::role::{Advert, Claim, Doors, Effect, Input, LAPSE_LOOKS, Machine, Part, Reply, RoleConfig, Sight, Status, Warning};
 use super::store::{Stepped, now_ms};
 use super::{Conflict, Limits, LogConfig, LogError, Opening, Store, Stored, Ticket, wire};
 use crate::agent::capability_ops::entries_of;
 use crate::agent::rpc::RpcRequest;
-use crate::capability::{CapEntry, capability_name_problem};
+use crate::capability::{CapEntry, Capability, capability_name_problem};
 use crate::framing::MAX_FRAME_BYTES;
 use crate::{GossipAgent, NodeId, election, sim_seam};
 use mycelium_core::kv_persist::HeldKey;
@@ -132,6 +133,8 @@ pub enum StartError {
     Failed,
     /// The node was shut down meanwhile.
     Stopped,
+    /// This node drives the store of that name already.
+    Runs(String),
 }
 
 impl std::fmt::Display for StartError {
@@ -140,6 +143,7 @@ impl std::fmt::Display for StartError {
             StartError::Name(why) => write!(f, "the store's name cannot be used: {why}"),
             StartError::Log(e) => e.fmt(f),
             StartError::Failed => f.write_str("reading the log failed"),
+            StartError::Runs(name) => write!(f, "this node drives a store of the name {name} already; a store has one driver on a node"),
             StartError::Stopped => f.write_str("the node was shut down while the log was read"),
         }
     }
@@ -194,6 +198,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         if let Some(why) = capability_name_problem(&config.namespace, &config.name) {
             return Err(StartError::Name(why));
         }
+        let only = OnlyOne::of(&agent, format!("{}/{}", config.namespace, config.name))?;
         let ctx = Arc::clone(&agent.task_ctx);
         let node = agent.node_id().clone();
         let mine = format!("cap/{node}/");
@@ -214,9 +219,9 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         let (store, opening) = opened(open, &config, &mut says, ctx.shutdown_tx.subscribe()).await?;
         let store = Arc::new(store);
         let wake = Arc::new(Notify::new());
-        store.begin_to_drive(Arc::clone(&wake));
-
         let look_ms = config.look.as_millis() as u64;
+        store.begin_to_drive(Arc::clone(&wake), look_ms);
+
         let mut role = RoleConfig::new(node.clone(), format!("{}/{}.primary", config.namespace, config.name), config.part, config.look);
         role.hurry = config.hurry.max(1);
         role.logged = store.log().is_some();
@@ -232,6 +237,8 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             claim: Claim::opening(false),
             sight: Sight::new(node, look_ms),
             unread: HashSet::new(),
+            old: HashMap::new(),
+            _only: only,
             linked: HashSet::new(),
             requests: HashMap::new(),
             next_token: 0,
@@ -383,7 +390,28 @@ impl<B: Stored> Drop for Shutting<B> {
     }
 }
 
+/// The mark that this node drives a store, for as long as the driver's task is there.
+struct OnlyOne(Arc<papaya::HashMap<String, ()>>, String);
+
+impl OnlyOne {
+    fn of(agent: &GossipAgent, name: String) -> Result<OnlyOne, StartError> {
+        match agent.driven_stores.pin().try_insert(name.clone(), ()) {
+            Ok(_) => Ok(OnlyOne(Arc::clone(&agent.driven_stores), name)),
+            Err(_) => Err(StartError::Runs(name)),
+        }
+    }
+}
+
+impl Drop for OnlyOne {
+    fn drop(&mut self) {
+        self.0.pin().remove(&self.1);
+    }
+}
+
 struct Task<B: Stored> {
+    _only: OnlyOne,
+    /// What this node has said under other names than the present one: the stamp, and when it was first seen so.
+    old: HashMap<Arc<str>, (u64, u64)>,
     agent: Arc<GossipAgent>,
     store: Shutting<B>,
     machine: Machine<B>,
@@ -484,9 +512,29 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
         self.perform(step).await;
     }
 
+    /// What an earlier life of this node said stays at its peers, and comes back from there: as the store starts nobody has been heard
+    /// yet. **Only what nobody writes any more is removed**, by this node's own clock and for as long as an advertisement counts. An
+    /// earlier life is not told by its term: that one is higher if the clock was set back.
+    fn remove_what_is_over(&mut self, entries: &[(NodeId, Arc<str>, Option<Capability>, u64)]) {
+        let (me, now) = (self.agent.node_id(), now_ms());
+        let present = format!("/{}", advert::name_of(&self.name, self.claim.term));
+        let others: Vec<(&Arc<str>, u64)> = entries.iter().filter(|e| e.0 == *me && !e.1.ends_with(&present)).map(|e| (&e.1, e.3)).collect();
+        self.old.retain(|key, _| others.iter().any(|o| o.0 == key));
+        for (key, stamp) in others {
+            let (was, since) = *self.old.entry(Arc::clone(key)).or_insert((stamp, now));
+            if was != stamp {
+                self.old.insert(Arc::clone(key), (stamp, now));
+            } else if now - since > LAPSE_LOOKS * self.look.as_millis() as u64 {
+                mycelium_core::ops::kv_delete_held(&self.agent.task_ctx.core, Arc::clone(key), stamp);
+            }
+        }
+    }
+
     async fn look(&mut self, heard: &watch::Receiver<u64>) {
         let mut adverts = Vec::new();
-        for (node, _, cap, stamp) in entries_of(&self.agent.task_ctx.kv_state, &self.namespace, |n| advert::is_of(&self.name, n)) {
+        let entries = entries_of(&self.agent.task_ctx.kv_state, &self.namespace, |n| advert::is_of(&self.name, n));
+        self.remove_what_is_over(&entries);
+        for (node, _, cap, stamp) in entries {
             match cap.as_ref().and_then(|cap| Claim::from_capability(&self.name, cap)) {
                 Some(claim) => adverts.push(Advert { node, stamp, claim }),
                 None => {

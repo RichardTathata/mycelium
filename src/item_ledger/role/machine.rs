@@ -4,7 +4,7 @@ use super::claim::{Act, Claim, Knows, LEASE_BYTES, Lease, Refusal, Reply, Reques
 use super::copy::{Copy, Pace, Told, Went, ends, that_hold};
 use super::list::{LIST_IDS, List};
 use super::peers::Peers;
-use super::sight::LAPSE_LOOKS;
+use super::sight::{LAPSE_LOOKS, view_counts_ms};
 use super::status::{Behind, Counters, Status, Warning};
 use crate::NodeId;
 use crate::election::{FirstLook, RivalWatch};
@@ -382,6 +382,8 @@ pub struct Machine<B> {
     since_ms: u64,
     said: Option<(Claim, Doors)>,
     stop: Stop,
+    /// When it last looked, by the steady clock and by the wall's.
+    looked_at: Option<(u64, u64)>,
     /// Lives that said they have left. Their advertisements may still be about.
     gone: Peers<Term>,
 }
@@ -438,6 +440,7 @@ impl<B: Body> Machine<B> {
             since_ms: now_ms,
             said: None,
             stop: Stop::No,
+            looked_at: None,
             gone: Peers::default(),
         }
     }
@@ -586,6 +589,7 @@ impl<B: Body> Machine<B> {
         let Look { others, sees_itself, .. } = &look;
         self.looks += 1;
         let looks_now = self.looks;
+        self.wake_up(here);
         self.view.clear();
         let silent = self.looks_in(SILENT_MS);
         self.terms.retain(|_, (_, heard)| looks_now - *heard <= silent);
@@ -635,6 +639,22 @@ impl<B: Body> Machine<B> {
             Role::Filling(_) => self.look_filling(here, &look, out),
             Role::Serving { .. } => self.look_serving(here, &look, out),
             Role::Mirror(_) => self.look_mirror(here, out),
+        }
+    }
+
+    /// A look that is later than an advertisement counts: the process was stopped, or its machine slept. A mirror may serve by now, and
+    /// may have finished what this store would hand out. So a primary goes back to where a start is: it makes one pass over those
+    /// in sight before it opens again. Its term stays, and with it the passes that have ended. **Both clocks are asked:** the steady
+    /// one may stand still while a machine sleeps, and one that is set forward costs a pass.
+    fn wake_up(&mut self, here: &Here<'_, B>) {
+        let counts = view_counts_ms(self.config.look_ms);
+        let before = self.looked_at.replace((here.now_ms, here.wall_ms));
+        let late = before.is_some_and(|(now, wall)| here.now_ms - now > counts || here.wall_ms.saturating_sub(wall) > counts);
+        if late && !self.stops() && matches!(self.role, Role::Serving { way: Way::None | Way::Asking { .. } | Way::Copying(_) | Way::Again { .. }, .. }) {
+            self.counters.woke_late += 1;
+            self.since_ms = here.now_ms;
+            self.compared.clear();
+            self.role = Role::Filling(Fill { since_ms: here.now_ms, progress_ms: here.now_ms, history: !here.ledger.is_empty(), first: None, asked: Peers::default() });
         }
     }
 

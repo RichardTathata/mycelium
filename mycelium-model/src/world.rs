@@ -212,6 +212,7 @@ impl World {
             puts: false,
             walk: true,
             lands: true,
+            wakes: true,
         };
         World { setup, nodes, net: Vec::new(), waiting: Vec::new(), tokens: HashMap::new(), next: 0, items: [None; K], now: 1_000_000, model, state, random: seed, trace: Vec::new(), seen: Default::default(), quiet: false, late: [false; N] }
     }
@@ -360,7 +361,7 @@ impl World {
                         Action::See(..) => false,
                         // or its mirrors had ended with this very life, and one follows another since it said so
                         Action::Limit(i) => late[i as usize] || self.had_ended(s, i as usize),
-                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::LateStep(_) | Action::Wait(_) => true,
+                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::Lean(_) | Action::Woke(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
                     if !mine {

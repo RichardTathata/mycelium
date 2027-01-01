@@ -17,3 +17,10 @@
   What counts missed advertisements stays in looks, what is a time is in milliseconds.
 - **A store under a harness that is still working is not comparable.** The first stall runs reported a few lost items, also where
   nothing had happened. With the caller halted before the count there was none.
+- **A full disk is not a broken log.** A write that failed and was taken back left the log "accepting", and the primary served nobody
+  for as long as the disk was full, beside a mirror that had room. The first test's disk failed the truncation too, and so tested
+  the other case. The log now tries for room as large as what failed, so that a small write does not pass for space.
+- **Who starts has heard nobody, and that holds for its own past too.** Each death left a key of the former life behind: the one look
+  for them came before the peers had sent any.
+- **A stall is found by the one that was stalled.** Nobody else can tell it in time: it goes on for about a look before it sees the other.
+  Its own late look is enough.
