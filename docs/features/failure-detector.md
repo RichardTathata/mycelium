@@ -70,10 +70,16 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   A joiner's certificate comes to the others by gossip, so each lists it a little after it first hears it, at most a probe period
   after the certificate arrives (`a_joiner_that_names_the_seed_alone_becomes_a_peer_of_all`,
   `a_node_of_another_fleet_is_no_peer_though_swim_hears_it`, in [`src/lib_tests.rs`](../../src/lib_tests.rs)).
-- **A datagram does not prove who sent it**, under `[tls]` too. Whoever can send to the port can report a member dead. A node holds that
-  back for a member it hears itself; any other leaves its list, and a majority counted from the list is then counted from fewer. Where
-  a lock or an election must be safe with SWIM on, give it an electorate with fixed members
-  ([electorates](consensus-electorates.md)), and let only the fleet's machines reach the port.
+- **With `[tls]` and SWIM on, two nodes that start together may know each other's certificate only after a tick** (`health_check_interval_secs`), and list each
+  other only then: a node forwards to another once it holds that one's certificate, and what was written before comes by the tick's pull.
+- **A SWIM datagram does not prove who sent it**, under `[tls]` too. So with SWIM on, whoever can send to the port can
+  - report a member dead. A node holds that back only if it accepted a frame of that member within `swim_suspicion_timeout_ms`, 4 s by default, so in a quiet fleet little is held back;
+  - bring a member that is gone back among the peers, while its certificate is still held, and again each time it is declared dead;
+  - have a node send UDP to addresses that the sender chooses. Nodes that nobody vouches for are bounded, 1 000 beyond the peers, but they are probed like members, so a member that died is found later;
+  - push a member to the highest number there is, past which it can refute no report of its death.
+
+  The first makes the count of peers too low and the second too high: a majority counted from that list is then a majority of too few, or cannot be reached. Where a lock or an election must be safe with SWIM on, give it
+  an electorate with fixed members ([electorates](consensus-electorates.md)), which is not counted from the list, and let only the fleet's machines reach the port.
 - **Views can disagree while frames flow.** A member that answers no probe but keeps sending accepted frames — its
   UDP blocked one way, its TCP up — stays `Suspect` at a node that hears it, while members that do not hear it hold it
   `Dead`. That lasts as long as its frames reach the node; the node declares it `Dead` one window after they stop.

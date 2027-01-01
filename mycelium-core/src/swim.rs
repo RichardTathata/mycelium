@@ -89,6 +89,9 @@ impl SwimDatagram {
 #[cfg(test)]
 type TestHook = Box<dyn Fn(&NodeId) + Send + Sync>;
 
+/// The most nodes on the table beyond the peers that are not known to be of the fleet.
+const MOST_CANDIDATES: usize = 1_000;
+
 /// Whether a node is of this node's fleet ([`SwimState::set_member`]).
 type MemberCheck = Box<dyn Fn(&NodeId) -> bool + Send + Sync>;
 
@@ -221,6 +224,12 @@ impl SwimState {
         self.member.get().is_none_or(|m| m(node))
     }
 
+    /// Whether `node` may be on the table: it is, or is known to be of the fleet, or there is room for one more candidate. Without this whoever can send a datagram
+    /// could fill the memory with names.
+    fn has_room_for(&self, table: &SwimMembership, node: &NodeId) -> bool {
+        table.holds(node) || self.is_member(node) || table.len() < self.peers.pin().len() + MOST_CANDIDATES
+    }
+
     /// Take into `peers` the members held alive that were candidates and are known to be of the fleet by now.
     fn admit_candidates(&self, now: Instant) {
         if self.member.get().is_none() {
@@ -308,6 +317,7 @@ impl SwimState {
             let mut m = self.lock_membership();
             let mut changed = false;
             for u in updates {
+                if !self.has_room_for(&m, &u.node) { continue; }
                 let was_member = m.is_probed(&u.node);
                 let held = u.status == MemberStatus::Dead
                     && u.node != self.self_id
@@ -420,6 +430,7 @@ impl SwimState {
         let now = crate::sim_seam::mono_instant();
         let eff = {
             let mut m = self.lock_membership();
+            if !self.has_room_for(&m, node) { return; }
             let eff = m.observe_alive(node, now);
             if matches!(eff, ApplyEffect::BecameAlive(_)) {
                 self.health().sync_watch(&m.member_hashes());
@@ -1150,6 +1161,23 @@ mod tests {
         assert!(a_peers.pin().is_empty(), "a member held alive changes nothing by being alive");
         a.admit_candidates(now);
         assert!(a_peers.pin().contains_key(&bid) && a.peer_list_tx.borrow().contains(&bid));
+    }
+
+    /// **Names that nobody vouches for do not fill the table**, and one of the fleet is taken when it is full.
+    #[tokio::test]
+    async fn candidates_are_bounded_and_a_member_is_taken_past_the_bound() {
+        let (a, _aid, _ash, _ap) = spawn_node().await;
+        let member = NodeId::new("127.9.9.9", 9).unwrap();
+        let known = member.clone();
+        a.set_member(move |n| *n == known);
+        let rumour = |node: NodeId| MemberUpdate { node, incarnation: 0, status: MemberStatus::Alive };
+        let names: Vec<MemberUpdate> = (0..MOST_CANDIDATES + 500).map(|n| rumour(NodeId::new(&format!("127.1.{}.{}", n / 250, n % 250 + 1), 7).unwrap())).collect();
+        a.merge_gossip(&names);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES);
+        a.observe_alive(&names.last().unwrap().node);
+        assert_eq!(a.lock_membership().len(), MOST_CANDIDATES, "nor by a datagram of its own");
+        a.merge_gossip(&[rumour(member.clone())]);
+        assert!(a.lock_membership().holds(&member) && a.peers.pin().contains_key(&member));
     }
 
     /// Start `state`'s prober with fast timings (period 50 ms, probe timeout 100 ms, suspicion

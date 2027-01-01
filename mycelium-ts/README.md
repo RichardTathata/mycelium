@@ -29,6 +29,25 @@ npm run build
 
 **Requires Node.js ≥ 18** and a running Mycelium node with `http_port` set.
 
+### Where the node runs
+
+The SDK talks to a node over HTTP. The node talks to the other nodes by itself, and from there on it asks for certificates:
+
+| Your node runs | What it needs to start |
+|---|---|
+| on your own machine, with no node elsewhere | nothing more. It listens on `127.0.0.1`, and the node above is such a one |
+| on several machines | a certificate for each. `mycelium init my-fleet --template lan-fleet` makes the whole fleet, with its CA |
+| in a container of our image | `GOSSIP_ADVERTISE_ADDRESS`, the address the others reach it at, which is its name in the fleet; and a certificate for that address, in `[tls]` or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM` and `GOSSIP_TLS_KEY_PEM` |
+
+**Without a certificate a node does not start** as soon as its address, or that of its first contact, is not on its own machine. If
+the network itself keeps strangers out, `GOSSIP_ALLOW_PLAINTEXT_MESH=1` says so. Whoever reaches the gossip port is then a member of
+the fleet. `mycelium doctor node.toml` tells you beforehand whether the node would start
+([what it needs](../docs/features/mesh-mtls.md#turn-it-on)).
+
+Those certificates are for the nodes among themselves. Your program reaches the gateway on the node's own machine as before. From
+another machine or container, the node needs `http_addr` and a token, and the SDK the options
+`token` and, for HTTPS, `scheme: "https"` ([below](#api-reference)).
+
 ## Quick start
 
 ```typescript

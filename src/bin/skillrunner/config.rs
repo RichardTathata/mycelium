@@ -301,9 +301,13 @@ service_name = "code-review-skill"
     fn a_list_of_callers_is_enforced_or_refused() {
         let with = |list: &str| toml::from_str::<SkillFile>(&format!("{MINIMAL}\n[capability.policy]\nauthorized_callers = {list}\n")).unwrap().validate();
         with("[]").expect("an empty list is no list");
-        match with("[\"orchestrator\"]") {
-            Ok(()) => assert!(cfg!(feature = "compliance"), "taken by a build that does not enforce it"),
-            Err(e) => assert!(!cfg!(feature = "compliance") && e.to_string().contains("authorized_callers"), "{e}"),
+        let listed = with("[\"orchestrator\"]");
+        #[cfg(feature = "compliance")]
+        listed.expect("this build enforces it");
+        #[cfg(not(feature = "compliance"))]
+        {
+            let e = listed.expect_err("this build does not enforce it").to_string();
+            assert!(e.contains("authorized_callers"), "{e}");
         }
     }
 

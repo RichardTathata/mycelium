@@ -13806,12 +13806,13 @@ What used to run with a warning, or with none, is refused at the start. Each ref
 
 | A node is refused where | Mend it with | Or say that it is meant |
 |---|---|---|
-| it has no `[tls]`, and `bind_address` or a bootstrap peer is not a loopback address (`0.0.0.0` and `::` are not) | `mycelium tls ca`, `mycelium tls issue` and `[tls]`, or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` | `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH=1`) |
+| it has no `[tls]`, and `bind_address`, `advertise_address` or a bootstrap peer is not a loopback address (`0.0.0.0` and `::` are not) | `mycelium tls ca`, `mycelium tls issue` and `[tls]`, or `GOSSIP_TLS_CA_CERT_PEM`, `GOSSIP_TLS_CERT_PEM`, `GOSSIP_TLS_KEY_PEM` | `allow_plaintext_mesh = true` (`GOSSIP_ALLOW_PLAINTEXT_MESH=1`) |
 | it serves `/a2a` on an address that is not loopback, with no action evaluator attached before the start | `[authority]`, or `with_action_evaluator` | `gateway_allow_unauthenticated = true`. A token does not close this route |
-| it has no `[persistence]`, and names `consensus_electorate`, sets `gateway_mint_call_mandates`, has an execution authority, or has a policy that counts across the fleet | `[persistence]` with a `base_path` of its own | — |
-| it binds `0.0.0.0` or `::` and is not told its own address: every such node was called `0.0.0.0:<port>` | `advertise_address` (`GOSSIP_ADVERTISE_ADDRESS`), the address the others reach it at. **In a container of our image always** | — |
+| it has no `[persistence]`, and names `consensus_electorate`, sets `gateway_mint_call_mandates`, has an execution authority or a gateway that issues grants, or has a policy that counts across the fleet | `[persistence]` with a `base_path` of its own | — |
+| it binds `0.0.0.0` or `::` and is not told its own address: every such node was called `0.0.0.0:<port>` | `advertise_address` (`GOSSIP_ADVERTISE_ADDRESS`), the address the others reach it at, not a loopback one. **In a container of our image always** | — |
 | `<base_path>/<node>/` holds files and nothing that a node writes | another `base_path` | — |
 | it sets `gateway_mint_call_mandates` without `[tls]`, or that or `protected_rpc_kinds` in a build without `gateway` and `tls` | `[tls]`; a build with both | — |
+| it sets `consensus_require_electorate` or `consensus_electorate` in a build without `consensus`, or a token table in one without `gateway` | a build with it | — |
 | `skillrunner`: the file lists `authorized_callers`, and the runner is built without `compliance`; or it has a key that the runner does not know | a build with `compliance`; the right key | — |
 
 **Also changed.**
@@ -13823,6 +13824,9 @@ What used to run with a warning, or with none, is refused at the start. Each ref
   never listed, nor counted for a quorum.
 - The start warns where the gateway answers in plaintext beyond loopback, and where credentials are bound and `egress.allow_hosts` is empty.
 - `ActionEvaluator` has a new method, `counts_at`, with a default. An evaluator that wraps another forwards it.
+
+**Not refused, and to be known.** A node without `[persistence]` that a proposal without a fixed electorate asks for its vote forgets it at a restart, and then a second value can be decided. It warns at its first vote, and
+`/stats` counts them (`consensus_votes_without_persistence`). Give each node that votes `[persistence]`.
 
 **What you do.** Before you upgrade, run 3.0's `mycelium doctor` on each node's file, in the node's environment. For a fleet on your own machines
 `mycelium init <dir> --template lan-fleet` shows the whole of it: a CA, a certificate for each node, one configuration.

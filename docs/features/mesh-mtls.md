@@ -40,7 +40,7 @@ sets `[tls]` with a certificate issued off-node.
 - [`allow_plaintext_mesh`](../reference/configuration.md#allow_plaintext_mesh) (`GOSSIP_ALLOW_PLAINTEXT_MESH`): without
   `[tls]`, a node whose mesh reaches beyond its own machine refuses to start unless this says it is meant. The mesh
   reaches beyond it when `bind_address` is not a loopback address (`127.0.0.0/8` or `::1`; `0.0.0.0` and `::` are every
-  interface, so they are not), or when a bootstrap peer is not at one. Set it only where the network itself is the
+  interface, so they are not), when `advertise_address` is not one, or when a bootstrap peer is not at one. Set it only where the network itself is the
   boundary: whoever reaches the gossip port is then a member.
   `a_plaintext_mesh_beyond_this_host_refuses_to_start_unless_it_is_named`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - `mycelium tls ca` and `mycelium tls issue`, in [`src/main.rs`](../../src/main.rs): make the fleet CA and issue a
@@ -72,8 +72,8 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
 - **A node with `[tls]` and one that runs in the open mode are no members to each other**, whichever dials. The one that is
   dialled closes the connection and says in its log, once a minute, which of the two lacks `[tls]` and what mends it
   (`a_node_with_tls_and_one_without_say_so_of_each_other`).
-- **The addresses are read at the start.** A plaintext node on loopback that another process of the same machine tells of a
-  peer elsewhere dials that peer; give every node of a machine the same setting.
+- **The addresses are read at the start.** A plaintext node on loopback that is taken outward afterwards, by a program that connects it to a peer elsewhere or by
+  another process of the same machine that tells it of one, is not refused. Give every node of a machine the same setting.
 - **Not built:** post-quantum signatures — the identity, the fleet CA and signed writes are Ed25519, and algorithm-tagged
   signatures are a design ([PQ2](../plans/post-quantum.md#pq2), [crypto agility](../design/crypto-agility.md)); a mode
   that refuses a classical-only peer, and a count of hybrid and classical sessions; anti-entropy entries are not authenticated; another member's key history stays

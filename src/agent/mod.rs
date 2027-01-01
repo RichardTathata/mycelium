@@ -549,7 +549,7 @@ pub use tuning_governor::{
 pub(crate) use tuning_governor::TuningGovernor;
 pub use membership_governor::{MembershipAction, MembershipIntent, MEMBERSHIP_INTENT_TTL_MS, MEMBERSHIP_PREFIX};
 #[cfg(feature = "consensus")]
-pub use acceptor_guard::{acceptor_memory_empty_for_electorate, acceptor_promises_forgotten, electorate_persistence_refused};
+pub use acceptor_guard::{acceptor_memory_empty_for_electorate, acceptor_promises_forgotten, consensus_votes_without_persistence, electorate_persistence_refused};
 pub use electorate::{
     electorate_records_refused, electorate_retirements_undecided, Completion, ElectorateDecl, ElectorateError, PredecessorDrop,
     Retirement, Superseded, ELECTORATE_CERT_PREFIX, ELECTORATE_SLOT_PREFIX, SAFETY_SLOT_FAMILIES,

@@ -1459,6 +1459,9 @@ impl ConsensusEngine {
                 current = after;
             }
         }
+        if written.is_some() && self.task_ctx.config.persistence.is_none() {
+            crate::agent::acceptor_guard::note_votes_forgotten_at_restart(&self.task_ctx, slot);
+        }
         match written {
             // An unknown is answered as a failure is: by not answering. The record may land later; a node that then
             // remembers a promise nobody heard refuses more than it must, never less.

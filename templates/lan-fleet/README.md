@@ -13,7 +13,8 @@ for n in one two three; do bash fleet.sh stop $n; done
 
 That is three nodes on one machine, to see it work. For your own, before `setup`, put each machine's address in
 `nodes.conf`, the one the others reach it at. After it, copy each `fleet/<name>/` to its machine and run
-`mycelium -c node.toml` in it. Gossip is TCP on the port `nodes.conf` names; open it between the machines.
+`mycelium -c node.toml` in it. Gossip is TCP on the port `nodes.conf` names, and UDP on the same port where the failure detector
+SWIM is on (`swim_failure_detector`). Open between the machines, and to nobody else, what you use.
 
 | File | What it holds |
 |---|---|
