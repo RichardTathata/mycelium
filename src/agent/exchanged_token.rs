@@ -65,7 +65,7 @@ pub(crate) fn ed25519_jwk_thumbprint(key: &[u8; 32]) -> String {
 /// Verify the exchanged token `ot` carried in an envelope for `principal`, whose gateway signature `signer`
 /// verified, at `now_ms` — the instant the receive boundary admits it at. `Err` names the refusal. Steps 1–10 of the
 /// module's order; step 11, replay, is the receive boundary's ([`OtReplayWindows::admit`]). Reads no clock of its own.
-pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: &[u8; 32], now_ms: u64, leeway_ms: u64) -> Result<ExchangedToken, &'static str> {
+pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: &[u8; 32], now: impl Into<crate::mandate::Moment>, leeway_ms: u64) -> Result<ExchangedToken, &'static str> {
     let cfg = verifier.config();
     let (Some(audience), Some(client)) = (cfg.exchange_audience.as_deref(), cfg.exchange_client_id.as_deref()) else {
         return Err("ot_not_verified_here");
@@ -129,11 +129,12 @@ pub(crate) fn check(verifier: &OidcVerifier, ot: &str, principal: &str, signer: 
     let secs = |name: &str| claims.get(name).and_then(|v| v.as_u64()).map(|s| s.saturating_mul(1_000));
     let iat = secs("iat").ok_or("ot_without_iat")?;
     let exp = secs("exp").ok_or("ot_without_exp")?;
-    let latest_start = now_ms.saturating_add(leeway_ms);
+    let now = now.into();
+    let latest_start = now.wall_ms.saturating_add(leeway_ms);
     if iat > latest_start || secs("nbf").is_some_and(|nbf| nbf > latest_start) {
         return Err("ot_not_yet_valid");
     }
-    if now_ms >= exp.saturating_add(leeway_ms) {
+    if now.ended_ms >= exp.saturating_add(leeway_ms) {
         return Err("ot_expired");
     }
     if exp.saturating_sub(iat) > cfg.exchange_max_lifetime().saturating_mul(1_000) {

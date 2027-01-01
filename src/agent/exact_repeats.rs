@@ -196,7 +196,7 @@ impl ExactRepeats {
     pub(crate) fn take_repeat(self: &Arc<Self>, ctx: &Arc<TaskCtx>, req: &RpcRequest) -> Repeat {
         let Some(k) = key(req) else { return Repeat::Miss };
         let Some(entry) = self.entries.pin().get(&k).cloned() else { return Repeat::Miss };
-        let now = ctx.hlc.decision_now_ms();
+        let now = ctx.hlc.moment().forget_ms;
         if now > entry.expires_ms {
             // Past the replay window: forget it; the full path refuses the frame as stale.
             if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &entry)), Ok(Some(_))) {
@@ -287,7 +287,7 @@ impl ExactRepeats {
         if lead.inserted.swap(true, Ordering::AcqRel) {
             return;
         }
-        if !self.reserve(ctx.hlc.decision_now_ms()) {
+        if !self.reserve(ctx.hlc.moment().forget_ms) {
             self.full.fetch_add(1, Ordering::Relaxed);
             return;
         }

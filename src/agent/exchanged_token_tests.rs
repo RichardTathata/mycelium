@@ -383,10 +383,10 @@ async fn an_envelope_too_large_with_its_exchanged_token_is_refused_by_the_produc
 }
 
 /// **One instant decides a token and its window** (#759's review, M1). The token's clocks were read against the system
-/// clock inside `jsonwebtoken` and its window pruned against the HLC, which a peer can push up to the drift bound ahead:
+/// clock inside `jsonwebtoken` and its window pruned against another that was ahead of it:
 /// a token in the last moments of its accepted life was verified, admitted with an entry already past its end, pruned at
-/// the next admission, and admitted again. With the HLC 250 s ahead of wall time (the drift bound is 300 s), a token
-/// whose `exp + leeway` lies between the two is refused `ot_expired` both times, and one unexpired at the HLC's instant is
+/// the next admission, and admitted again. At a node whose clock was 250 s ahead and went back, a token
+/// whose `exp + leeway` lies between the two is refused `ot_expired` both times, and one unexpired by the later reading is
 /// admitted once. Seen failing first: before the fix the first token was admitted twice.
 #[tokio::test]
 async fn a_token_is_read_against_the_instant_its_window_prunes_at() {
@@ -395,7 +395,7 @@ async fn a_token_is_read_against_the_instant_its_window_prunes_at() {
     keys_held(&a).await;
     let key = node_key(&a);
     let wall = now_s();
-    a.task_ctx.hlc.observe(crate::hlc::pack((wall + 250) * 1_000, 0));
+    a.task_ctx.hlc.decides().at((wall + 250) * 1_000);
     let mut last_moments = claims(&key);
     last_moments["iat"] = (wall - 250).into();
     last_moments["exp"] = (wall - 200).into();

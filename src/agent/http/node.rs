@@ -267,6 +267,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         "view_confidence": ctx.agent_ctx.config.emergent_detectors_enabled
             .then(|| super::emergent::compute_view_confidence(&ctx.agent_ctx)),
     });
+    // How often this node's clock went back by so much that what has ended is judged by it again from there.
+    body["clock_set_back"] = json!(ctx.agent_ctx.hlc.decides().set_back());
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }

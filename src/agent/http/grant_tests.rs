@@ -71,9 +71,9 @@ fn stamp_ahead(from: &GossipAgent, key: &str) {
     crate::framing::dispatch_gossip_try_send(&from.task_ctx.gossip_txs, msg, from.node_id().id_hash(), crate::framing::ForwardHint::All, &from.task_ctx.kv_state.dropped_frames);
 }
 
-/// How far the clock that `n` decides by is ahead of its wall clock.
+/// How far the clock that orders `n`'s writes is ahead of its wall clock: what a stamp from elsewhere moves.
 fn ahead_ms(n: &GossipAgent) -> u64 {
-    n.task_ctx.hlc.decision_now_ms().saturating_sub(mycelium_core::sim_seam::wall_now_ms())
+    mycelium_core::hlc::physical_ms(n.task_ctx.hlc.current()).saturating_sub(mycelium_core::sim_seam::wall_now_ms())
 }
 
 async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::PathBuf, Arc<AtomicUsize>) {

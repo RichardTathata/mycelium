@@ -689,7 +689,13 @@ fn stored_window(w: u64) -> u64 {
 /// Withdraw this node's tally entries whose every time has aged out of the window they were kept for (review
 /// finding 4): a tally holds only actors active within a window. Under the tally lock, so a permit published
 /// concurrently is either seen by the read or lands after the delete (N7).
+#[cfg(test)]
 pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
+    tidy_own_entries(ctx, now_ms, true)
+}
+
+/// [`withdraw_aged_entries`], and only where time is believed (`may_forget`); a forged time is scrubbed in any case.
+fn tidy_own_entries(ctx: &Arc<TaskCtx>, now_ms: u64, may_forget: bool) -> usize {
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     let drift = ctx.config.max_clock_drift_ms;
     let _tally = ctx.ae_tally_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -711,7 +717,7 @@ pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
                 continue;
             }
         }
-        if aged(&value, now_ms, drift) {
+        if may_forget && aged(&value, now_ms, drift) {
             #[cfg(test)]
             {
                 let pause = TEST_WITHDRAW_PAUSE_MS.pin().get(&ctx.node_id.to_string()).copied();
@@ -921,12 +927,16 @@ pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
                 _ = ticker.tick() => {}
             }
             write_heartbeat(&task_ctx);
-            let now = task_ctx.hlc.decision_now_ms();
+            let moment = task_ctx.hlc.moment();
+            let now = moment.ended_ms;
             // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
             crate::agent::exposure::publish_summary(&task_ctx, now);
-            crate::agent::exposure::collect_summaries(&task_ctx, now);
-            withdraw_aged_entries(&task_ctx, now);
-            collect_residue(&task_ctx, now);
+            // Nothing is taken for aged by a clock that may be wrong for a moment.
+            tidy_own_entries(&task_ctx, now, moment.may_forget());
+            if moment.may_forget() {
+                crate::agent::exposure::collect_summaries(&task_ctx, now);
+                collect_residue(&task_ctx, now);
+            }
         }
     });
 }

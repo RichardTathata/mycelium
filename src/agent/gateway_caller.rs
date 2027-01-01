@@ -170,9 +170,10 @@ pub const CALLER_CONTEXT_MAX_AGE_MS: u64 = 300_000;
 /// none)? The provider's rule, read by the gateway's door as well (identity-and-lifecycle I1, #745's review) so a client
 /// with a skewed clock is refused before a grant it presents is spent.
 #[cfg(feature = "tls")]
-pub(crate) fn client_issue_time_fresh(ctx: &TaskCtx, issued_at_ms: u64, now_ms: u64) -> bool {
+pub(crate) fn client_issue_time_fresh(ctx: &TaskCtx, issued_at_ms: u64, now: impl Into<crate::mandate::Moment>) -> bool {
+    let now = now.into();
     let (behind, ahead) = client_issue_time_window(ctx);
-    now_ms.saturating_sub(issued_at_ms) <= behind && issued_at_ms.saturating_sub(now_ms) <= ahead
+    now.ended_ms.saturating_sub(issued_at_ms) <= behind && issued_at_ms.saturating_sub(now.wall_ms) <= ahead
 }
 
 /// The window [`client_issue_time_fresh`] admits an issue time in, as `(behind, ahead)` of this node's clock:
@@ -1824,12 +1825,12 @@ pub(crate) fn signed_under(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, keys
 /// `Ok(None)`: no context — the sender acts for itself. `Ok(Some(_))`: a verified context.
 /// `Err(_)`: a context was present and must be **refused**; never treat the call as the node's.
 pub(crate) fn verify(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<GatewayCaller>, CallerError> {
-    verify_at(ctx, req, ctx.hlc.decision_now_ms())
+    verify_at(ctx, req, ctx.hlc.moment())
 }
 
-/// [`verify`] at `now_ms`: every clock comparison it makes — the envelope's freshness, an exchanged token's `iat`,
+/// [`verify`] at `now`: every clock comparison it makes — the envelope's freshness, an exchanged token's `iat`,
 /// `nbf` and `exp` — reads this one instant, which [`verify_received`] then admits at (#759's review, M1).
-fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<GatewayCaller>, CallerError> {
+fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now: crate::mandate::Moment) -> Result<Option<GatewayCaller>, CallerError> {
     // Closure plan C5: a removed member is refused before any serve path, whatever it frames.
     if ctx.removed.is_node_removed(req.sender()) {
         return Err(CallerError::Removed);
@@ -1901,9 +1902,9 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     // With no drift bound the future is still bounded — by the age bound, so a far-future envelope
     // (a re-dated replay on an unsigned mesh) is refused (#613's final review).
     let ahead_bound = if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift };
-    let too_far_ahead = env.t.saturating_sub(now_ms) > ahead_bound;
-    if now_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead {
-        return Err(CallerError::Stale { issued_at_ms: env.t, now_ms });
+    let too_far_ahead = env.t.saturating_sub(now.wall_ms) > ahead_bound;
+    if now.ended_ms.saturating_sub(env.t) > CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) || too_far_ahead {
+        return Err(CallerError::Stale { issued_at_ms: env.t, now_ms: now.ended_ms });
     }
 
     // Identity-and-lifecycle I1 (D1′): the client's own signature, checked before any cache — the binding, the
@@ -1916,8 +1917,8 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         (Some(cs), Some(cn)) => {
             let signed = super::client_sig::check(ctx, &env.p, req.kind(), &req.payload(), env.r.as_deref(), cs, cn)
                 .map_err(|r| CallerError::ClientSignature(r.code()))?;
-            if !client_issue_time_fresh(ctx, signed.issued_at_ms, now_ms) {
-                return Err(CallerError::Stale { issued_at_ms: signed.issued_at_ms, now_ms });
+            if !client_issue_time_fresh(ctx, signed.issued_at_ms, now) {
+                return Err(CallerError::Stale { issued_at_ms: signed.issued_at_ms, now_ms: now.ended_ms });
             }
             Some(Box::new(signed))
         }
@@ -1925,7 +1926,7 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     };
 
     // Identity-and-lifecycle I5: the OIDC user's exchanged token, or its absence on an action.
-    let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now_ms)?;
+    let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now)?;
 
     Ok(Some(GatewayCaller {
         exchanged,
@@ -1954,7 +1955,7 @@ fn exchanged_token_at(
     req: &RpcRequest,
     env: &Envelope,
     attestation: &CallerAttestation,
-    now_ms: u64,
+    now: crate::mandate::Moment,
 ) -> Result<Option<Box<ExchangedToken>>, CallerError> {
     #[cfg(not(feature = "compliance"))]
     {
@@ -1976,7 +1977,7 @@ fn exchanged_token_at(
         let CallerAttestation::Signed { signer } = attestation else {
             return Err(CallerError::ExchangedToken("ot_unverifiable"));
         };
-        super::exchanged_token::check(verifier, ot, &env.p, signer, now_ms, ctx.config.max_clock_drift_ms)
+        super::exchanged_token::check(verifier, ot, &env.p, signer, now, ctx.config.max_clock_drift_ms)
             .map(|t| Some(Box::new(t)))
             .map_err(CallerError::ExchangedToken)
     }
@@ -1990,7 +1991,7 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
     // One instant for the whole boundary: what verified a token unexpired is what the windows prune at (#759's review,
     // M1 — the exchanged token's `exp` was read against the system clock and its window pruned against the HLC, which a
     // peer can push ahead of it, so a token in its last moments was forgotten as it was admitted).
-    let now_ms = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     // B1, M2: a control kind's request is sent twice (the control lane and the shared path, one encoded
     // frame), and the shared twin can arrive after the seen-set trimmed its nonce. Its `Replayed` is
     // counted as a late duplicate, so `caller_envelopes_replayed` stays a replay signal.
@@ -2004,13 +2005,13 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
             ctx.caller_replay.count_replay();
         }
     };
-    let verified = verify_at(ctx, req, now_ms).inspect_err(count)?;
+    let verified = verify_at(ctx, req, now).inspect_err(count)?;
     if let Some(c) = &verified {
-        ctx.caller_replay.admit_uncounted(c, now_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
+        ctx.caller_replay.admit_uncounted(c, now.forget_ms, ctx.config.max_clock_drift_ms).inspect_err(count)?;
         // Identity-and-lifecycle I1: the client's `cn`, once per (principal, key, instance).
         #[cfg(feature = "tls")]
         if let Some(signed) = &c.client_signed {
-            let horizon = now_ms.saturating_sub(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
+            let horizon = now.forget_ms.saturating_sub(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
             let current = super::client_cert::current_mark(ctx, &c.principal).map(|m| m.key);
             match ctx.client_replay.admit(&c.principal, signed, current, horizon) {
                 Ok(()) => {}
@@ -2032,7 +2033,7 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         #[cfg(feature = "compliance")]
         if let Some(t) = &c.exchanged {
             ctx.exchanged_token_replay
-                .admit(&c.via, &c.principal, t, now_ms, ctx.config.max_clock_drift_ms)
+                .admit(&c.via, &c.principal, t, now.forget_ms, ctx.config.max_clock_drift_ms)
                 .map_err(|r| CallerError::ExchangedToken(r.code()))?;
         }
         // X4: counted here, once per request, after the envelope verified — a forged one moves nothing.

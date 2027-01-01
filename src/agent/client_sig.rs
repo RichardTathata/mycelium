@@ -600,7 +600,7 @@ pub(crate) fn check_at_door(
     let binding = binding.map_err(|_| ClientSigRefusal::UnsafeInteger)?;
     let checked = check_bound(ctx, principal, &binding, &signed.0, &signed.1)?;
     // The issue time on the provider's window: a skewed clock is refused here, before a grant is spent.
-    if !super::gateway_caller::client_issue_time_fresh(ctx, checked.issued_at_ms, ctx.hlc.decision_now_ms()) {
+    if !super::gateway_caller::client_issue_time_fresh(ctx, checked.issued_at_ms, ctx.hlc.moment()) {
         return Err(ClientSigRefusal::Stale);
     }
     Ok(())

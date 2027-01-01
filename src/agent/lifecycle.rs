@@ -798,6 +798,7 @@ impl GossipAgent {
         #[cfg(all(feature = "gateway", feature = "tls"))]
         {
             let (behind, ahead) = super::gateway_caller::client_issue_time_window(&self.task_ctx);
+            // By what this node decides ends by, the later of its readings: then the more is fenced.
             self.task_ctx.grant_decisions_spent.mark_started(self.task_ctx.hlc.decision_now_ms(), behind.saturating_add(ahead).saturating_add(1));
         }
         let report = super::guarantee::report(&self.task_ctx);

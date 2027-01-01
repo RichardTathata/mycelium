@@ -45,6 +45,7 @@ pub mod context;
 pub mod control_lane;
 pub mod error;
 pub mod framing;
+pub mod decision_clock;
 pub mod hlc;
 // The replay seams (item 6 PR 3) — production's route to the deterministic kernel. (A plain comment: see `consent_key`.)
 pub mod sim_seam;

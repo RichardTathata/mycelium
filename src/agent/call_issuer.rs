@@ -714,7 +714,7 @@ fn look_at(ctx: &TaskCtx, term: &str) -> Found {
 /// ended whose records are still to be deleted. Run once at start,
 /// before any door serves; [`assert_restored`] follows once this node can sign.
 pub(crate) fn restore(ctx: &TaskCtx, path: &std::path::Path) {
-    let (now, skew2) = (ctx.hlc.decision_now_ms(), 2 * skew_ms(ctx));
+    let (now, skew2) = (ctx.hlc.moment().forget_ms, 2 * skew_ms(ctx));
     let calls = ctx.call_issuer.journal.open(path, now, kept_past_the_window_ms(ctx));
     let (issued, ended) = (ctx.call_issuer.issued.pin(), ctx.call_issuer.ended.pin());
     for c in calls {
@@ -800,7 +800,7 @@ fn kept_past_the_window_ms(ctx: &TaskCtx) -> u64 {
 /// Rewrite the journal of the calls held, if it holds twice what they need.
 async fn trim(ctx: &TaskCtx) {
     let held = ctx.call_issuer.issued.len() + ctx.call_issuer.ended.len();
-    ctx.call_issuer.journal.trim(held, ctx.hlc.decision_now_ms(), kept_past_the_window_ms(ctx)).await;
+    ctx.call_issuer.journal.trim(held, ctx.hlc.moment().forget_ms, kept_past_the_window_ms(ctx)).await;
 }
 
 /// Is `bytes`, at one of the keys of a call **that this gateway's memory says is over**, a record it signed, under whatever key it had
@@ -839,7 +839,7 @@ fn skew_ms(ctx: &TaskCtx) -> u64 {
     if let Some(a) = ctx.execution_authority.get() {
         return a.skew_ms();
     }
-    ctx.config.authority.as_ref().map_or(1_000, |a| a.skew_ms)
+    ctx.config.authority.as_ref().map_or(super::DEFAULT_SKEW_MS, |a| a.skew_ms)
 }
 
 /// The records of a KV key family, grouped: each group's keys and their values.
@@ -1086,7 +1086,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }
-            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms()).await;
+            let _ = collect(&ctx2, ctx2.hlc.moment().forget_ms).await;
             trim(&ctx2).await;
         }
     });

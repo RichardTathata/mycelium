@@ -351,7 +351,7 @@ pub(crate) fn read_on_arrival(
                     !c.revoked.is_empty() && !authority.knows_revoked(c) && concerns(&authority, &a.key, c)
                 }) {
                     let members = members.get_or_insert_with(|| super::gateway_member_keys(&ctx2));
-                    let _ = authority.offer_checkpoint(&s, ctx2.hlc.decision_now_ms(), super::fleet_of(&ctx2), members);
+                    let _ = authority.offer_checkpoint(&s, ctx2.hlc.moment(), super::fleet_of(&ctx2), members);
                     #[cfg(test)]
                     authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint)), Ordering::Relaxed);
                 }
@@ -398,7 +398,7 @@ async fn feed_all(ctx: &TaskCtx, authority: &super::gateway_authority::Execution
                 !authority.holds_checkpoint(&c.authority, &c.scope, c.seq)
             }) else { continue };
             if concerns_a_grant(authority, &key, &signed.checkpoint) {
-                let _ = authority.offer_checkpoint(&signed, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), &seen.checked_with);
+                let _ = authority.offer_checkpoint(&signed, ctx.hlc.moment(), super::fleet_of(ctx), &seen.checked_with);
                 offered += 1;
             }
             if offered > 0 && offered.is_multiple_of(FEED_AT_ONCE) {
@@ -483,8 +483,8 @@ impl GrantEndings {
                 bytes += key.len();
                 batch.push(key.to_string());
             }
-            let now_ms = ctx.hlc.decision_now_ms();
-            if let Err(e) = ctx.grant_uses.remember_ended(batch, now_ms, now_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000)).await {
+            let now = ctx.hlc.moment();
+            if let Err(e) = ctx.grant_uses.remember_ended(batch, now.forget_ms, now.ended_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000)).await {
                 tracing::warn!(error = %e, "deletions at grants' revocation keys are remembered in memory only: this node's journal did not take them");
             }
         }

@@ -710,7 +710,7 @@ impl AgentStateMachine {
                     let Some(authority) = self.ctx.execution_authority.get() else {
                         return Err(PolicyViolation::GrantRefused(format!("{tool}: no execution authority is attached to verify the grant")));
                     };
-                    let now = self.ctx.hlc.decision_now_ms();
+                    let now = self.ctx.hlc.moment();
                     // The grant's checkpoint, written beside it by the issuing node — this one or another — so the
                     // standing is known here before the grant is assessed (adopter-surface X3, second PR).
                     super::gateway_authority::feed_grant_checkpoint(&self.ctx, authority, &presented.grant.mandate, now);

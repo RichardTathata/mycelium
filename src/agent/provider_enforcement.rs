@@ -551,7 +551,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
         && let (Some(m), Some(authority)) = (&call.mandate, ctx.execution_authority.get())
         && let Ok(presented) = serde_json::from_value::<super::gateway_authority::PresentedMandate>(m.clone())
     {
-        let now = ctx.hlc.decision_now_ms();
+        let now = ctx.hlc.moment();
         super::gateway_authority::feed_grant_checkpoint(ctx, authority, &presented.grant.mandate, now);
         // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.assess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
@@ -772,7 +772,7 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
     if m.term.as_str() != format!("c{n}") {
         return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str())));
     }
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx), |key| {
         super::grant_revocations::entry(ctx, key).map(|(_, value)| value)
     });

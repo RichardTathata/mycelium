@@ -31,6 +31,7 @@
 //! carries no transferable credential (threat model §6). The retained epochs are in memory; a
 //! reader that restarts must see grants again before it knows what supersedes what.
 
+use crate::mandate::Moment;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mycelium_core::sig;
@@ -334,11 +335,12 @@ impl GrantVerifier {
         grant: &SignedMandateGrant,
         request: &[u8],
         possession: Option<&sig::Signature>,
-        now_ms: u64,
+        now: impl Into<Moment>,
         fleet: sig::FleetId,
         members: &impl MemberKeySource,
         external: &TrustedExternalIssuers,
     ) -> GrantVerdict {
+        let now = now.into();
         let m = &grant.mandate;
         match grant.authenticity(fleet, members, external) {
             Authenticity::Current { .. } => {}
@@ -349,7 +351,7 @@ impl GrantVerifier {
         if !self.entitlements.is_entitled(&m.scope, &m.established_by) {
             return GrantVerdict::NotEntitled;
         }
-        if !m.is_current(now_ms) {
+        if !m.is_current(now) {
             return GrantVerdict::OutOfWindow;
         }
 
@@ -406,11 +408,12 @@ pub fn check_call_mandate(
     gateway: &str,
     request: &[u8],
     possession: &sig::Signature,
-    now_ms: u64,
+    now: impl Into<Moment>,
     fleet: sig::FleetId,
     members: &impl MemberKeySource,
     external: &TrustedExternalIssuers,
 ) -> GrantVerdict {
+    let now = now.into();
     let m = &grant.mandate;
     let term = m.term.as_str();
     if term.is_empty() || term.len() > CALL_TERM_MAX_BYTES || term.contains('/') {
@@ -438,7 +441,7 @@ pub fn check_call_mandate(
         Authenticity::Retired { until_ms, .. } => return GrantVerdict::Unverifiable(UnverifiableReason::AfterKeyEnded { until_ms }),
         Authenticity::Unverifiable(r) => return GrantVerdict::Unverifiable(r),
     }
-    if !m.is_current(now_ms) || m.valid_until_ms.saturating_sub(m.valid_from_ms) > GRANT_TTL_CAP_SECS * 1_000 {
+    if !m.is_current(now) || m.valid_until_ms.saturating_sub(m.valid_from_ms) > GRANT_TTL_CAP_SECS * 1_000 {
         return GrantVerdict::OutOfWindow;
     }
     match verify_record_by(&issuer, &sig::domain::MANDATE_POSSESSION, fleet, &possession_payload(m, request), possession, members, external) {

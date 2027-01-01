@@ -1436,7 +1436,7 @@ pub(super) async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevoc
     if !ctx.provider_enforcement.load(Ordering::Acquire) {
         return json!({ "v": 1, "class": "not_registered" }).to_string().into_bytes();
     }
-    let now = ctx.hlc.decision_now_ms();
+    let now = ctx.hlc.moment();
     let class = match authority.hold_call_revocation(by, signed, now, super::fleet_of(ctx), &super::gateway_member_keys(ctx)) {
         CallRevocationHeld::Malformed => return refused(ctx, "malformed", "not a revoking checkpoint for one call: scope"),
         CallRevocationHeld::NotVerified => return refused(ctx, "not_verified", "the checkpoint does not verify under the issuing gateway's node key"),
