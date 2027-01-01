@@ -577,12 +577,12 @@ with tempfile.TemporaryDirectory() as logs:
 # (h)
 case('example-for-none-feature')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●',
-                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
+                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
 case('example-row-tight')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●',
-                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
+                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
 case('example-absent-from-index')
 fails('records the example `routing_demo`, which is not a row',
       {REG: [('page = "inference-routing.md"\nexample = "none"', 'page = "inference-routing.md"\nexample = "routing_demo"')]})
@@ -590,8 +590,8 @@ case('example-missing')
 fails('has a page but records no example', {REG: [('page = "inference-routing.md"\nexample = "none"\n', 'page = "inference-routing.md"\n')]})
 case('example-row-without-status')
 edits, pages = with_example(other={'examples/README.md': [
-    ('[`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |',
-     '[`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
+    ('[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |',
+     '[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
 fails('the row `hello_mesh` has no CI status', edits, pages)
 case('see-without-index-link')
 edits, pages = with_example([('[`hello_mesh`](../../examples/README.md#the-capability-matrix) in the example index.', '`hello_mesh` runs it.')])

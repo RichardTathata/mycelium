@@ -221,7 +221,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 - **Do:** check consensus membership and whether the cluster recently rejoined after a split — or whether a
   group's roster changed during an election: quorums are counted from each proposer's view, so views that differ
   by two or more members, a joiner nobody lists yet, or a fixed `quorum_size` at or below half the group can let
-  two proposers commit different values (guide 04 § *Changing an electorate*; the supported profile is threat
+  two proposers commit different values ([fix who may vote](../develop/agreeing.md#fix-who-may-vote); the supported profile is threat
   model §7). The counter is per node and partial — only a member that receives the second COMMIT while holding
   the first counts it — so sum it across nodes. Confirm the work the slot guards is fenced on the epoch.
   On a node older than 2.30.0 a conflict can also come from two concurrent proposers on a stable roster (no
@@ -362,7 +362,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   don't force it. If sections routinely overrun, raise `ttl` above the observed hold time and keep
   sections short. If many callers queue on one lock, that is the wrong shape — a lock is
   coarse-grained mutual exclusion, not a work queue; re-check the
-  [when-to-use guidance](../guide/04-consensus.md#which-primitive-dont-reach-for-a-lock-when-you-want-something-else).
+  [when-to-use guidance](../develop/agreeing.md#when-to-use-it-and-when-not).
 
 ### Schema mismatch
 
@@ -373,7 +373,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 - **Read:** gauge `mycelium_schema_mismatch` (`delta > 0`), or the `schema_mismatch` tripwire on
   `/stats`. Cross-reference registered schemas/migrations across nodes (`list_schemas()`).
 - **Do:** publish the missing `vN → vN+1`
-  [`SchemaMigration`](../guide/12-schema-lifecycle.md#detection-tier-2-and-registered-migrations-tier-3),
+  [`SchemaMigration`](../develop/logs-and-schemas.md#read-an-older-version),
   or roll the lagging producer/consumer to a compatible version. Never force-coerce across an
   unregistered gap.
 
@@ -625,7 +625,7 @@ its leader). The body names the group; join it and retry — `POST /gateway/mesh
 an undeclared group, or is `null` for the whole cluster. Nothing was proposed. Declare the group
 (`POST /gateway/govern/electorate {"group":"G"}`, `govern:write`, from a member, every member running the consensus
 listener), and for the lock and consistent-write routes mark one group `"exclusive_default": true`; this node must be
-a member of it ([guide 04 § Discovery is not an electorate](../guide/04-consensus.md#discovery-is-not-an-electorate)).
+a member of it ([agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)).
 
 ```json
 {"ok": false, "error": "electorate_not_governed", "group": null, "detail": "…"}
@@ -635,7 +635,7 @@ a member of it ([guide 04 § Discovery is not an electorate](../guide/04-consens
 roster differs from the members (`GET /gateway/govern` lists each electorate's `members`;
 `GET /gateway/mesh/group?group=G` the roster): a node joined or left an electorate, whose membership is fixed at
 genesis — undo the move, or migrate the group (declare a successor naming it, `retire_to`, `complete`:
-[guide 04](../guide/04-consensus.md#discovery-is-not-an-electorate)). `mycelium::electorate_roster_mismatches` counts
+[agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)). `mycelium::electorate_roster_mismatches` counts
 these. During a migration `detail` names the step: *waiting for its predecessor …'s retirement* (the successor's
 members have not seen it — gossip, retry), *the carry is not complete here — complete the migration* (run
 `{"group": "G2", "complete": true}` on a member of the successor), *cannot retire: its predecessor …'s retirement to
@@ -672,7 +672,7 @@ node's clock, within the drift bound, outlasts it until the clock catches up —
 non-zero `acceptor_memory_empty_for_electorate` means this node is a member of a decided electorate and holds no
 acceptor record for its genesis — it is running over an **empty or older** store than the fleet's record of it: stop
 it, restore `{persistence.base_path}/{node_id}/kv/` at its latest state, or retire it onto the removal ledger
-([guide 04 § Changing an electorate's members](../guide/04-consensus.md)). A non-zero `acceptor_promises_forgotten`
+([agree where only one answer may stand](../develop/agreeing.md)). A non-zero `acceptor_promises_forgotten`
 means a peer's copy of this node's own acceptor record carried a promise or acceptance the node had forgotten; the
 named slot is **withheld** — no answer, no vote, no proposal from this node — until the next start, which reads the
 repaired record (the merged record is written to the node's own key at detection, so that start holds it). A peer

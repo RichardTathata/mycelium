@@ -12,7 +12,7 @@ workflow, in the order an operator lives it, for both.
 | Who decides it exists | you, at deploy time | the host node, at runtime, when it sees unmet demand (a `req/` entry with no provider) or a presence floor below its count, [self-elects](../guide/00-concepts.md#self-election), and the signed footprint fits its headroom |
 | Where the code comes from | the unit's image | the catalogue entry's content address, pulled from the library and verified on arrival |
 | When it goes away | when the unit stops | when demand lapses or a governor sheds it: a tombstone, and the placed bytes at the host's placement root |
-| Its page | [deployment.md](deployment.md), guide 13 | [artifacts.md](artifacts.md) §3, [dynamic-scaling.md](dynamic-scaling.md) § Elastic capacity, the `provisioning` and `catalog` demos |
+| Its page | [deployment.md](deployment.md), [membership and topology](../operate/membership-and-topology.md) | [artifacts.md](artifacts.md) §3, [dynamic-scaling.md](dynamic-scaling.md) § Elastic capacity, the `provisioning` and `catalog` demos |
 | What the offline check knows | the unit's `[[capability]]` blocks | an artifact description matches **and** some unit's `[hosts]` could take it — otherwise `unhostable entry` |
 
 Both are **runtime facts** once the fleet exists: a directly deployed capability evaporates when its
@@ -23,7 +23,7 @@ what, and who could host what.
 ## 1 · Declare — one file per unit
 
 Every deployable unit gets a **unit file** (the [unit-file reference](../reference/unit-file.md) has
-every field, type and default; guide 02 has the summary): its `principal`, the `[[capability]]` blocks it
+every field, type and default): its `principal`, the `[[capability]]` blocks it
 offers, the `[[requirement]]` filters it needs, the `[[group]]`s it defines, the `[[lane]]`s it feeds or
 drains, the `[[mandate]]`s and `[[rule]]`s it expects, and — for a host — the `[hosts]` table (kinds,
 install budget, headroom, trusted publisher keys and the namespaces each is bound to, placement root, fuel and
@@ -83,7 +83,7 @@ Flags (`mycelium wire-check <units-dir> --help`):
 | Flag | Effect |
 |---|---|
 | `--library <dir>` | read every `*.toml` in `<dir>` as an artifact description |
-| `--schemas <dir>` | the schema directory (guide 12); every declared `schema_id` must name a `.json` file in it |
+| `--schemas <dir>` | the [schema](../develop/logs-and-schemas.md#publish-a-schema) directory; every declared `schema_id` must name a `.json` file in it |
 | `--format text\|json\|dot` | text (default), the versioned JSON declaration document, or a Graphviz picture |
 | `--strict-deployed` | the two *would bind* warnings become errors |
 | `--no-authority` | skip the authority overlay (`unauthorisable edge`, `ungoverned edge`, `node-decided edge`, `host-dependent edge`, `mandate-dependent edge`, `unissuable grant`) |
@@ -93,7 +93,7 @@ Exit codes: **0** no errors, **1** at least one error, **2** a usage error or a 
 load. The JSON output's schema is [`docs/reference/declaration.schema.json`](../reference/declaration.schema.json)
 (`$id` `mycelium.design/declaration/1`); a field removed, renamed or made required is a new schema version, a
 field added is optional and keeps it (the four unit fields adopter-surface X8 added, 2026-10-24). Put the check
-in CI beside the schema gate (guide 12): a red check stops a merge.
+in CI beside the schema gate: a red check stops a merge.
 
 What it cannot say, on its own `--help`: whether a provider is alive, which one is chosen, whether a
 group has members *now*, whether provisioning would actually fill a gap on the night, whether a

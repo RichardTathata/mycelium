@@ -94,7 +94,7 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
 
 ## Go deeper
 
-- **Guide:** [02, capabilities](../guide/02-capabilities.md).
+- **Guide:** [call a service by what it does](../develop/service-calls.md).
 - **Runbook:** [artifacts](../operations/artifacts.md) (operating the catalogue, authoring and publishing).
 - **Design:** [`design/artifact-library.md`](../design/artifact-library.md).
 - **Code:** [`mycelium-wasm-host/src/artifact.rs`](../../mycelium-wasm-host/src/artifact.rs),

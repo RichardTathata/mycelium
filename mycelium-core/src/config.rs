@@ -2020,7 +2020,7 @@ pub struct GossipConfig {
     /// **Cross-origin reads from a browser, opt-in** (adopter-surface Y3, D28). The exact origins
     /// (`scheme://host[:port]`, `http` or `https`, no path) a browser page may read this gateway's
     /// **read-only routes** from — the list is `CORS_READ_PATHS` in the gateway (`src/agent/http/cors.rs`)
-    /// and `docs/operations/observability.md` § The Ops Console, `GET`/`HEAD` only, never a write, a
+    /// and `docs/operate/watching-the-fleet.md` § The Ops Console, `GET`/`HEAD` only, never a write, a
     /// stream or a call. Empty (the default) means no `Access-Control-Allow-Origin` is ever answered, so a page
     /// on another origin cannot read the gateway's answers. A listed origin is answered with itself
     /// (never `*`), `Vary: Origin`, and a preflight that admits `Authorization`, so the bearer still

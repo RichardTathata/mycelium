@@ -119,7 +119,7 @@ The mailbox is the bridge: durable, ordered event delivery built on KV. →
 survive a **node** dying — peers hold it. *Persistence* (`PersistenceConfig`: a local WAL +
 snapshot, off by default) is what makes a value survive the **whole cluster** restarting, or a
 single node that was the only holder. They compose: a restarted node replays its own WAL, then
-re-learns anything newer from peers. → [01 · Gossip KV § Persistence](01-gossip-kv.md),
+re-learns anything newer from peers. → [share state between nodes](../develop/sharing-state.md),
 [deployment § Persistence modes](../operations/deployment.md#persistence-modes).
 
 **The two "TTL"s — don't conflate them.** The wire frame's **hop-count TTL**
@@ -127,7 +127,7 @@ re-learns anything newer from peers. → [01 · Gossip KV § Persistence](01-gos
 **evaporation** is a *read-side convention*: capability/load entries carry a
 `refresh_interval_ms` and readers discard anything older than 3× it. The store
 never time-evicts a live key; evaporation is "stop believing a stale
-advertisement," not "delete." → see [`01-gossip-kv.md`](01-gossip-kv.md).
+advertisement," not "delete." → see [share state between nodes](../develop/sharing-state.md).
 
 **Three kinds of "group."** An **emergent group** forms when nodes self-join by
 matching a `CapabilityGroupDef` filter (no coordinator). A **consensus group**
@@ -470,10 +470,10 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 
 | Layer | What it adds | Native concepts | Chapter |
 |---|---|---|---|
-| **I — Gossip KV** | eventually-consistent shared state (LWW, HLC, anti-entropy) | KV entry, evaporation | [01](01-gossip-kv.md) |
-| **II — Signal mesh** | ephemeral scoped events with admission boundaries | Signal, Boundary, opacity | [03](03-signals.md) |
-| **III — Consensus** | opt-in quorum agreement on top of I (supported profile: threat model §7) | quorum, leased commit, consistent_set | [04](04-consensus.md) |
-| **Capability system** | broker-less discovery (cuts across I–III) | Capability, Requirement, Demand, group | [02](02-capabilities.md) |
+| **I — Gossip KV** | eventually-consistent shared state (LWW, HLC, anti-entropy) | KV entry, evaporation | [share state between nodes](../develop/sharing-state.md) |
+| **II — Signal mesh** | ephemeral scoped events with admission boundaries | Signal, Boundary, opacity | [send an event to the nodes it concerns](../develop/events-and-scopes.md) |
+| **III — Consensus** | opt-in quorum agreement on top of I (supported profile: threat model §7) | quorum, leased commit, consistent_set | [agree where only one answer may stand](../develop/agreeing.md) |
+| **Capability system** | broker-less discovery (cuts across I–III) | Capability, Requirement, Demand, group | [call a service by what it does](../develop/service-calls.md) |
 | **Application / edge** | the patterns + the standards spoken outward | Skill, Artifact · MCP, A2A, AgentFacts | [05](05-skills.md)–[08](08-a2a-interop.md) |
 
 > The substrate (Layers I + II) is the `mycelium-core` crate; everything above
@@ -491,11 +491,11 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 | <a id="requirement"></a>Requirement | native | "this node needs `ns/name`" — creates Demand | `mcp_toolgrowth` |
 | <a id="demand"></a>Demand | native | requirements with no provider — the provisioning trigger | `provisioning` |
 | <a id="signal"></a>Signal | native | ephemeral scoped event (Layer II) | `mailbox_llm` |
-| <a id="boundary"></a>Boundary | native | a node's receptor set — decides if it *acts* on a signal | `03-signals.md` |
+| <a id="boundary"></a>Boundary | native | a node's receptor set — decides if it *acts* on a signal | [events and scopes](../develop/events-and-scopes.md) |
 | <a id="control-lane"></a>Control lane | native | a second connection per peer carrying a copy of each frame of a closed set of control kinds, so it never waits behind gossip (B1) | `docs/design/control-lane.md` |
 | <a id="mailbox"></a>Mailbox | native | durable, HLC-ordered event delivery on KV | `mailbox_llm` |
 | <a id="opacity"></a>Opacity / pheromone | native | self-written `sys/load/` state others route on | `stigmergy` |
-| <a id="group"></a>Group (emergent) | native | nodes self-join by capability filter | `02-capabilities.md` |
+| <a id="group"></a>Group (emergent) | native | nodes self-join by capability filter | [a group at a size](../develop/a-fleet-that-grows.md#keep-a-group-at-a-size) |
 | <a id="consensus"></a>Consensus | native | quorum agreement (Layer III), promise-strength | `consensus` |
 | <a id="intent"></a>Intent | native | evaporating soft-state desired-state; nodes reconcile locally | `elastic_intent` |
 | <a id="artifact"></a>Artifact | native | deployable bytes in the `installable/` catalogue → becomes a Capability | `provisioning` |
@@ -567,12 +567,12 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 | **Words with several meanings** | | | |
 | <a id="claim"></a>Things called "claim" | disambiguation | a **knowledge claim** (`RecordKind::Claim`: an issuer asserting something; not evidence) · a **work claim**: a tuple-space worker taking an item from a stage, or the blackboard's competitive claim-by-predicate (one consumer; *work is claimed, not dispatched* means these) · the **log claim** (`clog/{stream}/{group}/claim`: a leased consensus commitment naming a log group's one active consumer) · a **Strands session claim** (`strands-session-mycelium`: a consensus write fixing who writes a message index or record version, made before the write) · a **role claim** (`SignedRoleClaim` at `sys/role/{node}`, RBAC) · a **namespace claim** (a companion owning a KV prefix, such as `tuple/`). None implies another | `design/knowledge-layer.md`, `strands-session-mycelium/README.md` § Claims |
 | <a id="data-class"></a>Data class · locality | native | **data class**: the class of the data a routed request carries (`DataClass`: `public`, `confidential`, … in the operator's order), *declared, never detected* — a floor bound to the caller's principal, a client declaration that may raise it and never lower it, or the most restrictive class by default (`ClassSource`). **Locality**: where a destination's work runs relative to the domain (`Locality`: `in_domain` · `external` · `unknown`), the provider's own declaration in its `llm-meta` ad; `unknown` is never read as in-domain. Both reach the evaluator from a routing door, so a policy can say where each class may go (post-360 row R) | guide 20 § Deciding where data may go |
-| <a id="scope"></a>Things called "scope" | disambiguation | a **signal scope** (`SignalScope`: `Cluster` · `Group` · `Individual`, who a signal or a consensus proposal addresses) · a **token scope** (`kv:write`, `mesh:serve`, …: what a gateway credential may do) · a **history scope** (`HistoryScope`: whose decisions a history count covers) · a **mandate scope** (`Mandate::scope`: what a mandate covers; epochs are ordered per scope). None implies another | `03-signals.md`, `operations/rbac.md`, guide 20, guide 21 |
+| <a id="scope"></a>Things called "scope" | disambiguation | a **signal scope** (`SignalScope`: `Cluster` · `Group` · `Individual`, who a signal or a consensus proposal addresses) · a **token scope** (`kv:write`, `mesh:serve`, …: what a gateway credential may do) · a **history scope** (`HistoryScope`: whose decisions a history count covers) · a **mandate scope** (`Mandate::scope`: what a mandate covers; epochs are ordered per scope). None implies another | [events and scopes](../develop/events-and-scopes.md), `operations/rbac.md`, guide 20, guide 21 |
 | <a id="journal"></a>Things called "journal" | disambiguation | the **node-local journal** (`src/agent/journal.rs`: the mechanism — append-only, fsynced, never gossiped; a full queue is refused, never silently dropped) · the **evidence journal** (its profile for enforcement points; "decision journal" and "authority journal" mean this) · the **rights journal** (the rights ledger's records, on the same mechanism) · the **handover journal** (`HandoverJournal`: what a mandate's successor inherits as history, not conclusions). The **decision trace** is not a journal: it is bounded, drops its newest records when full, and changes no decision | guide 20, guide 21, guide 19 |
 | <a id="catalogue-meanings"></a>Things called "catalogue" | disambiguation | the **installable catalogue** (`installable/`: what a stem can install) · the **reviewed catalogue** (the business-activity catalogue an action envelope's `mapping` names, owned by the evidence consumer) · the **federation catalog** (a domain's filtered, signed list of the exports a partner may see) · the **rule catalogue** (every decision point, `reference/rule-catalogue.md`) · the **guarantee catalogue** (every core guarantee, `reference/guarantee-catalogue.md`). Code identifiers spell it `catalog` (`InstallableCatalog`, `CatalogObservation`); prose spells it `catalogue` | `operations/artifacts.md`, `design/action-envelope-ae0.md` §6, guide 17 |
-| <a id="admission"></a>Things called "admission" | disambiguation | **peer admission** (mTLS: a node joins a mesh by a certificate from its CA, never by `cluster_name`; a removed member is refused at the handshake) · **signal admission** (a node's `Boundary`: whether it acts on a signal; forwarding is not scoped) · **provider admission** (the provider enforcement point: whether a protected call reaches its handler) · **admission control** (a companion's queue bound: work past the watermark is refused and counted). None implies another | guide 09, `03-signals.md`, guide 20, `operations/admission-control.md` |
+| <a id="admission"></a>Things called "admission" | disambiguation | **peer admission** (mTLS: a node joins a mesh by a certificate from its CA, never by `cluster_name`; a removed member is refused at the handshake) · **signal admission** (a node's `Boundary`: whether it acts on a signal; forwarding is not scoped) · **provider admission** (the provider enforcement point: whether a protected call reaches its handler) · **admission control** (a companion's queue bound: work past the watermark is refused and counted). None implies another | guide 09, [events and scopes](../develop/events-and-scopes.md), guide 20, `operations/admission-control.md` |
 
-**Next:** [01 · Gossip KV](01-gossip-kv.md). For the full design argument behind
+**Next:** [share state between nodes](../develop/sharing-state.md). For the full design argument behind
 this vocabulary, see [philosophy.md](../philosophy.md).
 
 ---

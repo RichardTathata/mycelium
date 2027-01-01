@@ -126,7 +126,7 @@ same way.
 
 ## Go deeper
 
-- **Guide:** [02, capabilities](../guide/02-capabilities.md); [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md).
+- **Guide:** [let the fleet provide what is missing](../develop/a-fleet-that-grows.md); [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md).
 - **Runbook:** [capability lifecycle § Watch — demand pulls the rest in](../operations/capability-lifecycle.md#5--watch--demand-pulls-the-rest-in)
   and [artifacts](../operations/artifacts.md).
 - **Design:** [`design/artifact-library.md`](../design/artifact-library.md).

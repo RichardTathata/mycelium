@@ -106,7 +106,7 @@ The first choice a reader makes is **by role and intent**, not by audience page.
   - **Build a fleet** → the developer guide (`docs/guide/README.md`), its tutorials
     (`docs/guide/tutorials/README.md`) and the five steps below the router;
   - **Run a fleet** → the operations door's journey (`docs/operations/README.md#operator-journey`),
-    `production-readiness.md` and `observability.md`;
+    `production-readiness.md` and `watching-the-fleet.md`;
   - **See it work** → four curated examples, chosen on the examples page
     (`examples/README.md#what-do-you-want-to-see`): the mesh, self-provisioning, governed action and
     operational insight;

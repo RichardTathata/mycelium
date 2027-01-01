@@ -51,7 +51,7 @@ let providers = agent.capabilities().resolve(&CapFilter::new("nlp","summarize"))
 Dropping `_reg` retracts it; it also evaporates if the node dies. Demos:
 [`provisioning`](../../examples/coop/src/bin/provisioning.rs),
 [`stigmergy`](../../examples/coop/src/bin/stigmergy.rs). Chapter:
-[02 · Capabilities](02-capabilities.md).
+[call a service by what it does](../develop/service-calls.md).
 
 ### How do I build an invokable Skill (LLM agent)?
 
@@ -116,7 +116,7 @@ A cluster is *everyone*; a **group is a named subset you address as a unit**. Yo
   [00 · Concepts](00-concepts.md#the-other-concept-pairs-people-conflate).)
 - **Span failure domains for durability** — `cross_group_propose` makes each availability zone an
   independent voting bloc, so a commit must clear *every* zone (multi-AZ quorum) — see
-  [04 · Consensus](04-consensus.md).
+  [agree where only one answer may stand](../develop/agreeing.md).
 
 Rule of thumb: **cluster-scope for "everyone"; a group when a *subset* is the right audience for a
 signal, a vote, a lock, or a functional role.** How to actually make one ↓.
@@ -124,7 +124,7 @@ signal, a vote, a lock, or a functional role.** How to actually make one ↓.
 ### How do I define a group, and monitor who's in it?
 
 **Scope terms first:** the mesh has three scopes — `Cluster · Group · Individual` (all / subset /
-one), with `node ∈ group(s) ⊆ cluster`. See [13 · Cluster Topology](13-cluster-topology.md#scope-vocabulary-cluster--group--individual).
+one), with `node ∈ group(s) ⊆ cluster`. See [send an event to the nodes it concerns](../develop/events-and-scopes.md#listen-join-send).
 
 **Define** — two ways, by intent:
 - *Plain membership* — `agent.mesh().join_group("nlp")` (and `leave_group`). This node now acts on
@@ -133,7 +133,7 @@ one), with `node ∈ group(s) ⊆ cluster`. See [13 · Cluster Topology](13-clus
 - *Emergent (capability) group* — `agent.capabilities().define_capability_group("nlp",
   CapabilityGroupDef { filter, provides, requires, … }, ttl)`. Every node whose capabilities match
   `filter` **self-joins** — no coordinator, no join call. This is the one you usually want for agent
-  fleets. Chapter: [02 · Capabilities](02-capabilities.md#emergent-capability-groups).
+  fleets. Chapter: [let the fleet provide what is missing](../develop/a-fleet-that-grows.md#keep-a-group-at-a-size).
 
 **Monitor** — three angles for the three kinds of group:
 - *Who's in it* — `agent.mesh().group_members("nlp")` → `Vec<NodeId>` (live members from
@@ -223,7 +223,7 @@ grows the toolset on demand). Chapter: [06 · Tool discovery](06-tool-discovery.
 Mount the facts lens and serve a self-certified document at the edge; a
 neighbouring domain pulls and verifies it with no shared CA. Demo:
 [`federation_facts`](../../examples/coop/src/bin/federation_facts.rs). Viewing it:
-[operations/observability.md](../operations/observability.md#viewing-agentfacts).
+[watching the fleet](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is).
 
 ### How do I author and ship a deployable artifact (WASM tool)?
 
@@ -241,7 +241,7 @@ catalogue), [`provisioning`](../../examples/coop/src/bin/provisioning.rs) (auton
 Use Layer III — `group_propose` / `cross_group_propose` for quorum agreement,
 with optional leased (decaying) commitments. Demo:
 [`consensus`](../../examples/coop/src/bin/consensus.rs). Chapter:
-[04 · Consensus](04-consensus.md). For *soft* state, don't reach for consensus —
+[agree where only one answer may stand](../develop/agreeing.md). For *soft* state, don't reach for consensus —
 LWW is the default ([00 · Concepts](00-concepts.md): consensus vs LWW vs rendezvous).
 
 ### How do I know whether my write actually reached disk?

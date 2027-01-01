@@ -72,7 +72,7 @@ The [example index](../../examples/README.md#the-capability-matrix) lists
 
 - **Guide:** [05 § Reference — prompt skills](../guide/05-skills.md#reference--prompt-skills-llm-backed-capabilities-via-the-kv-substrate)
   and [§ Live prompt-template updates](../guide/05-skills.md#live-prompt-template-updates-no-restart).
-- **Runbook:** [observability](../operations/observability.md); [rbac](../operations/rbac.md) for `llm:invoke`.
+- **Runbook:** [watching the fleet](../operate/watching-the-fleet.md); [rbac](../operations/rbac.md) for `llm:invoke`.
 - **Design:** no design record; the guide is the record.
 - **Code:** [`src/agent/llm_handle.rs`](../../src/agent/llm_handle.rs) and [`src/agent/llm.rs`](../../src/agent/llm.rs);
   the gateway's door in [`src/agent/http/llm_bridge.rs`](../../src/agent/http/llm_bridge.rs).

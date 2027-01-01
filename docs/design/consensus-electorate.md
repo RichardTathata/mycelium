@@ -4,7 +4,7 @@
 `docs/plans/post-360-hardening.md` (PR #593) §2 and decision D1, rows **P2**, **C1**, **C2** and **Φ**
 (**P2 built** 2026-10-10, §8, its migration in 2.33.0 (#606); **C1, C2 delivered** in PR #600; **Φ delivered** in #607). It builds on the threat model's supported profile
 ([`threat-model.md` §7](../threat-model.md#7-safety-sensitive-agreement-the-supported-profile)), guide 04's
-*Changing an electorate* ([`guide/04-consensus.md`](../guide/04-consensus.md#what-a-successful-election-means)) and the
+*Changing an electorate* ([the page on agreement](../develop/agreeing.md#choose-a-leader)) and the
 philosophy's corrected litmus ([`philosophy.md`](../philosophy.md#the-corrected-litmus)).
 
 > Posture, once: **who can be found and who decides are two capabilities.** Discovery — gossip membership, capability

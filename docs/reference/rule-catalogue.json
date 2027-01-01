@@ -258,7 +258,7 @@
         "kv.propagation"
       ],
       "symbol": "capability::CapFilter::matches",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/service-calls.md",
       "tests": [
         "filter_matches_capability",
         "constraint_matches_eq_ne",
@@ -488,7 +488,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "capability::CapEntry::is_fresh / ReqEntry::is_fresh / store::sweep_stale_tombstones",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/service-calls.md",
       "tests": [
         "cap_entry_freshness",
         "future_stamped_entry_is_quarantined_not_fresh",
@@ -561,7 +561,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "store::apply_and_notify / connection::handle_connection",
-      "docs": "docs/guide/01-gossip-kv.md",
+      "docs": "docs/develop/sharing-state.md",
       "tests": [
         "test_two_node_propagation",
         "lww_equal_timestamp_concurrent_data_converges",
@@ -850,7 +850,7 @@
         "prov.probe"
       ],
       "symbol": "provisioner::Provisioner::start_install_as",
-      "docs": "docs/guide/02-capabilities.md",
+      "docs": "docs/develop/a-fleet-that-grows.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals"
       ],
@@ -2084,7 +2084,7 @@
         "signal.forwarding"
       ],
       "symbol": "ops::deliver_locally",
-      "docs": "docs/guide/03-signals.md",
+      "docs": "docs/develop/events-and-scopes.md",
       "tests": [
         "individual_scope_bypasses_opacity",
         "boundary_transition_signals_are_never_locally_shed",
@@ -2187,7 +2187,7 @@
         "signal.admission"
       ],
       "symbol": "signal::SignalHandlers::deliver / SuppressionTable::is_suppressed_at",
-      "docs": "docs/guide/03-signals.md",
+      "docs": "docs/develop/events-and-scopes.md",
       "tests": [
         "test_suppress_blocks_delivery",
         "test_suppress_allows_after_expiry",

@@ -66,7 +66,7 @@ its page rendered by `scripts/ops-console-render.sh`. Each browser showcase in t
 ## Go deeper
 
 - **Guide:** [14, patterns and pitfalls](../guide/14-patterns-and-pitfalls.md), whose entries several log lines name.
-- **Runbook:** [observability](../operations/observability.md) and [metrics](../operations/metrics.md), the list of
+- **Runbook:** [watching the fleet](../operate/watching-the-fleet.md) and [metrics](../operations/metrics.md), the list of
   every series.
 - **Design:** no design record; the runbooks are the record.
 - **Code:** `prometheus_handle` in [`src/agent/http/mod.rs`](../../src/agent/http/mod.rs) and `metrics_handler` in

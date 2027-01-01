@@ -65,7 +65,7 @@ local replica, in a browser.
 - **A dial that connects to itself is never a connection** (#895): on Linux a dial to a closed port on the same host
   can return a socket connected to itself. A peer writer or control lane resets it before writing a byte, so it does
   not hold the down peer's port, and counts it (`outbound_self_connects_refused` on
-  [`/stats`](../operations/observability.md#reading-stats); `gossip_outbound_self_connects_total`). **Not built:**
+  [`/stats`](../operations/metrics.md#reading-stats); `gossip_outbound_self_connects_total`). **Not built:**
   keeping a down peer's port free of a legitimate connection that drew it as an ephemeral source port, or of two
   writers' cross-connect; keeping peer ports out of the ephemeral range does (#904).
 - **A frame dropped on the way in is repaired by a later pull, with SWIM or without** (#927): each node pulls state on
@@ -86,7 +86,7 @@ local replica, in a browser.
   [mesh mTLS](mesh-mtls.md) page's limit); the store enforces no ownership of a namespace — the doors do, and the
   `sys/` tripwire counts rather than refuses. An inbound entry stamped beyond the receiver's drift bound
   ([`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms)) is counted and still applied
-  (`kv_future_stamps` on [`/stats`](../operations/observability.md#reading-stats)): it holds its key until the
+  (`kv_future_stamps` on [`/stats`](../operations/metrics.md#reading-stats)): it holds its key until the
   wall clock passes its stamp, and nothing refuses it
   ([the ledger row](../operations/what-is-proven.md#far-future-stamp-holds-its-key)).
 - **Evidence:** the ledger rows [a TLS node refuses unsigned KV frames](../operations/what-is-proven.md#tls-node-refuses-unsigned-kv-frames),
@@ -95,7 +95,7 @@ local replica, in a browser.
 
 ## Go deeper
 
-- **Guide:** [01, gossip KV](../guide/01-gossip-kv.md).
+- **Guide:** [share state between nodes](../develop/sharing-state.md).
 - **Runbook:** [deployment § Seeds and bootstrapping](../operations/deployment.md#seeds--bootstrapping) and
   [tuning](../operations/tuning.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md); the HLC's design and limits

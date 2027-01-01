@@ -187,9 +187,9 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 
 ## Go deeper
 
-- **Guide:** [04, consensus](../guide/04-consensus.md), including
-  [§ What a successful election means](../guide/04-consensus.md#what-a-successful-election-means) and
-  [§ The distributed lock service](../guide/04-consensus.md#the-distributed-lock-service).
+- **Guide:** [agree where only one answer may stand](../develop/agreeing.md), including
+  [§ What a successful election means](../develop/agreeing.md#choose-a-leader) and
+  [§ The distributed lock service](../develop/agreeing.md#be-alone-with-something).
 - **Runbook:** [cert rotation § A member that goes down](../operations/cert-rotation.md#a-member-that-goes-down-restore-it-with-its-state-or-retire-it--never-reissue-it-empty).
 - **Design:** [`consensus-electorate.md`](../design/consensus-electorate.md).
 - **Code:** [`src/consensus.rs`](../../src/consensus.rs), [`src/agent/consensus_handle.rs`](../../src/agent/consensus_handle.rs),

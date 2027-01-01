@@ -23,7 +23,7 @@ Four examples, one for each thing the [root README](../README.md#what-do-you-wan
 Each line says what you will see and how to run it; the link is its run doc.
 
 <!-- chooser:start -->
-- **The mesh** — [`conway`](../docs/guide/01-gossip-kv.md#the-example): 256 in-process agents, one Game-of-Life cell each, every agent computing its next state from its own gossiped view of its neighbours. `cargo run --example conway --features metrics`, then open `http://127.0.0.1:8090/` and choose *Live (Rust)*.
+- **The mesh** — [`conway`](../docs/develop/sharing-state.md#examples-that-show-this): 256 in-process agents, one Game-of-Life cell each, every agent computing its next state from its own gossiped view of its neighbours. `cargo run --example conway --features metrics`, then open `http://127.0.0.1:8090/` and choose *Live (Rust)*.
 - **Self-provisioning** — [`provisioning_viz`](coop/README.md#browser-showcases): demand for a capability no node offers makes one depot fetch, verify and start a component; the demo then stops that depot and the standby provisions in its place, with no coordinator. `cargo run -p mycelium-coop-examples --features wasm,metrics --bin provisioning_viz`, then open `http://127.0.0.1:8101/`.
 - **Governed action** — [`procurement_authority`](coop/README.md#13--procurement_authority--the-governed-autonomy-flagship): a purchase permitted, one denied, one no rule covers (*authority not established*, not a denial), and a misrouted one the evidence shows was denied and ran anyway. `cargo run -p mycelium-coop-examples --bin procurement_authority`.
 - **Operational insight** — [`diagnostics`](coop/README.md#12--diagnostics): a node that never saw the operator's change names the group, the band and the fix from the state it already holds. `cargo run -p mycelium-coop-examples --bin diagnostics`.
@@ -67,8 +67,8 @@ Every step is a run doc that follows the **tutorial contract** at the end of thi
 
 | Reader goal | Sequence | Finish with |
 |---|---|---|
-| **Understand the substrate** | [`hello_mesh`](../docs/guide/01-gossip-kv.md) → [`hello_capability`](../docs/guide/02-capabilities.md) → [`stigmergy`](coop/README.md) | change a capability's advertisement and watch discovery converge |
-| **Integrate an existing application** | a [Python](a2a_langchain/README.md) or [TypeScript](../mycelium-ts/README.md) client, or [`hello_mesh`](../docs/guide/01-gossip-kv.md) in Rust → your tool through MCP ([`mcp_tool_authority`](../docs/guide/20-authorising-actions.md)) or A2A ([`a2a_skill_authority`](../docs/guide/20-authorising-actions.md)) → the authority check refusing a call | one customer function runs through a named, observable boundary, and one refused call proves the boundary is there |
+| **Understand the substrate** | [`hello_mesh`](../docs/develop/sharing-state.md) → [`hello_capability`](../docs/develop/service-calls.md) → [`stigmergy`](coop/README.md) | change a capability's advertisement and watch discovery converge |
+| **Integrate an existing application** | a [Python](a2a_langchain/README.md) or [TypeScript](../mycelium-ts/README.md) client, or [`hello_mesh`](../docs/develop/sharing-state.md) in Rust → your tool through MCP ([`mcp_tool_authority`](../docs/guide/20-authorising-actions.md)) or A2A ([`a2a_skill_authority`](../docs/guide/20-authorising-actions.md)) → the authority check refusing a call | one customer function runs through a named, observable boundary, and one refused call proves the boundary is there |
 | **Demonstrate adaptive operations** | [`provisioning_viz`](coop/README.md) → kill the active node → recovery → [`diagnostics`](coop/README.md) | recovery *and* the evidence of its limits, on one screen |
 | **Demonstrate governed autonomy** | [`procurement_authority`](coop/README.md) → a real gateway with an evaluator ([`mcp_tool_authority`](../docs/guide/20-authorising-actions.md)) → resource-side enforcement ([`authority_drain`](../docs/design/authority-at-execution.md)) → the effect refused where it commits ([`composed_commit`](../docs/design/composed-effect.md)) → the consumer's evidence | permission, execution and outcome visibly distinguished; a bypass evidenced |
 | **Operate across organisations** | [`federated_domains`](../docs/guide/17-federation.md) → disconnect → reconnect → revoke → [`federation_trust_is_not_transitive`](../docs/guide/17-federation.md) | independent domains stay independent, and a revoked partner stays revoked |
@@ -127,16 +127,16 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | Example | I | II | III | IV | Level | Surface | LLM | Audit | Metrics | CI | Declared |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
 | **Start here** — the zero-setup ladder, one file each | | | | | | | | | | | |
-| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
-| [`hello_capability`](../docs/guide/02-capabilities.md#02--capabilities-find-nodes-by-what-they-do) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
+| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |
+| [`hello_capability`](../docs/develop/service-calls.md#examples-that-show-this) · [src](hello_capability.rs) | · | · | · | ● | Intro | CLI | · | · | · | · | [✓](units/hello_capability/) |
 | [`first_stem_fleet`](../docs/guide/tutorials/01-first-stem-fleet.md) · [src](../mycelium-wasm-host/examples/first_stem_fleet.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | ✓ | · |
 | [`compare_stem_observations`](../docs/guide/tutorials/06-declared-versus-observed.md) · [src](compare_stem_observations.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
-| [`conway`](../docs/guide/01-gossip-kv.md#the-example) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
-| [`distributed_lock`](../docs/guide/04-consensus.md#the-distributed-lock-service) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
+| [`conway`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](conway.rs) | ● | ○ | · | · | Intro | Web | · | · | ✓ | · | · |
+| [`distributed_lock`](../docs/develop/agreeing.md#be-alone-with-something) · [src](distributed_lock.rs) | · | · | ● | · | Intro | CLI | · | · | · | · | · |
 | [`invoke_skill`](../docs/examples/community.md) · [src](invoke_skill.rs) | ○ | · | · | ● | Intro | CLI | · | · | · | · | · |
 | [`semantic_coordination`](../docs/guide/11-semantic-coordination.md#the-problem-type-erased-coordination) · [src](semantic_coordination.rs) | · | ● | · | ○ | Intro | CLI | · | · | · | · | [✓](units/semantic_coordination/) |
 | **Top-level** — beyond the ladder | | | | | | | | | | | |
-| [`llm_agent`](../docs/guide/02-capabilities.md#the-example) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
+| [`llm_agent`](../docs/develop/a-fleet-that-grows.md#examples-that-show-this) · [src](llm_agent.rs) | ○ | ○ | · | ● | Adv | Web | mock | · | ✓ | · | [✓](units/llm_agent/) |
 | [`coordinator_comparison`](../docs/plans/three_arm_workdist.md#outcome-metrics-decision-level-metrics-deliberately-absent) · [src](coordinator_comparison.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`three_arm_workdist`](../docs/plans/three_arm_workdist.md#run-it) · [src](three_arm_workdist.rs) | ● | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`three_node_demo`](chat/README.md#how-to-run) · [src](three_node_demo.rs) ★ | ● | ● | ● | ● | Adv | Web | real | · | · | ✓ | [✓](units/three_node_demo/) |
@@ -163,7 +163,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`strands_fleet_node`](strands_fleet/README.md) · [src](strands_fleet_node.rs) | ● | · | ○ | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`eve_fleet_node`](eve_weather/README.md) · [src](eve_fleet_node.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | **Coordination & identity integrity** | | | | | | | | | | | |
-| [`coordination_integrity`](../docs/guide/04-consensus.md#what-a-successful-election-means) · [src](coordination_integrity.rs) | · | · | ● | ○ | Adv | CLI | · | · | · | ✓ | · |
+| [`coordination_integrity`](../docs/develop/agreeing.md#choose-a-leader) · [src](coordination_integrity.rs) | · | · | ● | ○ | Adv | CLI | · | · | · | ✓ | · |
 | [`coordinator_by_accretion`](../docs/examples/coordinator-by-accretion.md) · [src](coordinator_by_accretion.rs) | · | · | ○ | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) · [src](coordination_viz.rs) | · | · | ○ | ● | Adv | Web | · | · | ✓ | · | · |
 | [`identity_one_record`](../docs/guide/09-security.md#identity-proofs-on-by-default-and-what-turning-them-off-means) · [src](identity_one_record.rs) | ● | · | · | ○ | Adv | CLI | · | · | · | ✓ | · |
@@ -245,7 +245,7 @@ links to its walkthrough README.
 | [`catalog_viz`](../docs/examples/catalog.md) | `:8098` | `cargo run -p mycelium-coop-examples --features wasm,metrics --bin catalog_viz` |
 | [`wiki_council_viz`](../mycelium-wiki/examples/README.md) ★ | `:8095` | `cargo run -p mycelium-wiki --example wiki_council_viz --features gateway,llm,metrics` |
 | [`guardrail_viz`](../docs/examples/guardrail-fleet.md) ★ | `:8097` | `cargo run -p mycelium-guardrails --example guardrail_viz --features compliance,gateway,metrics-export` |
-| [`conway`](../docs/guide/01-gossip-kv.md) | `:8090` | `cargo run --example conway --features metrics` |
+| [`conway`](../docs/develop/sharing-state.md) | `:8090` | `cargo run --example conway --features metrics` |
 | [`coordination_viz`](../docs/examples/coordinator-by-accretion.md) | `:8100` | `cargo run --example coordination_viz --features metrics` |
 | [`conway-gpu`](conway-gpu/README.md) | — | `cargo run --release -p conway-gpu` (GPU/wgpu; no gateway) |
 

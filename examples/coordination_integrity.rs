@@ -39,6 +39,7 @@ use std::sync::Arc;
 /// This is the whole discipline, and it lives **here**, in the application — not in the election.
 /// Four lines of state is the difference between "we elected a leader" and "only one writer can
 /// have effect".
+// ANCHOR: fenced-resource
 struct FencedResource {
     highest_seen: u64,
     writes:       Vec<String>,
@@ -58,6 +59,7 @@ impl FencedResource {
         Ok(())
     }
 }
+// ANCHOR_END: fenced-resource
 
 #[tokio::main]
 async fn main() {
@@ -95,10 +97,12 @@ async fn main() {
     // was refused above is *inferring* authority from absence, never solo authority somebody
     // actually established.
     println!("\n── 2 · with an explicit electorate ──");
+    // ANCHOR: elect
     agent.mesh().join_group(RING);
 
     let leadership = agent.consensus().elect_leader_receipt(RING).await
         .expect("an established electorate elects");
+    // ANCHOR_END: elect
 
     println!("   leader : {}", leadership.leader);
     println!("   basis  : {:?}", leadership.basis);
@@ -129,11 +133,13 @@ async fn main() {
 
     // Now a *stale* holder returns — a node that was leader before, whose call also returned `Ok`,
     // and which never learned it had been superseded. It has a real token. It is simply old.
+    // ANCHOR: stale
     let stale = leadership.epoch - 1;
     match resource.write_fenced(stale, "dispatch: van-3 → SOUTH depot") {
         Err(why) => println!("   {why}"),
         Ok(()) => panic!("REGRESSION: a stale token was honoured — the resource is not fenced"),
     }
+    // ANCHOR_END: stale
     println!("   ✓ the second writer was stopped by the *fence*, not by the election");
 
     assert_eq!(resource.writes.len(), 1, "exactly one write took effect");

@@ -110,7 +110,7 @@ The one matching rule, shared by the resolver and the offline check: namespace, 
   - NoAction: `ns_or_name_differs`, `schema_id_differs`, `constraint_unmet`
 - **May trigger:** [`prov.demand_response`](#provdemand_response)
 - **Depends on:** [`kv.propagation`](#kvpropagation)
-- **Code:** `capability::CapFilter::matches` · **Docs:** docs/guide/02-capabilities.md · **Tests:** `filter_matches_capability`, `constraint_matches_eq_ne`, `constraint_matches_ordering`, `a_ne_across_types_fails_like_every_type_cross_constraint`
+- **Code:** `capability::CapFilter::matches` · **Docs:** docs/develop/service-calls.md · **Tests:** `filter_matches_capability`, `constraint_matches_eq_ne`, `constraint_matches_ordering`, `a_ne_across_types_fails_like_every_type_cross_constraint`
 
 ## `cons.acceptor_memory`
 
@@ -180,7 +180,7 @@ No entry carries a TTL. A capability or requirement advertisement its writer sto
   - NoAction: `fresh`, `tombstone_in_window`
 - **Effects:** a stale advertisement skipped by the reader, never deleted from the store; a tombstone older than the window removed
 - **May trigger:** [`prov.presence_floor`](#provpresence_floor)
-- **Code:** `capability::CapEntry::is_fresh / ReqEntry::is_fresh / store::sweep_stale_tombstones` · **Docs:** docs/guide/02-capabilities.md · **Tests:** `cap_entry_freshness`, `future_stamped_entry_is_quarantined_not_fresh`, `tombstone_gc_sweep_unpacks_hlc_timestamps`, `a_stale_provider_is_neither_routed_to_nor_listed_on_the_card`, `the_gateways_readers_skip_a_stale_advertisement_and_a_stale_requirement`, `a_stale_own_advertisement_is_not_served`, `a_stale_own_advertisement_is_not_projected_into_a_group`, `an_own_advertisement_stamped_ahead_is_still_served`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`
+- **Code:** `capability::CapEntry::is_fresh / ReqEntry::is_fresh / store::sweep_stale_tombstones` · **Docs:** docs/develop/service-calls.md · **Tests:** `cap_entry_freshness`, `future_stamped_entry_is_quarantined_not_fresh`, `tombstone_gc_sweep_unpacks_hlc_timestamps`, `a_stale_provider_is_neither_routed_to_nor_listed_on_the_card`, `the_gateways_readers_skip_a_stale_advertisement_and_a_stale_requirement`, `a_stale_own_advertisement_is_not_served`, `a_stale_own_advertisement_is_not_projected_into_a_group`, `an_own_advertisement_stamped_ahead_is_still_served`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`
 
 ## `kv.propagation`
 
@@ -199,7 +199,7 @@ Every update converges by last-writer-wins on the HLC; propagation is unconditio
 - **Effects:** the store (LWW by HLC), the WAL after it, the gossip shards; a refused frame dropped without tearing down the connection, an unsigned one counted (`mycelium_kv_unsigned_frames_total`)
 - **Guards:** Provenance
 - **May trigger:** [`signal.admission`](#signaladmission)
-- **Code:** `store::apply_and_notify / connection::handle_connection` · **Docs:** docs/guide/01-gossip-kv.md · **Tests:** `test_two_node_propagation`, `lww_equal_timestamp_concurrent_data_converges`, `an_unsigned_data_frame_is_refused`, `a_bare_2_32_kv_signature_is_refused`, `every_frame_is_the_pinned_bytes`
+- **Code:** `store::apply_and_notify / connection::handle_connection` · **Docs:** docs/develop/sharing-state.md · **Tests:** `test_two_node_propagation`, `lww_equal_timestamp_concurrent_data_converges`, `an_unsigned_data_frame_is_refused`, `a_bare_2_32_kv_signature_is_refused`, `every_frame_is_the_pinned_bytes`
 
 ## `membership.governed`
 
@@ -275,7 +275,7 @@ A completed install advertises its capability to the mesh; the advertisement's l
 - **Effects:** `cap/` advertisement of the entry's capability, held by the install; tombstoned on withdrawal
 - **May trigger:** [`prov.demand_response`](#provdemand_response)
 - **Depends on:** [`prov.install`](#provinstall), [`prov.probe`](#provprobe)
-- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/guide/02-capabilities.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`
+- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/develop/a-fleet-that-grows.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`
 
 ## `prov.demand_response`
 
@@ -606,7 +606,7 @@ Admission is scoped (Cluster · Group · Individual) and shed under load — exc
 - **Guards:** Other
 - **May trigger:** [`signal.suppression`](#signalsuppression)
 - **Depends on:** [`signal.forwarding`](#signalforwarding)
-- **Code:** `ops::deliver_locally` · **Docs:** docs/guide/03-signals.md · **Tests:** `individual_scope_bypasses_opacity`, `boundary_transition_signals_are_never_locally_shed`, `test_group_quorum_excludes_ex_member`
+- **Code:** `ops::deliver_locally` · **Docs:** docs/develop/events-and-scopes.md · **Tests:** `individual_scope_bypasses_opacity`, `boundary_transition_signals_are_never_locally_shed`, `test_group_quorum_excludes_ex_member`
 
 ## `signal.forwarding`
 
@@ -639,4 +639,4 @@ A kind can be suppressed until a time: until then its signals are dropped at del
 - **Effects:** a suppressed signal is dropped before its handlers, never held or delivered later, and counted (`gossip_signals_rejected_total`); the sender log and last-signal time still record it
 - **Guards:** Cooldown
 - **Depends on:** [`signal.admission`](#signaladmission)
-- **Code:** `signal::SignalHandlers::deliver / SuppressionTable::is_suppressed_at` · **Docs:** docs/guide/03-signals.md · **Tests:** `test_suppress_blocks_delivery`, `test_suppress_allows_after_expiry`, `test_unsuppress_lifts_early`, `test_suppress_still_updates_last_signal`
+- **Code:** `signal::SignalHandlers::deliver / SuppressionTable::is_suppressed_at` · **Docs:** docs/develop/events-and-scopes.md · **Tests:** `test_suppress_blocks_delivery`, `test_suppress_allows_after_expiry`, `test_unsuppress_lifts_early`, `test_suppress_still_updates_last_signal`

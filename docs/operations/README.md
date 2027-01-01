@@ -12,7 +12,7 @@ what it cannot yet, is [what-is-proven.md](what-is-proven.md).
 
 1. Choose your [integration mode](../guide/installation.md) and follow [deployment](deployment.md).
 2. Complete the [production readiness checklist](production-readiness.md), including trust and persistence.
-3. [Observe the fleet](observability.md) and establish a baseline before changing it.
+3. [Observe the fleet](../operate/watching-the-fleet.md) and establish a baseline before changing it.
 4. [Diagnose faults](diagnostics.md), then use the [recovery procedure](deployment.md#backup--restore).
 5. Compare your acceptance results with [what is proven](what-is-proven.md); hand over using the [engagement kit](engagement-kit.md).
 
@@ -25,7 +25,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 
 - **Deploying?** → [deployment.md](deployment.md), then run the
   [production-readiness.md](production-readiness.md) go-live checklist (the north star).
-- **Watching a live cluster?** → [observability.md](observability.md) (endpoints, `/stats`,
+- **Watching a live cluster?** → [watching the fleet](../operate/watching-the-fleet.md) (endpoints, `/stats`,
   scraping) + [metrics.md](metrics.md) (every emitted metric, what to alert on).
 - **Something's wrong?** → [diagnostics.md](diagnostics.md) — localize / explain / diagnose a
   coordinator-free fleet.
@@ -46,7 +46,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | [engagement-kit.md](engagement-kit.md) | **the consultancy kit** — one bounded customer integration end to end: qualification, pre-site and integration workbooks, the pinned pack, the acceptance script, handover, closeout; three roles named; its own acceptance test |
 | [deployment.md](deployment.md) | the library-embed model, ports, seeds, TLS/auto-CA, containers, restart behaviour, stopping a node (SIGTERM, the grace period, a second signal) |
 | [capability-lifecycle.md](capability-lifecycle.md) | **the two ways a capability arrives** — directly deployed or installed by a host from the catalogue — as one workflow: declare (unit files) · check (`mycelium wire-check`) · deploy · publish · watch · read back what actually bound |
-| [observability.md](observability.md) | the public endpoints (`/health` `/ready` `/stats` `/metrics`), reading the tripwire counters, **viewing AgentFacts**, Prometheus, dashboards |
+| [watching the fleet](../operate/watching-the-fleet.md) | the public endpoints (`/health` `/ready` `/stats` `/metrics`), reading the tripwire counters, **viewing AgentFacts**, Prometheus, dashboards |
 | [metrics.md](metrics.md) | **the metrics reference** — every emitted Prometheus series (gossip · emergent · governor · artifact · guardrails · reason), by family, with what to watch for |
 | [diagnostics.md](diagnostics.md) | **diagnosing a coordinator-free fleet** — localize/explain/diagnose, one runbook entry per emergent pathology, Prometheus alert recipes |
 | [dynamic-scaling.md](dynamic-scaling.md) | elastic membership + capacity via `/gateway/govern`; **seeing scaling** live; live tuning |
@@ -67,6 +67,6 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | [cert-rotation.md](cert-rotation.md) | hot Ed25519 identity/cert rotation with no disruption |
 | [crown-jewel.md](crown-jewel.md) | data-at-rest cipher hook + egress allowlist + threat model |
 
-Start with [deployment.md](deployment.md), then [observability.md](observability.md). Before a
+Start with [deployment.md](deployment.md), then [watching the fleet](../operate/watching-the-fleet.md). Before a
 production go-live, run the [production-readiness.md](production-readiness.md) checklist; for a first
 customer engagement, add [customer-pilot.md](customer-pilot.md).

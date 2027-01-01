@@ -16,7 +16,7 @@ enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables,
   enforced → matrix: Audit trail (CC7): audit.chain
   enforced → matrix: Egress control (Confidentiality & Availability): egress.allow_list
   enforced → matrix: Availability (Confidentiality & Availability): persist.configured, persist.sync_mode, persist.unreadable_refused
-  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; guide 04 is its record: cons.safety_profile
+  enforced → matrix: no row — an exclusive outcome decided once is processing integrity, a category this matrix does not cover; the page on agreement is its record: cons.safety_profile
   enforced → matrix: Cross-domain access (federated domains) (CC6): fed.domain_enforced, fed.pinned, fed.body_bound, fed.partner_slots, fed.caller_named, fed.catalogue_signed, fed.partner_egress
   gw.oidc: not_configured — [oidc] → docs/operations/sso.md → matrix: Operator authentication (SSO) (CC6)
   id.revocation_authority: not_configured — the node's certificate is judged once its identity loads (start()) → docs/design/revocation-authority.md → matrix: Key management — compromise (CC6)

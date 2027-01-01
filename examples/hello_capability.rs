@@ -11,7 +11,7 @@
 //! find providers by *need*, not by address. No broker to run, no registry to write, no config.
 //!
 //! It's the natural next step after [`hello_mesh`](hello_mesh) (which shows just the shared KV
-//! store). **Next:** guide [chapter 02 · Capabilities](../docs/guide/02-capabilities.md), or the
+//! store). **Next:** [call a service by what it does](../docs/develop/service-calls.md), or the
 //! [FAQ](../docs/guide/faq.md).
 
 use std::sync::Arc;

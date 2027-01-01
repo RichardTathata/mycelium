@@ -1,6 +1,6 @@
 //! Conway's Game of Life: 256-agent gossip mesh + Metal/wgpu compute shader.
 //!
-//! Guide chapter: docs/guide/01-gossip-kv.md
+//! Guide page: docs/develop/sharing-state.md
 //!
 //! Architecture:
 //!   - 16×16 GossipAgents run over TCP (ports 52100-52355), one per grid tile.

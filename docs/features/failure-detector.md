@@ -73,7 +73,7 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   member `Suspect` here against another member's `Dead`. That is no more than forging `Alive` at a higher incarnation
   over the unauthenticated SWIM datagrams already allows (crash-fault model).
 - **Counted:** `swim_local_health_multiplier`, `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` on
-  [`/stats`](../operations/observability.md#reading-stats), and their metrics in
+  `system_stats()` (not on `/stats`), and their metrics in
   [metrics.md](../operations/metrics.md).
 - **Not built:** Lifeguard's local health aware suspicion (a timeout that shrinks as other members confirm the
   suspicion), which needs the suspector's identity on the wire; a detector on its own runtime; authenticated SWIM
