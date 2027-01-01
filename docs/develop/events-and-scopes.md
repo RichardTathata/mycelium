@@ -71,7 +71,8 @@ send at the same moment, ask for more with `signal_rx_with_capacity`.
 ### Leave a busy node alone
 
 A node whose queue fills up drops a part of the signals for the fleet and for groups: at 60 per cent full, about 60 per
-cent of them. Signals for that one node are never dropped for this reason, and neither are the messages of
+cent of them. It begins with the first message that is still unread: then the next one is lost about once in 256 times. So read
+quickly, and do not rely on a single signal to many. Signals for that one node are never dropped for this reason, and neither are the messages of
 [agreement](agreeing.md). Passing on never stops.
 
 That protects the node, but the sender does not know. With `manage_opacity` a node also says that it is busy, as a mark

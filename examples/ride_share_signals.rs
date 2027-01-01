@@ -11,6 +11,7 @@
 //! The run panics if a driver hears what was not meant for them, if a pickup is called confirmed that nobody confirmed, or if
 //! two messages about one order reach two drivers.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,17 @@ struct Driver {
     agent:  Arc<GossipAgent>,
     news:   Receiver<Signal>,
     orders: Receiver<Signal>,
+    /// The news so far. A message that came twice is here once.
+    heard:  BTreeSet<String>,
+}
+
+impl Driver {
+    /// Reads all that is waiting.
+    fn read(&mut self) {
+        while let Ok(signal) = self.news.try_recv() {
+            self.heard.insert(String::from_utf8_lossy(&signal.payload).into_owned());
+        }
+    }
 }
 
 #[tokio::main]
@@ -51,7 +63,7 @@ async fn main() -> Result<(), Error> {
         if name != "fay" {
             agent.mesh().join_group("north");
         }
-        drivers.push(Driver { name, agent, news, orders });
+        drivers.push(Driver { name, agent, news, orders, heard: BTreeSet::new() });
     }
     // ANCHOR_END: listen
 
@@ -89,19 +101,20 @@ async fn main() -> Result<(), Error> {
     // ── everyone, a group, one ──────────────────────────────────────────────────────────────────
     let fay = drivers[2].agent.node_id().clone();
     // ANCHOR: scopes
-    let mesh = pantry.mesh();
-    let _ = mesh.emit(NEWS, SignalScope::Cluster, "the pantry is open");
-    let _ = mesh.emit(NEWS, SignalScope::Group("north".into()), "six crates at the north market");
-    let _ = mesh.emit(NEWS, SignalScope::Individual(fay), "a small box round the corner");
+    tell(&pantry, SignalScope::Cluster, "the pantry is open", &mut drivers, &["dana", "eli", "fay"]).await;
+    tell(&pantry, SignalScope::Group("north".into()), "six crates at the north market", &mut drivers, &["dana", "eli"]).await;
+    tell(&pantry, SignalScope::Individual(fay), "a small box round the corner", &mut drivers, &["fay"]).await;
     // ANCHOR_END: scopes
 
     // ANCHOR: heard
+    tokio::time::sleep(Duration::from_millis(500)).await; // time for a message that should not come
     for (driver, expected) in drivers.iter_mut().zip([
         ["six crates at the north market", "the pantry is open"],
         ["six crates at the north market", "the pantry is open"],
         ["a small box round the corner", "the pantry is open"],
     ]) {
-        let heard = everything(&mut driver.news, expected.len()).await;
+        driver.read();
+        let heard: Vec<&str> = driver.heard.iter().map(String::as_str).collect();
         println!("[{}] heard: {}", driver.name, heard.join(" · "));
         assert_eq!(heard, expected, "{} hears what is meant for them, and nothing else", driver.name);
     }
@@ -147,6 +160,25 @@ async fn main() -> Result<(), Error> {
     println!("All assertions passed: everybody heard what was meant for them, and a silence was not taken for a yes.");
     Ok(())
 }
+
+// ANCHOR: tell
+/// Sends one message and lets everybody read it before the next. A node that has messages waiting turns some down, and the
+/// sender is not told. So this asks the drivers, who are all in this program, and sends again if one has not heard.
+async fn tell(pantry: &GossipAgent, scope: SignalScope, message: &'static str, drivers: &mut [Driver], to: &[&str]) {
+    for _ in 0..10 {
+        let _ = pantry.mesh().emit(NEWS, scope.clone(), message);
+        let limit = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < limit {
+            drivers.iter_mut().for_each(Driver::read);
+            if drivers.iter().filter(|d| to.contains(&d.name)).all(|d| d.heard.contains(message)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    panic!("nobody heard, ten times: {message}");
+}
+// ANCHOR_END: tell
 
 /// Every message that comes, in alphabetical order: it waits for `expected` of them, then a moment longer for one too many.
 async fn everything(from: &mut Receiver<Signal>, expected: usize) -> Vec<String> {

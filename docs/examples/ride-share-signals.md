@@ -21,6 +21,7 @@ Here each driver's own node knows where that driver belongs. The pantry only say
 In this example you will:
 
 - send a message to everybody, to a group, and to one driver, and see that nobody else hears it;
+- learn why a message to many can go missing, and send it again;
 - ask for a confirmation, and see what "no answer" does and does not tell you;
 - send two messages about one order, and see both reach the same driver, without having chosen one.
 
@@ -95,6 +96,9 @@ pantry waits up to ten seconds for dana's confirmation, and two for eli's.
 
 **What it does not exercise.**
 
+- **Limitation:** a way to learn that a message to many went missing. Here the drivers are in the same program, so it can look.
+  A real pantry cannot: for news that must arrive it needs a confirmation from each, or a mailbox
+  ([leave a busy node alone](../develop/events-and-scopes.md#leave-a-busy-node-alone)).
 - **Limitation:** a driver who reads the message. "Confirmed" says that the program on dana's node answered, and not that
   dana has seen it or will drive ([events](../develop/events-and-scopes.md)).
 - **Limitation:** a driver whose node is off when the signal is sent. Nothing is kept for them; use
@@ -124,19 +128,46 @@ for name in ["dana", "eli", "fay"] {
     if name != "fay" {
         agent.mesh().join_group("north");
     }
-    drivers.push(Driver { name, agent, news, orders });
+    drivers.push(Driver { name, agent, news, orders, heard: BTreeSet::new() });
 }
 ```
 
-Then the pantry sends three messages. The second argument says who each one is for.
+Then the pantry sends three messages. The second argument says who each one is for; the last one is only for the check, and
+names who should have heard.
 
 <!-- snippet: examples/ride_share_signals.rs#scopes -->
 ```rust title="examples/ride_share_signals.rs"
-let mesh = pantry.mesh();
-let _ = mesh.emit(NEWS, SignalScope::Cluster, "the pantry is open");
-let _ = mesh.emit(NEWS, SignalScope::Group("north".into()), "six crates at the north market");
-let _ = mesh.emit(NEWS, SignalScope::Individual(fay), "a small box round the corner");
+tell(&pantry, SignalScope::Cluster, "the pantry is open", &mut drivers, &["dana", "eli", "fay"]).await;
+tell(&pantry, SignalScope::Group("north".into()), "six crates at the north market", &mut drivers, &["dana", "eli"]).await;
+tell(&pantry, SignalScope::Individual(fay), "a small box round the corner", &mut drivers, &["fay"]).await;
 ```
+
+**A message to everybody or to a group may be turned down.** A node that still has messages waiting for this listener drops
+some of the next ones, and the more are waiting, the more it drops. It begins with the first one that is unread, though
+then it is rare. Nobody tells the sender. So the program lets everybody read before it sends the next, and sends again if
+somebody has not heard:
+
+<!-- snippet: examples/ride_share_signals.rs#tell -->
+```rust title="examples/ride_share_signals.rs"
+/// Sends one message and lets everybody read it before the next. A node that has messages waiting turns some down, and the
+/// sender is not told. So this asks the drivers, who are all in this program, and sends again if one has not heard.
+async fn tell(pantry: &GossipAgent, scope: SignalScope, message: &'static str, drivers: &mut [Driver], to: &[&str]) {
+    for _ in 0..10 {
+        let _ = pantry.mesh().emit(NEWS, scope.clone(), message);
+        let limit = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < limit {
+            drivers.iter_mut().for_each(Driver::read);
+            if drivers.iter().filter(|d| to.contains(&d.name)).all(|d| d.heard.contains(message)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    panic!("nobody heard, ten times: {message}");
+}
+```
+
+A message for one node is never turned down for this reason.
 
 ### ② To a group
 
@@ -154,12 +185,14 @@ The third message is for fay's node alone. The program now compares what each dr
 
 <!-- snippet: examples/ride_share_signals.rs#heard -->
 ```rust title="examples/ride_share_signals.rs"
+tokio::time::sleep(Duration::from_millis(500)).await; // time for a message that should not come
 for (driver, expected) in drivers.iter_mut().zip([
     ["six crates at the north market", "the pantry is open"],
     ["six crates at the north market", "the pantry is open"],
     ["a small box round the corner", "the pantry is open"],
 ]) {
-    let heard = everything(&mut driver.news, expected.len()).await;
+    driver.read();
+    let heard: Vec<&str> = driver.heard.iter().map(String::as_str).collect();
     println!("[{}] heard: {}", driver.name, heard.join(" · "));
     assert_eq!(heard, expected, "{} hears what is meant for them, and nothing else", driver.name);
 }
