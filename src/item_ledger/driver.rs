@@ -236,6 +236,8 @@ enum Event<B> {
     Status(oneshot::Sender<Status>),
     #[cfg(test)]
     Deaf,
+    #[cfg(test)]
+    Hold(oneshot::Receiver<()>),
 }
 
 /// A running store. Dropping it stops the store without waiting for its mirrors: prefer [`stop`](Self::stop).
@@ -366,6 +368,14 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
     #[cfg(test)]
     pub(super) fn deafen(&self) {
         let _ = self.events.send(Event::Deaf);
+    }
+
+    /// The task does nothing until what this returns is dropped: what comes meanwhile waits.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> oneshot::Sender<()> {
+        let (go_on, held) = oneshot::channel();
+        let _ = self.events.send(Event::Hold(held));
+        go_on
     }
 
     /// Shut the doors, send the mirrors what they lack, withdraw the advertisement and sync the log. A second call does nothing.
@@ -712,6 +722,10 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             }
             #[cfg(test)]
             Event::Deaf => self.deaf = true,
+            #[cfg(test)]
+            Event::Hold(held) => {
+                let _ = held.await;
+            }
         }
     }
 
