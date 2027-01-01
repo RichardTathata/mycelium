@@ -1068,3 +1068,9 @@ mod record_read_tests;
 /// SR2: URL normalisation and authorisation agree — a property over the assembled router, in process.
 #[cfg(test)]
 mod route_normalisation_tests;
+
+/// A handle's id, for a test of how it is drawn.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn new_handle_id_for_test() -> String {
+    caps::new_handle_id()
+}

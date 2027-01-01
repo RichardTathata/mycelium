@@ -450,7 +450,7 @@ pub(crate) async fn bulk_call_ctx(
     let timeout = timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
 
     // Registered before the ticket leaves, as `rpc_call_framed` does: a provider on this node can answer first.
-    let reply = PendingReply::register(ctx, &target, || fastrand::u64(1..));
+    let reply = PendingReply::register(ctx, &target, super::rpc::draw_nonce);
     let nonce = reply.nonce();
 
     // Stage the payload; _guard removes it on any exit (timeout, cancel, success).

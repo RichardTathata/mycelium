@@ -1404,16 +1404,47 @@ async fn nothing_moves() -> std::time::Duration {
 // a draw in gossip shifts every later value in consensus, and a scenario replay of changed code
 // then diverges *everywhere* instead of at the change.
 //
-// Without `sim` these are the `fastrand` calls they replaced, so the distribution a shipped build
-// draws from is untouched. Under `sim` the value comes from the kernel's stream, and the mapping
+// Without `sim` these are the `fastrand` calls they replaced, but for [`rng_u64_from`], whose numbers a stranger
+// must not work out. Under `sim` the value comes from the kernel's stream, and the mapping
 // from a `u64` draw is documented at each site — a seam may change *where* a number comes from, but
 // it must not quietly change *what kind* of number it is.
 
-/// A nonce-style draw: a `u64` at or above `lo`.
+/// **A number that nobody can work out from others they have seen**: whoever holds the number of a call can answer it, or take a signal's place. `fastrand` does
+/// not promise that, and a callee sees the numbers of every call it gets. Under `tls` the hash of a secret of this process, drawn from the operating system, and
+/// a count; without, `fastrand`'s, where nothing shows who sent a frame either.
+fn unguessable(lo: u64) -> u64 {
+    #[cfg(feature = "tls")]
+    {
+        static SECRET: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+            let mut secret = [0u8; 32];
+            // A node with an identity does not start without this source (`generate_signing_key`). Should it fail later, the standard library's own secret stands in.
+            if os_random_fill(&mut secret).is_err() {
+                for (i, part) in secret.chunks_exact_mut(8).enumerate() {
+                    part.copy_from_slice(&std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), i).to_le_bytes());
+                }
+            }
+            secret
+        });
+        static DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut of = [0u8; 40];
+        of[..32].copy_from_slice(&*SECRET);
+        of[32..].copy_from_slice(&n.to_le_bytes());
+        let hash = crate::tls::sha256(&of);
+        let draw = hash.first_chunk::<8>().map_or(n, |b| u64::from_le_bytes(*b));
+        if lo == 0 { draw } else { lo.saturating_add(draw % (u64::MAX - lo + 1)) }
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        fastrand::u64(lo..)
+    }
+}
+
+/// A nonce-style draw: a `u64` at or above `lo`, which nobody can work out from others.
 #[cfg(not(feature = "sim"))]
 #[inline]
 pub fn rng_u64_from(_stream: &str, lo: u64) -> u64 {
-    fastrand::u64(lo..)
+    unguessable(lo)
 }
 
 /// A nonce-style draw, from the kernel's named stream.
@@ -1425,7 +1456,7 @@ pub fn rng_u64_from(_stream: &str, lo: u64) -> u64 {
 #[cfg(feature = "sim")]
 #[inline]
 pub fn rng_u64_from(stream: &str, lo: u64) -> u64 {
-    let draw = installed::with_seams(|| fastrand::u64(lo..), |s| s.rng_u64(stream));
+    let draw = installed::with_seams(|| unguessable(lo), |s| s.rng_u64(stream));
     if lo == 0 {
         draw
     } else {

@@ -385,6 +385,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The number of a call cannot be worked out from others.** Whoever holds it can answer the call, and a callee sees the numbers of every call it gets. They came from a generator whose
+  next number follows from the ones before. Under `tls` they come from a secret of the process now, as do those of signals, writes, bulk payloads, handles, A2A tasks and scheduled runs.
 - **Breaking: under `[tls]` a call counts only where its sender is shown** (`deprecations.md` §313). A call from a node that serves no HTTP carried no proof of its sender: a member
   could call in that node's name, past role checks and caller lists. Now the connection it came on shows the sender, or a signature does, and a node signs a call only where it goes
   by other nodes. A request built by hand as a signal is refused. Counted as `/stats` `rpc_requests.refused_sender_not_shown`. A node that changes its key makes its connections anew.

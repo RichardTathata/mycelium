@@ -154,7 +154,7 @@ impl MeshHandle {
         result_kind: impl Into<Arc<str>>,
         timeout:     Duration,
     ) -> impl std::future::Future<Output = Option<Signal>> {
-        let nonce: u64 = fastrand::u64(1..);
+        let nonce = crate::sim_seam::rng_u64_from("call-nonce", 1);
         let payload_bytes: Bytes = payload.into();
         let mut buf = BytesMut::with_capacity(8 + payload_bytes.len());
         buf.put_u64_le(nonce);

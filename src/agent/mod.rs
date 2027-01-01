@@ -138,6 +138,8 @@ pub(crate) mod fleet_history;
 pub(crate) mod federation_http;
 #[cfg(feature = "gateway")]
 mod http;
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+pub(crate) use http::new_handle_id_for_test;
 /// SR1: routes handed to the gateway with their policy.
 #[cfg(feature = "gateway")]
 pub use http::{Admission, DeclaredRoute, DeclaredRoutes, RoutePolicy};

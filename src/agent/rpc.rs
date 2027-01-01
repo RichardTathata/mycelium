@@ -485,9 +485,9 @@ fn answered(sig: &Signal) -> Result<Bytes, RpcError> {
     Ok(sig.payload.slice(8..))
 }
 
-/// A correlation nonce: never 0.
-fn draw_nonce() -> u64 {
-    fastrand::u64(1..)
+/// A correlation nonce: never 0, and one that no callee can work out from those it was given: whoever holds it can answer the call.
+pub(crate) fn draw_nonce() -> u64 {
+    mycelium_core::sim_seam::rng_u64_from("call-nonce", 1)
 }
 
 /// Register `to` for the replies of `target` under a nonce from `draw` that no live call holds: the nonce, and the id

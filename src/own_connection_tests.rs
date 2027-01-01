@@ -295,3 +295,23 @@ async fn a_client_cannot_call_as_its_gateway() {
     assert!(ready && out.iter().all(|(_, empty, bare, refused, _)| (*empty, *bare, *refused) == (400, 200, true)), "(route, empty envelope, bare, refused at the provider) {out:?}");
     assert!(ran.is_empty(), "AS THE GATEWAY: {ran:?}");
 }
+
+/// **The numbers that answer a call, take a signal's place or name a handle cannot be worked out**: none comes from `fastrand`, whose next number follows from the ones before.
+/// With its state set back before each draw, every kind gives another number all the same. Seen failing for each that drew there.
+#[test]
+fn a_number_that_answers_a_call_does_not_follow_from_others() {
+    let hlc = crate::hlc::Hlc::new();
+    let me = NodeId::new("127.0.0.1", 1).unwrap();
+    let draws: Vec<(&str, Box<dyn Fn() -> String>)> = vec![
+        ("a call's or a bulk payload's", Box::new(|| crate::agent::rpc::draw_nonce().to_string())),
+        ("a signal's", Box::new(|| mycelium_core::sim_seam::rng_u64_from("nonce", 1).to_string())),
+        ("a write's", Box::new(move || crate::framing::make_gossip_update(&me, 1, "k".into(), Bytes::new(), false, &hlc).nonce.to_string())),
+        #[cfg(feature = "gateway")]
+        ("a handle's", Box::new(crate::agent::new_handle_id_for_test)),
+    ];
+    for (what, draw) in draws {
+        let mut got = std::collections::HashSet::new();
+        for _ in 0..32 { fastrand::seed(7); got.insert(draw()); }
+        assert_eq!(got.len(), 32, "WORKED OUT: {what} number follows from `fastrand`'s state");
+    }
+}

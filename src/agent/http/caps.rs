@@ -179,7 +179,8 @@ pub(super) fn timer_secs(body: &serde_json::Value, field: &str) -> Result<Option
 /// An opaque gateway handle id. One mint for every handle kind, so the replay inventory counts
 /// one nondeterministic site, not one per route.
 pub(super) fn new_handle_id() -> String {
-    format!("{:x}", fastrand::u128(..))
+    let half = || u128::from(mycelium_core::sim_seam::rng_u64_from("handle-id", 0));
+    format!("{:x}", half() << 64 | half())
 }
 
 /// The lease watchdog every gateway handle with `lease_secs` shares: a full window without a

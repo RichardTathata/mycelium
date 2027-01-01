@@ -607,7 +607,7 @@ pub fn make_gossip_update_stamped(
     timestamp:    u64,
 ) -> GossipUpdate {
     GossipUpdate {
-        nonce:        fastrand::u64(1..),
+        nonce:        crate::sim_seam::rng_u64_from("kv-nonce", 1),
         sender:       node_id.id_hash(),
         ttl,
         is_tombstone,
@@ -626,7 +626,7 @@ pub fn make_gossip_update(
     hlc:          &crate::hlc::Hlc,
 ) -> GossipUpdate {
     GossipUpdate {
-        nonce:        fastrand::u64(1..),
+        nonce:        crate::sim_seam::rng_u64_from("kv-nonce", 1),
         sender:       node_id.id_hash(),
         ttl,
         is_tombstone,
