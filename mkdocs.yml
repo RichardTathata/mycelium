@@ -62,12 +62,13 @@ nav:
       - Build on the library: docs/develop/README.md
       - The developer guide: docs/guide/README.md
       - Share state:
-          - Gossip KV: docs/guide/01-gossip-kv.md
+          - Share state: docs/develop/sharing-state.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
-          - Schema lifecycle: docs/guide/12-schema-lifecycle.md
+          - Logs and schemas: docs/develop/logs-and-schemas.md
           - Errors: docs/guide/error-handling.md
       - Signal and call:
-          - Signals: docs/guide/03-signals.md
+          - Events and scopes: docs/develop/events-and-scopes.md
+          - Service calls: docs/develop/service-calls.md
           - Coordinate by meaning: docs/guide/11-semantic-coordination.md
       - Agree and share work:
           - Consensus: docs/guide/04-consensus.md
@@ -75,7 +76,7 @@ nav:
           - Commitments: docs/guide/24-commitments.md
           - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
       - Grow capabilities:
-          - Capabilities: docs/guide/02-capabilities.md
+          - A fleet that grows: docs/develop/a-fleet-that-grows.md
           - Tutorials: docs/guide/tutorials/README.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
           - Code to declarations: docs/guide/tutorials/02-code-to-declarations.md
