@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+#[cfg(feature = "compliance")]
 #[path = "support/ports.rs"]
 mod ports;
 
