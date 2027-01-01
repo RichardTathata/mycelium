@@ -232,6 +232,7 @@ the notice.
 | 283 | whoever reads `GET /gateway/identity/revoked`, or counts the files in a node's `auto_cert_dir` | 3.0.0 | nothing now; from here on a certificate is renewed for the same key ([§283](#283-a-certificate-is-renewed-for-the-same-key-300)) | nothing to change |
 | 284 | code that uses `mycelium-commitment`; **a declarer that announces again when it starts**; **a node that signs or checks commitments without `[tls]`**; a tool that parses `cn/` records | 3.0.0 | keep the `Announcement`, the `Close` and the `Award` over a restart, and put them back; give the node a `[tls]` identity; pass the announcement you hold; announce again what 2.x left open | **Yes** for Rust; **no** for a declarer that loses its offers to a new deadline, nor for the node without `[tls]`, which is refused by name at the first signature ([§284](#284-commitment-records-are-signed-in-the-signing-envelope-for-one-fleet-300)) |
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
+| 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
@@ -12454,6 +12455,9 @@ application's own data back through your application. **Today nothing refuses an
 the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
 counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
 
+**There is no way back on the same directory.** 2.46 and earlier, started once on a directory that 3.0 has used, cut the node's journals to nothing and run on
+([why, and how to go back](../operations/deployment.md#rolling-upgrades)). Back up before the first start of 3.0.
+
 **What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
 3.0 binary:
 
@@ -12968,7 +12972,7 @@ in the start log, is the same on nodes that agree; `wire_unreadable` counts what
 | `sys/revocation/{node}/{key}/{revoker}` | `sys/revocation/{node}/{key}/{revoker}/{retired or stolen}` |
 | a transparency leaf commits to the signed event | to the whole record, with both certificates; a rotation adds one |
 
-**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader compares a record's date with it:
+**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader but the audit log's ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) compares a record's date with it:
 [what-is-proven.md](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet).
 
 **A retired key can still sign two standing records**, a member's removal and a capability policy, where an authority or a policy names a
@@ -13424,6 +13428,64 @@ found nothing, and was not woken again. It fires on a decision, a renewal and a 
 - ***Check:*** `cargo test --lib --features tls -- lease_end_tests`; `pytest mycelium-py/tests/test_leadership.py`.
 - **Code:** `src/consensus.rs` (`lease_deadline`, `live_decision`), `src/agent/overlay_consistent.rs` (`Leadership`),
   `src/agent/http/overlay.rs` (`gw_overlay_elect`, `log_group_task`), `src/agent/consensus_handle.rs` (`consensus_rx`).
+
+## 287. An audit record is shown with what its standing rests on (3.0.0)
+
+**What changed.**
+
+- **Records and checkpoints are signed in the signing envelope** ([signatures.md](../reference/signatures.md#what-an-audit-payload-holds)): a
+  record with Ed25519, a checkpoint with the node's key pair, Ed25519 and ML-DSA-65. Each names the fleet. A checkpoint also carries the root and the count
+  of the node's revocation list.
+- **There is no plain *verified* any more.** Each record has a standing with a basis: under the current key, linked by it, seen here before, or the
+  node's own word after a theft; or it does not stand, with the reason ([the table](../operations/audit.md#3-verifying-evidence)).
+- **A record under an ended key counts by what links it**, not by its date. What a stolen key signed before the theft counts where a node saw it, or on the
+  node's own word. It used to stop verifying altogether.
+- **A node remembers** what it saw of each stream, the certificates that go with it, and the checkpoints it made: `audit/history.journal`, beside the
+  head journal, with `[persistence]`.
+- **A rotation seals a record**, target `audit/key`, that puts the history under the new key.
+- **A node prunes only to a checkpoint it made and remembers**, under its current key.
+- **A start takes on nothing an older key signed for where it stands**, only what the current key links or the node wrote down that it sealed.
+- **A node without `[persistence]` waits for its log**: for up to ten seconds after a start what it is to record waits until its peers have sent it. `audit()` says so. Where no peer knows the node, as at its
+  first start, it is the full ten seconds ([the wait](../operations/audit.md#two-branches)).
+- **A second history can be explained** by the node, in its log: `POST /gateway/audit/branch`, `explain_audit_branch` ([how](../operations/audit.md#two-branches)).
+- **A node's journals carry checksums** (audit, evidence, identity, grants, rights): a byte that was changed is refused by its place, at the open or the read. A journal a 2.x node wrote
+  is refused too, and **a 2.x node started on 3.0's directory empties them**: back up before the upgrade
+  ([why](../operations/deployment.md#rolling-upgrades)). A tail that a power loss left torn, or as zeros, is cut away, and a `warn` says from which byte and how much.
+- **A sink is given the node's certificate records**, `AuditSink::certificate`.
+
+**Why.** A signature shows which key signed and not when. Whoever took a key could write any past with it, and the log called it verified.
+
+**What you do.**
+
+- Read `standing` where you read `verified`, and show the basis with the record.
+- Implement `AuditSink::certificate` and keep what it is given beside the records.
+- Call `audit_checkpoint()` before `audit_prune_to_checkpoint()` after a rotation, and after a restart without `[persistence]`.
+- Stop a node cleanly before you give it a new key while it is down, and give each node `[persistence]` or a peer to dial.
+- Before you drop an old CA: let every node that must be able to check the history be up for ten minutes with `[persistence]`, or export the history with its certificates
+  ([after a new CA](../operations/audit.md#after-the-fleets-ca-was-replaced)).
+
+| Before | Now |
+|---|---|
+| `audit_verify(&node) -> Result<(), _>` | `-> Result<AuditTally, _>`: how many records stand on each basis |
+| `audit(…) -> Result<[u8; 32], _>`, `anchor()` of a reasoning trace likewise | `-> Result<AuditSealed, _>`: `Sealed(hash)`, or `Waiting` in the first seconds of a node without `[persistence]`; `content_hash()` gives the hash if there is one |
+| — | `audit_history(&node) -> Vec<JudgedRecord>`: each record with its `AuditStanding` |
+| a `VerifyingKey`, or keys as `[u8; 32]`, in `verify_chain`, `verify_chain_keys`, `verify_linked`, `verify_stream_from_genesis` | `&AuditSigners`: `AuditSigners::from_certificates(&node, &ca_certs, &certificates)` |
+| `SignedAuditRecord::sign(record, &SigningKey) -> Self` | `sign(record, fleet, &SigningKey) -> Result<Self, SignError>` |
+| `AuditVerifyError` | two more: `Unattested { seq, why }`, `Conflict { seq }` |
+| `GET /gateway/audit`: `streams[].verified`, `streams[].segments.verified` | `streams[].standing`, `streams[].conflict_from_seq`, `records[].standing`; `segments.signed_and_linked` |
+| `DenialProof::chain_verified` | `DenialProof::chain: Option<AuditTally>`, and `SealedDenial::standing` |
+
+**Not covered.** Nobody outside the fleet can check the log yet without trusting a node for when a thing was seen: the witness notes and the offline
+command are a change of their own. A node that joins after an old CA was dropped reads that CA's history as `signer_unknown`
+([what-is-proven](../operations/what-is-proven.md#audit-standing-outside-the-fleet)).
+
+**Who is affected.** Whoever reads, exports, verifies or prunes the audit log.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the route's field, for a prune that returns 0, and for a CA dropped too soon.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_history record_read`; `cargo test -p mycelium-guardrails --test verify`.
+- **Code:** `src/agent/audit_history.rs` (`judge`, `signers`, `AuditStanding`), `src/agent/audit.rs` (`SignedAuditRecord`, `AuditSigners`,
+  `link_under_current_key`, `prune_to_checkpoint`), `src/agent/http/compliance.rs` (`gw_audit`).
 
 ## 288. The reading `legacy` of a grant's use marker, and the counter of markers without a window, are gone (3.0.0)
 

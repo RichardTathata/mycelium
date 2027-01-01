@@ -20,8 +20,8 @@ fn dir(tag: &str) -> PathBuf {
 /// One complete record `one`, then a frame claiming `claims` bytes with only `present` of them —
 /// the shape a crash mid-append leaves.
 fn torn(path: &Path, claims: u32, present: &[u8]) {
-    let mut bytes = vec![3u8, 0, 0, 0, b'o', b'n', b'e'];
-    bytes.extend_from_slice(&claims.to_le_bytes());
+    let mut bytes = super::frame(b"one").unwrap();
+    bytes.extend_from_slice(&super::frame(&vec![0; claims as usize]).unwrap()[..super::HEADER]);
     bytes.extend_from_slice(present);
     std::fs::write(path, bytes).expect("write the torn journal");
 }
@@ -41,7 +41,7 @@ async fn an_append_after_a_torn_tail_is_readable_after_a_restart() {
     let j = Journal::open(&path, "test/journal").unwrap();
     assert_eq!(
         std::fs::metadata(&path).unwrap().len(),
-        7,
+        31,
         "open truncates the torn frame before any append"
     );
     let a = j.append(b"after".to_vec()).await.expect("appended");
@@ -61,18 +61,18 @@ async fn an_append_after_a_torn_tail_is_readable_after_a_restart() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A crash can land inside the 4-byte length prefix too. Those 1–3 bytes are a torn tail, not a
+/// A crash can land inside the 28-byte header too. Those bytes are a torn tail, not a
 /// clean end, and `open` removes them the same way.
 #[tokio::test]
 async fn a_partial_length_prefix_is_a_torn_tail_too() {
     let d = dir("partial-prefix");
     let path = d.join("evidence.log");
-    let mut bytes = vec![3u8, 0, 0, 0, b'o', b'n', b'e'];
-    bytes.extend_from_slice(&[5u8, 0]);
+    let mut bytes = super::frame(b"one").unwrap();
+    bytes.extend_from_slice(&super::frame(b"after").unwrap()[..15]);
     std::fs::write(&path, bytes).unwrap();
 
     let j = Journal::open(&path, "test/journal").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 31);
     let a = j.append(b"after".to_vec()).await.unwrap();
     assert_eq!(a.seq, 1);
     drop(j);
@@ -178,15 +178,27 @@ async fn a_failed_append_poisons_the_writer_until_a_reopen_repairs_the_file() {
         "every later append is refused by name: {poisoned:?}"
     );
     drop(j);
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7 + 4, "the partial frame is on disk");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 31 + 4, "the partial frame is on disk");
 
     let j = Journal::open(&path, "test/journal").expect("the reopen repairs the file");
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 7, "the partial frame is gone");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 31, "the partial frame is gone");
     let a = j.append(b"four".to_vec()).await.unwrap();
     assert_eq!(a.seq, 1, "the failed and refused appends took no sequence numbers");
     drop(j);
     assert_eq!(read_journal(&path).unwrap(), vec![b"one".to_vec(), b"four".to_vec()]);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Until whoever had the journal at `path` has let go of it: its writer does so a moment after its last answer.
+#[cfg(feature = "compliance")]
+async fn released(path: &Path) {
+    for _ in 0..400 {
+        if acquire_ownership(path).is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nobody let go of {}", path.display());
 }
 
 /// **A journal started anew holds what it is given and nothing of the old file** (#1088), not even a whole frame that reads
@@ -210,6 +222,7 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
     let owned = anew(&[b"one"], Hooks::default()).err().expect("the old handle owns it");
     assert_eq!((owned.kind(), std::fs::read(&path).unwrap()), (std::io::ErrorKind::WouldBlock, before.clone()));
     drop(old);
+    released(&path).await;
     let in_the_way = compact_path(&path);
     std::fs::create_dir_all(in_the_way.join("x")).unwrap();
     assert!(anew(&[b"one"], Hooks::default()).is_err(), "the new file cannot be written");
@@ -271,9 +284,52 @@ async fn a_journal_starts_anew_after_a_compaction_that_failed_past_its_rename() 
     old.rewrite(Box::new(|r: &[u8]| r != b"one")).await.unwrap_err();
     let which = Arc::clone(old.which());
     drop(old);
+    released(&path).await;
     let anew = Journal::open_anew(&path, "test/journal", &[b"two".to_vec()], Hooks::default(), &true.into(), &which).map(drop);
     let _ = std::fs::remove_dir_all(&d);
     assert!(anew.is_ok(), "{anew:?}");
+}
+
+/// **Every writer of a journal lays a record out alike**: an append, a compaction, and a new start after a failed append and after a compaction. What each left
+/// is the frames of its records, byte for byte, and reads back.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn whatever_wrote_a_journal_it_reads_back() {
+    let d = dir("every-writer");
+    let path = d.join("head.journal");
+    let holds = |what: &str, records: &[&[u8]]| {
+        let laid_out: Vec<u8> = records.iter().flat_map(|r| super::frame(r).unwrap()).collect();
+        assert_eq!(std::fs::read(&path).unwrap(), laid_out, "{what}");
+        assert_eq!(read_journal(&path).unwrap(), records, "{what}");
+        drop(Journal::open(&path, "test/journal").unwrap_or_else(|e| panic!("{what}: {e}")));
+    };
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let j = Journal::open_with_fault(&path, "test/journal", Arc::clone(&fault)).unwrap();
+    for r in ["one", "two", "three"] {
+        j.append(r.into()).await.unwrap();
+    }
+    fault.store(true, std::sync::atomic::Ordering::SeqCst);
+    j.append(b"lost".to_vec()).await.unwrap_err();
+    let which = Arc::clone(j.which());
+    drop(j);
+    released(&path).await;
+    let anew = |records: &[&[u8]]| Journal::open_anew(&path, "test/journal", &records.iter().map(|r| r.to_vec()).collect::<Vec<_>>(), Hooks::default(), &true.into(), &which).unwrap();
+    drop(anew(&[b"three"]));
+    released(&path).await;
+    holds("anew after a failed append", &[b"three"]);
+    released(&path).await;
+    let j = anew(&[b"three"]);
+    j.append(b"four".to_vec()).await.unwrap();
+    assert!(matches!(j.rewrite(Box::new(|r: &[u8]| r != b"three")).await, Ok(RewriteOutcome::Done(_))));
+    drop(j);
+    released(&path).await;
+    holds("a compaction", &[b"four"]);
+    released(&path).await;
+    drop(anew(&[b"four", b"five"]));
+    released(&path).await;
+    holds("anew after a compaction", &[b"four", b"five"]);
+    released(&path).await;
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// **The consumer that carries v2.15.0's property.** An epoch floor recorded after a torn tail
@@ -285,7 +341,7 @@ async fn an_epoch_recorded_after_a_torn_tail_survives_a_restart() {
     let d = dir("epochs");
     let path = d.join("epochs.journal");
     // A torn tail with no complete record before it: the file a crash on the very first append leaves.
-    std::fs::write(&path, [40u8, 0, 0, 0, b'{', b'"']).unwrap();
+    std::fs::write(&path, &super::frame(b"{}").unwrap()[..6]).unwrap();
 
     {
         let e = DurableEpochs::open(&path).expect("a torn tail does not stop the node");

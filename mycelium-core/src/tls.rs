@@ -546,6 +546,38 @@ impl MemberCheck {
     }
 }
 
+/// **Certificate records judged outside a node**, under the CA certificates its caller trusts: for checking history. A record is
+/// judged as of its own issue, so a certificate that has ended since still shows whose key it was.
+#[cfg(feature = "tls")]
+pub struct RecordCheck {
+    member: MemberCheck,
+    fleet: crate::sig::FleetId,
+}
+
+#[cfg(feature = "tls")]
+impl RecordCheck {
+    /// Under these CA certificates (DER), all of one fleet: a CA and those it succeeded.
+    pub fn new(ca_certs: &[Vec<u8>]) -> Result<Self, String> {
+        let mut fleets = ca_certs.iter().map(|c| fleet_profile(c).map(|p| p.fleet).map_err(|e| e.to_string()));
+        let fleet = fleets.next().ok_or("no CA certificate is given")??;
+        if fleets.any(|f| f != Ok(fleet)) {
+            return Err("the CA certificates are not all of one fleet".into());
+        }
+        let chain = imp::chain_check(ca_certs)?;
+        Ok(Self { member: MemberCheck::new(chain, ca_certs), fleet })
+    }
+
+    pub fn fleet(&self) -> crate::sig::FleetId {
+        self.fleet
+    }
+
+    /// Whether one of the CAs issued and endorsed `record`, judged as of its own issue.
+    pub fn as_issued(&self, record: &NodeRecord<'_>) -> Result<(), NodeRecordError> {
+        let at = record.identity.issued_ms.ok_or(NodeRecordError::Chain)?;
+        self.member.record(record, self.fleet, at)
+    }
+}
+
 #[cfg(all(test, feature = "tls"))]
 thread_local! {
     /// A plant for the roots-generation ordering test (I2, exit 18): run between `activate`'s swap of the
@@ -4289,6 +4321,17 @@ mod imp {
         Arc<dyn rustls::server::danger::ClientCertVerifier>,
         Arc<dyn rustls::client::danger::ServerCertVerifier>,
     );
+
+    /// The chain check over `roots` (DER): what a client certificate is verified by.
+    pub(super) fn chain_check(roots: &[Vec<u8>]) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, String> {
+        ensure_crypto_provider();
+        let mut store = RootCertStore::empty();
+        for root in roots {
+            store.add(CertificateDer::from(root.clone())).map_err(|e| e.to_string())?;
+        }
+        let check = WebPkiClientVerifier::builder_with_provider(Arc::new(store), super::crypto_provider()).build().map_err(|e| e.to_string())?;
+        Ok(check)
+    }
 
     pub(super) fn build_rustls_configs(
         node_cert_der: CertificateDer<'static>,

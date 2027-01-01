@@ -76,18 +76,21 @@ fn of_another_form(bytes: &[u8]) -> Option<Other> {
 pub(crate) fn check(base: &Path, node: &NodeId) -> Result<(), GossipError> {
     let refuse = |reason: String| Err(GossipError::InvalidField { field: "persistence", reason });
     for (path, holds) in [(uses_path(base, node), "which grants were used"), (decisions_path(base, node), "which grant requests were answered")] {
+        let older = |path: &Path| format!(
+            "{} was written by Mycelium 2.x and records {holds}, in a form 3.0 does not read. Move {} away, and {} with it, and keep \
+             the certificates where they are: a node without them makes a new CA, which is another fleet. No grant of 2.x counts in \
+             3.0, so none can be used again (docs/guide/deprecations.md §280)",
+            path.display(), base.join(node.to_string()).display(), base.join("identity").display()
+        );
         let entries = match super::journal::read_journal(&path) {
             Ok(entries) => entries,
+            // A 2.x node laid its records out in another way too, and its operator is to be told what to do, not that a file is damaged.
+            Err(_) if super::journal::read_as_2_x(&path).iter().any(|e| of_another_form(e) == Some(Other::Older)) => return refuse(older(&path)),
             Err(e) => return refuse(format!("{} records {holds} and cannot be read: {e}. Without it a grant could be used again", path.display())),
         };
         match entries.iter().find_map(|e| of_another_form(e)) {
             None => {}
-            Some(Other::Older) => return refuse(format!(
-                "{} was written by Mycelium 2.x and records {holds}, in a form 3.0 does not read. Move {} away, and {} with it, and keep \
-                 the certificates where they are: a node without them makes a new CA, which is another fleet. No grant of 2.x counts in \
-                 3.0, so none can be used again (docs/guide/deprecations.md §280)",
-                path.display(), base.join(node.to_string()).display(), base.join("identity").display()
-            )),
+            Some(Other::Older) => return refuse(older(&path)),
             Some(Other::Newer) => return refuse(format!(
                 "{} records {holds} and holds entries a later version of Mycelium wrote, which this one does not read. Start the node with \
                  that version: without those entries a grant could be used again",

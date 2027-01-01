@@ -785,7 +785,7 @@ async fn test_audit_checkpoint_prune_and_verify() {
         agent.audit(crate::AuditAction::Write, "op", format!("t-{i}"),
                     crate::AuditOutcome::Success, None).unwrap();
     }
-    assert_eq!(agent.audit_verify(&id), Ok(()), "full chain verifies before checkpoint");
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()), "full chain verifies before checkpoint");
 
     // Checkpoint at the current boundary (6), then prune the exported prefix.
     let (cp_seq, _) = agent.audit_checkpoint().unwrap();
@@ -800,7 +800,7 @@ async fn test_audit_checkpoint_prune_and_verify() {
     assert_eq!(agent.audit_stream(&id).len(), 2, "records 6,7 remain");
 
     // The pruned stream still verifies — from the checkpoint boundary, not genesis.
-    assert_eq!(agent.audit_verify(&id), Ok(()),
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()),
                "pruned stream verifies from the signed checkpoint");
 
     agent.shutdown().await;
@@ -1058,7 +1058,7 @@ async fn a_seal_the_store_refuses_is_an_error_and_leaves_no_gap() {
     agent.audit(crate::AuditAction::Admin, "op", "kept", crate::AuditOutcome::Success, None).unwrap();
     let stream = agent.audit_stream(&id);
     assert_eq!(stream.iter().map(|r| r.record.seq).collect::<Vec<_>>(), vec![0], "the refused seal's slot is reused");
-    assert_eq!(agent.audit_verify(&id), Ok(()), "no gap where the refused record would have been (no other seal moved the head)");
+    assert_eq!(agent.audit_verify(&id).map(|_| ()), Ok(()), "no gap where the refused record would have been (no other seal moved the head)");
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
@@ -3782,12 +3782,15 @@ async fn test_gateway_audit_endpoint_verifies_and_scope_gates() {
     let mine = streams.iter()
         .find(|s| s["node"] == id.to_string())
         .expect("this node's stream present");
-    assert_eq!(mine["verified"], true, "honest stream must verify");
+    let count = mine["count"].as_u64().unwrap();
+    assert_eq!(mine["standing"], serde_json::json!({ "attested:current_key": count }), "an honest stream stands, and says on what");
+    assert!(mine.get("verified").is_none() && mine["verify_error"].is_null() && mine["conflict_from_seq"].is_null());
     assert!(mine["count"].as_u64().unwrap() >= 2, "both sealed records counted");
     assert!(mine["head_hash"].is_string(), "chain tip hash present");
     let recs = mine["records"].as_array().unwrap();
     assert!(recs.iter().all(|r| r["content_hash"].is_string()),
         "every record carries a citable content_hash");
+    assert!(recs.iter().all(|r| r["standing"]["is"] == "attested" && r["standing"]["basis"] == "current_key" && r["standing"]["why"].is_string()), "{recs:?}");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);

@@ -204,6 +204,18 @@ signer's address and the signature. The reader allows the keys it trusts for the
 proposal whose signer is not the node it names. The bytes hold no scope and no time, so a member can send a genuine message
 again ([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)).
 
+### What an audit payload holds
+
+The record or the checkpoint in the fixed-width encoding: little-endian integers, a string or a list with its length first as 8 bytes, a hash as its 32 bytes.
+
+| Domain | Payload, in order |
+|---|---|
+| `audit/record` | the node · seq (8) · HLC time (8) · principal · action · target · outcome · detail, if any · the hash of the record before it (32) |
+| `audit/checkpoint` | the node · seq (8) · the hash of the record below it (32) · HLC time (8) · the root of the node's revocation list (32) · how many revocations are under it (8) |
+
+A record's hash is SHA-256 of its payload, without the signature. **A good signature on a record says which key signed it, and not when**
+([what a reader is told](../operations/audit.md#3-verifying-evidence)).
+
 ### What an AgentFacts payload holds
 
 Both payloads are JSON in its RFC 8785 form (JCS): members in order, no spaces, one spelling for each number. A payload with a

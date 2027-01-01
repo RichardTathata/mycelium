@@ -389,9 +389,7 @@ impl SpentDecisions {
     #[cfg(all(test, feature = "compliance"))]
     pub(crate) fn seed_ran_before_for_test(path: &std::path::Path) {
         let entry = super::grant_journals::encode(&Entry::Answered { key: "grant/seed/ran-before".into(), answer: Answer::Refused, until_ms: 0, at_ms: 0 }).unwrap();
-        let mut frame = (entry.len() as u32).to_le_bytes().to_vec();
-        frame.extend_from_slice(&entry);
-        std::fs::write(path, frame).unwrap();
+        std::fs::write(path, super::journal::frame(&entry).unwrap()).unwrap();
     }
 
     /// Test seam: a journal whose writer accepts nothing, so every append ends `DeliveryUnknown` (its one caller,

@@ -4,8 +4,8 @@
 //! Under the `compliance` feature, the Tier-C gate ([`check_caller`](crate::check_caller) /
 //! [`guarded_rpc_serve`](crate::guarded_rpc_serve)) **seals** every unauthorized invocation as an
 //! `Invoke`/`Denied` record — verified principal, signed and hash-chained — into the provider's
-//! own audit stream. This module reads that stream back, re-verifies the whole chain (integrity +
-//! contiguity + signature), and narrates the sealed denials as a proof.
+//! own audit stream. This module reads that stream back, re-verifies the whole chain (signatures,
+//! links, and whether each record still counts), and narrates the sealed denials as a proof.
 //!
 //! ## Honest framing — what IS and what is NOT proven (binding #3)
 //!
@@ -21,7 +21,7 @@
 //! Do not overclaim. The claim this tool underwrites is precise: *the provider tamper-evidently
 //! sealed stopping X*, not *X could not have done Y*.
 
-use mycelium::{AuditAction, AuditOutcome, GossipAgent, NodeId};
+use mycelium::{AuditAction, AuditOutcome, AuditStanding, AuditTally, GossipAgent, NodeId};
 
 /// One tamper-evidently-sealed denial: an `Invoke`/`Denied` record from the provider's chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub struct SealedDenial {
     pub content_hash: [u8; 32],
     /// Optional free-form detail sealed with the denial (small JSON: nonce + reason).
     pub detail: Option<String>,
+    /// Whether the record counts, and on what basis.
+    pub standing: AuditStanding,
 }
 
 /// The proof that a provider stopped (and sealed) a set of unauthorized invocations.
@@ -48,9 +50,9 @@ pub struct SealedDenial {
 pub struct DenialProof {
     /// The provider whose chain was reconstructed.
     pub provider: NodeId,
-    /// The provider's whole audit chain verified (integrity + contiguity + signature). When true,
-    /// the denials below cannot have been forged, reordered, or removed without detection.
-    pub chain_verified: bool,
+    /// `Some` when the provider's whole audit chain verified and every record of it counts: how many, on what basis. **The basis is
+    /// part of the proof**: a chain that rests on the provider's own word, after its key was stolen, says less.
+    pub chain: Option<AuditTally>,
     /// The verify error if the chain did NOT verify (then the proof is void — say so).
     pub verify_error: Option<String>,
     /// Every `Invoke`/`Denied` record from the provider's chain (filtered by caller when asked),
@@ -62,7 +64,7 @@ pub struct DenialProof {
 /// unauthorized invocations it sealed as denied.
 ///
 /// Pulls `agent.audit_stream(provider)`, runs `agent.audit_verify(provider)` (recording
-/// `chain_verified` / `verify_error`), and collects every `Invoke`/`Denied` record — filtered to
+/// `chain` / `verify_error`), and collects every `Invoke`/`Denied` record — filtered to
 /// `caller` when `Some` — sorted by `seq`.
 ///
 /// **Honest framing (binding #3):** the returned [`DenialProof`] attests that the provider
@@ -72,19 +74,21 @@ pub struct DenialProof {
 /// Any node may run this — the audit chain gossips fleet-wide, so a third-party observer proves
 /// the denial exactly as the provider itself would.
 pub fn prove_denials(agent: &GossipAgent, provider: &NodeId, caller: Option<&str>) -> DenialProof {
-    let (chain_verified, verify_error) = match agent.audit_verify(provider) {
-        Ok(()) => (true, None),
-        Err(e) => (false, Some(format!("{e:?}"))),
+    let (chain, verify_error) = match agent.audit_verify(provider) {
+        Ok(tally) => (Some(tally), None),
+        Err(e) => (None, Some(format!("{e:?}"))),
     };
 
     let mut denials: Vec<SealedDenial> = agent
-        .audit_stream(provider)
+        .audit_history(provider)
         .into_iter()
-        .filter(|sr| {
+        .map(|j| (j.signed, j.standing))
+        .filter(|(sr, _)| {
             sr.record.action == AuditAction::Invoke && sr.record.outcome == AuditOutcome::Denied
         })
-        .filter(|sr| caller.is_none_or(|c| sr.record.principal == c))
-        .map(|sr| SealedDenial {
+        .filter(|(sr, _)| caller.is_none_or(|c| sr.record.principal == c))
+        .map(|(sr, standing)| SealedDenial {
+            standing,
             caller: sr.record.principal.clone(),
             target: sr.record.target.clone(),
             seq: sr.record.seq,
@@ -95,7 +99,7 @@ pub fn prove_denials(agent: &GossipAgent, provider: &NodeId, caller: Option<&str
         .collect();
     denials.sort_by_key(|d| d.seq);
 
-    DenialProof { provider: provider.clone(), chain_verified, verify_error, denials }
+    DenialProof { provider: provider.clone(), chain, verify_error, denials }
 }
 
 /// Human-readable proof lines for a demo or operator report.
@@ -130,19 +134,25 @@ pub fn narrate_proof(proof: &DenialProof) -> Vec<String> {
     // ── One line per sealed denial. ──
     for d in &proof.denials {
         lines.push(format!(
-            "  [seq {}] caller {} was DENIED {} (sealed, hash {}…)",
+            "  [seq {}] caller {} was DENIED {} (sealed, hash {}…; {}, {})",
             d.seq,
             d.caller,
             d.target,
             hex8(&d.content_hash),
+            d.standing.name(),
+            d.standing.basis(),
         ));
     }
 
     // ── Footer: attest the chain, or void the proof. ──
-    if proof.chain_verified {
-        lines.push(
-            "  ✓ the provider's chain verifies — these denials are tamper-evident".to_string(),
-        );
+    if let Some(t) = &proof.chain {
+        lines.push(format!(
+            "  ✓ the provider's chain verifies — these denials are tamper-evident. Its records stand by its current key: {}; linked under it: {}; seen here before: {}; by its own word after a theft: {}",
+            t.current_key, t.linked_by_current_key, t.seen_here, t.own_word
+        ));
+        if let Some(seq) = t.explained_branch {
+            lines.push(format!("  ! explained branch at seq {seq}: the provider signed a second history from there, and says why in its log (`explained_audit_branches`)"));
+        }
     } else {
         lines.push(format!(
             "  ✗ chain did NOT verify — proof void: {}",
@@ -176,7 +186,7 @@ mod tests {
     fn narrate_header_states_both_sides_of_the_claim() {
         let proof = DenialProof {
             provider: NodeId::new("127.0.0.1", 7000).unwrap(),
-            chain_verified: true,
+            chain: Some(AuditTally::default()),
             verify_error: None,
             denials: vec![SealedDenial {
                 caller: "127.0.0.1:9001".into(),
@@ -185,6 +195,7 @@ mod tests {
                 hlc: 42,
                 content_hash: [0xab; 32],
                 detail: None,
+                standing: AuditStanding::Attested { basis: mycelium::AuditBasis::OwnWord, key: mycelium::AuditKeyState::Stolen },
             }],
         };
         let lines = narrate_proof(&proof);
@@ -195,6 +206,7 @@ mod tests {
         assert!(joined.contains("per-node"));
         // The per-denial line and the tamper-evident footer.
         assert!(joined.contains("[seq 3] caller 127.0.0.1:9001 was DENIED agent.tool.invoke"));
+        assert!(joined.contains("attested, own_word"), "never a bare yes: {joined}");
         assert!(joined.contains("these denials are tamper-evident"));
     }
 
@@ -202,7 +214,7 @@ mod tests {
     fn narrate_voids_the_proof_when_the_chain_fails() {
         let proof = DenialProof {
             provider: NodeId::new("127.0.0.1", 7000).unwrap(),
-            chain_verified: false,
+            chain: None,
             verify_error: Some("BadSignature { seq: 2 }".into()),
             denials: vec![],
         };

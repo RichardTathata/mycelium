@@ -322,6 +322,8 @@ So whether a fleet can be upgraded a node at a time depends on the two releases:
 - **The same wire version:** node by node. Replace one node's binary, restart it, and it learns the state again from its
   peers (the [restart](#restart-behaviour) path). Read its `GET /stats` before the next: `dropped_frames` steady, and it
   hears its peers. There is no cluster-wide upgrade command: rolling a fleet is your orchestrator's job.
+  With an audit log (`compliance`) and no `[persistence]`, also wait until the node has the others' audit logs again, or records are lost
+  ([how to tell](audit.md#two-branches)).
 - **Another wire version:** stop the whole fleet and start it on the new release. The two do not talk to each other, and
   a fleet that is half upgraded is two fleets.
 
@@ -329,6 +331,11 @@ So whether a fleet can be upgraded a node at a time depends on the two releases:
 ([upgrade note](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
 If its hosts install artifacts, each publisher and reviewer also makes a new key and signs again, before the first host starts
 ([upgrade note](../guide/deprecations.md#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)).
+
+**Never start 2.x on a directory that 3.0 has used.** It empties the node's journals and runs on: what was revoked, which grants were used, the evidence, and
+what the node remembers of the audit logs. A 2.x node takes each of them for one torn record and cuts the file to nothing; all it says is a `warn`, `journal: truncated a torn tail …`. Before the first start of 3.0,
+[back up](#backup--restore) the persistence directory, the certificate directory and every journal kept elsewhere. To go back to 2.x, stop the node and put that
+backup in place of the directories; do not start it on the ones 3.0 has written.
 
 **If a node of another version is still running**, both sides refuse it and neither stores or passes on anything of the
 other's. With `[tls]` the handshake fails first, since the CA is another. Without, the connection is closed at its first
