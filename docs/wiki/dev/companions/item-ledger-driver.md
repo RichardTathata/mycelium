@@ -56,8 +56,13 @@ A store's own, apart from the node's health tick, and 3 s unless it is set. What
 - **No stall lost an item**, and both stores were equal afterwards, in all 13 runs. 
 - **A stall that moved the role has work done twice:** whatever the mirror had not heard of when it took over. That is a handful where
   little was waiting, and grows with the work under way; there is no bound. The primary that wakes finds that its look is late by more
-  than an advertisement counts, and asks its mirrors before it hands anything out again. It does not for the length of a look serve
-  beside the other.
+  than an advertisement counts, and asks its mirrors before it hands anything out again, so the two no longer serve side by side for a look.
+  A stall of 15 s with a backlog had 5 to 12 items handed out twice, and none after it was finished. **What the asking can cost:** a mirror
+  that died during the stall holds the primary up for about 11 s, and one that advertises and does not answer for up to the fill limit, 100 s.
+- **A partition is not helped by this, and cannot be.** Both sides look on time and see nobody, so both serve until they meet again. With
+  one of 25 s 229 items were handed out twice, 35 of them after they had been finished on the other side.
+- **Without a log a node that never comes back leaves its last key**, and those of its earlier lives that it had not removed yet: only the
+  node itself removes them.
 - **Of two results for one item one is dropped.** Both that had it may hand in a next hop, and callers of both were told that it is
   accepted. When the stores meet, one content stands in both, and the other is reported to the companion as a `Conflict`.
 - **The traffic is the price.** Every node is told of every store, so each node sends about **1.4 KB/s for each store in the fleet**,
