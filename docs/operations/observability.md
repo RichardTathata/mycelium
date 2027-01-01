@@ -166,7 +166,8 @@ curl -s http://node:8080/stats | jq
   clock (ten minutes by default). `kv_stamps_refused_by_door` splits them by where they came in: `anti_entropy`, `data` (a live unsigned frame),
   `signed_data`. Either a sender's clock is ahead, or this node's is behind.
   - **It rises on every node, for one sender:** look at the sender's clock. Set it right, and restart that node: its stamps do not go back before.
-  - **It rises on one node:** look at that node's clock. `clock_behind_fleet` is `true` when two other nodes were refused one after the other, and the log
+  - **It rises on one node:** look at that node's clock. `clock_behind_fleet` is `true` when two other nodes were refused one after the other (a member can cause it alone in a fleet
+    without `[tls]`, where a frame's sender is what it says), and the log
     says `THIS NODE'S CLOCK IS BEHIND`. It takes what it missed about one pull after the clock is right.
   - A member can raise it at will. An entry that a peer still holds is counted again at each pull.
 - `kv_dated_again` — entries that this node found on its own disk at its start, dated that far ahead, and dated again. Above `0`: its clock ran ahead

@@ -1292,7 +1292,9 @@ impl GossipAgent {
                 // F01). A refusal by default — a node used to start degraded — or, under
                 // `quarantine`, a warning: the files are readable, so nothing is moved aside.
                 if let Err(e) = handle.trigger_snapshot().await {
-                    match pcfg.on_unreadable {
+                    // What was dated again is on the disk under its old stamps only, until a snapshot is: the next start would date it after what is written from here on.
+                    let dated_again = self.task_ctx.transport_bounds.kv_dated_again.load(std::sync::atomic::Ordering::Relaxed) > 0;
+                    match if dated_again { crate::config::OnUnreadable::Refuse } else { pcfg.on_unreadable } {
                         crate::config::OnUnreadable::Refuse => {
                             return Err(GossipError::InvalidField {
                                 field: "persistence",

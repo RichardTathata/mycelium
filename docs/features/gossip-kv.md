@@ -91,7 +91,8 @@ local replica, in a browser.
   twice [`max_clock_drift_ms`](../reference/configuration.md#max_clock_drift_ms) ahead of its own clock, ten minutes by default, from whomever it comes. It passes
   the frame on, for another clock may judge otherwise, and counts it (`kv_stamps_refused` on [`/stats`](../operations/observability.md#reading-stats)).
   - **A node whose clock ran ahead** writes nothing to the others meanwhile. Set its clock right and restart it. With `[persistence]` what it wrote is kept and
-    **dated again** at that start, so that later writes win over it; a key that another node wrote in between goes back to what this node had.
+    **dated again** at that start, so that later writes win over it; **a key that another node wrote in between goes back** to what this node had
+    written, for nothing says which of the two came later. So restart the node soon.
   - **A node whose clock is more than that behind** takes nothing that the others write now. When two of them have been refused one after the other, it
     logs `THIS NODE'S CLOCK IS BEHIND` and `/stats` `clock_behind_fleet` is `true`. Once its clock is right it takes what it missed at its next pull
     ([when](../reference/configuration.md#health_check_interval_secs)).
