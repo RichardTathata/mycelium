@@ -308,17 +308,17 @@ impl AuthorityState {
         }
     }
 
-    /// Forget up to [`RECLAIM_PER_HOLD`] `call:` scopes whose window ended before `now_ms`: the window, the scope's
+    /// Forget up to [`RECLAIM_PER_HOLD`] `call:` scopes whose window has ended: the window, the scope's
     /// newest checkpoint and its revoked set. Past its window a `call:` mandate is refused out of window whatever
     /// its checkpoint says, so nothing a forgotten scope held still decides anything. Returns how many it forgot;
-    /// [`RECLAIM_PER_HOLD`] means more may be expired.
-    fn reclaim_call_windows(&mut self, now_ms: u64) -> usize {
+    /// [`RECLAIM_PER_HOLD`] means more may be expired. After a leap of the clock ([`Moment::may_forget`]) those that came after it go as they end:
+    /// the table refuses calls when it is full, and the leap is not believed for two hours.
+    fn reclaim_call_windows(&mut self, now: Moment) -> usize {
+        let after_leap = (now.leapt_ms, crate::mandate::PrincipalId::new("\0").expect("not empty"), String::new());
         let mut n = 0;
         while n < RECLAIM_PER_HOLD {
-            let Some(first) = self.call_expiry.first().cloned() else { break };
-            if first.0 >= now_ms {
-                break;
-            }
+            let before = self.call_expiry.first().filter(|e| e.0 < now.forget_ms);
+            let Some(first) = before.or_else(|| self.call_expiry.range(after_leap.clone()..).next().filter(|e| e.0 < now.ended_ms)).cloned() else { break };
             self.call_expiry.remove(&first);
             self.forget_call_window(&first.1, &first.2);
             n += 1;
@@ -1168,7 +1168,7 @@ impl ExecutionAuthority {
         // The holds run one after another: `sweep` is synchronous and does not yield between them. Each is released
         // before the next is taken, so another taker of row 43 can get in between, but nothing here makes it wait
         // its turn; at the caps the whole drain was measured at 89 ms (lock-order row 43).
-        while self.state.lock().unwrap_or_else(|e| e.into_inner()).reclaim_call_windows(now.forget_ms) == RECLAIM_PER_HOLD {}
+        while self.state.lock().unwrap_or_else(|e| e.into_inner()).reclaim_call_windows(now) == RECLAIM_PER_HOLD {}
         let denied: Vec<u64> = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             snapshot
@@ -2782,7 +2782,7 @@ mod call_tests {
             }
         };
         fill(0, RECLAIM_PER_HOLD * 3 + 10, 1_000);
-        assert_eq!(p.state.lock().unwrap().reclaim_call_windows(2_000), RECLAIM_PER_HOLD, "one hold, one cap");
+        assert_eq!(p.state.lock().unwrap().reclaim_call_windows(2_000.into()), RECLAIM_PER_HOLD, "one hold, one cap");
         assert_eq!(p.view_sizes().2, RECLAIM_PER_HOLD * 2 + 10);
         p.sweep(2_000);
         assert_eq!(p.view_sizes().2, 0, "one sweep, everything expired");
@@ -2792,6 +2792,32 @@ mod call_tests {
             fill(round * 2_500, 2_500, now);
             p.sweep(now + 100);
             assert_eq!(p.view_sizes().2, 0, "round {round}: a sweep keeps up with 2 500 expired windows");
+        }
+    }
+
+    /// **A node that was silent for a day takes work at its full rate at once, and so does one whose clock leaps**: the windows of calls that end in the
+    /// two hours in which the leap is not believed make room as they end. What was there before the leap is still held: the clock may be wrong. Seen
+    /// failing with the windows reclaimed by the time that is believed alone: refused after 65,536 calls from one gateway.
+    #[test]
+    fn the_windows_make_room_while_a_leap_is_not_believed() {
+        const MIN: u64 = 60_000;
+        for (clock, from) in mycelium_core::decision_clock::after_a_silent_day_and_after_a_leap() {
+            let p = provider(false);
+            let gw = PrincipalId::new(GW).unwrap();
+            let hold = |name: String, until: u64| p.state.lock().unwrap().keep_call_window(&gw, &name, until);
+            assert!(hold("call:before".into(), from - 24 * 60 * MIN + 5 * MIN));
+            // Three times the cap in two hours, each window five minutes long.
+            let (steps, each) = (23, MAX_CALL_WINDOWS_PER_GATEWAY / 7);
+            for step in 0..steps {
+                let now = clock.at(from + step * 5 * MIN);
+                p.sweep(now);
+                let taken = (0..each).take_while(|i| hold(format!("call:{step}-{i}"), now.ended_ms + 5 * MIN)).count();
+                assert_eq!(taken, each, "refused after {} calls", step as usize * each + taken);
+            }
+            let held = |name: &str| p.state.lock().unwrap().call_windows.contains_key(&(gw.clone(), name.to_string()));
+            assert!(held("call:before") && !held("call:0-0"));
+            p.sweep(clock.at(from + 121 * MIN));
+            assert!(!held("call:before"), "the leap is believed by now");
         }
     }
 
@@ -2992,7 +3018,7 @@ mod call_tests {
         let total = Instant::now();
         loop {
             let t = Instant::now();
-            let n = p.state.lock().unwrap().reclaim_call_windows(10_001);
+            let n = p.state.lock().unwrap().reclaim_call_windows(10_001.into());
             worst = worst.max(t.elapsed());
             holds += 1;
             if n < RECLAIM_PER_HOLD {

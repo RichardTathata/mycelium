@@ -352,13 +352,14 @@ impl GrantUseLedger {
     ///
     /// At most [`ENDED_AT_MOST`] at a time, those past their end making room first; what finds none is counted (`ended_refused`), and for it
     /// the store's own entry is all there is.
-    pub(crate) async fn remember_ended(&self, mut keys: Vec<String>, now_ms: u64, until_ms: u64) -> Result<(), String> {
+    pub(crate) async fn remember_ended(&self, mut keys: Vec<String>, now: impl Into<crate::mandate::Moment>, until_ms: u64) -> Result<(), String> {
+        let now = now.into();
         {
             let ended = self.ended.pin();
             keys.retain(|k| !ended.contains_key(k));
             if ended.len() + keys.len() > ENDED_AT_MOST {
                 // Not `retain`, which on papaya 0.1 hands its closure bytes beside the entry after a resize (`call_issuer::collect`).
-                let over: Vec<String> = ended.iter().filter(|(_, until)| **until <= now_ms).map(|(k, _)| k.clone()).collect();
+                let over: Vec<String> = ended.iter().filter(|(_, until)| now.may_forget(**until)).map(|(k, _)| k.clone()).collect();
                 over.iter().for_each(|k| { ended.remove(k); });
             }
             let refused = keys.split_off(ENDED_AT_MOST.saturating_sub(ended.len()).min(keys.len())).len();

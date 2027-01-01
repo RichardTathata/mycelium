@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn a_window_is_judged_by_two_readings() {
         let m = Mandate { valid_from_ms: 1_500, valid_until_ms: 5_000, ..mandate(1, "term-1") };
-        let at = |ended_ms, wall_ms| m.is_current(Moment { ended_ms, wall_ms, forget_ms: 0 });
+        let at = |ended_ms, wall_ms| m.is_current(Moment { ended_ms, wall_ms, ..0.into() });
         assert_eq!([at(2_000, 1_499), at(2_000, 1_500), at(5_000, 1_500), at(5_001, 1_500)], [false, true, true, false]);
     }
 

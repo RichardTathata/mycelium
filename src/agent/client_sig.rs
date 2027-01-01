@@ -656,15 +656,18 @@ pub(crate) enum ClientReplay {
 impl ClientReplayWindows {
     /// Admit `signed` for `principal` once, at `horizon` (entries issued before it are forgotten: `verify` refuses
     /// them as stale). `current` is the principal's current key as this node reads it now.
-    pub(crate) fn admit(&self, principal: &str, signed: &ClientSigned, current: Option<[u8; 32]>, horizon: u64) -> Result<(), ClientReplay> {
+    pub(crate) fn admit(&self, principal: &str, signed: &ClientSigned, current: Option<[u8; 32]>, horizon: impl Into<crate::mandate::Moment>) -> Result<(), ClientReplay> {
+        let horizon = horizon.into();
+        // Issued before the horizon; after a leap of the clock also what was issued since and is (`Moment::may_forget`), for a key's instances are capped.
+        let stale = |t: u64| t < horizon.forget_ms || (t >= horizon.leapt_ms && t < horizon.ended_ms);
         let window = std::sync::Arc::clone(self.by_principal.pin().get_or_insert_with(principal.to_string(), Default::default));
         let mut keys = window.lock();
         keys.retain(|k, instances| {
             instances.retain(|_, iw| {
-                while iw.seen.first().is_some_and(|&(t, _)| t < horizon) {
-                    iw.seen.pop_first();
+                while let Some(old) = iw.seen.first().filter(|e| stale(e.0)).or_else(|| iw.seen.range((horizon.leapt_ms, 0)..).next().filter(|e| stale(e.0))).copied() {
+                    iw.seen.remove(&old);
                 }
-                if iw.floor.is_some_and(|(t, _)| t < horizon) {
+                if iw.floor.is_some_and(|(t, _)| stale(t)) {
                     iw.floor = None;
                 }
                 !iw.seen.is_empty() || iw.floor.is_some()

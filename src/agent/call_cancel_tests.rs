@@ -193,12 +193,15 @@ async fn a_recorded_answer_to_a_cancel_replays() {
 async fn a_recorded_forward_that_nobody_answers_replays() {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let me = g.a.node_id().to_string();
-    // An hour ahead of the node's own clock, which goes on in both runs: a decision reads the later of the two.
+    // An hour ahead of the node's own clock, which goes on in both runs.
     let now = g.now() + 3_600_000;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), "c7", 2, now, true);
     let mut recorded = None;
     for run in 1..=2 {
         call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(me.clone(), Arc::new(std::sync::atomic::AtomicU32::new(16)));
+        // Both runs are one node, which decides by the highest time it has read: the first run's, in the second. A replay begins where its recording did,
+        // so the clock is taken back by more than it follows down.
+        g.ctx().hlc.decides().at(now - mycelium_core::decision_clock::FOLLOWS_DOWN_MS - 3_600_000);
         let kernel = recorded.clone().map_or_else(mycelium_sim::Kernel::recording, mycelium_sim::Kernel::replaying);
         let (ctx, target, revoking) = (Arc::clone(g.ctx()), p.a.node_id().clone(), revoking.clone());
         let (said, kernel) = under(kernel, now, move || async move {

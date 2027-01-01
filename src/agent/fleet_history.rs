@@ -694,7 +694,7 @@ pub(crate) fn withdraw_aged_entries(ctx: &Arc<TaskCtx>, now_ms: u64) -> usize {
     tidy_own_entries(ctx, now_ms, true)
 }
 
-/// [`withdraw_aged_entries`], and only where time is believed (`may_forget`); a forged time is scrubbed in any case.
+/// [`withdraw_aged_entries`], and only where time is believed; a forged time is scrubbed in any case.
 fn tidy_own_entries(ctx: &Arc<TaskCtx>, now_ms: u64, may_forget: bool) -> usize {
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     let drift = ctx.config.max_clock_drift_ms;
@@ -858,7 +858,7 @@ pub(crate) fn reassert_own(ctx: &TaskCtx) {
     }
     let prefix = format!("{TALLY_PREFIX}{}/c/", ctx.node_id);
     for (key, value) in mycelium_core::ops::kv_scan_prefix(ctx, &prefix) {
-        if moment.may_forget() && aged(&value, now, ctx.config.max_clock_drift_ms) {
+        if moment.is_believed() && aged(&value, now, ctx.config.max_clock_drift_ms) {
             mycelium_core::ops::kv_write_local(ctx, key, None);
         }
     }
@@ -933,8 +933,8 @@ pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
             // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
             crate::agent::exposure::publish_summary(&task_ctx, now);
             // Nothing is taken for aged by a clock that may be wrong for a moment.
-            tidy_own_entries(&task_ctx, now, moment.may_forget());
-            if moment.may_forget() {
+            tidy_own_entries(&task_ctx, now, moment.is_believed());
+            if moment.is_believed() {
                 crate::agent::exposure::collect_summaries(&task_ctx, now);
                 collect_residue(&task_ctx, now);
             }

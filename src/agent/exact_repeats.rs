@@ -196,8 +196,7 @@ impl ExactRepeats {
     pub(crate) fn take_repeat(self: &Arc<Self>, ctx: &Arc<TaskCtx>, req: &RpcRequest) -> Repeat {
         let Some(k) = key(req) else { return Repeat::Miss };
         let Some(entry) = self.entries.pin().get(&k).cloned() else { return Repeat::Miss };
-        let now = ctx.hlc.moment().forget_ms;
-        if now > entry.expires_ms {
+        if ctx.hlc.moment().back(1).may_forget(entry.expires_ms) {
             // Past the replay window: forget it; the full path refuses the frame as stale.
             if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &entry)), Ok(Some(_))) {
                 self.count.fetch_sub(1, Ordering::AcqRel);
@@ -287,7 +286,7 @@ impl ExactRepeats {
         if lead.inserted.swap(true, Ordering::AcqRel) {
             return;
         }
-        if !self.reserve(ctx.hlc.moment().forget_ms) {
+        if !self.reserve(ctx.hlc.moment()) {
             self.full.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -298,7 +297,9 @@ impl ExactRepeats {
     }
 
     /// Take one place in the set, sweeping out expired entries — at most once a second — when it is full.
-    fn reserve(&self, now: u64) -> bool {
+    fn reserve(&self, now: impl Into<crate::mandate::Moment>) -> bool {
+        let moment = now.into();
+        let now = moment.ended_ms;
         let take = || self.count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_EXACT_REPEATS).then_some(n + 1)).is_ok();
         if take() {
             return true;
@@ -306,7 +307,7 @@ impl ExactRepeats {
         let last = self.last_sweep_ms.load(Ordering::Relaxed);
         if now.saturating_sub(last) >= 1_000 && self.last_sweep_ms.compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
             let expired: Vec<([u8; 32], Arc<Entry>)> =
-                self.entries.pin().iter().filter(|(_, v)| now > v.expires_ms).map(|(k, v)| (*k, Arc::clone(v))).collect();
+                self.entries.pin().iter().filter(|(_, v)| moment.back(1).may_forget(v.expires_ms)).map(|(k, v)| (*k, Arc::clone(v))).collect();
             for (k, seen) in expired {
                 if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &seen)), Ok(Some(_))) {
                     self.count.fetch_sub(1, Ordering::AcqRel);

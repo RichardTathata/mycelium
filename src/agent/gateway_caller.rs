@@ -2010,7 +2010,7 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         // Identity-and-lifecycle I1: the client's `cn`, once per (principal, key, instance).
         #[cfg(feature = "tls")]
         if let Some(signed) = &c.client_signed {
-            let horizon = now.forget_ms.saturating_sub(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
+            let horizon = now.back(CALLER_CONTEXT_MAX_AGE_MS.saturating_add(ctx.config.max_clock_drift_ms));
             let current = super::client_cert::current_mark(ctx, &c.principal).map(|m| m.key);
             match ctx.client_replay.admit(&c.principal, signed, current, horizon) {
                 Ok(()) => {}
@@ -2032,7 +2032,7 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         #[cfg(feature = "compliance")]
         if let Some(t) = &c.exchanged {
             ctx.exchanged_token_replay
-                .admit(&c.via, &c.principal, t, now.forget_ms, ctx.config.max_clock_drift_ms)
+                .admit(&c.via, &c.principal, t, now, ctx.config.max_clock_drift_ms)
                 .map_err(|r| CallerError::ExchangedToken(r.code()))?;
         }
         // X4: counted here, once per request, after the envelope verified — a forged one moves nothing.

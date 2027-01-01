@@ -351,9 +351,10 @@ pub(crate) fn read_on_arrival(
                     !c.revoked.is_empty() && !authority.knows_revoked(c) && concerns(&authority, &a.key, c)
                 }) {
                     let members = members.get_or_insert_with(|| super::gateway_member_keys(&ctx2));
-                    let _ = authority.offer_checkpoint(&s, ctx2.hlc.moment(), super::fleet_of(&ctx2), members);
+                    let _offered = authority.offer_checkpoint(&s, ctx2.hlc.moment(), super::fleet_of(&ctx2), members);
+                    // Not where the reader of the store was first, in between.
                     #[cfg(test)]
-                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint)), Ordering::Relaxed);
+                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint) && !matches!(_offered, crate::mandate::authority::CheckpointOffer::Replayed { .. })), Ordering::Relaxed);
                 }
                 arrived = if n < FEED_AT_ONCE { arrivals.try_next() } else { None };
             }
@@ -484,7 +485,7 @@ impl GrantEndings {
                 batch.push(key.to_string());
             }
             let now = ctx.hlc.moment();
-            if let Err(e) = ctx.grant_uses.remember_ended(batch, now.forget_ms, now.ended_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000)).await {
+            if let Err(e) = ctx.grant_uses.remember_ended(batch, now, now.ended_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000)).await {
                 tracing::warn!(error = %e, "deletions at grants' revocation keys are remembered in memory only: this node's journal did not take them");
             }
         }

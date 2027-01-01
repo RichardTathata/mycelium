@@ -13808,12 +13808,15 @@ that. Stamps of other nodes have no part in it now. They order writes, as before
 | has this ended, is it too old? | the highest time this node's wall clock has shown it. A clock that is set back by up to two hours brings nothing back that had ended |
 | has this begun, is it dated ahead? | the wall clock. A mandate may begin `[authority].skew_ms` early (1 s by default), so that a grant is honoured at once by a node that is a little behind |
 | what time do I write into what I sign? | the wall clock |
-| may I forget this? | as for an end; but after a leap forward of more than two hours nothing is forgotten until the clock has gone on for two hours. So also after a node was away for longer |
+| may I forget this? | as for an end; but after a leap forward of more than two hours, what was there before it is kept until the clock has gone on for two hours. So also after a node was away, or wrote nothing to its journals, for longer. What comes after the leap goes as it ends, so no table of calls or tokens fills up meanwhile |
 
 **When the clock goes back by more than two hours**, the node takes it for right from then on, says so in the log and counts it in `/stats`
 `clock_set_back`. Otherwise one wrong reading, hours ahead, would end everything until time had caught up.
 **That is so for what the node decides, and not for what it wrote while it was ahead**: those records are stamped with that time, and stand at every node
 over its later ones until then, its capabilities among them. A restart does not change that.
+
+A clock that jumps ahead in steps of less than two hours is believed at each step. If it then goes back by more than two hours in all, what the node
+forgot meanwhile, as that a grant was used, is gone.
 
 **Over a restart** a node with `[persistence]` goes on from the newest time its grant and call journals hold. Each keeps, when it drops what has
 ended, by which time that was.
