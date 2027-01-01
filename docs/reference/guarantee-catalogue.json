@@ -183,7 +183,7 @@
       "revision": 1,
       "subsystem": "authorization",
       "kind": "node_enforced",
-      "promise": "who may provide a capability is decided by the latest policy that a key on this node's list signed; where only a policy stands that none did, nobody qualifies",
+      "promise": "who may provide a capability is decided by the latest policy that a key on this node's list signed; what no such key signed is read as absent and counted",
       "needs": "`compliance`; `capability_authorities`",
       "enforcement_points": [
         "capability_ops::AuthzRead"

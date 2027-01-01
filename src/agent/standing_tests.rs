@@ -348,6 +348,145 @@ async fn each_keys_removal_is_kept_for_itself() {
     assert_eq!(after, [gone], "BACK: the new key's removal went with the old key");
 }
 
+/// **When an authority's key goes off the list, a capability it had closed stays closed** at a node that had counted that, over a restart,
+/// until a listed key has spoken: not opened in the gap, and not by what a member writes. One that the old key had opened, and one
+/// that only junk speaks of, are open. A node without that journal knows nothing of it, and there it is open.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_by_a_key_that_is_off_the_list_keeps_its_capability_closed() {
+    use standing::Policy;
+    let dir = fresh("lapsed");
+    let port = alloc_port();
+    let cfg = |list: &[u8]| {
+        let mut cfg = config(port, &dir, vec![], list);
+        cfg.persistence = Some(kept(&dir));
+        cfg
+    };
+    let (ia, a) = started(cfg(&[OPERATOR])).await;
+    for (name, roles, at) in [("closed", &["cook"][..], 1_000), ("opened", &["cook"][..], 1_000), ("opened", &[][..], 1_001)] {
+        a.carry_standing_record(&policy_by(OPERATOR, fleet(&a), ("grid", name), roles, at).to_text()).unwrap();
+    }
+    let ledger = Arc::clone(&a.task_ctx.identity_ledger);
+    let on_disk = within(10, || ledger.standing.all_on_disk_for_test()).await;
+    a.shutdown().await;
+
+    let of = |n: &GossipAgent, name: &str| standing::policy(&n.task_ctx, "grid", name);
+    let (_, a) = started(cfg(&[NEXT])).await;
+    let _ = a.kv().set("sys/capauthz/grid/junk/x", b"junk".to_vec());
+    let _ = a.kv().set("sys/capauthz/grid/closed/x", b"junk".to_vec());
+    let junk = within(10, || of(&a, "junk") == Policy::Ignored).await;
+    let gap = (of(&a, "closed"), of(&a, "opened"));
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[NEXT])).await;
+    let met = within(20, || of(&b, "junk") == Policy::Ignored).await;
+    let elsewhere = of(&b, "closed");
+    let again = policy_by(NEXT, fleet(&a), ("grid", "closed"), &["driver"], 1_002);
+    a.carry_standing_record(&again.to_text()).unwrap();
+    let said = of(&a, "closed");
+    let everywhere = within(20, || of(&b, "closed") == Policy::Roles(vec!["driver".into()])).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(on_disk && met, "setup: {on_disk} {met}");
+    assert!(junk, "CLOSED, or not counted: by junk alone");
+    assert_eq!(gap, (Policy::Closed, Policy::Ignored), "(what the old key had closed, what it had opened): the old records are still in the store");
+    assert_eq!(elsewhere, Policy::Ignored, "a node that never counted it");
+    assert_eq!(said, Policy::Roles(vec!["driver".into()]), "once the next key has spoken");
+    assert!(everywhere);
+}
+
+/// **A member that deletes a policy and writes junk in its place gains what a deletion gains, and no more.** He does both again and again,
+/// at every copy he sees. At the node that knows the policy it holds all the time. A newcomer is open for as long as he catches every
+/// copy before it is read there; when he stops, the next round closes it.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_deleted_and_replaced_by_junk_comes_back_with_the_next_round() {
+    use standing::Policy;
+    let dir = fresh("pair");
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let policy = policy_by(OPERATOR, fleet(&a), ("grid", "forecast"), &["cook"], 1_000);
+    a.carry_standing_record(&policy.to_text()).unwrap();
+    let stands = Policy::Roles(vec!["cook".into()]);
+    let of = |n: &GossipAgent| standing::policy(&n.task_ctx, "grid", "forecast");
+    let strike = |nodes: &[&GossipAgent]| {
+        for n in nodes {
+            for (path, bytes) in crate::store::scan_kv_prefix(&n.task_ctx.kv_state, "sys/capauthz/grid/forecast/") {
+                if bytes.len() > 10 {
+                    planted(nodes, &path, None, u64::MAX);
+                }
+            }
+        }
+        planted(nodes, "sys/capauthz/grid/forecast/x", Some(b"junk"), crate::hlc::pack(mycelium_core::sim_seam::wall_now_ms(), 0));
+    };
+    strike(&[&a]);
+    let (_, b) = started(config(alloc_port(), &dir, vec![ia], &[OPERATOR])).await;
+    let junk_there = within(20, || of(&b) == Policy::Ignored).await;
+    let (mut held, mut rounds, mut learnt) = (true, 0, false);
+    while rounds < 20 && !learnt {
+        rounds += 1;
+        standing::republish(&a.task_ctx);
+        for _ in 0..100 {
+            strike(&[&a, &b]);
+            held &= of(&a) == stands;
+            learnt |= of(&b) == stands;
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+    println!("under his hand: the newcomer learnt it: {learnt}, after {rounds} rounds (a minute apart in life)");
+    standing::republish(&a.task_ctx);
+    let after = within(20, || of(&b) == stands).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(junk_there, "setup: the newcomer is open, and counts the junk");
+    assert!(held, "OPENED: at the node that knows it");
+    assert!(after, "STILL OPEN: a round after he stopped");
+}
+
+/// **A node that lost its journal** has a policy again from its own store, before it takes a connection; one that lost both has it from the
+/// first member it reaches, and is open until then.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_without_its_journal_has_the_policy_from_a_copy() {
+    use standing::Policy;
+    let dir = fresh("no-journal");
+    let (ia, a) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    let mut cfg = config(alloc_port(), &dir, vec![ia], &[OPERATOR]);
+    cfg.persistence = Some(kept(&dir));
+    let (ib, b) = started(cfg.clone()).await;
+    a.carry_standing_record(&policy_by(OPERATOR, fleet(&a), ("grid", "forecast"), &["cook"], 1_000).to_text()).unwrap();
+    let stands = Policy::Roles(vec!["cook".into()]);
+    let of = |n: &GossipAgent| standing::policy(&n.task_ctx, "grid", "forecast");
+    let knew = within(20, || of(&b) == stands && b.task_ctx.identity_ledger.standing.all_on_disk_for_test()).await;
+    b.shutdown().await;
+    drop(b);
+    let (journal, store) = (dir.join("data/identity/revocations.journal"), dir.join("data").join(ib.to_string()).join("kv"));
+    let lost = std::fs::remove_file(&journal).is_ok();
+    // What it has when its start returns, with no member to ask.
+    let mut alone = cfg.clone();
+    alone.bootstrap_peers = vec![];
+    a.shutdown().await;
+    let (_, b) = started(alone.clone()).await;
+    let from_its_store = of(&b);
+    b.shutdown().await;
+    drop(b);
+
+    let both = std::fs::remove_file(&journal).is_ok() && ["wal.bin", "snapshot.bin"].into_iter().filter(|f| std::fs::remove_file(store.join(f)).is_ok()).count() > 0;
+    let (ic, c) = started(config(alloc_port(), &dir, vec![], &[OPERATOR])).await;
+    c.carry_standing_record(&policy_by(OPERATOR, fleet(&c), ("grid", "forecast"), &["cook"], 1_000).to_text()).unwrap();
+    cfg.bootstrap_peers = vec![ic];
+    let began = std::time::Instant::now();
+    let (_, b) = started(cfg).await;
+    let at_once = of(&b);
+    let again = within(20, || of(&b) == stands).await;
+    println!("without journal and store: at the start {at_once:?}, in force after {:?}", began.elapsed());
+    b.shutdown().await;
+    c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(knew && lost && both, "setup: {knew} {lost} {both}");
+    assert_eq!(from_its_store, stands, "OPEN at its start, with the record in its own store");
+    assert!(again, "never from a member");
+}
+
 /// **Nodes that list different keys do not write over each other**, and a store that is full says so instead of keeping it quiet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_lists_do_not_fight_and_a_full_store_says_so() {

@@ -11,9 +11,11 @@
 //! under an ending drawn at random. Two ways round remain: a node that joins while no copy is in the store does not learn of it
 //! until the next one is written, and neither does one that lost its journal.
 //!
-//! **A policy that cannot be verified closes its capability**, where no verified one is known: nobody qualifies. A member can so
-//! block a capability, which is counted and logged, and can never open one. A node that lists no authority for policies ignores
-//! them all, or any member could close every capability of a fleet that never used them.
+//! **What no listed key signed is read as absent, and counted.** It lies beside the genuine record and not in its place, so it hides
+//! nothing; and if it closed a capability, any member could close every one that has no policy. Two things close a capability
+//! without a policy in force, and no member can bring about either: this node's own journal holds one it counted, by a key that is no longer
+//! on its list, as after an authority's key was stolen, and no listed key has spoken of the capability; or a listed key did sign one,
+//! and it is dated ahead of this node's clock.
 //!
 //! The list is read at the start and this node's fleet never changes, so what was found of a value stands for as long as the value
 //! is the same, unless it was dated ahead. Each is checked once.
@@ -66,8 +68,12 @@ pub(crate) struct Standing {
     good: papaya::HashMap<[u8; 32], String>,
     /// Values in the store that do not count, by path: the value's digest, and until when that holds (ms since 1970).
     refused: papaya::HashMap<String, ([u8; 32], u64)>,
-    /// Places of capabilities for which the store holds something that does not count, or is not looked at yet.
+    /// Places of capabilities for which the store holds something that does not count.
     unproven: arc_swap::ArcSwap<HashSet<String>>,
+    /// Places of capabilities with a policy in the store that a listed key signed and that is dated ahead of this node's clock.
+    ahead: arc_swap::ArcSwap<HashSet<String>>,
+    /// Places of capabilities whose latest policy in the journal is by a key that is not listed now, and was not open to everybody.
+    lapsed: papaya::HashSet<String>,
     /// When refused values were last named in the log (monotonic ns, 0 for never), and how many were not since.
     named_at: std::sync::atomic::AtomicU64,
     unnamed: std::sync::atomic::AtomicU64,
@@ -249,7 +255,7 @@ pub(super) fn ingest(ctx: &TaskCtx) -> bool {
     for (prefix, authorities) in [(MEMBERSHIP_REMOVED, &lists.membership), (CAPABILITY_POLICY_PREFIX, &lists.capability)] {
         let values = if authorities.is_empty() && prefix == MEMBERSHIP_REMOVED { Vec::new() } else { crate::store::scan_kv_prefix(&ctx.kv_state, prefix) };
         let most = (values.len() / 4).max(FRESH_PER_PASS);
-        // What the store holds that does not count: refused, not looked at yet, or this node lists nobody who could vouch for it.
+        // What the store holds that does not count: refused, or this node lists nobody who could vouch for it.
         let mut here: HashSet<Arc<str>> = HashSet::new();
         let mut waiting = Vec::new();
         for (path, bytes) in values {
@@ -269,6 +275,11 @@ pub(super) fn ingest(ctx: &TaskCtx) -> bool {
         }
         turns(&mut waiting, most);
         more |= waiting.len() > most;
+        for (path, _, _) in waiting.iter().skip(most) {
+            // Not read yet: as one that has not arrived.
+            here.remove(path);
+            seen.insert(Arc::clone(path));
+        }
         for (path, digest, record) in waiting.into_iter().take(most) {
             match check_new(ctx, &record) {
                 Ok(()) => {
@@ -286,6 +297,8 @@ pub(super) fn ingest(ctx: &TaskCtx) -> bool {
     for path in gone {
         refused.remove(&path);
     }
+    // Only these are looked at again when their time comes, and only a listed key can have made one.
+    s.ahead.store(Arc::new(refused.iter().filter(|(_, (_, until))| *until != u64::MAX).filter_map(|(path, _)| capability_place(path)).collect()));
     s.unproven.store(Arc::new(unproven));
     if let Some((path, why, n)) = named {
         name_refused(ctx, &path, &why, n);
@@ -378,6 +391,14 @@ pub(crate) fn republish(ctx: &TaskCtx) -> usize {
     n
 }
 
+/// The record in the journal that the key `by`, which is not listed now, did sign for this fleet.
+fn once_counted(ctx: &TaskCtx, bytes: &[u8], by: KeyId) -> Option<Held> {
+    let record = StandingRecord::decode(bytes).ok()?;
+    let (fleet, _) = vouching(ctx, &record).ok()?;
+    record.check(fleet, &[by]).ok()?;
+    Some(Held { record, bytes: Bytes::copy_from_slice(bytes), durable: Arc::new(AtomicBool::new(true)) })
+}
+
 /// Count what the journal and the store hold, and go on reading the store as it changes. **Run before this node takes a
 /// connection**, so that no removed member gets one at a restart.
 pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync::watch::Receiver<bool>) {
@@ -385,10 +406,25 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>, writers: &Writers, shutdown: tokio::sync
     let _ = s.writers.set(Arc::clone(writers));
     let journaled: Vec<Vec<u8>> = s.journaled.pin().iter().cloned().collect();
     s.journaled.pin().clear();
+    let mut lapsed: HashMap<String, Held> = HashMap::new();
     for bytes in journaled {
         match StandingRecord::decode(&bytes).and_then(|r| check(ctx, &r).map(|()| r)) {
             Ok(record) => drop(count(ctx, record, true)),
+            Err(StandingRefused::NotListed(by)) => {
+                tracing::warn!("a record in this node's journal no longer counts: pair:{by} signed it, which is not on the list now");
+                if let Some(h) = once_counted(ctx, &bytes, by) {
+                    let latest = lapsed.entry(h.record.statement.place()).or_insert_with(|| h.clone());
+                    if rank(&h) > rank(latest) {
+                        *latest = h;
+                    }
+                }
+            }
             Err(why) => tracing::warn!(reason = why.code(), "a record in this node's journal no longer counts: {why}"),
+        }
+    }
+    for (place, h) in lapsed {
+        if matches!(&h.record.statement, Statement::Policy(p) if !p.required_roles.is_empty()) {
+            s.lapsed.pin().insert(place);
         }
     }
     while ingest(ctx) {}
@@ -479,11 +515,13 @@ pub(crate) fn counted(ctx: &TaskCtx) -> Vec<(StandingRecord, bool)> {
 pub(crate) enum Policy {
     /// None, or one that lifts an earlier: any member may provide it.
     Open,
-    /// There is one in the store and this node lists no authority for policies: as [`Open`](Self::Open), and counted.
+    /// None in force, and the store holds something in the place of one that no listed authority signed: as [`Open`](Self::Open), and
+    /// counted.
     Ignored,
     /// Only members with one of these roles.
     Roles(Vec<String>),
-    /// One is there that no listed authority signed, and none that one did is known: nobody.
+    /// None in force, and nobody: this node counted one by a key that is no longer listed, or a listed key signed one that is dated ahead
+    /// of its clock.
     Closed,
 }
 
@@ -496,8 +534,8 @@ pub(crate) fn policy(ctx: &TaskCtx, namespace: &str, name: &str) -> Policy {
     match latest.map(|h| h.record.statement) {
         Some(Statement::Policy(p)) if p.required_roles.is_empty() => Policy::Open,
         Some(Statement::Policy(p)) => Policy::Roles(p.required_roles),
-        _ if !ledger(ctx).unproven.load().contains(&place) => Policy::Open,
-        _ if authorities.is_empty() => Policy::Ignored,
-        _ => Policy::Closed,
+        _ if !authorities.is_empty() && (ledger(ctx).lapsed.pin().contains(&place) || ledger(ctx).ahead.load().contains(&place)) => Policy::Closed,
+        _ if ledger(ctx).unproven.load().contains(&place) => Policy::Ignored,
+        _ => Policy::Open,
     }
 }

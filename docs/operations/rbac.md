@@ -591,11 +591,16 @@ mycelium authority capability-policy --authority authority/ --capability grid/fo
 | At a node | What it does |
 |---|---|
 | a listed authority's policy is known | applies the latest one, whatever is written over it in the shared store, and keeps it over a restart (`[persistence]`) |
-| only a record that no listed authority signed is there | **nobody qualifies**: a member can block a capability so, which is counted (`cap_authz_unsigned_policies`) and logged, and cannot open one. **A policy of a listed authority ends it, also one with `--open`**: sign one for each capability that must not be blocked |
+| the store holds something there that no listed authority signed | reads it **as absent**, and counts it (`cap_authz_unsigned_policies`) and logs it: no member can close a capability |
+| it once counted a policy by a key that is no longer on its list, and no key on its list has spoken of the capability | **nobody qualifies**, over a restart too. It is so after [an authority's key was stolen](cert-rotation.md#the-authoritys-key-was-stolen): sign a policy with the new key, with `--open` if anybody may provide it |
+| a listed authority's policy is there, dated ahead of this node's clock, and no other is in force | **nobody qualifies** until that time; the log names it. Set the clock that is wrong, here or where the authority signs |
 | no record | everybody may provide it |
 | the node lists no authority | **ignores every policy**, and counts those it meets. Otherwise any member could close every capability of a fleet that never used policies |
 
 A node applies a policy once it has read it from the shared store: the **first** one for a capability leaves it open there until then, as
 long as gossip takes and a few hundredths of a second more. At the node you carry it to it is in force when the command returns.
 
-The guarantee `cap.provider_policy` says which of the last two a node is: `enforced`, or `not_configured`.
+**What a member can do** is delete the policy from the shared store. Nodes that have read it keep to it. A node that joins is open until a
+node that knows has written the policy back: up to a minute, and longer while he deletes every copy before the newcomer has read it.
+
+The guarantee `cap.provider_policy` is `enforced` at a node that lists an authority, `not_configured` at one that lists none.

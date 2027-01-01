@@ -134,8 +134,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`mycelium authority`** (`deprecations.md` §290): an authority over a fleet makes its key offline, signs a member's removal or a policy
   over who may provide a capability into a file that a person can read, and any member carries it in. Nodes list the key
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
-- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
-  capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
+- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed is read
+  as absent and counted. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
