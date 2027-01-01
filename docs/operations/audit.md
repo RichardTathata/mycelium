@@ -219,7 +219,14 @@ log. Until then `audit_waiting` on `/stats` counts what waits, and the start end
 
 What is refused past the bound, or waits when the node stops, is in no log, and is counted: `audit_waiting_dropped` on `/stats`, with an `error` that names the first of them.
 **A crash in those ten seconds loses what waits, and nothing counts it.** A member that claims to hold more of the node's log than there is makes each such start take the ten
-seconds, and can do no more.
+seconds.
+
+**A number that is too low ends the wait too early.** The node goes on at most half a second after the first number it is given. If that comes from a peer that lies, or from an honest one that has
+only a part of the log itself, and the peer with the whole log connects later, the node signs a second history from there. Nothing but `[persistence]` rules that out.
+
+**Restarting nodes without `[persistence]` one after the other.** Their logs are only in the other nodes' memory. Restart the next node only when the last one shows `audit_waiting` 0 on
+`/stats` **and** has the other nodes' logs again: `GET /gateway/audit?limit=0` there lists each stream with the `count` its own node shows. Without that pause, records for which `audit()`
+answered `Sealed` can be in no log afterwards, and a stream that lost its end still verifies.
 
 If nobody sent the log in that time, the node goes on from what it has. Where its earlier records come after all, it writes over none of them that it holds, and says that they have
 come: `audit: earlier records of this node have come after it began its log again without them`. Peers then read two histories, or a break.

@@ -869,8 +869,10 @@ async fn a_seal_that_waited_through_a_change_of_keys_signs_with_the_new_one() {
         let held = a.task_ctx.audit_chain.lock().unwrap();
         let (b, (tx, begun)) = (Arc::clone(&a), std::sync::mpsc::channel());
         let sealing = std::thread::spawn(move || {
+            let event = crate::agent::audit_start::Event { hlc: b.task_ctx.hlc.tick(), principal: "p".into(), action: AuditAction::Write, target: "waited".into(), outcome: AuditOutcome::Success, detail: None };
             tx.send(()).unwrap();
-            seal(&b, "waited");
+            // Past the question whether records wait, which takes the same lock and would hide what is asked here.
+            crate::agent::audit::seal_now(&b.task_ctx, event).unwrap();
         });
         begun.recv().unwrap();
         // Time to come to the lock, where a seal that had read its key already would stand with the old one.
@@ -905,13 +907,17 @@ async fn what_a_caller_had_checked_is_not_checked_again() {
     look(&a.task_ctx);
     checked.push(CHECKED.replace(0));
     let judged = a.task_ctx.audit_history.lock().chains.contains_key(&id);
+    // A name without a stream leaves nothing behind.
+    let nobody = NodeId::new("10.9.9.9", 9).unwrap();
+    let _ = a.audit_verify(&nobody);
+    let kept = a.task_ctx.audit_history.checked.pin().contains_key(&nobody);
     let turn = a.task_ctx.audit_history.turn().await;
     let second = tokio::time::timeout(std::time::Duration::from_millis(50), a.task_ctx.audit_history.turn()).await;
     drop(turn);
     let third = a.task_ctx.audit_history.turn().await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!((checked, judged), (vec![5, 0, 0], true));
+    assert_eq!((checked, judged, kept), (vec![5, 0, 0], true, false));
     assert!(second.is_err() && third.is_some());
 }
 
@@ -959,11 +965,22 @@ async fn a_stop_in_a_look_loses_only_what_was_not_looked_at() {
     let between = state();
     look_and_write(&ctx, &stopped, true).await.unwrap();
     let after = state();
+    // A node that stops notes nothing more; one that goes on does.
+    let (_tx, runs) = tokio::sync::watch::channel(false);
+    let at_the_stop = ctx.audit_history.has_looked();
+    look_and_write(&ctx, &runs, false).await.unwrap();
+    let noted = (at_the_stop, ctx.audit_history.has_looked());
+    // What others say of a stream is part of what a look at it is made from.
+    let print = |notes: &[WitnessNote]| print_of(&ctx, &crate::agent::audit::StreamRows::of(&ctx, &id), &signers_by(&ctx, &id, &[]), &[], notes);
+    let note = WitnessNote { witness: NodeId::new("10.0.0.1", 1).unwrap(), seq: 0, content_hash: [1; 32], at_ms: 1, note_seq: 0, key: [1; 32] };
+    let prints = (print(&[]), print(&[note]));
     let head = a.audit_stream(&id).last().map(|r| (r.record.seq, r.record.content_hash()));
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(between, (head, 0, 0), "its own last record is on disk, and no stream was looked at");
     assert_eq!(after, (head, 1, 0), "the last look comes to it");
+    assert_eq!(noted, (false, true));
+    assert_ne!(prints.0, prints.1);
 }
 
 /// What a look costs with 100 streams of 10,000 records:

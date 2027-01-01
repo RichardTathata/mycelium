@@ -223,6 +223,8 @@ async fn three(tag: &str) -> ([GossipAgent; 3], std::path::PathBuf) {
         all.push(n);
     }
     until("three nodes know each other's keys", || all.iter().all(|n| all.iter().all(|m| n.node_id() == m.node_id() || !n.trusted_identity_keys(m.node_id()).is_empty()))).await;
+    // Nobody knows their logs, so their first records wait the whole time.
+    until("nothing waits", || all.iter().all(|n| n.task_ctx.audit_chain.lock().unwrap().waiting.is_none())).await;
     (all.try_into().map_err(|_| "three").unwrap(), dir)
 }
 
@@ -304,6 +306,20 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     let before = notes_in(&b) + notes_in(&c);
     let again = a.audit_note_now().await.unwrap().1.iter().filter(|n| n.answer.is_ok()).count();
     let after = notes_in(&b) + notes_in(&c);
+    // A node that is fetching its own log writes no note: it does not know yet what it had noted. It says so, and writes it afterwards.
+    let b_waits = |w: Option<Vec<_>>| b.task_ctx.audit_chain.lock().unwrap().waiting = w;
+    let owed = || vec![Owed { node: c.node_id().clone(), tip: (0, [1; 32]), age_ms: u64::MAX, rank: 0 }];
+    let writes = || round(&b.task_ctx, owed(), &Notes::new(), &mut Notes::new(), &HashMap::new(), 1);
+    seal(&a, "more work");
+    b_waits(Some(Vec::new()));
+    let b_says = a.audit_note_now().await.unwrap().1.into_iter().find(|n| n.witness == *b.node_id()).unwrap().answer;
+    let while_waiting = writes();
+    b_waits(None);
+    let then = writes();
+    let own = a.audit_note_now().await.map(|_| ()).is_ok();
+    a.task_ctx.audit_chain.lock().unwrap().waiting = Some(Vec::new());
+    let asker_waits = a.audit_note_now().await;
+    a.task_ctx.audit_chain.lock().unwrap().waiting = None;
     let mut others = vec![(port_of(b.node_id()), Ok(0)), (port_of(c.node_id()), Ok(0))];
     others.sort();
     for n in [a, b, c] {
@@ -319,6 +335,8 @@ async fn a_note_on_request_and_what_a_small_fleet_has() {
     }
     assert!(nothing.is_err_and(|e| e.to_string().contains("no audit record yet")));
     assert_eq!((seq, answered), (0, others));
+    assert!(b_says.is_err_and(|e| e.contains("fetching its own log")) && !while_waiting && then && own);
+    assert!(asker_waits.is_err_and(|e| e.to_string().contains("fetching its audit log")));
     assert_eq!((before, again, after), (2, 2, 2));
     assert_eq!(none, (0, vec![]));
 }

@@ -95,8 +95,8 @@ async fn the_wait_is_bounded_and_loses_nothing_uncounted() {
     assert!(at_once.content_hash().is_some() && kept_at_once.content_hash().is_some());
 }
 
-/// **A peer that has none of the log does not end the asking.** The node dials one that has just started and is empty; the one that has its log connects by itself. The
-/// node goes on with its log, and nobody reads a break. What a member planted far above is not taken for a record, and a peer that is fetching its own log says so.
+/// **A peer that has none of the log does not end the asking.** The node dials one that has just started and is empty; the one that has its log comes up only once the empty
+/// one has answered. The node goes on with its log, and nobody reads a break. What a member planted far above is not taken for a record, and a peer that is fetching its own log says so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_empty_peer_does_not_end_the_asking() {
     let (dir, port) = fresh("empty-first");
@@ -112,6 +112,8 @@ async fn an_empty_peer_does_not_end_the_asking() {
     a.shutdown().await;
     drop(a);
     assert!(peer.kv().set(crate::audit_key(&id, 4_000_000_000), b"planted".to_vec()));
+    peer.shutdown().await;
+    drop(peer);
     let mut cfg = config(&dir2, qp, false);
     cfg.tls.as_mut().unwrap().auto_cert_dir = dir.join("certs");
     let empty = crate::GossipAgent::new(NodeId::new("127.0.0.1", qp).unwrap(), cfg);
@@ -121,12 +123,14 @@ async fn an_empty_peer_does_not_end_the_asking() {
     let ask = async |of: &crate::GossipAgent| crate::agent::rpc::rpc_call_ctx(&a.task_ctx, of.node_id().clone(), RPC_KIND.into(), bytes::Bytes::from_static(b"?"), Duration::from_secs(5)).await.unwrap();
     let none = ask(&empty).await;
     seal(&a, "after");
+    let still = waiting(&a).0;
+    let peer = joined(&dir, pp, true, port).await;
     until("nothing waits", || waiting(&a).0.is_none()).await;
+    until("the peer has the newest", || read_as(&peer, &id).iter().any(|(t, _)| t == "after")).await;
     let number = ask(&peer).await;
     peer.task_ctx.audit_chain.lock().unwrap().waiting = Some(Vec::new());
     let later = ask(&peer).await;
     peer.task_ctx.audit_chain.lock().unwrap().waiting = None;
-    until("the peer has the newest", || read_as(&peer, &id).iter().any(|(t, _)| t == "after")).await;
     let (read, without) = (read_as(&peer, &id), a.task_ctx.audit_chain.lock().unwrap().began_without_log);
     for n in [&a, &peer, &empty] {
         n.shutdown().await;
@@ -134,7 +138,7 @@ async fn an_empty_peer_does_not_end_the_asking() {
     for d in [dir, dir2] {
         let _ = std::fs::remove_dir_all(d);
     }
-    assert_eq!(&none[..], b"none", "setup: the empty one answers");
+    assert_eq!((&none[..], still), (&b"none"[..], Some(1)), "the empty one has answered, and the record waits all the same");
     assert_eq!((&number[..], &later[..]), (&4u64.to_le_bytes()[..], LATER), "the highest record it signed, and not what was planted");
     assert_eq!(read.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["t/0", "t/1", "t/2", "t/3", "after"]);
     assert!(!without && read.iter().all(|(_, b)| *b == "current_key"), "{read:?}");

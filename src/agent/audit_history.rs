@@ -874,6 +874,10 @@ impl AuditHistory {
     /// Keep who signed what, as a reading outside the look found it, so that nobody checks it again. The look judges the stream all the same.
     pub(crate) fn keep_checked(&self, node: &NodeId, by: &Signers, judged: &mut Judged) {
         let found = std::mem::take(&mut judged.checked);
+        // Nothing to keep of a name without a stream: a caller may ask for any.
+        if found.at.is_empty() {
+            return;
+        }
         if by.known.as_ref().is_none_or(|k| (k.under, &k.at) != (found.under, &found.at)) {
             self.checked.pin().insert(node.clone(), Arc::new(Checked { print: 0, ..found }));
         }
