@@ -355,6 +355,18 @@ export class CalleeRestartedError extends Error {
   }
 }
 
+/**
+ * The node a call went to is full and **did not run it** (HTTP 503 `busy`). Sending the call again is safe: it runs once. Wait a moment
+ * first, and longer each time; the SDK does not send it again by itself.
+ */
+export class CalleeBusyError extends Error {
+  readonly status = 503;
+  constructor(what: string) {
+    super(`${what}: the target is full and did not run the call`);
+    this.name = "CalleeBusyError";
+  }
+}
+
 /** A stream refused `403 protected_kind` at open, as the typed error; any other refusal stays the generic one. */
 function protectedKindRefusal(kind: string): (status: number, body: unknown) => Error | undefined {
   return (status, body) => {
@@ -532,6 +544,11 @@ export class MyceliumAgent {
       let body: { error?: string } = {};
       try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
       if (body.error === "superseded") throw new SupersededError();
+    }
+    if (resp.status === 503) {
+      let body: { error?: string } = {};
+      try { body = JSON.parse(text) ?? {}; } catch { /* not JSON: fall through */ }
+      if (body.error === "busy") throw new CalleeBusyError(`${method} ${path}`);
     }
     // 504 is the gateway's answer to an expired deadline (`rpc/call`, `scatter`): a
     // `TimeoutError`, as the README promises and the Python SDK raises — not a generic failure.

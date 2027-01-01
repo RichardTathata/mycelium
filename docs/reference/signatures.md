@@ -136,6 +136,7 @@ fleet does not compile.
 | `membership/removal` | pair | fleet |
 | `identity/role` | Ed25519 | fleet |
 | `identity/process` | Ed25519 | fleet |
+| `call/busy` | Ed25519 | fleet |
 | `audit/record` | Ed25519 | fleet |
 | `audit/checkpoint` | pair | fleet |
 | `capability/policy` | pair | fleet |
@@ -335,6 +336,12 @@ mandate, the client's own signature and an exchanged token prove themselves; wha
 `identity/process`: `text` the node ‖ `u64` the name ‖ `u64` when the process started (ms), with `text` and integers as above. The record
 `sys/process/{node}` holds the name in 16 hexadecimal digits, the start in decimal and the signature in base64, a space between each two. One that does not
 verify under a key the reader trusts for the node its key names is read as absent, and counted (`GET /stats` `process_names.records_refused`).
+
+## What a node that is full signs
+
+`call/busy`: `text` the node ‖ `u64` its process ‖ `text` the caller ‖ `u64` the caller's process ‖ `u32` how many calls ‖ for each `u64` its correlation
+nonce. The signal `sys.call-busy.v1` carries the number, the nonces and the signature in base64. One that does not verify is ignored, and counted
+(`GET /stats` `busy_calls.refused`).
 
 ## What a node's own call and grant records sign
 

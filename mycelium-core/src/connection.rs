@@ -521,7 +521,7 @@ fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, 
     }
     // Each relay's copy comes here: one answer for all of them.
     let again = ctx.seen.mark_and_check(nonce, ts);
-    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS].contains(&kind) { return; }
+    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS, crate::busy::CALL_BUSY].contains(&kind) { return; }
     crate::ops::emit_answer(ctx, Arc::from(crate::process::PROCESS_IS), sender.clone(), from, ctx.names.answer(payload));
 }
 
@@ -1216,6 +1216,11 @@ pub async fn handle_connection(
                     }
                     continue;
                 }
+                // A peer that is full did not run some calls of this node's (`busy`).
+                if addressed_here && &*kind == crate::busy::CALL_BUSY {
+                    crate::busy::heard(&task_ctx, &sender, from, &payload);
+                    continue;
+                }
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
                 if let Some(seq) = hlc_seq {
@@ -1268,7 +1273,7 @@ pub async fn handle_connection(
                             None => false,
                         };
                         if !nonce_claimed {
-                            signal_handlers.deliver(&sig);
+                            if signal_handlers.deliver(&sig) { crate::busy::refuse(&task_ctx, &sig); }
                         }
                         // Quorum evidence: write sys/quorum/{kind}/{sender} to Layer I — through the helpers the
                         // emit path's local delivery shares (`ops::apply_quorum_evidence`, ER38 R10-10), so the two

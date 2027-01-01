@@ -120,7 +120,7 @@ live writer to the target holding a connected socket (a target reached by relays
 reconnect backoff, which drops what it takes) the request goes through a shard as before, counted.
 
 - **`RpcError::NotSent`** — no queue toward the target took the request before the timeout. Nothing left this node, so
-  nothing ran at the target: a negative, and the only one a caller is given. At the gateway's doors it is
+  nothing ran at the target: a negative. At the gateway's doors it is
   **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
   routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable-emit route answers `{"ack": "timeout"}` (unacknowledged,
   never a false negative). At `/mcp`, `/a2a` and the LLM doors (`/gateway/llm/call` and its stream) a grant's use
@@ -129,6 +129,18 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   reliable emit) run a preflight only for a registered door kind (`door::decide_raw`); where that decision claimed a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
   (§181).
+- **`Busy`** — the target is full and did not run the call: the queue of each of its receivers for the kind was (256 calls each, unless
+  set), or a bulk call met its handler limit. The other negative: the call may be sent again and runs once; wait a moment first, and
+  longer each time, since the library does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP
+  **`503`**, `CalleeBusyError` in both SDKs; the evidence says that nothing ran, a grant's use is given back, and a minted call's term is revoked. The
+  reliable emit answers `{"ack": "timeout"}`.
+  - It is said only of a call that no receiver took: never of one that waits or has begun.
+  - The refused calls are gathered for 5 ms and told in one frame for each caller. Of a flood past 16,384 waiting calls, or 16 callers in 5 ms for
+    long, some are told late or not at all, and end as a timeout (`GET /stats` `busy_calls.untold`).
+  - Under `[tls]` the target signs it (`call/busy`), and one that does not verify is ignored: a made-up one would have a call sent again that ran. In
+    plaintext a member on the call's path can make one up, as it can any reply.
+  - Not covered: a kind the target does not serve, or suppresses, is answered by nobody, as before. A copy of a refused call that a relay holds for longer than the
+    target remembers it (20 minutes, one when that memory is full) would still run.
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **`CalleeRestarted`** — the target restarted while the call was under way, and its new process did not run it. The one the call was for may have:
   **unknown**, as a timeout, only known sooner. `504 callee_restarted` at the gateway, `CalleeRestartedError` in both SDKs (a timeout to a handler

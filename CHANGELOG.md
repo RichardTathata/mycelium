@@ -105,6 +105,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A node that is full says so** (#1230, `deprecations.md` §300). A call that no receiver of its kind could take is answered `busy` at once, signed
+  under `[tls]`: it did not run, and may be sent again. It ended as a timeout before. `RpcError::Busy`, `503 busy` and JSON-RPC `-32029` at the
+  gateway, `CalleeBusyError` in both SDKs; `GET /stats` `busy_calls`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.

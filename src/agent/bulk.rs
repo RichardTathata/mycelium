@@ -384,6 +384,8 @@ pub enum BulkError {
     /// The target restarted while the call was under way: unknown, as [`Timeout`](Self::Timeout), since the process the call was for may
     /// have run it ([`RpcError::CalleeRestarted`](crate::RpcError::CalleeRestarted)).
     CalleeRestarted,
+    /// The target is full and did not run the call: it may be sent again ([`RpcError::Busy`](crate::RpcError::Busy)).
+    Busy,
     /// The caller does not have an HTTP server port configured.
     ///
     /// Set `GossipConfig::http_port` before starting the agent, or call
@@ -403,6 +405,7 @@ impl std::fmt::Display for BulkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BulkError::Timeout    => f.write_str("bulk_call timed out — no reply from target"),
+            BulkError::Busy => f.write_str("the target is full and did not run the bulk_call; it may be sent again"),
             BulkError::CalleeRestarted => f.write_str("bulk_call unanswered — the target restarted; its last process may have run the call, its new one did not"),
             BulkError::NoHttpPort => f.write_str("bulk_call requires an http_port in GossipConfig"),
             BulkError::PayloadTooLarge { limit, len } =>
@@ -466,6 +469,7 @@ pub(crate) async fn bulk_call_ctx(
     let deadline = tokio::time::Instant::now() + timeout;
     reply.wait(deadline).await.map_err(|e| match e {
         super::rpc::RpcError::CalleeRestarted => BulkError::CalleeRestarted,
+        super::rpc::RpcError::Busy => BulkError::Busy,
         _ => BulkError::Timeout,
     })
 }
@@ -555,7 +559,8 @@ where
     let prev = active_handlers.fetch_add(1, Ordering::Relaxed);
     if limit > 0 && prev as usize >= limit {
         active_handlers.fetch_sub(1, Ordering::Relaxed);
-        warn!(kind=%sig_kind, "bulk_serve: handler concurrency limit reached; dropping request");
+        warn!(kind=%sig_kind, "bulk_serve: handler concurrency limit reached; not run, and the caller told");
+        mycelium_core::busy::refuse(&ctx.core, &sig);
         return;
     }
 

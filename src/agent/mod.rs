@@ -412,6 +412,7 @@ pub const SUBSTRATE_KINDS: &[&str] = &[
     "sys.audit-head.v1",
     "sys.process-ask.v1",
     "sys.process-is.v1",
+    "sys.call-busy.v1",
     "invoke.bulk",
 ];
 
@@ -2116,6 +2117,7 @@ impl GossipAgent {
         let names: Arc<mycelium_core::process::Names> = Arc::default();
         let core_ctx = Arc::new(CoreCtx {
             names: Arc::clone(&names),
+            busy: Arc::default(),
             #[cfg(feature = "tls")]
             sig_keys: Default::default(),
             node_id:         node_id.clone(),
@@ -2175,7 +2177,8 @@ impl GossipAgent {
                     if sig.payload.len() >= 8
                         && (sig.kind.as_ref() == signal_kind::RPC_RESULT
                             || sig.kind.as_ref() == signal_kind::BULK_RESULT
-                            || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS)
+                            || sig.kind.as_ref() == mycelium_core::process::PROCESS_IS
+                            || sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY)
                     {
                         let call_nonce = u64::from_le_bytes(
                             sig.payload[..8].try_into()

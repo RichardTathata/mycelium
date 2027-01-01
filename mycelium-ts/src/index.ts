@@ -1,4 +1,5 @@
 export {
+  CalleeBusyError,
   CalleeRestartedError,
   CancelNotReceivedError,
   MyceliumAgent,

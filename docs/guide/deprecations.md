@@ -241,6 +241,7 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 300 | code that matches `BulkError` in full, or reads every failed call as a timeout; a client of the gateway that branches on a code | 3.0.0 | treat `Busy` / `busy` as not run, and send the call again after a pause ([§300](#300-a-node-that-is-full-answers-busy-and-the-call-did-not-run-300)) | for `BulkError` only |
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -13796,6 +13797,27 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
+
+## 300. A node that is full answers `busy`, and the call did not run (3.0.0)
+
+A call to a node whose receivers of the kind were all full was dropped there, counted, and its caller waited out its timeout. The node answers now.
+
+| Where | What |
+|---|---|
+| `RpcError`, `BulkError` (`RpcError` is `#[non_exhaustive]`) | a variant more, `Busy`: **not run**, and safe to send again |
+| the gateway's doors | `503` with `"error": "busy"`; JSON-RPC `-32029` with `data.reason` `busy`; the reliable emit answers `{"ack": "timeout"}` |
+| both SDKs | `CalleeBusyError` |
+| the tuple space, the blackboard | `Backpressure`, and `Busy`: both `503` over HTTP |
+| the evidence, a grant | nothing ran, and the grant's use is given back |
+| `SignalHandlers::deliver` | returns whether the node was full |
+| `GET /stats` | `busy_calls`: `told`, `untold`, `heard`, `refused` |
+
+**What you do.** Send a call that ended as `Busy` again after a pause, longer each time. Nothing else ends so, and the library never sends a call again for it.
+
+**Will the compiler tell me?** For a full match on `BulkError`, yes. For the new way a call can end, no.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- callee_busy_tests`.
+- **Code:** `mycelium-core/src/busy.rs`, `mycelium-core/src/signal.rs` (`deliver_to_handlers`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs`.
 
 ## 307. A full node stays full at its peers, and a group definition outlives its definer (3.0.0)
 

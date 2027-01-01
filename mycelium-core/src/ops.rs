@@ -28,21 +28,22 @@ const NONCE_STREAM: &str = "nonce";
 const SHED_STREAM: &str = "shed";
 
 /// Checks the boundary and opacity gate, then delivers `signal` locally.
-/// `combined_fill` is `max(handler_fill, shard_fill)` — pre-computed by the caller.
+/// `combined_fill` is `max(handler_fill, shard_fill)` — pre-computed by the caller. Whether it was admitted, and whether every receiver was full
+/// ([`SignalHandlers::deliver`]).
 fn deliver_locally(
     signal_boundary: &RwLock<Boundary>,
     signal_handlers: &SignalHandlers,
     signal: &Signal,
     combined_fill: f32,
     sink: Option<&crate::decision::DecisionSink>,
-) -> bool {
+) -> (bool, bool) {
     if !signal_boundary.read().admits(&signal.scope) {
         // `signal.admission`, refusals only (plan I7): the admitted path is the hot path and records
         // nothing; a refusal is rare and is what a reader asks about.
         if let Some(s) = sink {
             let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Refusal, "scope_not_admitted", combined_fill));
         }
-        return false;
+        return (false, false);
     }
     let admit = match &signal.scope {
         SignalScope::Individual(_) => true,
@@ -60,15 +61,16 @@ fn deliver_locally(
         _ if crate::signal::never_shed(&signal.kind) => true,
         _ => combined_fill == 0.0 || crate::sim_seam::rng_f32(SHED_STREAM) >= combined_fill,
     };
+    let mut full = false;
     if admit {
-        signal_handlers.deliver(signal);
+        full = signal_handlers.deliver(signal);
     } else {
         signal_handlers.count_drop(&signal.kind, crate::signal::SignalDropDoor::ShedLocal);
         if let Some(s) = sink {
             let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
         }
     }
-    admit
+    (admit, full)
 }
 
 /// Local delivery for every emitter, as the receive path delivers (`connection.rs`, the `Signal` arm): a signal the reply
@@ -85,7 +87,9 @@ fn deliver_here(ctx: &CoreCtx, sig: &Signal, claimed: bool) {
     } else {
         let handler_fill = ctx.signal_handlers.fill_ratio(&sig.kind);
         let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, sig, combined, ctx.decision_sink())
+        let (admitted, full) = deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, sig, combined, ctx.decision_sink());
+        if full { crate::busy::refuse_own(ctx, sig); }
+        admitted
     };
     if !admitted {
         return;

@@ -966,6 +966,10 @@ mod request_room_tests;
 #[cfg(test)]
 mod restarted_peer_tests;
 
+/// A node that is full tells the callers of what it did not run.
+#[cfg(test)]
+mod callee_busy_tests;
+
 /// A call in more than one copy is run by the process it names.
 #[cfg(test)]
 mod process_name_tests;

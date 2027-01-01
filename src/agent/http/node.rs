@@ -381,6 +381,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // Calls that name a process (`mycelium_core::process`).
     let (names, n) = (&ctx.agent_ctx.names, |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed));
     body["process_names"] = json!({ "refused": n(&names.refused), "turned_away": n(&names.turned_away), "asked": n(&names.asked), "records_refused": n(&names.records_refused) });
+    // Calls not run because their callee was full (`mycelium_core::busy`).
+    let busy = &ctx.agent_ctx.busy;
+    body["busy_calls"] = json!({ "told": n(&busy.told), "untold": n(&busy.untold), "heard": n(&busy.heard), "refused": n(&busy.refused) });
     // Identity-and-lifecycle I1: client signatures' `cn`s dropped as replays, and new instances refused at the cap.
     #[cfg(feature = "tls")]
     {
