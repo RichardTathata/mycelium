@@ -1,9 +1,11 @@
 # The roles of a companion's stores
 
-↑ [companions](companions.md) · sibling: [item-ledger](item-ledger.md), the ids, pages and log it stands on
+↑ [companions](companions.md) · siblings: [item-ledger](item-ledger.md), the ids, pages and log it stands on ·
+[item-ledger-driver](item-ledger-driver.md), what runs it
 
 Code: `src/item_ledger/role/`; the rules are in the doc of `Machine`. The design's model is `mycelium-model/src/store.rs`, and
-the machine is held to it by `mycelium-model/src/world.rs`. **No driver and no companion uses it yet.**
+the machine is held to it by `mycelium-model/src/world.rs`. [The driver](item-ledger-driver.md) runs it on a node. **No companion
+uses it yet.**
 
 ## The idea
 
@@ -59,8 +61,11 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   sight that may know more. An empty one whose log refuses leaves the role to whoever holds something, also if that one's log
   refuses too: it can keep nothing of what it is given.
 - **What is below the highest term heard of a node is late, and is refused.** A replayed message of an earlier life would hide what
-  the present one holds. It is forgotten after 12 looks of silence, as a node without a log whose clock was set back draws a lower
-  term for its present life.
+  the present one holds. But a node without a log whose clock was set back draws a lower term for its present life. Its
+  advertisement tells the two apart: only a life that goes on writes it again, and from then on, a look later, it is believed. Messages
+  never count for this, however often they are repeated. Two old advertisements that arrive late in a row do look so, but only while the
+  present life misses its turn, and until it writes next.
+  Otherwise its mirror would not know it for 12 looks, and take the role beside it.
 - **What that pass costs.** Each question covers up to 4,096 entries and waits for the answer to the one before. Stores in step with
   100,000 items take 25 round trips, 4.7 MB and about 10 ms of computing: some 25 ms at 1 ms a round trip, and **1.3 s at 50 ms, plus
   the time to carry the bytes, at every restart**; ten times that with a million items. Nobody serves meanwhile. Questions of one pass
@@ -80,6 +85,15 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   other after three looks, and what a node says in a message counts as seen, if it came after its advertisement was gone. One
   that stopped says nothing more, so a clean stop is taken over as fast as before. A mirror asks its primary before it takes
   the role from one that is out of sight.
+- **One that stops says so, and asks a mirror to serve.** A primary that stops shuts its doors, sends its mirrors what they lack, then
+  every lease, and then its last message: that it leaves this life. It asks one mirror, which has taken in all of that life and to
+  which nothing is on its way, to serve; that one checks the same of its own store, and takes the role at once.
+  - **If no mirror holds everything, it asks nobody.** They wait as after a death. The node that stopped is usually back before that
+    and brings what they lack; one that opened at once would offer finished work again.
+  - One that cannot serve, as it stops too, says no, and the next is asked. **One that does not answer has no second:** it may serve by
+    now.
+  - The message is for one life. Twice it counts once, and from an earlier life not at all.
+  - A mirror that stops says nothing: nobody waits for it.
 - **A primary steps down only for a mirror to which nothing is on its way**, and tells every mirror of its leases, since another
   than the heir may take the role. A mirror that is behind drops the lease of an item that it does not hold, so the items that it
   has not been sent go along; of the others only the lease goes. One message at a time to each, three times at most; one whose log

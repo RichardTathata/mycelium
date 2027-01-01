@@ -165,6 +165,7 @@ impl Net {
                             Request::State { .. } => ("state", 0),
                             Request::Compare { ask, .. } => ("compare", ask.limits.entries),
                             Request::Values { changes, .. } => ("values", changes.len()),
+                            Request::Leaves { you, .. } => (if *you { "serve" } else { "leaves" }, 0),
                         };
                         self.sent.push((i, to, kind, entries, wait_ms));
                         self.queue.push_back((i, to, call, request, wait_ms));
@@ -882,7 +883,7 @@ fn a_slow_link_gets_smaller_pages_and_the_pass_ends() {
     net.carries = Box::new(|_, _, r| match r {
         Request::Compare { ask, .. } => ask.limits.entries <= 10,
         Request::Values { changes, .. } => changes.len() <= 10,
-        Request::State { .. } => true,
+        Request::State { .. } | Request::Leaves { .. } => true,
     });
     net.drain(); // the primary's list gets through as well
     assert!(net.equal(), "{} of 200", net.nodes[1].ledger.live_len());
@@ -2695,16 +2696,264 @@ fn a_late_message_of_an_earlier_life_changes_nothing() {
     assert_eq!((net.stands()[0], net.nodes[0].ledger.body(at).is_none()), (Serving, true));
 }
 
-/// A node without a log comes back with its clock set back, so its new term is a lower one. It is not refused for ever.
+/// A node without a log comes back with its clock set back, so its new term is a lower one. A message with it is refused, as one of an
+/// earlier life would be. But it writes its advertisement again, and that no life does that is over: from then on it is believed.
 #[test]
-fn a_node_whose_clock_was_set_back_is_heard_again() {
+fn a_node_whose_clock_was_set_back_is_believed_once_it_writes_again() {
     let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
     net.run(4);
     let lower = Claim { term: Some(Term::for_test(1, None, 1)), ..net.here(1, |m, h| m.claim(h)) };
-    net.says.insert(1, lower);
+    net.says.insert(1, lower.clone());
     net.carries = Box::new(|_, _, _| false);
-    net.run(2);
+    net.run(1);
     assert_eq!(net.nodes[0].machine.sees().len(), 0, "an old one, for all it knows");
-    net.run(SILENT_LOOKS as usize + 1);
+    net.run(1);
     assert_eq!(net.nodes[0].machine.sees().len(), 1);
+    // and its messages count too
+    let from = net.nodes[1].id.clone();
+    net.step(0, Input::Request { token: 999, from, request: Request::State { claim: Claim { held: 77, ..lower }, list: false } });
+    assert_eq!(net.nodes[0].machine.sees()[0].1.held, 77);
+    // one that is there and is not written again stays refused, until the higher one is forgotten
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(4);
+    let lower = Claim { term: Some(Term::for_test(1, None, 1)), ..net.here(1, |m, h| m.claim(h)) };
+    let id = net.nodes[1].id.clone();
+    for look in 1..=SILENT_LOOKS + 1 {
+        net.now += LOOK;
+        net.step(0, Input::Look(Look { others: vec![(id.clone(), lower.clone(), 7)], heard: true, alone: false, settle_ms: 2 * LOOK, sees_itself: true }));
+        net.queue.clear();
+        assert_eq!(net.nodes[0].machine.sees().len(), usize::from(look > SILENT_LOOKS), "look {look}");
+    }
+}
+
+/// What tells a life that goes on from one that is over is its advertisement, written again: never a message. Old messages may be
+/// repeated as often as anybody likes.
+#[test]
+fn old_messages_in_a_row_are_no_life_that_goes_on() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(4);
+    let (from, present) = (net.nodes[0].id.clone(), net.nodes[0].ids.term());
+    for held in 1..=5 {
+        let old = Claim { stand: Filling, term: Some(Term::for_test(1, None, 1)), held, ..net.here(0, |m, h| m.claim(h)) };
+        net.step(1, Input::Request { token: 900 + held, from: from.clone(), request: Request::State { claim: old, list: false } });
+        let sees = net.nodes[1].machine.sees();
+        assert_eq!((sees[0].1.stand, sees[0].1.term), (Serving, Some(present)), "message {held}");
+        net.run(1);
+    }
+    assert_eq!((net.stands(), net.status(1).follows), (vec![Serving, Mirrors], Some(from)));
+}
+
+/// Two advertisements of a life that is over arrive late, one after the other, and the second looks like that life writing again.
+/// Beside the present life, which writes at each look, they change nothing. Where that one misses its turn they are believed, until
+/// it writes: at that very look its higher term counts again.
+#[test]
+fn old_advertisements_in_a_row_deceive_until_the_present_life_writes() {
+    for (misses, deceived) in [(false, vec![false; 5]), (true, vec![false, false, true, false, false])] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(4);
+        let (other, me) = (net.nodes[0].id.clone(), net.nodes[1].id.clone());
+        let (now, term) = (net.here(0, |m, h| m.claim(h)), net.nodes[1].ids.term());
+        let old = Claim { stand: Filling, term: Some(Term::for_test(1, None, 1)), ..now.clone() };
+        let mut sight = Sight::new(me.clone(), LOOK);
+        let mut seen = Vec::new();
+        for look in 0..5u64 {
+            net.now += LOOK;
+            // the present life misses its turn at the second look and the third
+            let stamp = if misses && (1..=2).contains(&look) { 1_000 } else { 1_000 + look };
+            let mut adverts = vec![Advert { node: me.clone(), stamp: look, claim: net.here(1, |m, h| m.claim(h)) }, Advert { node: other.clone(), stamp, claim: now.clone() }];
+            if look >= 1 {
+                adverts.push(Advert { node: other.clone(), stamp: 10 + look.min(2), claim: old.clone() });
+            }
+            let input = sight.look(adverts, Some(term), false, 2 * LOOK, net.now);
+            net.step(1, Input::Look(input));
+            net.queue.clear();
+            seen.push(net.nodes[1].machine.sees().iter().any(|(n, c)| *n == other && c.term == old.term));
+        }
+        assert_eq!(seen, deceived, "the present life misses its turn: {misses}");
+    }
+}
+
+// ── a store that stops ──
+
+/// A primary and two mirrors that hold the same.
+fn three() -> Net {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    for _ in 0..5 {
+        net.put(0, 1);
+    }
+    net.run(5);
+    assert!(net.equal() && net.stands() == [Serving, Mirrors, Mirrors]);
+    net
+}
+
+/// The best mirror serves without a look, with the lease that runs and without what was finished last; the other follows it.
+#[test]
+fn a_primary_that_stops_hands_the_role_over_in_messages() {
+    let mut net = three();
+    let items: Vec<ItemRef> = net.nodes[0].ledger.live().map(|(t, _)| t.at).collect();
+    net.grant(0, items[0], 900_000);
+    net.finish(0, items[1]);
+    let before = net.now;
+    net.step(0, Input::Stop);
+    net.drain();
+    assert!(net.nodes[0].machine.has_left());
+    let mut stands = net.stands()[1..].to_vec();
+    stands.sort_by_key(|s| *s != Serving);
+    assert_eq!((stands, net.now - before), (vec![Serving, Mirrors], 0));
+    let heir = net.stands().iter().rposition(|s| *s == Serving).unwrap();
+    assert!(net.nodes[heir].leases.0.contains_key(&items[0]) && net.nodes[heir].ledger.body(items[1]).is_none());
+    let (heir, other) = (net.nodes[heir].id.clone(), 3 - heir);
+    assert_eq!((net.status(other).follows, net.nodes[other].leases.0.contains_key(&items[0])), (Some(heir), true));
+    // its advertisement is still about for a look, and misleads nobody
+    net.look(1);
+    net.look(2);
+    net.drain();
+    assert_eq!(net.stands()[1..].iter().filter(|s| **s == Serving).count(), 1);
+}
+
+/// Something that was finished got to neither mirror. Then nobody is asked, and they wait as after a death: it may be back.
+#[test]
+fn one_that_stops_asks_nobody_who_lacks_something() {
+    let mut net = three();
+    net.carries = Box::new(|_, _, r| !matches!(r, Request::Values { changes, .. } if !changes.is_empty()));
+    let at = net.nodes[0].ledger.live().next().unwrap().0.at;
+    net.finish(0, at);
+    net.step(0, Input::Stop);
+    for _ in 0..4 {
+        net.drain();
+        net.now += STOP_WAITS_MS;
+        net.look(0);
+    }
+    net.drain();
+    assert!(net.nodes[0].machine.has_left());
+    assert_eq!(net.sent.iter().filter(|s| s.2 == "serve").count(), 0);
+    net.nodes[0].gone = true;
+    net.run(1);
+    assert_eq!(net.stands()[1..], [Mirrors, Mirrors]);
+    net.run(4);
+    assert_eq!(net.stands()[1..].iter().filter(|s| **s == Serving).count(), 1);
+}
+
+/// The one that is asked first stops too: it says no, and the other one is asked.
+#[test]
+fn an_heir_that_stops_itself_says_no() {
+    for stops in [1, 2] {
+        let mut net = three();
+        net.step(stops, Input::Stop);
+        net.drain();
+        assert!(net.nodes[stops].machine.has_left(), "a mirror has nothing to say");
+        net.step(0, Input::Stop);
+        net.drain();
+        assert_eq!((net.stands()[stops], net.stands()[3 - stops]), (Mirrors, Serving));
+    }
+    // both mirrors stop: nobody serves, and nothing goes on for ever
+    let mut net = three();
+    for i in [1, 2, 0] {
+        net.step(i, Input::Stop);
+    }
+    net.drain();
+    net.run(5);
+    assert_eq!((net.stands(), net.nodes[0].machine.has_left()), (vec![Serving, Mirrors, Mirrors], true));
+}
+
+/// It is told to stop while it fills, and then the last answer comes. It does not open for the moment that it is still there.
+#[test]
+fn one_that_stops_while_it_fills_does_not_open() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    net.reopen(0, Part::Primary, None, |_| {});
+    let term = net.nodes[0].ids.term();
+    net.now += LOOK;
+    net.look(0);
+    while !net.queue.iter().any(|q| q.0 == 0 && matches!(q.3, Request::State { .. })) || claim(&net, 1).ended != Some(term) {
+        assert!(deliver(&mut net, |_, _| true), "{:?}", net.stands());
+    }
+    assert_eq!(net.stands()[0], Filling);
+    net.step(0, Input::Stop);
+    net.drain();
+    net.run(3);
+    assert!(net.nodes[0].machine.has_left() && net.stands()[0] == Filling);
+    net.nodes[0].gone = true;
+    net.run(6);
+    assert_eq!(net.stands()[1], Serving);
+}
+
+/// Whether one that does not answer serves by now, nobody knows. No other is asked, or there might be two.
+#[test]
+fn an_heir_that_does_not_answer_has_no_second() {
+    let mut net = three();
+    net.carries = Box::new(|_, _, r| !matches!(r, Request::Leaves { you: true, .. }));
+    net.step(0, Input::Stop);
+    net.drain();
+    assert_eq!(net.sent.iter().filter(|s| s.2 == "serve").count(), 1);
+    assert!(net.nodes[0].machine.has_left() && net.stands()[1..] == [Mirrors, Mirrors]);
+    net.nodes[0].gone = true;
+    net.run(5);
+    assert_eq!(net.stands()[1..].iter().filter(|s| **s == Serving).count(), 1, "as after a death");
+}
+
+/// The last message comes twice, and once more when that node is back in another life.
+#[test]
+fn the_last_message_counts_once_and_for_its_life() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(4);
+    let (old, from) = (net.nodes[0].ids.term(), net.nodes[0].id.clone());
+    let leaves = || Request::Leaves { of: old, you: true };
+    for token in [901, 902] {
+        let answer = net.step(1, Input::Request { token, from: from.clone(), request: leaves() }).pop();
+        assert!(matches!(answer, Some(Reply::State { .. })), "{answer:?}");
+    }
+    assert_eq!((net.stands()[1], net.status(1).counters.promoted), (Serving, 1));
+    // the other one is back, takes over from this one, and this one follows it
+    net.reopen(0, Part::Primary, None, |_| {});
+    net.run(4);
+    net.nodes[1].gone = true;
+    net.run(10);
+    net.reopen(1, Part::Mirror, None, |_| {});
+    net.nodes[1].gone = false;
+    net.run(5);
+    assert_eq!(net.stands(), [Serving, Mirrors]);
+    let answer = net.step(1, Input::Request { token: 903, from, request: leaves() }).pop();
+    assert!(matches!(answer, Some(Reply::No(_))), "{answer:?}");
+    assert_eq!(net.nodes[1].machine.sees().first().map(|s| s.1.stand), Some(Serving), "the present life is in sight as before");
+    net.run(1);
+    assert_eq!((net.stands(), net.status(1).counters.promoted), (vec![Serving, Mirrors], 0));
+}
+
+/// Beside another that serves, one that stops asks nobody, though a mirror holds all of it: the mirrors follow that other one.
+#[test]
+fn of_two_that_serve_one_that_stops_asks_nobody() {
+    let mut net = three();
+    let serves = Claim { stand: Serving, follows: None, ended: None, ..claim(&net, 1) };
+    net.says.insert(1, serves);
+    net.look(0);
+    net.drain();
+    net.sent.clear();
+    net.step(0, Input::Stop);
+    net.drain();
+    let sent: Vec<&str> = net.sent.iter().map(|s| s.2).filter(|k| ["serve", "leaves"].contains(k)).collect();
+    assert_eq!((sent, net.nodes[0].machine.has_left()), (vec!["leaves", "leaves"], true));
+}
+
+/// The other mirror hears of the heir before it hears that its primary leaves, and takes its word for nothing as long as it follows
+/// that one. With the last message it follows the heir at once, which waits for it.
+#[test]
+fn a_mirror_that_hears_the_last_message_late_follows_the_heir_at_once() {
+    let mut net = three();
+    net.step(0, Input::Stop);
+    let late = net.queue.iter().position(|q| matches!(q.3, Request::Leaves { you: false, .. })).expect("one is only told");
+    let (from, to, call, request, _) = net.queue.remove(late).unwrap();
+    net.drain();
+    let heir = 3 - to;
+    assert_eq!((net.stands()[heir], net.stands()[to]), (Filling, Mirrors), "it may know more, and is waited for");
+    let who = net.nodes[from].id.clone();
+    let reply = net.step(to, Input::Request { token: call, from: who, request }).pop();
+    net.step(from, Input::Reply { call, reply });
+    net.drain();
+    assert_eq!((net.stands()[heir], net.status(to).follows), (Serving, Some(net.nodes[heir].id.clone())));
 }
