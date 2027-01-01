@@ -20,13 +20,11 @@
 //!
 //! # Why the table is derived rather than chosen
 //!
-//! The root fact is an asymmetry, and it falls out of the three-way split in
-//! [`LifecycleEvent`](super::LifecycleEvent):
+//! The root fact is an asymmetry between the two ways an appointment ends:
 //!
 //! - **Expiry is locally decidable.** `valid_until_ms` is *in the mandate*. A partitioned curator
 //!   can compute that its term has ended without reaching anyone.
-//! - **Revocation is not.** [`PermissionWithdrawn`](super::LifecycleEvent::PermissionWithdrawn)
-//!   happens at the establishing authority. A partitioned curator **cannot distinguish "still
+//! - **Revocation is not.** It happens at the establishing authority. A partitioned curator **cannot distinguish "still
 //!   mandated" from "revoked ten minutes ago"**, and no amount of local reasoning closes that gap.
 //!
 //! So the rule is: **an action may proceed while unreachable exactly when its correctness does not

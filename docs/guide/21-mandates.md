@@ -118,19 +118,16 @@ remote, and the write is refused rather than downgraded.
 
 ---
 
-## Three ways an appointment ends, recorded separately
+## Three ways an appointment ends, and where each is seen
 
-```rust
-pub enum LifecycleEvent {
-    RoleExpired { term, at_ms },
-    PermissionWithdrawn { term, by, at_ms },
-    OutstandingOperationsInvalidated { epoch, at_ms },
-}
-```
+| It ends because | Where that is seen |
+|---|---|
+| its window is over | in the mandate: `valid_until_ms`. Nobody does anything, so nothing is written |
+| its authority revoked it | in the authority's signed checkpoint, which names the term; of a grant, in the evidence journal of the node that issued it too |
+| a later epoch replaced it | at the resource, which refuses the old epoch's write (`MandateRefusal::Superseded`) |
 
-**A term that ran out is not a term that was taken away.** Folding them into one "ended" event would
-destroy the distinction an auditor most often needs, and the second carries `by` precisely because
-someone did it.
+**A term that ran out is not a term that was taken away.** A refusal says which it was, to the caller and in its
+[evidence record](../features/evidence-journal.md).
 
 ---
 

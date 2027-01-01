@@ -254,6 +254,7 @@ the notice.
 | 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 | 309 | an application that signs or checks data of its own with `GossipAgent::sign_with_identity`, `verify_signed_by`, `tls::sign_bytes` or `tls::verify_bytes` | 3.0.0 | sign with `GossipAgent::sign_app`, check with `sig::verify_app`, and sign stored data again | the compiler, for the first two; search for the `tls` ones |
 | 310 | **a node with `on_unreadable = "quarantine"` that takes part in decisions** | 3.0.0 (#1246) | leave `refuse` on a node that votes; after a quarantine retire the node and take in a new one under a new name ([§310](#310-a-node-that-set-its-files-aside-votes-no-more-300)) | no |
+| 315 | an exporter that refuses a field it does not know in an evidence record; code that names `mandate::LifecycleEvent` | 3.0.0 | let the exporter read `errors`; drop the type, nothing wrote one ([§315](#315-an-evidence-record-says-what-could-not-be-established-300)) | **Yes** for the type; **no** for the field |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -14297,3 +14298,19 @@ They are not part of `DecisionSink::dropped`.
 
 - ***Check:*** with a sink attached, a signal to a group this node is not in leaves one `signal.admission` record, `scope_not_admitted`.
 - **Code:** `mycelium-core/src/decision.rs` (`record_repeating`), `mycelium-core/src/ops.rs` (`note_not_delivered`).
+
+## 315. An evidence record says what could not be established (3.0.0)
+
+A caller whose mandate was revoked was told so, and the record of that refusal said only that the evaluator could not establish what the rule needs:
+the same as for a missing number. The record has the lines now that the caller is told ([what a record says](../features/evidence-journal.md)).
+
+| Before | Now |
+|---|---|
+| a refusal's `errors` were in the answer alone | `errors` is in the evidence record too: at most 16 lines of 256 bytes, and one that says how many were left out; characters that do not show are written as numbers |
+| an evaluator's errors were read by the caller | they are kept in the journal as well: an evaluator of yours puts no argument's value and no policy text in them |
+| `mandate::LifecycleEvent` | gone: no code wrote one. [Where each end is seen](21-mandates.md#three-ways-an-appointment-ends-and-where-each-is-seen) |
+
+A record without errors, and so every permit's, has the bytes and the hash it had before. The schema's name is unchanged, `mycelium.ae/evidence/1`, and a
+record without the field reads as one with none.
+
+- **Code:** `src/agent/action_evaluator.rs` (`AeEvidence::errors`, `for_decision`), `src/mandate.rs`.

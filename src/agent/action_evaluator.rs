@@ -9,7 +9,7 @@
 //!
 //! **What this is not.** A gateway decision is a **route-level preflight**, not enforcement at the
 //! effect (AE0 §7, posture rule 6). A process that reaches a tool without traversing this gateway
-//! is outside the guarantee, and the evidence must say so (`coverage.complete: false`). Resource-side
+//! is outside the guarantee and in no record: each record names the `enforcement_point` that wrote it. Resource-side
 //! enforcement inside the effect boundary is AE2, and it is a different, stronger claim. Nothing
 //! here is taught to Layer I: signal propagation and KV replication are untouched.
 //!
@@ -412,7 +412,8 @@ pub struct Decision {
     /// The revision of the policy that produced this decision.
     pub policy_revision: String,
     /// Policy-evaluation failures and unrecognised clauses. A non-empty list with a `Permit`
-    /// verdict is a contradiction the seam resolves to `Indeterminate`.
+    /// verdict is a contradiction the seam resolves to `Indeterminate`. The caller reads them, and the record keeps them
+    /// ([`AeEvidence::errors`]): name what is missing, and put no argument's value and no policy text in.
     pub errors: Vec<String>,
     /// The rule that permitted this action is **cancellable** (identity-and-lifecycle I4, D-2): the call may run
     /// only where its gateway's `call:` mandate is established and its work registered, so a cancel can stop it. A
@@ -1199,6 +1200,12 @@ pub struct AeEvidence {
     pub checked: Vec<String>,
     /// The evaluator's human-legible reason. Never policy text.
     pub reason: String,
+    /// **What could not be established or evaluated**, as the caller was told it ([`Decision::errors`]): that a mandate is revoked, or which
+    /// fact is missing. At most [`MAX_ERRORS`](Self::MAX_ERRORS) lines of at most [`MAX_ERROR_BYTES`](Self::MAX_ERROR_BYTES) of text, and one more that
+    /// says how many were left out; a character that does not show, or that changes how the text around it is shown, is written as its
+    /// number. Absent where there is none, and on a record written before the field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
     /// The actor's history this decision read, when it read one (post-360 row K) — scope, window and the
     /// attempts it was given, or why none could be established. Absent for a decision made on the request
     /// alone, so a record without history serialises exactly as before.
@@ -1262,6 +1269,36 @@ impl AeEvidence {
         Self::for_decision(envelope, &decision, Execution::None, "destination")
     }
 
+    /// The most lines of [`errors`](Self::errors) a record keeps.
+    pub const MAX_ERRORS: usize = 16;
+    /// The most bytes of text in one of them, without the `…` where it was cut.
+    pub const MAX_ERROR_BYTES: usize = 256;
+
+    /// `errors` as a record keeps them: a presenter's own text may be in them, and an evaluator may return any number.
+    fn errors_to_keep(errors: &[String]) -> Vec<String> {
+        let hides = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+        };
+        let line = |e: &String| {
+            let mut out = String::new();
+            for c in e.chars() {
+                let shown = if hides(c) { c.escape_unicode().to_string() } else { c.to_string() };
+                if out.len() + shown.len() > Self::MAX_ERROR_BYTES {
+                    out.push('…');
+                    break;
+                }
+                out.push_str(&shown);
+            }
+            out
+        };
+        let mut kept: Vec<String> = errors.iter().take(Self::MAX_ERRORS).map(line).collect();
+        if errors.len() > kept.len() {
+            kept.push(format!("{} more, not recorded", errors.len() - kept.len()));
+        }
+        kept
+    }
+
     /// The evidence for one decision over one envelope.
     ///
     /// `execution` is the enforcement point's own observation, because only it knows whether it
@@ -1303,6 +1340,7 @@ impl AeEvidence {
             arguments_digest: hex32(&envelope.arguments_digest),
             checked: decision.checked.clone(),
             reason: decision.reason.clone(),
+            errors: Self::errors_to_keep(&decision.errors),
             // Set by the enforcement point when the decision read a history (`with_history`).
             history: None,
             // Set by a routing enforcement point (`with_route`).
@@ -1768,7 +1806,7 @@ pub fn preflight_with_history(
         // A permit that reports evaluation errors, or that covers an operation the catalogue does
         // not bind, establishes nothing: the seam downgrades rather than trusts.
         Verdict::Permit if !decision.errors.is_empty() => {
-            let reason = format!("evaluation errors under a permit verdict: {}", decision.errors.join("; "));
+            let reason = format!("evaluation errors under a permit verdict: {}", AeEvidence::errors_to_keep(&decision.errors).join("; "));
             Err(PreflightRefusal::NotEstablished(Decision { verdict: Verdict::Indeterminate, reason, ..decision }))
         }
         Verdict::Permit if envelope.mapping.status != MappingStatus::Mapped => {
@@ -3367,6 +3405,60 @@ mod tests {
             "naming the appointment, so an operator knows which one to look at: {:?}",
             d.errors,
         );
+    }
+
+    /// **The record says why, as the caller is told.** Seen failing first: the record of a revoked appointment had the evaluator's general
+    /// reason alone, the same as that of a missing number.
+    #[test]
+    fn the_record_of_a_revoked_mandate_says_that_it_is_revoked() {
+        let env = with_mandate(MandateState::Unknown("the appointment is revoked".into()), 9);
+        let evaluator: Arc<dyn ActionEvaluator> = Arc::new(mandated_allowance());
+        let Err(refusal) = preflight(Some(&evaluator), &env, env.issued_at_ms) else { panic!("a revoked mandate permits nothing") };
+        let record = AeEvidence::for_decision(&env, refusal.decision(), Execution::None, "gateway");
+        let json = serde_json::to_value(&record).unwrap();
+        assert!(json["errors"].to_string().contains("the appointment is revoked"), "{json}");
+        assert_eq!(json["errors"], refusal.error_data()["errors"], "what the caller was told");
+        assert_eq!(serde_json::from_value::<AeEvidence>(json).unwrap(), record);
+        // A record with none has the bytes, and so the hash, that it had before the field existed.
+        let plain = AeEvidence::for_decision(&env, &Decision::permit("ok", "rev-1"), Execution::Attempted, "gateway");
+        assert!(!serde_json::to_string(&plain).unwrap().contains("\"errors\""));
+    }
+
+    /// **Nor does the reason grow with them**: the seam refuses a permit that comes with errors, and its reason quotes them. Seen failing first
+    /// at 1 MiB, the evaluator's own line whole.
+    #[test]
+    fn the_reason_that_quotes_an_evaluators_errors_is_bounded() {
+        struct Talks;
+        impl ActionEvaluator for Talks {
+            fn evaluate(&self, _: &ActionEnvelope) -> Decision { Decision::permit("ok", "rev-1").with_errors(["x".repeat(1 << 20)]) }
+        }
+        let env = envelope("oidc:idp/alice", "tools/call", "tool:post@n1");
+        let evaluator: Arc<dyn ActionEvaluator> = Arc::new(Talks);
+        let Err(refusal) = preflight(Some(&evaluator), &env, env.issued_at_ms) else { panic!("a permit with errors permits nothing") };
+        let record = AeEvidence::for_decision(&env, refusal.decision(), Execution::None, "gateway");
+        assert!(record.reason.contains("xxx…") && serde_json::to_vec(&record).unwrap().len() < 2_048, "{} bytes", record.reason.len());
+    }
+
+    /// **What a record keeps of them is bounded, and shows as it is**: a presenter's text may be in a line.
+    #[test]
+    fn the_errors_on_a_record_are_bounded_and_show_every_character() {
+        let env = envelope("oidc:idp/alice", "tools/call", "tool:post@n1");
+        let kept = |errors: Vec<String>| {
+            AeEvidence::for_decision(&env, &Decision::indeterminate("r", "rev-1").with_errors(errors), Execution::None, "gateway").errors
+        };
+        assert_eq!(kept(vec!["a\nb\u{1b}[2K\u{202e}é".into()]), ["a\\u{a}b\\u{1b}[2K\\u{202e}é"]);
+        for hidden in ['\u{ad}', '\u{61c}', '\u{180e}', '\u{feff}', '\u{e0000}', '\u{e007f}'] {
+            assert_eq!(kept(vec![format!("a{hidden}b")]), [format!("a{}b", hidden.escape_unicode())]);
+        }
+        let (most, text) = (AeEvidence::MAX_ERRORS, AeEvidence::MAX_ERROR_BYTES);
+        assert_eq!(kept(vec!["x".repeat(text)]), ["x".repeat(text)], "the whole of a line that fits");
+        for long in ["x".repeat(1 << 20), "é".repeat(1 << 19), "\0".repeat(1 << 20)] {
+            let line = kept(vec![long]).remove(0);
+            assert!(line.ends_with('…') && line.len() <= text + '…'.len_utf8(), "{}: {line}", line.len());
+        }
+        assert_eq!(kept(vec!["e".into(); most]).len(), most);
+        let many = kept(vec!["e".into(); most + 5]);
+        assert_eq!((many.len(), many.last().map(String::as_str)), (most + 1, Some("5 more, not recorded")));
     }
 
     /// An action claiming **no** mandate against a rule that needs one is likewise indeterminate —
