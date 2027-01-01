@@ -46,7 +46,7 @@ The [example index](../../examples/README.md#the-capability-matrix) lists
 [`microgrid`](../../examples/README.md#the-capability-matrix): a community microgrid's agents post and claim energy facts;
 CI runs it, and [`microgrid_viz`](../../examples/README.md#the-capability-matrix) is the browser view. That a claim goes with the role is
 `a_claim_goes_with_the_role`, in [`mycelium-blackboard/tests/board_failover.rs`](../../mycelium-blackboard/tests/board_failover.rs); crashes, lost
-logs and two primaries are in [`tests/stores.rs`](../../mycelium-blackboard/tests/stores.rs).
+logs and two primaries are in [`tests/board_stores.rs`](../../mycelium-blackboard/tests/board_stores.rs).
 
 ## What it guarantees, and what it does not
 

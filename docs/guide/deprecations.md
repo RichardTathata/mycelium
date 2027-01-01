@@ -13908,8 +13908,8 @@ only read, and that nobody will ack: `read` them with 2.x, and `post` them again
 
 - ***Check:*** before you stop 2.x, `GET /gateway/bb/depth` shows `available` 0 and `inflight` 0. After the start `is_primary()` is true on one node, and
   `is_secondary()` on the others.
-- **Code:** `mycelium-blackboard/src/` (`lib.rs`, `facts.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`. Tests: `mycelium-blackboard/tests/stores.rs`,
-  `an_id_of_another_form_is_refused_by_name`.
+- **Code:** `mycelium-blackboard/src/` (`lib.rs`, `facts.rs`, `rpc.rs`, `http.rs`), `src/item_ledger/`. Tests: `mycelium-blackboard/tests/board_stores.rs`,
+  `a_fact_id_of_another_form_is_refused_by_name`.
 
 ## 303. The KV's log and snapshot carry checksums, and 2.x files are refused (3.0.0)
 

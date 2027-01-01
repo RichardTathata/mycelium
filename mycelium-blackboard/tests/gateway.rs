@@ -161,7 +161,7 @@ async fn a_fact_is_refused_at_the_frames_limit_and_not_before() {
 /// A client of Mycelium 2.x sends a number. It is told what to send, and not that the fact is unknown; and so is one that
 /// sends the id of a fact it has only read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_id_of_another_form_is_refused_by_name() {
+async fn a_fact_id_of_another_form_is_refused_by_name() {
     let (agent, url, http) = client_gateway("forms").await;
     let long = format!("{:033x}", 1);
     let of_the_fact = format!("{:032x}", 1); // what every reader knows
