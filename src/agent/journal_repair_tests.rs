@@ -865,6 +865,32 @@ async fn appends_that_wait_together_are_synced_together_and_answered_after_it() 
     assert_eq!(held.read_back().await.len(), 6);
 }
 
+/// **The frames that a journal writes together say that they are one group**, so a hole that a power loss leaves in the first of them is cut with the rest. Found by a planted
+/// fault: with the field left at 0 each test still passed, for they laid their groups out themselves, and such a hole would have refused the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hole_in_a_group_as_the_journal_wrote_it_is_cut() {
+    let held = Held::new("group-hole").await;
+    let (path, d) = (held.j.path().to_path_buf(), held.d.clone());
+    let alone = std::fs::metadata(&path).unwrap().len() as usize;
+    let group = [held.append(vec![b'a'; 1_500]).await, held.append(vec![b'b'; 1_500]).await];
+    held.let_go();
+    for a in group {
+        a.await.unwrap().unwrap();
+    }
+    assert_eq!(held.syncs(), 2, "the two were one group");
+    let whole = std::fs::read(&path).unwrap();
+    assert_eq!(held.read_back().await.len(), 3);
+    let (holed, mut file) = (d.join("holed.journal"), whole);
+    let sector = mycelium_core::frames::SECTOR as usize;
+    let hole = alone.next_multiple_of(sector);
+    file[hole..hole + sector].fill(0);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(&holed, &file).unwrap();
+    let kept = Journal::open(&holed, "test/holed").map(|j| j.truncated_at_open);
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!(kept.unwrap(), Some(Cut { at: alone as u64, bytes: (file.len() - alone) as u64, records: 1 }));
+}
+
 /// **A group is answered after its own sync, not after the one before.** With the group's sync held, none of it is answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_append_of_a_group_is_answered_before_the_groups_sync() {
