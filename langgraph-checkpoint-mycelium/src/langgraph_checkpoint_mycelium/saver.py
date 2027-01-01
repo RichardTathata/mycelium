@@ -419,7 +419,7 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         resp = self._client.get("/gateway/kv", params={"key": key})
         resp.raise_for_status()
         data = resp.json()
-        if not data.get("found"):
+        if not data["found"]:  # an answer without the word is not the gateway's, and never "no such row"
             return None
         return base64.b64decode(data.get("value_b64", ""))
 
@@ -497,7 +497,7 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         resp = await self._aclient.get("/gateway/kv", params={"key": key})
         resp.raise_for_status()
         data = resp.json()
-        if not data.get("found"):
+        if not data["found"]:  # an answer without the word is not the gateway's, and never "no such row"
             return None
         return base64.b64decode(data.get("value_b64", ""))
 

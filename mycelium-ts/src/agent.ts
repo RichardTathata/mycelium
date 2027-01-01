@@ -397,6 +397,14 @@ export interface PendingGrant {
   [field: string]: unknown;
 }
 
+/** The value of a read, `null` where the gateway says `"found": false`. An answer without that word is not the gateway's: an error. */
+function found(route: string, answer: unknown): Buffer | null {
+  const data = answer as { found?: unknown; value_b64?: unknown } | null;
+  if (data?.found === false) return null;
+  if (data?.found === true && typeof data.value_b64 === "string") return fromb64(data.value_b64);
+  throw new Error(`GET ${route}: the answer does not say whether the key was found`);
+}
+
 /** One row of `grantsIssued`: what became of one holder's request. */
 export interface IssuedGrant {
   /** `grant/{agent}/{request}`. */
@@ -986,9 +994,7 @@ export class MyceliumAgent {
    * message naming the route that reads it.
    */
   async get(key: string): Promise<Buffer | null> {
-    // `{"found": false}` carries no `value_b64` at all; checking it against `null` threw on absence.
-    const data = await this._get("/gateway/kv", { key }, { key }) as { found?: boolean; value_b64?: string | null };
-    return data.found && typeof data.value_b64 === "string" ? fromb64(data.value_b64) : null;
+    return found("/gateway/kv", await this._get("/gateway/kv", { key }, { key }));
   }
 
   /**
@@ -1605,10 +1611,7 @@ export class MyceliumAgent {
 
   /** Read latest ballot-committed value visible to this node (local, eventually consistent). */
   async consistentGet(key: string): Promise<Buffer | null> {
-    const data = await this._get("/gateway/overlay/consistent/get", { key }, { key }) as {
-      value_b64?: string | null;
-    };
-    return typeof data.value_b64 === "string" ? fromb64(data.value_b64) : null;
+    return found("/gateway/overlay/consistent/get", await this._get("/gateway/overlay/consistent/get", { key }, { key }));
   }
 
   /**

@@ -36,3 +36,17 @@ test("a tool of an Eve agent is handed it too", async () => {
   await answer(agent as unknown as EveAgent, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"account":${BIG}}}}`);
   expect(got).toEqual({ account: BIG });
 });
+
+test("a text that looks like the writer's own mark stays a text", async () => {
+  answers('{"jsonrpc":"2.0","id":1,"result":{}}');
+  const args = { a: "\u0000bigint:5", b: "bigint:5", c: 5n, d: [-7n, "7"] };
+  await new McpClient("http://gw").callTool("t", args);
+  expect(JSON.parse(sent).params.arguments).toEqual({ a: "\u0000bigint:5", b: "bigint:5", c: 5, d: [-7, "7"] });
+});
+
+test("an answer that does not say whether a key was found is an error, and never an absent key", async () => {
+  answers('{"status":"a proxy\'s own page"}');
+  const agent = new MyceliumAgent("gw");
+  await expect(agent.get("k")).rejects.toThrow("does not say");
+  await expect(agent.consistentGet("k")).rejects.toThrow("does not say");
+});

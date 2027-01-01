@@ -64,12 +64,14 @@ export async function readJson(resp: Response): Promise<unknown> {
   return parseLossless(await resp.text());
 }
 
-const BIGINT_MARK = "\u0000bigint:";
-
 /** `JSON.stringify` that writes a `bigint` as a bare JSON integer, exactly. */
 export function stringifyLossless(value: unknown): string {
-  const text = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? BIGINT_MARK + v.toString() : v));
-  return text.replace(/"\\u0000bigint:(-?\d+)"/g, "$1");
+  // The mark is one that stands nowhere in `value`, so that no text in it is taken for a number.
+  const rest = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? 0 : v)) ?? "";
+  let mark = "bigint:";
+  while (rest.includes(mark)) mark = `x${mark}`;
+  const text = JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? mark + v.toString() : v));
+  return text.replace(new RegExp(`"${mark}(-?\\d+)"`, "g"), "$1");
 }
 
 /** A 64-bit value as the SDK receives it — a safe number or a decimal string — as a `bigint`. */

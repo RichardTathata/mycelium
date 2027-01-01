@@ -42,7 +42,8 @@ Requires Python ≥ 3.10 and a running Mycelium node whose gateway mounts the
 
 ## Reaching the gateway
 
-`MyceliumCheckpointSaver(host, port, *, timeout=30.0, serde=None, token=None, scheme="http", ca_file=None)`.
+`MyceliumCheckpointSaver(host, port, *, timeout=30.0, serde=None, token=None, scheme="http", ca_file=None,
+require_on_disk=False, on_receipt=None)`. The last two are [about a write's receipt](#what-a-writes-receipt-names).
 
 A token-protected gateway (`gateway_auth_token`, scoped tokens or OIDC — every `/gateway/*` route
 answers 401 without a bearer) is reached with `token=`, sent as `Authorization: Bearer` on both the

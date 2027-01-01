@@ -1405,7 +1405,7 @@ class MyceliumAgent:
             _raise_if_protected(resp, key=key)
             resp.raise_for_status()
             data = resp.json()
-            if not data.get("found"):
+            if not data["found"]:  # an answer without the word is not the gateway's, and never "no such key"
                 return None
             return base64.b64decode(data.get("value_b64", ""))
 
@@ -2077,7 +2077,7 @@ class MyceliumAgent:
             resp = c.get("/gateway/overlay/consistent/get", params={"key": key})
             _raise_if_protected(resp, key=key)
             data = resp.raise_for_status().json()
-        if data.get("found"):
+        if data["found"]:
             return base64.b64decode(data["value_b64"])
         return None
 
