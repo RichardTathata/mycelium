@@ -177,6 +177,9 @@ test('a step link finds its player by the fragment, whether its href is relative
   // What the theme leaves in the DOM under instant navigation: the same link, made absolute.
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/#microgrid-flow', page), 'microgrid-flow');
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/', page), '');
+  // The same page under its other name.
+  assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/index.html#microgrid-flow', page), 'microgrid-flow');
+  assert.equal(stepLinkTarget('#microgrid-flow', page + 'index.html'), 'microgrid-flow');
   // A step link to another page navigates there; it does not jump this page's player of the same id.
   assert.equal(stepLinkTarget('../other/#microgrid-flow', page), '');
   assert.equal(stepLinkTarget('https://elsewhere.org/mycelium/examples/microgrid/#microgrid-flow', page), '');

@@ -353,9 +353,11 @@ export class FlowPlayer {
 //        data-flow-lead="recorded"                            (which leads when both load; default authored)
 //        data-flow-label="…"></div>
 // A recording that is missing or refused leaves the authored scene leading, with the reason shown; when
-// both load, a switch shows the other. Each step's text alternative is a visible ordered list.
+// both load, a switch shows the other. The current step's text is the caption, visible and announced politely; every
+// step's text is an ordered list in a "Text description" disclosure, closed while motion is allowed and open under
+// prefers-reduced-motion. A reader who opens or closes it keeps that choice.
 
-const REPLAY_GUIDE = 'https://github.com/RichardTathata/mycelium/blob/main/docs/guide/19-replay-and-simulation.md';
+const REPLAY_GUIDE = new URL('guide/19-replay-and-simulation/', SITE_ROOT).href;
 const PAUSE_KEY = 'mycelium-flow-paused';
 const remembered = () => { try { return localStorage.getItem(PAUSE_KEY) === '1'; } catch (e) { return false; } };
 const remember = (paused) => { try { if (paused) localStorage.setItem(PAUSE_KEY, '1'); else localStorage.removeItem(PAUSE_KEY); } catch (e) { /* convenience only */ } };
@@ -435,7 +437,12 @@ export class ScenePlayer {
     this.rail = el('div', { class: 'flow-player__steps', role: 'group', 'aria-label': 'Jump to a step' });
     this.caption = el('p', { class: 'flow-player__caption', 'aria-live': 'polite' });
     this.alts = el('ol', { class: 'flow-player__alts', 'aria-label': 'What happens at each step' });
-    r.append(bar, this.rail, this.caption, this.alts);
+    this.text = el('details', { class: 'flow-player__text' });
+    const summary = el('summary', {}, 'Text description');
+    summary.addEventListener('click', () => { this.textChosen = true; });
+    this.text.open = this.reduced.matches;
+    this.text.append(summary, this.alts);
+    r.append(bar, this.rail, this.caption, this.text);
 
     this.btnBack.addEventListener('click', () => this.stepBy(-1));
     this.btnFwd.addEventListener('click', () => this.stepBy(1));
@@ -445,7 +452,10 @@ export class ScenePlayer {
     r.addEventListener('keydown', (e) => this.onKey(e));
     this.resize = new ResizeObserver(() => this.paint());
     this.resize.observe(this.stage);
-    this.reduced.addEventListener('change', () => { this.pause(false); this.paint(); });
+    this.reduced.addEventListener('change', () => {
+      if (!this.textChosen) this.text.open = this.reduced.matches;
+      this.pause(false); this.paint();
+    });
   }
 
   /** Show source i (recorded or authored), from its first step. */
@@ -580,7 +590,12 @@ export class ScenePlayer {
     if (this.playing && !this.reduced.matches) {
       if (this.lastNow !== null) this.tl.seek(this.tl.t + (now - this.lastNow) * this.speed);
       this.lastNow = now;
-      this.paint();
+      try { this.paint(); } catch (e) {
+        // The static figure comes back when a later frame cannot be drawn.
+        this.root.classList.remove('flow-player--painted');
+        showMissing(this.root, `The renderer failed at ${Math.round(this.tl.t)} ms: ${e.message}.`, 'Scene not drawn.');
+        throw e;
+      }
       if (this.tl.t >= this.tl.duration) this.pause(false);
     }
     requestAnimationFrame((n) => this.tick(n));
@@ -688,7 +703,8 @@ export function stepLinkTarget(href, base) {
   try {
     const to = new URL(href, base), here = new URL(base);
     // A link to another page is left to navigate: only a link to this page names a player here.
-    if (to.origin !== here.origin || to.pathname !== here.pathname) return '';
+    const page = (u) => u.origin + u.pathname.replace(/index\.html$/, '');
+    if (page(to) !== page(here)) return '';
     return decodeURIComponent(to.hash.slice(1));
   } catch (e) { return ''; }
 }
