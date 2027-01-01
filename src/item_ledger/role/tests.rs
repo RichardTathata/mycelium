@@ -803,6 +803,35 @@ fn beside_a_damaged_store_one_that_lost_nothing_takes_the_role() {
     }
 }
 
+/// The damaged one is gone again before it has brought what it has left. The whole one waits for it to the limit, and names it when it
+/// serves: once it is out of sight nothing else would say that items may be missing.
+#[test]
+fn a_damaged_store_that_is_gone_before_it_gave_what_it_had_is_waited_for_and_named() {
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, _| {});
+    net.run(5);
+    net.put(0, 2);
+    net.run(2);
+    net.queue.clear();
+    net.reopen(0, Part::Primary, Some("damaged-0000000000000003"), |_| {});
+    net.reopen(1, Part::Mirror, None, |_| {});
+    net.carries = Box::new(|_, _, _| false); // it is seen, and nothing it says comes
+    for _ in 0..40 {
+        if net.stands()[1] == Filling {
+            break;
+        }
+        net.run(1);
+    }
+    assert_eq!(net.stands(), [Filling, Filling]);
+    net.nodes[0].gone = true;
+    net.run(4);
+    assert_eq!(net.stands()[1], Filling);
+    let at = net.nodes[0].id.clone();
+    assert_eq!(net.status(1).waiting_for, std::slice::from_ref(&at));
+    net.run(40);
+    assert_eq!(net.stands()[1], Serving);
+    assert!(net.nodes[1].warned.contains(&Warning::FillLimit { missing: vec![at] }), "{:?}", net.nodes[1].warned);
+}
+
 /// The mirror had everything to the last that it heard, and has not restarted.
 #[test]
 fn a_mirror_that_knew_the_damaged_store_whole_serves_at_once_and_misses_nothing() {
