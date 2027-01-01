@@ -56,9 +56,9 @@ cargo run -p mycelium-sim --example replay_a_bundle
 <!-- output: examples::replay_a_bundle -->
 ```text
 recorded  4 decisions: bread: collect, vegetables: collect, tins: collect
-kept      build.json, choices.trace, config.json, witness.json
+kept      build.json, choices.trace, config.json, initial, inputs, witness.json
 again     the same 4 decisions, from the folder: no clock was read
-a mistake the first decision that differs is number 2, the line about the vegetables
+a mistake the first decision that differs is number 3, the line about the vegetables
 mended    the same folder plays through again
 
 replay_a_bundle: PASS
@@ -67,7 +67,7 @@ replay_a_bundle: PASS
 ## What this run shows, and what it does not
 
 **What it asserts.** The program stops with an error unless the replay uses every recorded decision and comes to the same
-answer, the code with the mistake departs at decision number 2 (they are counted from 0), and the mended code plays through.
+answer, the code with the mistake departs at decision number 3, and the mended code plays through.
 
 **What is a stand-in.** The clock of that evening is a number in the program, and the log is not written to a disk. The round
 is one function, not a node.
