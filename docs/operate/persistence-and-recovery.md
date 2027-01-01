@@ -103,7 +103,8 @@ A power cut alone does not do this. Either every node has the wrong key, or the 
 2. Read which file each node names. If it is only `wal.bin`, its snapshot is whole, and only the time since then is missing.
 3. Take the node with the newest whole `snapshot.bin`. Set `quarantine` on that one and start it. If no node has one, restore a
    backup there. Not on a node that votes, for the reason above: if a whole
-   [fixed group of voters](../develop/agreeing.md#fix-who-may-vote) is in this state, nothing here brings the group back.
+   [fixed group of voters](../develop/agreeing.md#fix-who-may-vote) is in this state, that group decides nothing more, and you make a
+   new one. The shared state is another matter: it comes back in these four steps.
 4. Look at what it knows. Then start the others one by one, in the same way, while it runs. Take the setting out again.
 
 ### Back up
