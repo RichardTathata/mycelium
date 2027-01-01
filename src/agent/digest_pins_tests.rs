@@ -1,10 +1,11 @@
-//! **Every digest this crate writes, sends or compares stays byte for byte what it is**, whatever version of `sha2` computes it. A new
-//! value here is a change of a stored, signed or published format, never a detail of an update.
+//! **A digest this crate writes, signs or sends stays byte for byte what it is**, whatever version of `sha2` computes it. A new value here is a
+//! change of a stored, signed or published format, never a detail of an update. An electorate's carry set is pinned beside its code
+//! (`migration.rs`). Not pinned: the id of a grant's use, which holds a clock, and the configuration's digest, which changes with every new field.
 //!
 //! The values were taken with `sha2` 0.10.9. The plain vectors are Python's `hashlib`, so they stand on no library of ours. Digests that are
 //! a plain SHA-256 of bytes the caller holds (the journal's hashes, a value's, a consent key's id) rest on those vectors.
 
-use crate::agent::{action_evaluator, audit, call_journal, causal, client_sig, declared_authority, electorate, exchanged_token, exposure, fleet_history, split_decision, tasks, transparency};
+use crate::agent::{action_evaluator, audit, call_journal, causal, client_sig, declared_authority, electorate, exchanged_token, exposure, fleet_history, gateway_authority, split_decision, tasks, transparency};
 use crate::mandate::{Mandate, PrincipalId, TermId};
 use crate::node_id::NodeId;
 use bytes::Bytes;
@@ -64,6 +65,9 @@ fn every_digest_with_a_layout_of_its_own_is_pinned() {
     let leaves = [transparency::leaf_hash(b"a"), transparency::leaf_hash(b"b"), transparency::leaf_hash(b"c")];
     let consent = crate::dev_consent::Store::at(std::env::temp_dir(), "fleet", "dev").unwrap().key_path();
     let (b, m) = (node(7001), node(7002));
+    // The signature of the vector `mandate__grant.json`: the tag is a digest of its text.
+    let signature = mycelium_core::sig::Signature::from_base64("AbtB8BS+AlQhtLksB+LMX4hpp1deYyUgsvizUVLzGtfYtdIchFlW03tZk6tajeVDh3ie65Ot522dTTC0kwsBItjFeMSmyT3nAQ==").unwrap();
+    let tag = gateway_authority::CallTag::of(&crate::mandate::grant::SignedMandateGrant { mandate: mandate.clone(), signature });
     let got = [
         ("arguments_digest", hex(client_sig::client_arguments_digest(&json)), "d5ad7acc1f022c22e833884ccac6eb7c40d1e1f5adc9a8335b3fa8c414a8c101"),
         ("arguments_digest, its canonical bytes", hex(action_evaluator::arguments_digest(br#"{"text":"dispatch"}"#)), "719121f66b67e12629032511ad5cff8f9b541591eed0fffbe645b9f5e14a7a23"),
@@ -87,6 +91,7 @@ fn every_digest_with_a_layout_of_its_own_is_pinned() {
         ("an item's fingerprint", hex(crate::item_ledger::Fingerprint::of(&[b"stage", b"key", b"payload"]).0), "735da747f672a375b7c46245fbac790e"),
         ("a knowledge record's id", hex(knowledge.id().digest), "485236a1a9914637b71b557c3a3bc156bd553e4355b05138a5893d81978b4c09"),
         ("a knowledge head", hex(head.digest()), "7865b88e1d5123b3c4b24ede2617222f618b6ad8311bf20fba7c4c227ff6a807"),
+        ("a call's revocation key", tag.to_hex(), "1f111226a981af24d24fcc789f5b4f1f"),
         ("a mandate", hex(mandate.digest()), "ae67628789b62e552e57e125452c6943378a8d4570b98850da320ed51a277002"),
         ("a consent key's file", consent.file_name().unwrap().to_string_lossy().into_owned(), "consent+fleet+dev+a9fbc5206dc6731b.v3.key.p8"),
     ];

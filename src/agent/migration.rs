@@ -429,6 +429,21 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
 }
 
 #[cfg(test)]
+mod carry_set_pin_tests {
+    use super::*;
+
+    /// The completion of a carry names this digest, and a member compares it with its own: a new value is a change of format. Taken with
+    /// `sha2` 0.10.9, and the same by Python's `hashlib` from the layout.
+    #[test]
+    fn the_digest_of_a_carry_set_is_pinned() {
+        let best = |ballot| Highest { ballot, digest: [1; 32], value: None, is_envelope: false, above: 0, tagged: false };
+        let set = BTreeMap::from([(Arc::from("lock/b"), best(300)), (Arc::from("lock/a"), best(7))]);
+        let hex: String = carry_set_digest(&set).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "45f24b8fadeeeecd42d9fa2b85dcdf64aacf44765ecd78bd0b9e6bb45fb13bc2");
+    }
+}
+
+#[cfg(test)]
 mod acceptance_above_tests {
     use super::acceptance_above_differs;
     use crate::consensus::{value_digest, Accepted};
