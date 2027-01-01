@@ -386,6 +386,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `delivery` they do not know as `unknown`.
 - **A federated call gives its slot back however it ends.** An egress refusal, and a caller that stopped waiting, kept it:
   after `slots_per_partner` of them, 1 say, every call to that partner's gateway was refused `NoCapacity` until a restart.
+- **A node that nobody forwards to asks for a route** (#922, `deprecations.md` §292). A seed that every node names could end up in no
+  node's forwarding set, and then received no fleet-wide signal and no consensus proposal. It asks three members now, each of which
+  forwards to it for a limited time, and says so in `inbound_route` on `GET /stats`.
 - **A first call to a node that has just joined, and one that it makes, is answered in a fleet of any size** (#1194). Past about nine nodes
   a newcomer is in no node's forwarding set until a health tick, and half of the first calls to one were lost, with no counter. A
   node's own call goes straight to its target now, over a link that closes after 2 s idle, 64 at most beside those that are closing, and only to a node it has

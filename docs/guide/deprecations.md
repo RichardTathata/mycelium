@@ -235,6 +235,7 @@ the notice.
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
 | 289 | Rust code that signs, checks or stores knowledge records, stream heads, cohort declarations or rights heads; **an application that publishes stream heads, at each rotation and start**; **an operator that signs cohort declarations, for each fleet**; **a program with a `DurableKnowledgeStore` that 2.x wrote**; a tool that signs or checks these outside Mycelium; a node that publishes a signed rights head without `[tls]` | 3.0.0 | sign with `SignedRecord::sign`, `sign_knowledge_head`, `SignedCohortDeclaration::sign`; pass `GossipAgent::fleet_id()` to each reader; move the old record journal away and have the records signed again; send `own_knowledge_heads()` again after each rotation and start; sign cohorts for the fleet's id (`mycelium tls show`) | **Yes** for Rust; **no** for the journal, which refuses to open and says why, nor for the rights head without `[tls]`, which goes out unsigned with a warning ([§289](#289-knowledge-records-cohort-declarations-and-rights-heads-are-signed-in-the-signing-envelope-300)) |
+| 292 | Rust code that builds a `SystemStats` literal; an alert on `inbound_signal_silent_rounds` | 3.0.0 (#922) | add `inbound_route_asked`, `inbound_route_helped` and `inbound_route_holds`; read them beside the alert | **Yes** for the literal; no for the alert ([§292](#292-a-node-that-nobody-forwards-to-asks-for-a-route-300)) |
 | 293 | a capability of your own whose name ends in `.store` | 3.0.0 | rename it, at its provider and its callers ([§293](#293-a-capability-name-that-ends-in-store-is-reserved-300-1176)) | no |
 | 295 | a gateway that issues grants without `[persistence]`; a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167, #1219) | give it `[persistence]`; treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 | 296 | Rust code that matches `ClientError` or builds `ClientError::Egress`, `ClientError::Transport` or `TlsRefusal::PinMismatch`; a caller of `POST /gateway/federation/call` that reads `delivery` or `error`; an alert on federated calls recorded `failed` | 3.0.0 | treat `outcome-unknown` as a call that may have run ([§296](#296-a-partners-answer-that-does-not-know-is-unknown-not-a-refusal-300)) | the three variants only |
@@ -13621,6 +13622,26 @@ from a node without `[tls]`.
   test_boundary_h_p1_issuer_binding_on_live_nodes`; `cargo run --example strict_eligibility --features tls`.
 - **Code:** `src/knowledge/issuer.rs` (`Issued`), `src/knowledge/store.rs` (`KnowledgeStore::decide`), `src/knowledge/heads.rs`,
   `src/knowledge/cohort.rs`, `src/knowledge/durable.rs`, `src/agent/knowledge_keys.rs`, `src/control/ledger.rs`.
+
+## 292. A node that nobody forwards to asks for a route (3.0.0)
+
+**What changes.** Under SWIM a seed that every node names can end up in no node's forwarding set. It then received no fleet-wide or
+group signal, consensus proposals among them, and could only report it. Now it asks: after three health ticks without a
+forwarded frame (six after it joined), when a state pull has brought something written meanwhile, it asks three members, and each forwards to it for 6
+ticks. It asks for longer when it needs the route again ([signal mesh](../features/signal-mesh.md)).
+
+**What you see.** `GET /stats` has `inbound_route`: `asked`, `helped` and `holds`. `asked` that rises while `helped` does not says
+that the members asked do not reach the node. `inbound_signal_silent_rounds` leaves out a call or a reply that its sender brought to
+the node itself, so an alert on it can fire on a node that is called and that nobody forwards to.
+
+**What it costs.** Three links for a node that nobody keeps, in an idle fleet too. A member keeps three such peers at most.
+
+**Who is affected.** Rust code that builds a `SystemStats` literal (three new fields).
+
+**Will the compiler tell me?** Yes for the literal. No for the alert.
+
+- ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.inbound_route, .inbound_signal_silent_rounds'`.
+- **Code:** `mycelium-core/src/route_ask.rs`, `src/agent/inbound_route.rs`, `src/agent/tasks.rs` (`run_health_monitor`).
 
 ## 293. A capability name that ends in `.store` is reserved (3.0.0, #1176)
 

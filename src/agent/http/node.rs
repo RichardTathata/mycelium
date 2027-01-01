@@ -296,6 +296,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["signal_handler_drops"] = json!(h.handler_drops());
         // #917: consecutive health ticks with no signal frame from a peer (this node in no forwarding set, or a quiet fleet).
         body["inbound_signal_silent_rounds"] = json!(h.inbound_silent_rounds());
+        // #922: what it did about it.
+        let asks = &ctx.agent_ctx.transport_bounds.route_asks;
+        body["inbound_route"] = json!({
+            "asked": asks.asked.load(std::sync::atomic::Ordering::Relaxed),
+            "helped": asks.helped.load(std::sync::atomic::Ordering::Relaxed),
+            "holds": asks.holds.load(std::sync::atomic::Ordering::Relaxed),
+        });
         body["signals_shed_inbound"] = json!(h.drops_at(SignalDropDoor::ShedInbound));
         body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
         body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
