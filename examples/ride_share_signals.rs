@@ -176,7 +176,7 @@ async fn tell(pantry: &GossipAgent, scope: SignalScope, message: &'static str, d
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-    panic!("nobody heard, ten times: {message}");
+    panic!("not everybody heard, in ten tries: {message}");
 }
 // ANCHOR_END: tell
 
