@@ -175,12 +175,12 @@ mod tls {
         }
     }
 
-    /// Each private key file in `dirs`, as hex: every block of it whole, its Ed25519 seed and the raw public key that
+    /// Each private key file in `dirs`, as hex: every block of it whole and its Ed25519 seed; and apart from these the raw public key that
     /// derives — the values a leaked key would print as (#767's review, L3).
-    fn key_hexes(dirs: &[&Path]) -> Vec<String> {
+    fn key_hexes(dirs: &[&Path]) -> (Vec<String>, Vec<String>) {
         use base64::Engine as _;
         use ed25519_dalek::pkcs8::DecodePrivateKey as _;
-        let mut out = Vec::new();
+        let (mut out, mut public) = (Vec::new(), Vec::new());
         for dir in dirs {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -193,19 +193,21 @@ mod tls {
                     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
                     if block.starts_with("PRIVATE KEY") {
                         let key = ed25519_dalek::SigningKey::from_pkcs8_der(&bytes).unwrap();
-                        out.extend([hex(&key.to_bytes()), hex(&key.verifying_key().to_bytes())]);
+                        out.push(hex(&key.to_bytes()));
+                        public.push(hex(&key.verifying_key().to_bytes()));
                     }
                     out.push(hex(&bytes));
                 }
             }
         }
         assert!(!out.is_empty(), "the directories hold the keys just written");
-        out
+        (out, public)
     }
 
     /// **No secrets.** A `tls` document names files and fingerprints only: no PEM block of any kind, no line of any
     /// key or certificate file written, no hex form of a key's DER, seed or raw public key, and every string a path, a
-    /// 64-hex fingerprint, or one of the names the command was given.
+    /// 64-hex fingerprint, or one of the names the command was given. **One public key may be there:** a node's, in the `public_key` of
+    /// its certificate under `tls show`, which an operator names to revoke it. No other field, no CA's or client's, and none of a key file.
     fn assert_no_secrets(doc: &Value, raw: &str, dirs: &[&Path], given: &[&str]) {
         assert!(!raw.contains("-----BEGIN") && !raw.contains("PRIVATE KEY"), "a PEM block in the output:\n{raw}");
         for dir in dirs {
@@ -220,8 +222,15 @@ mod tls {
                 }
             }
         }
-        for k in key_hexes(dirs) {
-            assert!(!raw.contains(&k), "a key's hex form is in the output: {k}");
+        let (secret, public) = key_hexes(dirs);
+        for k in secret {
+            assert!(!raw.contains(&k), "a private key's hex form is in the output: {k}");
+        }
+        let shown: Vec<&Value> = doc["files"].as_array().into_iter().flatten().collect();
+        assert!(shown.iter().all(|f| f["kind"] == "node" || f.get("public_key").is_none()), "a public key beside a node's: {raw}");
+        let named = shown.iter().filter_map(|f| f["public_key"].as_str()).fold(raw.to_string(), |raw, k| raw.replacen(&format!("\"public_key\": \"{k}\""), "", 1));
+        for k in public {
+            assert!(!named.contains(&k), "a public key's hex form is in the output: {k}");
         }
         let mut all = Vec::new();
         strings(doc, &mut all);
@@ -925,6 +934,93 @@ mod identity {
         assert_golden("identity-revocations.json", &after, vars);
         assert_eq!(refused.status.code(), Some(1));
         assert!(err(&refused).contains("Replace it first"), "{}", err(&refused));
+    }
+    /// **The emergency, walked once by what the commands print**: a key is stolen, the CA issues a new one over the same files, the node
+    /// restarts, and the old key is called stolen. `tls show` prints the name `--key` takes, `tls issue --force` prints the key it replaces, and
+    /// the file shows the new key from then on: `revoke` says that this is the one in use and sends nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stolen_key_is_replaced_and_revoked_by_what_the_commands_print() {
+        let dir = std::env::temp_dir().join(format!("mycelium-cli-stolen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ca, out) = (dir.join("ca"), dir.join("node"));
+        let (ca_dir, out_dir) = (ca.display().to_string(), out.display().to_string());
+        let (port, http) = (alloc_port(), alloc_port());
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = format!("http://127.0.0.1:{http}");
+        let run = async |args: &[&str]| {
+            let all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            tokio::task::spawn_blocking(move || mycelium().args(&all).stdin(std::process::Stdio::null()).output().unwrap()).await.unwrap()
+        };
+        let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+        let revoke = async |args: &[&str]| run(&[&["identity", "revoke", "--gateway", &base, "--token", "s3cret"], args].concat()).await;
+        let stem = id.as_str().replace([':', '.'], "_");
+        let cert = out.join(format!("{stem}.cert.pem"));
+        let start = async || {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.http_port = Some(http);
+            cfg.gateway_auth_token = Some("s3cret".into());
+            let mut tls = TlsConfig::default();
+            tls.auto_cert_dir = dir.join("state");
+            tls.ca_cert_pem = Some(ca.join("ca-cert.pem"));
+            tls.cert_pem = Some(cert.clone());
+            tls.key_pem = Some(out.join(format!("{stem}.key.pem")));
+            cfg.tls = Some(tls);
+            cfg.persistence = Some(mycelium::PersistenceConfig::new(dir.join("data")));
+            let agent = GossipAgent::new(id.clone(), cfg);
+            agent.start().await.expect("starts");
+            agent
+        };
+        let issue = ["tls", "issue", "--ca-dir", &ca_dir, "--node", id.as_str(), "--out", &out_dir];
+        // What `tls show` prints as the public key, read as a person would: the first word of that line.
+        let public = |text: &str| text.lines().find_map(|l| l.trim().strip_prefix("public key")).and_then(|l| l.split_whitespace().next()).expect("a public key").to_string();
+        assert!(run(&["tls", "ca", "--out", &ca_dir]).await.status.success());
+        assert!(run(&issue).await.status.success());
+        let cert_path = cert.display().to_string();
+        let (before, as_json) = (stdout(&run(&["tls", "show", &cert_path]).await), run(&["tls", "show", &cert_path, "--format", "json"]).await);
+        let old = public(&before);
+        let old_id = serde_json::from_str::<Value>(&stdout(&as_json)).unwrap()["files"][0]["key_id"].as_str().unwrap().to_string();
+        let agent = start().await;
+        // The new key is issued over the files; until the node restarts it signs with the stolen one.
+        let again = run(&[&issue[..], &["--force"]].concat()).await;
+        let time = ["--stolen-since", "2026-10-14T17:46:40Z"];
+        let not_restarted = revoke(&[&["--key", &old, "--yes"], &time[..]].concat()).await;
+        agent.shutdown().await;
+        let agent = start().await;
+        let new = public(&stdout(&run(&["tls", "show", &cert_path]).await));
+        let the_new_one = revoke(&[&["--key", &new, "--yes"], &time[..]].concat()).await;
+        let a_strangers = revoke(&[&["--key", &"ab".repeat(32), "--yes"], &time[..]].concat()).await;
+        let no_key = revoke(&time).await;
+        let unasked = revoke(&[&["--key", &old], &time[..]].concat()).await;
+        let list = async || stdout(&run(&["identity", "revocations", "--gateway", &base, "--token", "s3cret"]).await);
+        let none_yet = list().await;
+        // By its id, which `tls show` prints as well.
+        let said = revoke(&[&["--key", &old_id, "--yes", "--format", "json"], &time[..]].concat()).await;
+        let after = list().await;
+        let once_more: Value = serde_json::from_str(&stdout(&run(&[&issue[..], &["--force", "--format", "json"]].concat()).await)).unwrap();
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        for (what, o) in [("tls issue --force", &again), ("the key in use", &the_new_one), ("no --key", &no_key), ("unasked", &unasked)] {
+            println!("== {what}\n{}{}", stdout(o), err(o));
+        }
+
+        assert_eq!(once_more["replaced_key"].as_str(), Some(&*new));
+        assert_ne!(old, new);
+        assert!(stdout(&again).contains(&format!("it replaces the key {old}")) && stdout(&again).contains(&format!("revoke --key {old}")), "{again:?}");
+        for (what, refused, key) in [("NOT RESTARTED", &not_restarted, &old), ("THE NEW KEY", &the_new_one, &new)] {
+            let text = err(refused);
+            assert!(refused.status.code() == Some(1) && text.contains("nothing was sent") && text.contains(&format!("{key} is the key {id} signs with NOW")), "{what}: {text}");
+        }
+        for text in [err(&the_new_one), err(&a_strangers), err(&no_key)] {
+            assert!(text.contains(&old) && text.contains("replaced, and retired at") && text.contains(&new) && text.contains("IN USE NOW"), "each key of the node, and which is which: {text}");
+        }
+        assert!(err(&a_strangers).contains(&format!("is no key of {id}")), "{}", err(&a_strangers));
+        assert_eq!((a_strangers.status.code(), no_key.status.code(), unasked.status.code()), (Some(1), Some(2), Some(2)));
+        assert!(err(&unasked).contains(&format!("an EARLIER key of {id}")) && err(&unasked).contains(&format!("signs with {new} now")), "{}", err(&unasked));
+        assert!(!none_yet.contains("stolen"), "UNASKED: {none_yet}");
+        let doc: Value = serde_json::from_str(&stdout(&said)).unwrap_or_else(|e| panic!("{e}: {}", err(&said)));
+        assert_eq!((doc["node"].as_str(), doc["revoked_key"].as_str()), (Some(id.as_str()), Some(&*old)), "by its id: the same key");
+        assert!(after.lines().any(|l| l.contains(&old) && l.contains("stolen since 2026-10-14T17:46:40Z")), "{after}");
     }
     /// **An authority, from its key to a member removed**: made and used offline, listed at a node, its file read by a person, carried
     /// in by any member, and its key replaced from the list of what it signed. A node takes no file whose text was changed.

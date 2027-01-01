@@ -42,6 +42,10 @@ pub struct Shown {
     /// file, the one key's for a client or consent certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// A node's Ed25519 public key, 64 hex digits, from its certificate: what a revocation names, and `mycelium identity revoke --key` takes.
+    /// Never read from a key file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
     /// A node's certificate: `valid` when the CA in the same directory endorsed its key, `unchecked` when that CA is not here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endorsement: Option<&'static str>,
@@ -102,6 +106,7 @@ impl Shown {
         }));
         line("generation", self.generation.map(|g| g.to_string()));
         line("key id", self.key_id.clone());
+        line("public key", self.public_key.as_ref().map(|k| format!("{k} (for `mycelium identity revoke --key`)")));
         line("certified", self.first_issued_ms.map(|ms| format!("first {}", tls::utc(ms))));
         line("endorsed", self.endorsement.map(|e| if e == "valid" { "by the CA here".into() } else { "yes; not checked, its CA is not here".into() }));
         line("replaced", self.replaced.then(|| "the issue list here holds a newer key for this name".into()));
@@ -200,6 +205,10 @@ fn show_bytes(path: &Path, bytes: &[u8], beside: &Beside, now_ms: u64) -> Vec<Sh
         .collect()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn key(path: &Path, bytes: &[u8]) -> Shown {
     match PairKey::parse(bytes) {
         Ok(key) => Shown { key_id: Some(key.secret().public().id().to_string()), ..Shown::new(path, "key") },
@@ -247,7 +256,7 @@ fn certificate(path: &Path, der: &[u8], record: Option<&[u8]>, beside: &Beside, 
         shown.key_id = id(Suite::Ed25519, &cert.key);
         let nodes: Vec<&str> = cert.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://")).collect();
         if !nodes.is_empty() {
-            (shown.kind, shown.names) = ("node", Some(nodes.join(", ")));
+            (shown.kind, shown.names, shown.public_key) = ("node", Some(nodes.join(", ")), Some(hex(&cert.key)));
             endorsed(&mut shown, NodeRecord::parse(record.unwrap_or(der)), beside);
             dated(&mut shown, cert.first_issued_ms, &format!("node:{}", nodes[0]), beside);
         }
@@ -354,6 +363,9 @@ mod tests {
         let of = |kind: &str| issued.iter().filter(|s| s.kind == kind).collect::<Vec<_>>();
         assert_eq!(of("node")[0].names.as_deref(), Some("10.0.0.7:7946"));
         assert_eq!((of("node")[0].endorsement, &of("node")[0].key_id), (Some("unchecked"), &of("key")[0].key_id), "the pair the key file holds");
+        let public = of("node")[0].public_key.clone().unwrap();
+        assert!(public.len() == 64 && Some(&public) != of("node")[0].key_id.as_ref() && of("key").iter().all(|k| k.public_key.is_none()), "{public}");
+        assert!(text.contains(&format!("public key  {public} (for `mycelium identity revoke --key`)")), "{text}");
         let by = |file: &str| beside.iter().find(|s| s.path.ends_with(file)).unwrap();
         assert_eq!((by("a.pem").endorsement, by("a.pem").replaced, &by("a.pem").refused), (Some("valid"), true, &None));
         assert_eq!((by("c.pem").endorsement, by("c.pem").replaced), (Some("valid"), false));

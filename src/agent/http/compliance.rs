@@ -248,6 +248,14 @@ pub(super) async fn gw_identity_revoke(
     }
 }
 
+/// `GET /gateway/identity/revoke` (scope `identity:write`, `compliance`): what the `POST` can name, and what it refuses. This node's
+/// keys, `{ "node", "keys": [{ "revoked_key", "key_id", "first_issued_ms", "in_use", "cut_off_ms"?, "stolen_since_ms"? }] }`, the one in
+/// use first. It changes nothing.
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_identity_own_keys(State(ctx): State<Arc<HttpCtx>>) -> Response {
+    Json(json!({ "node": ctx.agent_ctx.node_id.to_string(), "keys": super::revocation::own_keys(&ctx.agent_ctx) })).into_response()
+}
+
 /// `POST /gateway/identity/client-cert` (scope `identity:write`, `compliance`) — identity-and-lifecycle I1.
 ///
 /// Publishes a service's **client certificate** (`mycelium tls issue --client <name> --issuer <issuer>`) as its

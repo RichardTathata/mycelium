@@ -1,6 +1,8 @@
 //! `mycelium identity revocations` and `mycelium identity revoke`: the keys a fleet's nodes have ended, and calling one of a
 //! node's earlier keys stolen. Both ask a gateway; neither starts a node or holds a key.
 //!
+//! `revoke` asks first whose key it is given, so it can say so before anything is sent, and takes a key by either of its names.
+//!
 //! `revoke` needs the time of the theft and has no default for it. Both mistakes cost something, one of them where nobody can
 //! see it, so the command says what each costs (`COST_OF_THE_TIME`) before it does anything.
 
@@ -70,11 +72,71 @@ impl Gateway {
         self.ask(self.client.post(format!("{}/gateway/authority/carry", self.base)).body(text)).await
     }
 
+    /// The keys of the gateway's own node (`GET /gateway/identity/revoke`).
+    pub async fn own_keys(&self) -> Result<OwnKeys, String> {
+        let answer = self.ask(self.client.get(format!("{}/gateway/identity/revoke", self.base))).await?;
+        serde_json::from_value(answer).map_err(|e| format!("{}: the answer lists no keys: {e}", self.base))
+    }
+
     /// Call `key`, an earlier key of the gateway's node, stolen since `since_ms`; the time that holds.
     pub async fn revoke(&self, key: &str, since_ms: u64, reason: Option<&str>) -> Result<u64, String> {
         let body = json!({ "revoked_key": key, "stolen_since_ms": since_ms, "reason": reason });
         let answer = self.ask(self.client.post(format!("{}/gateway/identity/revoke", self.base)).json(&body)).await?;
         answer["stolen_since_ms"].as_u64().ok_or_else(|| format!("{}: the answer names no time", self.base))
+    }
+}
+
+/// A node's keys, the one in use first.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[non_exhaustive]
+pub struct OwnKeys {
+    pub node: String,
+    pub keys: Vec<OwnKey>,
+}
+
+/// One of them.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[non_exhaustive]
+pub struct OwnKey {
+    /// What a revocation names: the Ed25519 half, 64 hex digits.
+    pub revoked_key: String,
+    /// The pair's id.
+    #[serde(default)]
+    pub key_id: Option<String>,
+    pub first_issued_ms: u64,
+    pub in_use: bool,
+    #[serde(default)]
+    pub cut_off_ms: Option<u64>,
+    #[serde(default)]
+    pub stolen_since_ms: Option<u64>,
+}
+
+impl OwnKey {
+    /// Since when it stands, and what became of it.
+    pub fn standing(&self) -> String {
+        let now = match (self.in_use, self.stolen_since_ms, self.cut_off_ms) {
+            (true, ..) => "IN USE NOW".to_string(),
+            (_, Some(since), _) => format!("called stolen since {}", utc(since)),
+            (_, _, Some(at)) => format!("replaced, and retired at {}", utc(at)),
+            _ => "not in use".to_string(),
+        };
+        format!("certified {}, {now}", utc(self.first_issued_ms))
+    }
+}
+
+impl OwnKeys {
+    /// The key `text` names, by its public key or by its id.
+    pub fn named(&self, text: &str) -> Option<&OwnKey> {
+        self.keys.iter().find(|k| k.revoked_key == text || k.key_id.as_deref() == Some(text))
+    }
+
+    /// One line a key, each with what `--key` takes.
+    pub fn text(&self) -> String {
+        let mut out = format!("The keys of {}:\n", self.node);
+        for k in &self.keys {
+            out.push_str(&format!("  {}  {}\n", k.revoked_key, k.standing()));
+        }
+        out
     }
 }
 

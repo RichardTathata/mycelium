@@ -2517,6 +2517,50 @@ pub(crate) fn revoke_key(ctx: &TaskCtx, revoked_key: [u8; 32], stolen_since_ms: 
     Ok(mycelium_core::hlc::physical_ms(holds.unwrap_or(since)))
 }
 
+/// One of this node's keys, as an operator about to call one stolen is shown it.
+#[cfg(feature = "compliance")]
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct OwnKey {
+    /// The Ed25519 half, 64 hex digits: what a revocation names.
+    revoked_key: String,
+    /// The pair's id, as `mycelium tls show` has it.
+    key_id: Option<String>,
+    /// When the CA first certified it, ms since 1970.
+    first_issued_ms: u64,
+    /// This node signs with it now, so it does not revoke it ([`revoke_key`]).
+    in_use: bool,
+    /// The last moment it may have signed, ms since 1970, where it was replaced or called stolen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut_off_ms: Option<u64>,
+    /// Since when it is called stolen, ms since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stolen_since_ms: Option<u64>,
+}
+
+/// Every key this node holds a certificate of, its fleet's CA made for it: the one in use, and the earlier ones, the newest first.
+#[cfg(feature = "compliance")]
+pub(crate) fn own_keys(ctx: &TaskCtx) -> Vec<OwnKey> {
+    let Some(tls) = ctx.tls.get() else { return Vec::new() };
+    let ended = ctx.identity_ledger.ended.of(&ctx.node_id);
+    let in_use = tls.node_record();
+    let mut keys: Vec<OwnKey> = own_earlier_records(ctx, tls).into_values().map(|(record, _)| (record, false)).chain([(in_use, true)])
+        .filter_map(|(record, in_use)| {
+            let read = NodeRecord::parse(&record).ok()?;
+            let end = ended.get(&read.identity.key);
+            Some(OwnKey {
+                revoked_key: hex32(&read.identity.key),
+                key_id: read.pair().map(|k| k.id().to_string()),
+                first_issued_ms: read.first_issued_ms,
+                in_use,
+                cut_off_ms: end.map(|e| mycelium_core::hlc::physical_ms(e.cut_off)),
+                stolen_since_ms: end.and_then(|e| e.stolen).map(mycelium_core::hlc::physical_ms),
+            })
+        })
+        .collect();
+    keys.sort_by_key(|k| std::cmp::Reverse((k.in_use, k.first_issued_ms)));
+    keys
+}
+
 /// A theft is in the past. Checked before a rotation starts, too.
 #[cfg(feature = "compliance")]
 pub(crate) fn refuse_time_to_come(stolen_since_ms: u64) -> Result<(), crate::error::GossipError> {

@@ -385,6 +385,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`mycelium identity revoke` takes what `mycelium tls show` prints.** Its message sent the operator of a stolen key there, and `tls show` printed the key's id
+  alone, which the gateway refused. `tls show` prints a node certificate's `public key` too, and `--key` takes either. Before it asks, `revoke` says whose key it
+  is, since when it stands and which key the node signs with now, and sends nothing for that one; without `--key` it lists the node's keys
+  (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` says whether the key it ends
+  is the newest the CA certified for the node. JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
