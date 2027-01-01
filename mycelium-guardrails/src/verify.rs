@@ -9,10 +9,15 @@
 //!
 //! ## Honest framing — what IS and what is NOT proven (binding #3)
 //!
-//! The tool proves the provider **tamper-evidently sealed denying X** — *provable-stopping*: these
-//! specific denials cannot have been forged, reordered, or removed without the chain failing to
-//! verify. It does **NOT** give a global negative proof ("X could not have done Y *anywhere*"):
+//! The tool proves the provider **tamper-evidently sealed denying X** — *provable-stopping*: nobody
+//! without the provider's key can have made, changed or reordered these denials, nor taken one out
+//! from between the others, without the chain failing to verify. It does **NOT** prove that these are
+//! all, and it gives no global negative proof ("X could not have done Y *anywhere*"):
 //!
+//! - **The newest records can be taken away.** Any member can delete them, and what is left verifies.
+//!   It shows once the provider seals its next record, and before that to an observer that saw them
+//!   (`AuditTally::seen_beyond`) or reads a witness's note on them.
+//! - Whoever has the provider's key, the provider itself too, can write what it likes.
 //! - The audit chain is **per-node**, so absence of a denial in *one* provider's chain is not
 //!   proof X did nothing elsewhere — only that *this* provider stopped and sealed *these* calls.
 //! - Only **guarded** capabilities that route through the gate seal denials; an action that never
@@ -120,8 +125,13 @@ pub fn narrate_proof(proof: &DenialProof) -> Vec<String> {
         proof.denials.len()
     ));
     lines.push(
-        "  PROVES: this provider tamper-evidently sealed STOPPING these callers — the records \
-         below cannot have been forged, reordered, or removed without the chain failing to verify."
+        "  PROVES: this provider tamper-evidently sealed STOPPING these callers — nobody without its \
+         key can have made, changed or reordered the records below, or taken one out from between them."
+            .to_string(),
+    );
+    lines.push(
+        "  DOES NOT PROVE: that these are all. Any member can delete the newest records, and the chain \
+         verifies without them until the provider seals its next one."
             .to_string(),
     );
     lines.push(
@@ -150,6 +160,9 @@ pub fn narrate_proof(proof: &DenialProof) -> Vec<String> {
             "  ✓ the provider's chain verifies — these denials are tamper-evident. Its records stand by its current key: {}; linked under it: {}; seen here before: {}; by its own word after a theft: {}",
             t.current_key, t.linked_by_current_key, t.seen_here, t.own_word
         ));
+        if let Some(seq) = t.seen_beyond {
+            lines.push(format!("  ! records are missing at the end: this observer saw the chain go on to seq {seq}"));
+        }
         if let Some(seq) = t.explained_branch {
             lines.push(format!("  ! explained branch at seq {seq}: the provider signed a second history from there, and says why in its log (`explained_audit_branches`)"));
         }
@@ -202,7 +215,7 @@ mod tests {
         let joined = lines.join("\n");
         // The honest framing appears verbatim: what it PROVES and what it DOES NOT.
         assert!(joined.contains("PROVES: this provider tamper-evidently sealed STOPPING"));
-        assert!(joined.contains("DOES NOT PROVE"));
+        assert!(joined.contains("DOES NOT PROVE: that these are all") && joined.contains("DOES NOT PROVE: that a caller"));
         assert!(joined.contains("per-node"));
         // The per-denial line and the tamper-evident footer.
         assert!(joined.contains("[seq 3] caller 127.0.0.1:9001 was DENIED agent.tool.invoke"));

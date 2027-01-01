@@ -312,12 +312,15 @@ function audit(d){
   return d.streams.map(s=>{
     // Each record with what its standing rests on: a signature says which key, not when (docs/operations/audit.md §3).
     const ok = !s.verify_error;
+    const seen = new Set((s.notes||[]).filter(n=>n.agrees!==false).map(n=>n.witness));
+    const witnesses = `noted by ${seen.size} other node(s)` + ((s.notes||[]).some(n=>n.agrees===false) ? " — and one that saw ANOTHER record" : "");
     const stands = Object.entries(s.standing||{}).map(([k,n])=>`${n} ${k.replace(":",": ").replace(/_/g," ")}`).join(", ");
     const rows = (s.records||[]).map(r=>{ const out=String(r.outcome||""); const denied=/den|reject|fail|block/i.test(out);
       return `<tr><td style="font-family:var(--mono)">${esc(r.seq)}</td><td>${esc(r.principal)}</td><td><code>${esc(r.action)}</code></td><td class="muted">${esc(r.target??"—")}</td><td><span class="badge ${denied?'bad':'ok'}">${esc(out)}</span></td><td class="muted" style="font-family:var(--mono);font-size:11px">${esc((r.content_hash||"").slice(0,12))}…</td><td title="${esc((r.standing||{}).why||"")}"><span class="badge ${(r.standing||{}).is==="attested"&&(r.standing||{}).basis!=="own_word"?'ok':'bad'}">${esc(String((r.standing||{}).basis||"unknown").replace(/_/g," "))}</span></td></tr>`; }).join("");
     return `<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap"><code>${esc(s.node)}</code>
       <span class="badge ${ok?'ok':'bad'}">${ok?'chain unbroken':'CHAIN DOES NOT CHECK'}</span>
       <span class="muted" style="font-size:12px">${esc(stands)}</span>
+      <span class="${(s.notes||[]).some(n=>n.agrees===false)?'badge bad':'muted'}" style="font-size:12px">${esc(witnesses)}</span>
       <span class="muted" style="margin-left:auto;font-size:12px">${esc(s.count)} record(s)</span></div>
       ${s.verify_error?`<div class="d err">${esc(s.verify_error)}</div>`:""}
       ${s.conflict_from_seq!=null?`<div class="d err">two histories from seq ${esc(s.conflict_from_seq)}: neither is chosen</div>`:""}

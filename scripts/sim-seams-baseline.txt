@@ -66,6 +66,7 @@
 1 src/agent/standing.rs
 3 src/agent/state_machine.rs
 5 src/agent/tasks.rs
+2 src/audit_cli.rs
 5 src/authority.rs
 1 src/bin/skillrunner/audit.rs
 1 src/bin/skillrunner/config.rs
@@ -84,7 +85,7 @@
 4 src/init.rs
 4 src/item_ledger/disk.rs
 3 src/item_ledger/log.rs
-14 src/main.rs
+15 src/main.rs
 1 src/mesh_manifest.rs
 7 src/tls_renew.rs
 3 src/tls_show.rs

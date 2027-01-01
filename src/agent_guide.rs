@@ -106,6 +106,8 @@ mod tests {
         ("explain", &[("mycelium.explain/1", include_str!("../mycelium-core/src/decision.rs")), ("mycelium.closure/1", include_str!("closure.rs"))]),
         ("tls", &[("mycelium.tls/1", include_str!("main.rs"))]),
         ("identity", &[("mycelium.identity/1", include_str!("identity_cli.rs"))]),
+        // `audit` runs in a build with `compliance`; in another it says so and exits 2. The guide is one text for every build and names the feature.
+        ("audit", &[("mycelium.audit/1", include_str!("audit_cli.rs"))]),
         ("authority", &[("mycelium.authority/1", include_str!("authority.rs"))]),
         ("skills", &[(SCHEMA, include_str!("agent_guide.rs"))]),
         // `dev consent approve` always prints JSON lines; built under `tls` and `gateway` (I7, PR 3a).
