@@ -399,6 +399,41 @@ async fn two_primaries_that_meet_become_one() {
     }
 }
 
+/// Two that served apart meet through a third node, which mirrors the space. That one has the work of both, and so has whoever serves
+/// after the primary dies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_of_two_primaries_has_the_work_of_both() {
+    let ns = "third";
+    let (pa, pb, pc) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let a = Node::start(pa, pa, cfg(ns, TupleRole::Primary, None)).await;
+    let b = Node::start(pb, pb, cfg(ns, TupleRole::Primary, None)).await;
+    assert!(eventually(Duration::from_secs(40), || a.ts.is_primary() && b.ts.is_primary()).await, "both serve");
+    let mut live = BTreeSet::new();
+    for i in 0..4u8 {
+        live.insert(a.ts.put("s", Bytes::from(vec![b'a', i])).await.unwrap());
+        live.insert(b.ts.put("s", Bytes::from(vec![b'b', i])).await.unwrap());
+    }
+    for node in [&a, &b] {
+        let (id, _) = node.ts.take("s", Duration::from_secs(1)).await.unwrap();
+        node.ts.ack(id).await.unwrap();
+        live.remove(&id);
+    }
+    let c = Node::start(pc, pa, cfg(ns, TupleRole::Secondary, None)).await;
+    c.agent.connect_peer(NodeId::new("127.0.0.1", pb).unwrap());
+    b.agent.connect_peer(NodeId::new("127.0.0.1", pc).unwrap());
+    let nodes = [&a, &b, &c];
+    let one = || nodes.iter().filter(|n| n.ts.is_primary()).count() == 1 && nodes.iter().filter(|n| n.ts.is_secondary()).count() == 2;
+    let all = || nodes.iter().all(|n| n.mirrored() == live.len());
+    let seen = || nodes.map(|n| format!("{} {}", n.role(), n.mirrored())).join(", ");
+    assert!(eventually(Duration::from_secs(60), || one() && all()).await, "{}", seen());
+    assert!(!c.ts.is_primary(), "a configured primary that holds something comes before it");
+    let (primary, other) = if a.ts.is_primary() { (a, b) } else { (b, a) };
+    primary.crash();
+    assert!(eventually(Duration::from_secs(40), || c.ts.is_primary() || other.ts.is_primary()).await, "a mirror takes over");
+    let serves = if c.ts.is_primary() { &c } else { &other };
+    assert_eq!(drain(serves).await, live);
+}
+
 // ── What is refused at the start ─────────────────────────────────────────────
 
 async fn refused(cfg: TupleConfig) -> String {
