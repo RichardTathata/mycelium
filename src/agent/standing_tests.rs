@@ -223,52 +223,64 @@ async fn a_removal_reaches_the_others_whatever_was_written_at_its_place() {
     assert_eq!(left, [removal], "one copy is left");
 }
 
-/// **No member keeps a node from a removal by writing other things all the time.** At every pass there are new values before it in the
-/// order of the keys: small ones that are no record, long ones, and more records that name the listed key than one pass checks. The
-/// removal counts after some passes all the same, and so does a policy.
+/// **A removal counts after some passes, whatever else is written, and so does a policy**: where the other values are new at every pass,
+/// and where the pile only grows.
 #[test]
 fn a_stream_of_new_values_holds_up_no_removal_and_no_policy() {
-    let ctx = crate::agent::bare_task_ctx_for_tests();
     let f = mycelium_core::sig::FleetId::from_bytes([3; 32]).unwrap();
     let id = *crate::test_util::authority(OPERATOR).secret().public().id();
-    ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
-    let put = |key: &str, value: Vec<u8>| {
-        let _ = mycelium_core::ops::kv_set(&ctx, Arc::from(key), Bytes::from(value));
-    };
     let gone: NodeId = "99.0.0.9:7000".parse().unwrap();
-    let removal = removal_by(OPERATOR, f, &gone, vec![]);
-    let policy = policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000);
-    for r in [&removal, &policy] {
-        put(&r.path(), r.encode());
-    }
+    let (removal, policy) = (removal_by(OPERATOR, f, &gone, vec![]), policy_by(OPERATOR, f, ("zzz", "zzz"), &["a"], 1_000));
     // In the right form, by the listed key as they say, and with a signature over something else.
     let forged = |n: u32| {
-        let mut r = removal.clone();
+        let (mut r, mut p) = (removal.clone(), policy.clone());
         if let crate::Statement::Removal(s) = &mut r.statement {
             (s.node, s.issued_at_ms) = (NodeId::new("10.0.0.1", 1).unwrap(), n as u64);
         }
-        r
+        if let crate::Statement::Policy(s) = &mut p.statement {
+            (s.namespace, s.issued_at_ms) = ("aaa".into(), n as u64);
+        }
+        [r, p]
     };
     let long = vec![7u8; 200_000];
-    let mut passes = 0;
-    let done = (1..=8u32).any(|pass| {
-        for i in 0..150 {
-            put(&format!("sys/membership/removed/!{i:03}"), (pass * 1_000 + i).to_le_bytes().to_vec());
-            put(&format!("sys/capauthz/!{i:03}/x"), (pass * 1_000 + i).to_le_bytes().to_vec());
-            let r = forged(pass * 1_000 + i);
+    let mut found = Vec::new();
+    for (each_pass, grows) in [(150u32, false), (600, true)] {
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        ctx.identity_ledger.standing.lists_for_test(f, &[id], &[id]);
+        let put = |key: &str, value: Vec<u8>| {
+            let _ = mycelium_core::ops::kv_set(&ctx, Arc::from(key), Bytes::from(value));
+        };
+        for r in [&removal, &policy] {
             put(&r.path(), r.encode());
         }
-        put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
-        passes = pass;
-        standing::ingest(&ctx);
-        // Policies are read only in a build that enforces them.
-        #[cfg(feature = "compliance")]
-        let policy_counts = standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()]);
-        #[cfg(not(feature = "compliance"))]
-        let policy_counts = true;
-        ctx.removed.is_node_removed(&gone) && policy_counts
-    });
-    assert!(done, "HELD UP: after {passes} passes");
+        let mut last: Vec<String> = Vec::new();
+        let passes = (1..=7u32).find(|pass| {
+            for path in std::mem::take(&mut last) {
+                let _ = mycelium_core::ops::kv_delete(&ctx, path.into());
+            }
+            for i in 0..each_pass {
+                let n = pass * 10_000 + i;
+                put(&format!("sys/membership/removed/!{i:03}"), n.to_le_bytes().to_vec());
+                put(&format!("sys/capauthz/!{i:03}/x"), n.to_le_bytes().to_vec());
+                for r in forged(n) {
+                    put(&r.path(), r.encode());
+                    if !grows {
+                        last.push(r.path());
+                    }
+                }
+            }
+            put("sys/membership/removed/!long", [&pass.to_le_bytes()[..], &long].concat());
+            standing::ingest(&ctx);
+            // Policies are read only in a build that enforces them.
+            #[cfg(feature = "compliance")]
+            let policy_counts = standing::policy(&ctx, "zzz", "zzz") == standing::Policy::Roles(vec!["a".into()]);
+            #[cfg(not(feature = "compliance"))]
+            let policy_counts = true;
+            ctx.removed.is_node_removed(&gone) && policy_counts
+        });
+        found.push((grows, passes));
+    }
+    assert!(found.iter().all(|(_, passes)| passes.is_some()), "HELD UP: (the pile grows, counted after passes) {found:?}");
 }
 
 /// **Copies that a member wrote at the last stamp there is are cleared once, and stay away.**
