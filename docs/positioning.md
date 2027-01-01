@@ -3,8 +3,8 @@
 This file is the **single source** for how Mycelium describes itself. Every front door quotes the
 hero and the sentence below verbatim and links here; `scripts/check-positioning.sh` (in `make check`)
 fails when a door's copy of either differs, when the front doors' routing structure breaks (§ *The routes and the
-five-step path*), or when a link still points at the repository's pre-move account. Edit them **here and nowhere else**. Rationale and the list of
-doors: [`docs/plans/proposition-alignment.md`](plans/proposition-alignment.md).
+five-step path*), or when a link points at the repository's former account. Edit them **here and nowhere else**. The script has the list of
+doors.
 
 ## The hero
 
@@ -22,7 +22,7 @@ runs and a record someone else can read. The sentence makes each claim at the st
 
 - *Embedded library, no coordinator* — the thesis, and the binding wording: a library, not a platform.
 - *Generic nodes install signed capabilities when demand goes unmet* — the stem node and demand-driven
-  provisioning (v2.17.0–v2.18.0). A **stem** is a node that declares from its unit file
+  provisioning. A **stem** is a node that declares from its unit file
   (`mycelium-wasm-host/src/stem.rs`); only a stem whose unit file has a `[hosts]` table runs a provisioner
   and installs anything. It is not true of every node: an SDK agent or a plain `mycelium` node does not
   install anything ([the stem, defined](guide/00-concepts.md#fleet-growth)).
@@ -39,25 +39,11 @@ runs and a record someone else can read. The sentence makes each claim at the st
   the evidence journal attached; an evaluator without a journal still enforces, and records nothing.
 - *A recorded run replays* — replay checks a recording against its captured inputs and choices. It does not
   reproduce external effects, and the evidence journal is not a replay bundle. Deliberately not *proves it by
-  replay* (the 360 review, 2026-10-02).
+  replay*.
 
 It contains no word that [`philosophy.md`](philosophy.md) § *What This Architecture Is Not* forbids.
-"Unique", "first" and any new-category claim stay reserved until the source-based prior-art comparison
-exists ([`v3-contracts-axis.md`](plans/v3-contracts-axis.md) §13.1).
-
-**Revised again the same day.** An interim wording — *Configured enforcement points check authority and can
-record their decisions; supported replay seams make captured executions reproducible* — reached every door in
-v2.18.1 (carried, unreviewed, by #474; see the changelog note). Every hedge in it was true, and the bullets
-above keep them; three hedges in one clause read as a disclaimer on a front page, so the sentence now says
-where the guarantee holds (*where you configure an enforcement point*) and what replay does (*a recorded
-run replays*) without qualifying each verb.
-
-**Revised 2026-10-02.** The previous sentence — *Mycelium lets a fleet of AI agents find, authorise and
-account for each other's work with no coordinator, and proves it by replay* — said nothing about the fleet
-acquiring what it lacks, which v2.17.0–v2.18.0 made true, and its *proves it by replay* claimed more than
-replay shows. Its parts are not lost: *find* is the capability layer under *grows*; *authorise* and
-*account* are the configured authority and evidence boundaries. The developer teaching pass
-also removed the universal *every action* claim and separated evidence from replay coverage.
+"Unique", "first" and any new-category claim stay reserved until a source-based comparison with prior art
+exists.
 
 ## The three expansions
 
@@ -75,20 +61,19 @@ intent router, under *Is it for you?*, since the router is the first choice a re
 > agents must coordinate and nobody should be in charge: fleets that partition and heal, edge and
 > on-prem meshes, systems where *who is in charge* must be emergent and recallable.
 
-**What "no control plane" means** (realignment repairs A1, decision D2). Not that nothing controls
+**What "no control plane" means.** Not that nothing controls
 the fleet — the node runs governors, a provisioner and consensus. It means there is no *separate*
 control-plane service to deploy or operate. The definition, used everywhere the phrase appears:
 *Control decisions live in participating nodes: enabled governors and provisioners act locally, subject to configured consensus and resource-side authority checks. No separate Mycelium control-plane service is required.* "Enabled" is load-bearing: a minimal embed runs none of them, and a governor
 enforces only under the control profile its node is set to.
 
-**What "no daemon" means** (adopter-surface X11, decided 2026-10-25). Not that no process runs for long — the published
+**What "no daemon" means.** Not that no process runs for long — the published
 `mycelium` binary is a long-running node, and it is the no-toolchain path. It means there is no *separate* service beside
 the participants: the published node is one participant, the library hosting one node, not a broker or registry the
 agents connect through, and an SDK agent reaches its own node's gateway. The definition, used everywhere the phrase
 appears: *Every running Mycelium process is a participant. No separate Mycelium service sits between participants.*
 
-**The buyer's** — both decks, the engagement kit, the pilot page — the hero and the sentence, then the order in
-the plan's §3: what an agent **may** do, checked where the work happens · what it **did**, as records
+**The buyer's** — both decks, the engagement kit, the pilot page — the hero and the sentence, then this order: what an agent **may** do, checked where the work happens · what it **did**, as records
 a third party can audit · a fleet that **fills itself** · how: no coordinator · what is proven and what
 is not ([`what-is-proven.md`](operations/what-is-proven.md)).
 

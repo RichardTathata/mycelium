@@ -251,7 +251,7 @@
 "docs/operations/tuning.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
 # docs/philosophy.md waits for the maintainer: it defines the project's intent, and nobody changes it before they have looked.
 "docs/philosophy.md" = { state = "old", fate = "kept" }
-"docs/positioning.md" = { state = "old", fate = "kept" }
+"docs/positioning.md" = { state = "refreshed", fate = "kept" }
 "docs/publications/research-guide.md" = { state = "old", fate = "kept" }
 "docs/reference/agent-skills/fleet.md" = { state = "old", fate = "kept" }
 "docs/reference/capabilities.md" = { state = "refreshed", fate = "new" }
