@@ -383,6 +383,16 @@ required-features = ["gateway"]
 
 # An operator's checks over a small fleet: the doctor's report names `tls`, and the numbers need `metrics`.
 [[example]]
+name              = "bike_depots"
+path              = "examples/bike_depots.rs"
+required-features = ["gateway"]  # `mycelium::declare`, which talks to a gateway
+
+[[example]]
+name              = "battery_dispatch"
+path              = "examples/battery_dispatch.rs"
+required-features = ["consensus"]
+
+[[example]]
 name              = "operators_morning"
 path              = "examples/operators_morning.rs"
 required-features = ["gateway", "metrics", "tls"]
