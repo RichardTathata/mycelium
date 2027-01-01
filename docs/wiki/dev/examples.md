@@ -32,7 +32,7 @@ and `--executed` attributes a test in a `src/bin/` target to that binary. What t
 prose is still true, whether the example demonstrates the feature — is `/doc-coverage`'s feature-pages pass, recorded in
 [`doc-coverage.md` § Feature pages](../../analysis/doc-coverage.md#feature-pages) with the next pass's baseline. Its
 first run's lesson: a CI ✓ in the example index says the example ran, not that it checks anything — two cited
-examples (`knowledge_layer`, `federated_domains`) assert nothing — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
+examples asserted nothing (`knowledge_layer` still does; `foodbank_federation` took the other's place and asserts each step) — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
 
 
 **Teaching the current surfaces.** [The developer tutorial sequence](../../develop/README.md#lessons-in-order)
@@ -73,7 +73,7 @@ Layer explainers: gossip-KV [share state between nodes](../../develop/sharing-st
   file that walks its item's lifecycle and **ends by printing what it did not demonstrate**:
   `receipt_ladder` (the same write four ways — `set` · `set_with_receipt` · `set_requiring_sync` ·
   `set_with_replica_sync` — then a peer shut down and the store reopened, so `unknown` and
-  `Buffered` are shown rather than described), `knowledge_layer`, `federated_domains`. Since
+  `Buffered` are shown rather than described), `knowledge_layer`, and once `federated_domains`, now `foodbank_federation`. Since
   2026-09-19 CI **runs** them rather than only building them: building proves the API still
   compiles, running proves the demonstration still demonstrates. `replay_a_bundle`
   (`mycelium-sim/examples/`) is item 6's — a recorded sweep written as a bundle, replayed clean,
