@@ -89,6 +89,7 @@ Every subcommand of this binary. One not listed here is not in it. Each prints i
 | `test` | runs fault classes over a declaration on an in-process fleet (`--faults`) | `mycelium.test-faults/1` |
 | `explain` | renders a decision trace, one run's chain, or a record's closure | `mycelium.explain/1`, `mycelium.closure/1` |
 | `tls` | mints a CA, issues a node or client certificate, prints a pin | `mycelium.tls/1` |
+| `effects` | begins the history of a node's external effects, without which it carries out none (`new <ledger>`) | text only |
 | `identity` | lists the node keys that have ended, and calls one stolen, at a gateway (`revocations`, `revoke`) | `mycelium.identity/1` |
 | `authority` | makes the key of an authority over a fleet, signs a member's removal or a policy over a capability into a file, offline, and hands such a file to a gateway (`carry`). A removal cannot be undone | `mycelium.authority/1` |
 | `skills` | prints an agent guide (`get fleet`, this one) or the list (`list`) | `mycelium.skills/1` |
