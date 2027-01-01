@@ -5,10 +5,12 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **What is not signed in this form.** Every record of the [registry](#the-registry-of-domains) is, but for one: a node's role claim
-> (`identity/role`). The name is kept for it, and it is still signed in a way of its own. So are two things that are in no registry: a
-> write on its way to other nodes, and a node's identity record. An application's own data is signed with [`sign_app`](#an-applications-own-data).
-> Tokens, certificates and the TLS handshake keep the format of their own standard. The places that still sign by hand are listed in
+> **What is not signed in this form.** Every record of the [registry](#the-registry-of-domains) is, but for a node's role claim
+> (`identity/role`): the name is kept for it, and it is still signed in a way of its own. So are two things that are in no
+> registry: a write on its way to other nodes, and a node's identity record
+> ([outside the envelope](#what-is-signed-outside-the-envelope)). What an application signs with
+> [`sign_app`](#an-applications-own-data) is in it. Tokens, certificates and the TLS handshake keep the format of their own
+> standard. The places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
 ## The signed bytes
