@@ -4,8 +4,8 @@ bytes            = "seeds-lookup.wasm"
 est_install_secs = 1
 
 [provides]
-ns   = "seeds"
-name = "lookup"
+ns   = "tool"           # a capability in `tool` is an MCP tool: any MCP client can list it and call it
+name = "seeds-lookup"
 
 [requires]
 disk_bytes = 0

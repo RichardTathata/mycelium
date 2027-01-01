@@ -98,14 +98,14 @@ mycelium-artifact verify library --unit units/stem.toml || true
 
 <!-- output: examples/first_fleet/ci_smoke.sh::the_page -->
 ```text
-problem: line 1 (seeds/lookup, …): provenance does not verify against any trusted publisher
-problem: line 1 (seeds/lookup, …): bytes are not in the library
+problem: line 1 (tool/seeds-lookup, …): provenance does not verify against any trusted publisher
+problem: line 1 (tool/seeds-lookup, …): bytes are not in the library
 verified 1 manifest line(s): 2 problem(s)
 ```
 
 Your signature says that you vouch for this component. So look before you sign: the sum of the file must be the one the
-release published, and [its source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs) is forty
-lines. The same folder has the lock file with the libraries it is built from. The component asks for nothing of
+release published, and [its source](../../mycelium-wasm-host/tests/fixtures/seeds-lookup-component/src/lib.rs) is under
+fifty lines. The same folder has the lock file with the libraries it is built from. The component asks for nothing of
 Mycelium's: it reads no state and sends no signal. Then sign it, and ask again:
 
 ```bash
@@ -118,9 +118,12 @@ mycelium-artifact verify library --unit units/stem.toml
 <!-- output: examples/first_fleet/ci_smoke.sh::the_page -->
 ```text
 seeds-lookup.wasm: OK
-published seeds/lookup as … (… B, wasm-component) signed by pair:…, good until …
+published tool/seeds-lookup as … (… B, wasm-component) signed by pair:…, good until …
+note: whom an acceptance is for is not checked …
 verified 1 manifest line(s): ok
 ```
+
+The note is about a second signature, which a fleet may also ask for. This one does not.
 
 Start the desk, and let it say what it needs. Nobody can answer yet:
 
@@ -133,7 +136,7 @@ sh ask.sh tomato
 
 <!-- output: examples/first_fleet/ci_smoke.sh::the_page -->
 ```text
-nobody answers for seeds/lookup
+nobody answers for seeds-lookup
 ```
 
 Start the first spare machine. You give it no order; ask again, for up to a minute:
@@ -178,7 +181,7 @@ machine leaves, the next one does the same.
 **What is a stand-in.** All three nodes run on one machine, so nothing crosses a network. The component knows four seeds
 by heart. You are publisher and operator in one; in a fleet these are two people, and the key never leaves the first.
 
-**What was in force.** The trust list, and the binding of your key to the one name `seeds/lookup`. `profile = "dev"` adds
+**What was in force.** The trust list, and the binding of your key to the one name `tool/seeds-lookup`. `profile = "dev"` adds
 no certificates, and any program on this machine can use the desk's gateway.
 
 **What it does not exercise.**
@@ -209,11 +212,11 @@ principal = "stem"
 kinds = ["wasm-component"]
 # The only key whose lines these machines install, and the only name it may provide. Put your own here.
 trusted_publishers = ["pair:YOUR-KEY"]
-publisher_namespaces = { "pair:YOUR-KEY" = ["seeds/lookup"] }
+publisher_namespaces = { "pair:YOUR-KEY" = ["tool/seeds-lookup"] }
 ```
 
 1. `trusted_publishers` is the whole trust: a line in the catalogue that no such key signed is not installed.
-2. `publisher_namespaces` is the second limit. Your key may provide `seeds/lookup` here and nothing else.
+2. `publisher_namespaces` is the second limit. Your key may provide `tool/seeds-lookup` here and nothing else.
 
 `verify --unit` asks the same questions as the machine would, without starting it.
 
@@ -232,8 +235,8 @@ bytes            = "seeds-lookup.wasm"
 est_install_secs = 1
 
 [provides]
-ns   = "seeds"
-name = "lookup"
+ns   = "tool"           # a capability in `tool` is an MCP tool: any MCP client can list it and call it
+name = "seeds-lookup"
 
 [requires]
 disk_bytes = 0
@@ -248,44 +251,45 @@ The desk declares a requirement through its own gateway. The requirement is a sm
 
 <!-- snippet: templates/seed-library/ask.json#all -->
 ```json title="ask.json"
-{"toml": "principal = \"desk\"\n\n[[requirement]]\nns = \"seeds\"\nname = \"lookup\"\n", "interval_secs": 5}
+{"toml": "principal = \"desk\"\n\n[[requirement]]\nns = \"tool\"\nname = \"seeds-lookup\"\n", "interval_secs": 5}
 ```
 
 ### ④ A spare machine installs it
 
 <a class="flow-step" id="step-4" href="#fleet-flow" data-flow-step="4">▶ Show this step</a>
 
-`mycelium-stem` is a node that can host. It compares what is required with what is offered, finds `seeds/lookup` missing,
+`mycelium-stem` is a node that can host. It compares what is required with what is offered, finds `tool/seeds-lookup` missing,
 and finds a signed line for it in the catalogue. It checks the signature and the sum, starts the component in a sandbox,
-and then offers `seeds/lookup` to the fleet. `grep provisioned stem-a.log` shows the moment.
+and then offers it to the fleet as an MCP tool. `grep provisioned stem-a.log` shows the moment.
 
 ### ⑤ The desk finds it by name, and calls it
 
 <a class="flow-step" id="step-5" href="#fleet-flow" data-flow-step="5">▶ Show this step</a>
 
-`ask.sh` knows no machine. It asks the desk who offers `seeds/lookup`, and calls the node it is told:
+`ask.sh` knows no machine. It asks the desk who offers `tool/seeds-lookup`, and prints that name with the answer. The call is
+an ordinary MCP `tools/call` to the desk, which passes it to the machine that has the tool:
 
 <!-- snippet: templates/seed-library/ask.sh#all -->
 ```sh title="ask.sh"
-# sh ask.sh SEED [SECONDS]: ask the desk who offers seeds/lookup, and call the node it names. With SECONDS, try again
-# until somebody answers or the time is over.
+# sh ask.sh SEED [SECONDS]: ask the desk who offers the tool seeds-lookup, and call the tool through the desk. With SECONDS,
+# try again until somebody answers, and fail if nobody has when the time is over.
 set -eu
 desk=http://127.0.0.1:8360
 left=${2:-0}
 while :; do
-  node=$(curl -s "$desk/gateway/capability/resolve?ns=seeds&name=lookup" | tr ',' '\n' | grep -o '"node_id":"[^"]*"' | head -n 1 | cut -d '"' -f 4) || true
+  node=$(curl -s "$desk/gateway/capability/resolve?ns=tool&name=seeds-lookup" | tr ',' '\n' | grep -o '"node_id":"[^"]*"' | head -n 1 | cut -d '"' -f 4) || true
   if [ -n "$node" ]; then
-    answer=$(curl -s "$desk/gateway/rpc/call" -H 'Content-Type: application/json' \
-      -d "{\"target\": \"$node\", \"method\": \"cap.invoke/seeds/lookup\", \"payload_b64\": \"$(printf %s "$1" | base64)\", \"timeout_secs\": 3}")
-    text=$(echo "$answer" | grep -o '"result_b64":"[^"]*"' | cut -d '"' -f 4 | base64 -d) || true
+    answer=$(curl -s "$desk/mcp" -H 'Content-Type: application/json' \
+      -d "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\", \"params\": {\"name\": \"seeds-lookup\", \"arguments\": {\"seed\": \"$1\"}}}") || true
+    text=$(printf '%s\n' "$answer" | sed -n 's/.*"text":"\\"\([^"\\]*\)\\"".*/\1/p')
     if [ -n "$text" ]; then
       echo "$node answers: $text"
       exit 0
     fi
   fi
   if [ "$left" -le 0 ]; then
-    echo "nobody answers for seeds/lookup${node:+ ($node: $answer)}"
-    exit 0
+    echo "nobody answers for seeds-lookup${node:+ ($node: $answer)}"
+    [ -z "${2:-}" ]; exit
   fi
   left=$((left - 1))
   sleep 1

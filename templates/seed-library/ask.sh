@@ -1,22 +1,22 @@
-# sh ask.sh SEED [SECONDS]: ask the desk who offers seeds/lookup, and call the node it names. With SECONDS, try again
-# until somebody answers or the time is over.
+# sh ask.sh SEED [SECONDS]: ask the desk who offers the tool seeds-lookup, and call the tool through the desk. With SECONDS,
+# try again until somebody answers, and fail if nobody has when the time is over.
 set -eu
 desk=http://127.0.0.1:8360
 left=${2:-0}
 while :; do
-  node=$(curl -s "$desk/gateway/capability/resolve?ns=seeds&name=lookup" | tr ',' '\n' | grep -o '"node_id":"[^"]*"' | head -n 1 | cut -d '"' -f 4) || true
+  node=$(curl -s "$desk/gateway/capability/resolve?ns=tool&name=seeds-lookup" | tr ',' '\n' | grep -o '"node_id":"[^"]*"' | head -n 1 | cut -d '"' -f 4) || true
   if [ -n "$node" ]; then
-    answer=$(curl -s "$desk/gateway/rpc/call" -H 'Content-Type: application/json' \
-      -d "{\"target\": \"$node\", \"method\": \"cap.invoke/seeds/lookup\", \"payload_b64\": \"$(printf %s "$1" | base64)\", \"timeout_secs\": 3}")
-    text=$(echo "$answer" | grep -o '"result_b64":"[^"]*"' | cut -d '"' -f 4 | base64 -d) || true
+    answer=$(curl -s "$desk/mcp" -H 'Content-Type: application/json' \
+      -d "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\", \"params\": {\"name\": \"seeds-lookup\", \"arguments\": {\"seed\": \"$1\"}}}") || true
+    text=$(printf '%s\n' "$answer" | sed -n 's/.*"text":"\\"\([^"\\]*\)\\"".*/\1/p')
     if [ -n "$text" ]; then
       echo "$node answers: $text"
       exit 0
     fi
   fi
   if [ "$left" -le 0 ]; then
-    echo "nobody answers for seeds/lookup${node:+ ($node: $answer)}"
-    exit 0
+    echo "nobody answers for seeds-lookup${node:+ ($node: $answer)}"
+    [ -z "${2:-}" ]; exit
   fi
   left=$((left - 1))
   sleep 1

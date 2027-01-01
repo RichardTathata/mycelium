@@ -13,8 +13,8 @@ The walk through it, about fifteen minutes with the published programs, is
 | `units/stem.toml` | what a spare machine may run, and whose signature it trusts |
 | `seeds-lookup.toml` | the component's description, which `mycelium-artifact publish` reads |
 | `library/manifest` | the catalogue, with one line for the component that nobody has signed |
-| `ask.json` | the desk's request: it requires `seeds/lookup` |
-| `ask.sh` | asks who offers `seeds/lookup`, and calls that node |
+| `ask.json` | the desk's request: it requires `tool/seeds-lookup` |
+| `ask.sh` | asks who offers `tool/seeds-lookup`, and calls the tool through the desk |
 
 ## What this does and does not show
 
