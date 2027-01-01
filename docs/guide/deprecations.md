@@ -13828,6 +13828,8 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 - `cap_refresh` is 3 s by default, before 10 s. A mirror serves about 13 s after its primary died, and at once after a `shutdown()`. Calls wait meanwhile.
 - **Two primaries become one.** A `complete` that was accepted can be dropped there, if another worker completed the same item at the other primary. Both
   were told that theirs is accepted. It is logged as a `Conflict` and counted.
+- **A log is bound to its space, not to its fleet.** A folder that is copied to another fleet's node, under the same space, is opened there: a space is often made
+  before its node knows its fleet. The node logs its fleet when the store starts (`it runs in this fleet`).
 - A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
 - An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused.
 - After a change of the primary a lane is in the order of the items' first `put`.

@@ -321,3 +321,53 @@ fn an_item_reads_back_as_it_was_and_nothing_else_reads() {
     let largest = Item::new("s", Some("key"), vec![0; max_payload("s", Some("key"))].into());
     assert_eq!(largest.size(), mycelium::item_ledger::LARGEST_BODY);
 }
+
+/// Random work beside the plain rule written out: a queue for each stage and key, and who has what. Order and counts agree after every step.
+#[tokio::test]
+async fn a_random_run_agrees_with_the_plain_rule() {
+    use std::collections::{BTreeMap, VecDeque};
+    const STAGES: [&str; 2] = ["a", "b"];
+    const KEYS: [Option<&str>; 3] = [None, Some("k"), Some("j")];
+    for seed in 1..=200u64 {
+        let s = space_with(6, LONG);
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut draw = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut queued: BTreeMap<(usize, usize), VecDeque<ItemRef>> = BTreeMap::new();
+        let mut out: Vec<(usize, ItemRef)> = Vec::new();
+        for step in 0..60 {
+            let (stage, key) = (draw(2), draw(3));
+            let depth = |q: &BTreeMap<(usize, usize), VecDeque<ItemRef>>, at: usize| (0..3).filter_map(|k| q.get(&(at, k))).map(VecDeque::len).sum::<usize>();
+            match draw(5) {
+                0 | 1 => match s.queues.put(&s.store, Item::new(STAGES[stage], KEYS[key], Bytes::new())) {
+                    Ok(at) => queued.entry((stage, key)).or_default().push_back(at),
+                    Err(_) => assert!(depth(&queued, stage) >= 6),
+                },
+                2 => {
+                    let got = s.take(STAGES[stage], KEYS[key], Duration::ZERO).await.ok().map(|h| h.0);
+                    assert_eq!(got, queued.entry((stage, key)).or_default().pop_front(), "seed {seed}, step {step}");
+                    out.extend(got.map(|at| (stage, at)));
+                }
+                n if !out.is_empty() => {
+                    let (_, at) = out.swap_remove(draw(out.len()));
+                    if n == 3 {
+                        s.ack(at);
+                    } else {
+                        let next = s.on("x", STAGES[stage], at, KEYS[key]).ok().unwrap();
+                        queued.entry((stage, key)).or_default().push_back(next);
+                    }
+                }
+                _ => {}
+            }
+            for (i, name) in STAGES.iter().enumerate() {
+                let (held, had) = (depth(&queued, i) as u32, out.iter().filter(|o| o.0 == i).count() as u32);
+                let counts = s.queues.view(Some(name)).first().map_or((0, 0, 0), |v| (v.depth, v.waiters, v.inflight));
+                assert_eq!(counts, (held, 0, had), "seed {seed}, step {step}, stage {name}");
+            }
+        }
+    }
+}

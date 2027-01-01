@@ -206,6 +206,23 @@ async fn a_payload_is_refused_where_no_mirror_could_have_it() {
         refusal(node.ts.complete(id, "s", over.clone()).await);
         refusal(node.ts.complete_keyed(id, "s", "key", over.clone()).await);
     }
+    // and a name that its length field cannot hold, at every door
+    let (long, none) = ("n".repeat(65_536), Bytes::new());
+    for node in [&a, &b] {
+        let wait = Duration::from_millis(1);
+        let refused = [
+            node.ts.put(&long, none.clone()).await.err(),
+            node.ts.put_keyed("s", &long, none.clone()).await.err(),
+            node.ts.complete(id, &long, none.clone()).await.err(),
+            node.ts.complete_keyed(id, "s", &long, none.clone()).await.err(),
+            node.ts.take(&long, wait).await.err(),
+            node.ts.take_by_key("s", &long, wait).await.err(),
+            node.ts.depth(Some(&long)).await.err(),
+        ];
+        for (door, e) in refused.iter().enumerate() {
+            assert!(matches!(e, Some(TupleError::NameTooLong { .. })), "door {door}: {e:?}");
+        }
+    }
     b.ts.complete(id, "s", Bytes::from(vec![9; limit])).await.expect("the largest, from another node, by the worker that still has it");
     a.ts.put("s", Bytes::from(vec![9; limit])).await.expect("the largest");
     assert!(eventually(Duration::from_secs(20), || b.mirrored() == 2).await, "{} of 2", b.mirrored());

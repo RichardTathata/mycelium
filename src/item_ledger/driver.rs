@@ -506,6 +506,10 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             }
             self.machine = Machine::new(role, lost_with, now_ms()); // its times count from here
         }
+        #[cfg(feature = "tls")]
+        if let Some(fleet) = self.agent.fleet_id() {
+            tracing::info!(store = %self.message, %fleet, "item store: it runs in this fleet; its log names one only if it was opened with one");
+        }
         let mut looks = sim_seam::interval_ms(stream, self.look.as_millis() as u64, tokio::time::MissedTickBehavior::Skip);
         let first = self.store.0.step(&mut self.machine, None);
         self.claim = first.claim;

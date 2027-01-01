@@ -466,6 +466,7 @@ impl TupleSpace {
             reached: parking_lot::Mutex::new(None),
             tasks: parking_lot::Mutex::new(Vec::new()),
         });
+        ts.withdraw_published(); // an earlier life's, which may have served where this one is a client
         if let Some(local) = local {
             let mut tasks = rpc::spawn_handlers(&ts);
             tasks.push(tokio::spawn(lapses(Arc::downgrade(&ts), local)));
@@ -912,14 +913,18 @@ impl TupleSpace {
             local.driver.stop().await; // meanwhile callers are told whom to ask instead
         }
         self.closed.store(true, Ordering::Release);
-        for t in std::mem::take(&mut *self.tasks.lock()) {
-            t.abort();
+        let tasks = std::mem::take(&mut *self.tasks.lock());
+        for task in tasks {
+            task.abort();
+            let _ = task.await; // it writes nothing more
         }
-        if self.local.write().take().is_none() {
-            return;
-        }
-        for stale in self.agent.kv().scan_prefix(&self.published("")) {
-            let _ = self.agent.kv().delete(stale.0);
+        drop(self.local.write().take());
+        self.withdraw_published();
+    }
+
+    fn withdraw_published(&self) {
+        for (key, _) in self.agent.kv().scan_prefix(&self.published("")) {
+            let _ = self.agent.kv().delete(key);
         }
     }
 

@@ -25,6 +25,7 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
 - **A space is made before its node is started** where a gateway serves its routes. Until then a node has no identity, no peers and nobody to ask: the
   driver looks only once the node runs (`runs`). A store that looked before would find itself alone.
 - **The log names no fleet.** Made before the start, a space does not know its fleet yet, and a log must read the same whichever way round the two are made.
+  It cannot be put in afterwards in place: every record's checksum covers the fleet, so it would take a rewrite of the log under the new name.
 - **Roles** (`TupleRole`): `Primary`, `Secondary`, `Auto` are the ledger's parts; `Client` holds no store and finds the primary by
   `who_serves`. **In a gossip-visibility failure detector, absence at birth is not failure**: require one sighting before absence counts.
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
