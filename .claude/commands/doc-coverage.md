@@ -163,8 +163,7 @@ verbatim:
    row id) and open each row. A *not built* item with no Limitation, a Limitation with no ledger row, and a Limitation
    for something the row has delivered are each a finding. Then `git grep -n -i -e '<feature name>' -e '<page slug>'
    -- docs/plans/`: a plan row that bears on the feature but is missing from `plans` is a finding. The page names no
-   plan row. **Depends on the feature-page contract PR**, which adds the key and its gate check; until it merges,
-   read the plan links the page carries and mark the answer `pre-plans-key`.
+   plan row.
 4. **Which features merged since the baseline lack a true page?** From
    `git log --first-parent --oneline <baseline>..origin/main` and the CHANGELOG, list every feature added or changed.
    A finding, naming the PR: a feature PR that left its page or its `plans` entry unchanged with no stated reason the

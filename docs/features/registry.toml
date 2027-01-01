@@ -30,6 +30,8 @@
 #             anchor, a guarantee or rule inside a link to its catalogue, a Cargo feature or companion
 #             guarantee named in backticks)
 #   links     ids another feature owns that this page must link too
+#   plans     the plan rows that bear on the feature, for maintainers and /doc-coverage: `docs/plans/<file>.md`, with
+#             `#<anchor>` or ` <row>`. They stand here and never on the page; the gate checks that each exists
 
 # ------------------------------------------------------------------------------------------ the pages (F1)
 
@@ -43,6 +45,7 @@ links = ["concept:activation", "concept:stem", "concept:credential-binding", "un
          "rule:prov.activation", "guarantee:egress.credentials", "guarantee:egress.allow_list",
          "guarantee:stem.activation_confined", "cargo:mycelium-wasm-host/gateway",
          "cargo:mycelium-wasm-host/llm"]
+plans = ["docs/plans/post-360-hardening.md L", "docs/plans/post-360-hardening.md#35--delivered-rows-2320-onward--each-promise-beside-its-evidence"]
 
 [[feature]]
 name = "Fleet-wide history limits"
@@ -51,6 +54,7 @@ example = "none"
 example_watch = ["fleet_history", "history_limit"]
 ids = ["concept:history-scope"]
 links = ["rule:ae.preflight", "guarantee:ae.authorised_at_seam", "guarantee:ae.recorded_before_dispatch"]
+plans = ["docs/plans/post-360-hardening.md K2", "docs/plans/post-360-hardening.md#35--delivered-rows-2320-onward--each-promise-beside-its-evidence"]
 
 [[feature]]
 name = "Inference routing as policy"
@@ -59,6 +63,7 @@ example = "none"
 example_watch = ["routing_policy", "data_class"]
 ids = ["concept:data-class"]
 links = ["rule:ae.preflight", "guarantee:ae.authorised_at_seam", "guarantee:ae.recorded_before_dispatch"]
+plans = ["docs/plans/post-360-hardening.md R", "docs/plans/post-360-hardening.md#35--delivered-rows-2320-onward--each-promise-beside-its-evidence"]
 
 [[feature]]
 name = "Published node"
@@ -66,6 +71,7 @@ page = "published-node.md"
 example = "none"
 example_watch = ["published_node", "release_artefact"]
 ids = ["concept:published-node"]
+plans = ["docs/plans/security-operations.md SO3", "docs/plans/adopter-surface.md X0"]
 
 [[feature]]
 name = "Doctor"
@@ -73,6 +79,7 @@ page = "doctor.md"
 example = "none"
 example_watch = ["doctor", "readiness_report"]
 ids = ["concept:doctor", "concept:effective-configuration"]
+plans = ["docs/plans/adopter-surface.md X1", "docs/plans/external-engineering-review-2026-11-26.md"]
 
 [[feature]]
 name = "Init"
@@ -80,6 +87,7 @@ page = "init.md"
 example = "none"
 example_watch = ["init", "scaffold", "governed_call"]
 ids = ["concept:init"]
+plans = ["docs/plans/adopter-surface.md X2"]
 
 [[feature]]
 name = "Agent guide"
@@ -88,6 +96,7 @@ example = "none"
 example_watch = ["agent_guide", "agent_skills"]
 ids = ["concept:agent-guide"]
 links = ["concept:skill"]
+plans = ["docs/plans/identity-and-lifecycle.md N1", "docs/plans/identity-and-lifecycle.md N4", "docs/plans/identity-and-lifecycle.md N5"]
 
 [[feature]]
 name = "Grants"
@@ -96,6 +105,7 @@ example = "none"
 example_watch = ["grant", "grants", "default_deny_approval"]
 ids = ["concept:grant"]
 links = ["concept:mandate", "concept:test-faults", "guarantee:mesh.tls", "guarantee:persist.configured", "rule:ae.preflight"]
+plans = ["docs/plans/adopter-surface.md X3"]
 
 [[feature]]
 name = "Causal records"
@@ -104,6 +114,7 @@ example = "none"
 example_watch = ["causal_records", "causal_closure", "correlation_chain"]
 ids = ["concept:causal-records", "concept:correlation", "concept:parent", "concept:closure"]
 links = ["guarantee:ae.recorded_before_dispatch"]
+plans = ["docs/plans/adopter-surface.md X4"]
 
 [[feature]]
 name = "Declare"
@@ -111,6 +122,7 @@ page = "declare.md"
 example = "none"
 example_watch = ["declare_watch", "declaration_watch"]
 ids = ["concept:declaration-watch"]
+plans = ["docs/plans/adopter-surface.md X10"]
 
 [[feature]]
 name = "The adapter contract"
@@ -119,6 +131,7 @@ example = "none"
 example_watch = ["adapter_contract", "runtime_key"]
 ids = ["concept:adapter-contract", "unit:runtime"]
 links = ["concept:unit-file", "concept:causal-records", "concept:grant"]
+plans = ["docs/plans/adopter-surface.md X7", "docs/plans/adopter-surface.md X8"]
 
 [[feature]]
 name = "Selective recovery"
@@ -128,6 +141,7 @@ example_watch = ["selective_recovery", "recovery_class", "lost_acknowledgement"]
 ids = ["concept:selective-recovery"]
 links = ["concept:test-faults", "concept:side-effect-contract", "concept:causal-records",
          "guarantee:persist.configured", "guarantee:persist.sync_mode", "rule:ae.preflight"]
+plans = ["docs/plans/adopter-surface.md X9"]
 
 [[feature]]
 name = "Fault classes against a declaration"
@@ -137,6 +151,7 @@ example_watch = ["test_faults", "fault_classes"]
 ids = ["concept:test-faults"]
 links = ["concept:doctor", "concept:unit-file", "concept:grant", "rule:membership.governed", "guarantee:persist.unreadable_refused",
          "guarantee:id.revocation_authority", "guarantee:mesh.tls", "guarantee:persist.sync_mode", "cargo:mycelium/sim"]
+plans = ["docs/plans/adopter-surface.md X6"]
 
 [[feature]]
 name = "Recurring work"
@@ -145,6 +160,7 @@ example = "none"
 example_watch = ["recurring_work", "schedule"]
 ids = ["concept:recurring-work", "unit:[[schedule]]", "rule:sched.run", "rule:sched.missed"]
 links = ["concept:unit-file", "concept:side-effect-contract", "concept:decision-trace"]
+plans = ["docs/plans/adopter-surface.md D15", "docs/plans/adopter-surface.md Y2"]
 
 [[feature]]
 name = "Causal exposure policy"
@@ -153,6 +169,7 @@ example = "none"
 example_watch = ["exposure_policy", "causal_exposure", "exposure"]
 ids = ["concept:exposure-policy", "rule:ae.exposure"]
 links = ["concept:side-effect-contract", "concept:selective-recovery", "concept:history-scope"]
+plans = ["docs/plans/adopter-surface.md D18", "docs/plans/adopter-surface.md D29", "docs/plans/adopter-surface.md Y5", "docs/plans/adopter-surface.md Y11"]
 
 [[feature]]
 name = "Span export"
@@ -161,6 +178,7 @@ example = "none"
 example_watch = ["span_export", "otel_spans", "trace_export"]
 ids = ["concept:span-export", "guarantee:trace.spans_not_evidence"]
 links = ["concept:decision-trace", "concept:causal-records", "cargo:mycelium/otel"]
+plans = ["docs/plans/adopter-surface.md Y4"]
 
 [[feature]]
 name = "Log overlay"
@@ -188,6 +206,7 @@ example_watch = ["declared_authority"]
 ids = []
 links = ["rule:ae.preflight", "guarantee:ae.authorised_at_seam", "guarantee:ae.recorded_before_dispatch",
          "guarantee:prov.enforcement", "guarantee:authz.execution_authority"]
+plans = ["docs/plans/identity-and-lifecycle.md I0"]
 
 [[feature]]
 name = "Client certificates for services"
@@ -196,6 +215,7 @@ example = "eve_fleet_node"
 example_watch = ["client_cert"]
 ids = []
 links = []
+plans = ["docs/plans/identity-and-lifecycle.md I1"]
 
 [[feature]]
 name = "Developer consent certificates"
@@ -204,6 +224,7 @@ example = "none"
 example_watch = ["consent_cert", "orca_worktree"]
 ids = []
 links = []
+plans = ["docs/plans/identity-and-lifecycle.md I7", "docs/plans/spikes/2026-11-07-s-presence.md"]
 
 [[feature]]
 name = "Evidence journal"
@@ -225,6 +246,7 @@ example = "curator_handover"
 ids = ["concept:mandate", "concept:continuation", "guarantee:authz.execution_authority",
        "guarantee:authz.durable_epochs", "concept:strict-eligibility"]
 links = ["concept:control-lane"]
+plans = ["docs/plans/identity-and-lifecycle.md I4"]
 
 [[feature]]
 name = "Audit trail and audit export"
@@ -238,6 +260,7 @@ page = "guardrails.md"
 example = "guardrail_fleet"
 ids = ["cargo:mycelium-guardrails/compliance", "cargo:mycelium-guardrails/gateway",
        "cargo:mycelium-guardrails/metrics-export", "crate:mycelium-guardrails"]
+plans = ["docs/plans/mycelium-guardrails.md"]
 
 # The gateway and its callers
 
@@ -249,6 +272,7 @@ example_watch = ["http_gateway"]
 ids = ["cargo:mycelium/gateway", "guarantee:gw.not_open", "guarantee:gw.exposed_closed", "guarantee:gw.extra_routes_auth",
        "guarantee:gw.token_tables", "rule:gateway.auth"]
 links = ["cargo:mycelium/compliance"]  # the token tables need it
+plans = ["docs/plans/post-360-hardening.md P1"]
 
 [[feature]]
 name = "Single sign-on at the gateway (OIDC)"
@@ -257,6 +281,7 @@ example = "none"
 example_watch = ["oidc", "sso"]
 ids = ["guarantee:gw.oidc", "guarantee:id.oidc_exchange", "guarantee:id.oidc_exchanged_token"]
 links = ["cargo:mycelium/compliance"]  # `[oidc]` needs it
+plans = ["docs/plans/identity-and-lifecycle.md I5", "docs/plans/external-review-2026-10-31.md R4"]
 
 [[feature]]
 name = "Gateway TLS"
@@ -264,6 +289,7 @@ page = "gateway-tls.md"
 example = "none"
 example_watch = ["gateway_tls", "native_tls"]
 ids = ["guarantee:gw.tls"]
+plans = ["docs/plans/post-quantum.md PQ1", "docs/plans/post-quantum.md PQ3", "docs/plans/external-review-2026-10-31.md R7"]
 
 [[feature]]
 name = "Gateway caller identity"
@@ -271,12 +297,14 @@ page = "gateway-caller-identity.md"
 example = "none"
 example_watch = ["caller_identity", "gateway_caller"]
 ids = ["concept:gateway-caller", "guarantee:gw.caller_profile"]
+plans = ["docs/plans/v3-contracts-axis.md D27"]
 
 [[feature]]
 name = "A2A interoperability"
 page = "a2a.md"
 example = "a2a_skill_authority"
 ids = ["cargo:mycelium/a2a", "guarantee:a2a.admission", "rule:a2a.admission", "concept:a2a-agent-card"]
+plans = ["docs/plans/post-360-hardening.md N"]
 
 # Identity, transport and egress
 
@@ -286,6 +314,7 @@ page = "mesh-mtls.md"
 example = "none"
 example_watch = ["mtls", "signed_writes", "post_quantum"]  # "post_quantum": the hybrid key exchange (PQ1)
 ids = ["cargo:mycelium/tls", "cargo:mycelium-core/tls", "guarantee:mesh.tls", "guarantee:mesh.signed_writes"]
+plans = ["docs/plans/post-quantum.md PQ1", "docs/plans/post-quantum.md PQ3", "docs/plans/post-quantum.md PQ2"]
 
 [[feature]]
 name = "Node identity, proofs and revocation"
@@ -307,6 +336,7 @@ page = "egress-allow-list.md"
 example = "none"
 example_watch = ["egress_allow", "allow_list"]
 ids = ["guarantee:egress.allow_list", "concept:egress-allow-list"]
+plans = ["docs/plans/realignment-repairs.md R3", "docs/plans/realignment-repairs.md R4"]
 
 [[feature]]
 name = "Credentials attached at egress"
@@ -314,6 +344,7 @@ page = "credentials-at-egress.md"
 example = "none"
 example_watch = ["credential_binding", "egress_credentials"]
 ids = ["guarantee:egress.credentials", "concept:credential-binding"]
+plans = ["docs/plans/post-360-hardening.md L"]
 
 [[feature]]
 name = "Confined fleet (agent pods reach only their gateway)"
@@ -357,6 +388,7 @@ example = "none"
 example_watch = ["side_effect", "side_effects", "external_effect", "reconciler"]
 ids = ["concept:side-effect-contract", "concept:effect-class", "concept:reconciliation-probe", "cargo:mycelium-effects/sim"]
 links = ["concept:destination-commit", "concept:causal-records"]
+plans = ["docs/plans/adopter-surface.md X5"]
 
 [[feature]]
 name = "Replay bundles"
@@ -386,6 +418,7 @@ name = "Failure detection (SWIM, local-health aware)"
 page = "failure-detector.md"
 example = "none"
 ids = []
+plans = ["docs/plans/identity-and-lifecycle.md#9--open-items-tracked", "docs/plans/v2-wsb-scale-transport.md M4", "docs/plans/v2-wsb-scale-transport.md M5"]
 
 [[feature]]
 name = "Topology locality"
@@ -394,6 +427,7 @@ example = "none"
 example_watch = ["locality", "topology"]
 ids = []
 links = ["concept:data-class", "unit:[[group]]"]
+plans = ["docs/plans/external-engineering-review-2026-11-26.md"]
 
 [[feature]]
 name = "Capability discovery"
@@ -430,6 +464,7 @@ ids = ["concept:stem", "cargo:mycelium-wasm-host/stem", "cargo:mycelium-wasm-hos
 # SR3: the stem attaches the policy and the assessor behind these five, which both production profiles require.
 links = ["guarantee:host.component_bounded", "guarantee:host.component_no_ambient", "guarantee:host.install_signed",
          "guarantee:stem.activation_confined", "guarantee:stem.activation_egress", "guarantee:host.install_namespaced"]
+plans = ["docs/plans/design-time-tooling.md"]
 
 [[feature]]
 name = "Demand-driven provisioning"
@@ -457,18 +492,21 @@ name = "Presence bands (floors and ceilings)"
 page = "presence-bands.md"
 example = "first_stem_fleet"
 ids = ["unit:[[presence]]", "concept:presence", "rule:prov.presence_floor", "rule:prov.shed"]
+plans = ["docs/plans/design-time-tooling.md D17"]
 
 [[feature]]
 name = "Shadow acceptance (proposed, shadow, accept)"
 page = "shadow-acceptance.md"
 example = "provisioning"
 ids = ["concept:shadow", "concept:incumbent", "rule:prov.loadable", "rule:prov.promotion"]
+plans = ["docs/plans/design-time-tooling.md D20"]
 
 [[feature]]
 name = "Declared activation"
 page = "declared-activation.md"
 example = "model_deploy"
 ids = ["unit:[[activation]]", "concept:activation", "rule:prov.activation", "rule:prov.probe"]
+plans = ["docs/plans/design-time-tooling.md D21"]
 
 [[feature]]
 name = "Confined activations"
@@ -476,12 +514,14 @@ page = "confined-activations.md"
 example = "none"
 example_watch = ["confined_activation", "activation_confine"]
 ids = ["unit:[activation.confine]", "guarantee:stem.activation_confined"]
+plans = ["docs/plans/post-360-hardening.md M"]
 
 [[feature]]
 name = "Serving a model as a skill"
 page = "model-serving.md"
 example = "reheal_deploy"
 ids = ["unit:[[serve]]", "concept:serve", "cargo:mycelium-wasm-host/llm"]
+plans = ["docs/plans/design-time-tooling.md D22"]
 
 [[feature]]
 name = "Hosted WASM components"
@@ -490,6 +530,7 @@ page = "hosted-components.md"
 example = "mcp_toolgrowth"
 ids = ["rule:host.emit_admission", "crate:mycelium-wasm-host", "guarantee:host.component_bounded",
        "guarantee:host.component_no_ambient", "guarantee:host.install_signed", "guarantee:host.os_bounded"]
+plans = ["docs/plans/external-security-review-2026-12-17.md SR3"]
 
 [[feature]]
 name = "Unit files and wire-check"
@@ -501,6 +542,7 @@ ids = ["concept:unit-file", "concept:wire-check", "concept:wiring-report", "conc
        "unit:[[mandate]]", "unit:[[rule]]"]
 # #1086: the loader refuses a `[hosts]` key that is not `pair:<64 hex>`; `[hosts]` is demand provisioning's.
 links = ["unit:[hosts]"]
+plans = ["docs/plans/design-time-tooling.md"]
 
 # Reasoning and companions
 
@@ -516,6 +558,7 @@ page = "reason-router.md"
 example = "fleet_reasoning"
 ids = ["cargo:mycelium-reason/llm", "cargo:mycelium-reason/gateway", "cargo:mycelium-reason/compliance",
        "cargo:mycelium-reason/ollama", "crate:mycelium-reason"]
+plans = ["docs/plans/mycelium-reason.md"]
 
 [[feature]]
 name = "Context selection"
@@ -524,6 +567,7 @@ example = "none"
 example_watch = ["context_selection", "condensation"]
 ids = ["concept:context-selection"]
 links = ["concept:assessment"]
+plans = ["docs/plans/adopter-surface.md Y1", "docs/plans/adopter-surface.md D14"]
 
 [[feature]]
 name = "Knowledge layer"
@@ -542,6 +586,7 @@ name = "Blackboard"
 page = "blackboard.md"
 example = "microgrid"
 ids = ["cargo:mycelium-blackboard/gateway", "crate:mycelium-blackboard"]
+plans = ["docs/plans/mycelium-blackboard.md"]
 
 [[feature]]
 name = "Wiki substrate (git store, mirror, curator)"
@@ -549,6 +594,7 @@ page = "wiki-substrate.md"
 example = "wiki_chat"
 ids = ["cargo:mycelium-wiki/control-plane", "cargo:mycelium-wiki/gateway", "cargo:mycelium-wiki/llm",
        "cargo:mycelium-wiki/git-mirror", "cargo:mycelium-wiki/git-store", "cargo:mycelium-wiki/execution-authority", "crate:mycelium-wiki"]
+plans = ["docs/plans/council-substrate-hardening.md"]
 
 
 # Added in F2's second round: glossary rows anchored, and the crates as a source
@@ -562,12 +608,14 @@ ids = ["guarantee:fed.domain_enforced", "guarantee:fed.pinned", "guarantee:fed.b
        "guarantee:fed.caller_named", "guarantee:fed.catalogue_signed", "guarantee:fed.partner_egress",
        "guarantee:fed.partner_posture", "guarantee:fed.non_merger", "guarantee:fed.clock_agreement"]
 links = ["concept:domain", "concept:guarantee-report"]
+plans = ["docs/plans/adopter-surface.md Y7", "docs/plans/adopter-surface.md D25"]
 
 [[feature]]
 name = "Federated domains"
 page = "federation.md"
 example = "federated_domains"
 ids = ["concept:domain"]
+plans = ["docs/plans/post-quantum.md PQ1"]
 
 [[feature]]
 name = "AgentFacts (public discovery across domains)"
@@ -580,12 +628,14 @@ name = "The contract net (commitments)"
 page = "contract-net.md"
 example = "redistribution_cn"
 ids = ["concept:award", "crate:mycelium-commitment"]
+plans = ["docs/plans/v3-contracts-axis.md"]
 
 [[feature]]
 name = "Durability receipts"
 page = "durability-receipts.md"
 example = "receipt_ladder"
 ids = ["concept:receipt", "concept:operation-id", "concept:delivery-unknown", "concept:buffered"]
+plans = ["docs/plans/external-review-2026-10-31.md R8"]
 
 [[feature]]
 name = "Skills"
@@ -604,24 +654,28 @@ name = "Service calls: RPC, scatter-gather and bulk"
 page = "service-calls.md"
 example = "none"
 ids = []
+plans = ["docs/plans/external-review-2026-10-31.md R7"]
 
 [[feature]]
 name = "The Eve loader"
 page = "eve-loader.md"
 example = "eve_fleet_node"
 ids = []
+plans = ["docs/plans/adopter-surface.md Y6", "docs/plans/adopter-surface.md D24"]
 
 [[feature]]
 name = "The Ops Console"
 page = "ops-console.md"
 example = "ops_console"
 ids = []
+plans = ["docs/plans/adopter-surface.md D16", "docs/plans/adopter-surface.md D28", "docs/plans/adopter-surface.md Y3"]
 
 [[feature]]
 name = "The mailbox (durable, ordered delivery)"
 page = "mailbox.md"
 example = "mailbox_llm"
 ids = ["concept:mailbox"]
+plans = ["docs/plans/post-360-hardening.md E"]
 
 [[feature]]
 name = "Opacity and stigmergic routing"
@@ -634,6 +688,7 @@ name = "Intents (evaporating desired state)"
 page = "intents.md"
 example = "elastic_intent"
 ids = ["concept:intent"]
+plans = ["docs/plans/elastic-sizing-intent-governed.md"]
 
 [[feature]]
 name = "Guarantee report and profiles"
@@ -643,6 +698,7 @@ example_watch = ["guarantee_report"]
 ids = ["concept:guarantee-report"]
 # The profiles' revisions that require them: secure-single-domain rev 7 and later, secure-multi-domain rev 3 and later (SR3).
 links = ["guarantee:host.component_bounded", "guarantee:stem.activation_confined"]
+plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 
 [[feature]]
 name = "Rule catalogue and decision trace"
@@ -650,6 +706,7 @@ page = "rule-catalogue-and-decision-trace.md"
 example = "none"
 example_watch = ["decision_trace", "rule_catalogue"]
 ids = ["concept:rule-catalogue", "concept:decision-trace"]
+plans = ["docs/plans/guarantees-and-rule-catalogue.md"]
 
 # ------------------------------------------------------------------------------------------- exclusions
 

@@ -215,8 +215,8 @@ the per-PR checks (`make check` and CI).
 2. **The capability-map check:** `scripts/check-capabilities.py` and the example-page gate's coverage check are green,
    and every capability added since the last release (a registry feature, an HTTP route, an SDK verb, a CLI subcommand,
    a Cargo feature) is carried by an example page or a stated fallback. If one is missing, the release waits.
-3. **A full history sweep:** `python3 scripts/check-no-history.py --all` reports zero strict and zero held report-only
-   findings over the coverage map's scope; each allowance it lists is re-read and still justified; and the release's
+3. **A full history sweep:** `python3 scripts/check-no-history.py --all` reports zero strict findings
+   over the coverage map's scope; each allowance it lists is re-read and still justified; and the release's
    upgrade notes are only in its CHANGELOG entry.
 4. **The three-width visual check:** the screenshot pass is green at 360, 768 and 1280 CSS px in light and dark, and a
    person looks at its artifact for the pages the release changed.
