@@ -107,3 +107,4 @@ mycelium.client/1     # tls.rs CLIENT_FILE_SCHEMA: the schema of the public file
 shutdown/begin        # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/given-back   # sim_seam.rs: the place of a shutdown in a recording, not a key
 shutdown/stop         # sim_seam.rs: the place of a shutdown in a recording, not a key
+journal/cut/          # agent/audit.rs JOURNAL_CUT_TARGET: the target of an audit record, followed by a journal's name; not a key
