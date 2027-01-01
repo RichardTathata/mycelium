@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::test_util::{alloc_port, authority_line, policy_by, removal_by};
+#[cfg(feature = "compliance")]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,7 +28,11 @@ fn config(port: u16, dir: &Path, bootstrap: Vec<NodeId>, authorities: &[u8]) -> 
     tls.auto_cert_dir = dir.join("tls");
     cfg.tls = Some(tls);
     cfg.membership_authorities = authorities.iter().map(|a| authority_line(*a)).collect();
-    cfg.capability_authorities = cfg.membership_authorities.clone();
+    // A build that does not enforce policies refuses a list of who may sign them.
+    #[cfg(feature = "compliance")]
+    {
+        cfg.capability_authorities = cfg.membership_authorities.clone();
+    }
     cfg
 }
 
@@ -118,6 +123,7 @@ async fn a_removal_outlives_a_restart_and_its_deletion_from_the_store() {
 
 /// **A record deleted from the store, or overwritten there, is written again by a node that has counted it**, so that a node which
 /// joins later learns of it; and meanwhile it counts where it was.
+#[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_record_is_written_again_and_reaches_a_newcomer() {
     let dir = fresh("deleted");
@@ -406,6 +412,7 @@ async fn junk_hides_no_removal_and_is_checked_once() {
 
 /// **What a node refuses to take in, it says by name**, and nothing of it reaches the store: another fleet's, one by a key it does
 /// not list, an earlier policy than the one in force, one dated ahead, a 2.x file, and a file whose text was changed.
+#[cfg(feature = "compliance")]
 #[tokio::test]
 async fn what_is_refused_at_the_door_is_named() {
     let dir = fresh("named");
@@ -434,6 +441,7 @@ async fn what_is_refused_at_the_door_is_named() {
 
 /// **An authority's key is replaced without a gap**: nodes list both, the next one signs again, and the old one goes. Each thing said is
 /// then there under either key, and a policy's later one is in force.
+#[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_second_authority_may_say_the_same_again() {
     let dir = fresh("again");
