@@ -55,7 +55,7 @@ from typing import Any, AsyncIterator, Dict, Optional
 import httpx
 from httpx_sse import aconnect_sse
 
-from ._pool import ClientPool, base_url, path_segment, whole_seconds
+from ._pool import ClientPool, base_url, path_segment, raise_for_refusal, whole_seconds
 from ._causal import with_causal
 
 #: The node's bound on a re-assertion or lease period (``MAX_TIMER_PERIOD_SECS``): past it, the
@@ -1010,6 +1010,38 @@ class MyceliumAgent:
             data = resp.json()
         return list(data.get("pending", [])) if isinstance(data, dict) else []
 
+    def grants_issued(self, request: str) -> list:
+        """``GET /gateway/grants/issued/{request}`` (``grant:read``): what became of the requests with this id, one dict for
+        each holder that has one, for a supervisor about to revoke.
+
+        Each has ``key`` (``grant/{agent}/{request}``) and ``state``: ``live``, ``ended``, ``revoked``, or ``barred`` (no door takes
+        the grant for a new call, and :meth:`grant_revoke` still stops what runs under it), each with ``grant``, the signed grant,
+        and ``arguments``; ``issued_elsewhere`` with ``issuer``, the node that can revoke it; ``unreadable``; and ``refused``,
+        ``expired`` or ``pending``, where no grant was issued.
+        """
+        with self._pool.sync() as c:
+            resp = c.get(f"/gateway/grants/issued/{path_segment(request)}")
+            raise_for_refusal(resp)
+            data = resp.json()
+        return list(data.get("grants", [])) if isinstance(data, dict) else []
+
+    # ── The audit trail ─────────────────────────────────────────────────────────
+
+    def audit(self, *, node: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+        """``GET /gateway/audit`` (``audit:read``; a node built with ``compliance``): the audit streams this node holds, and for each
+        record whether it stands.
+
+        The answer has ``streams`` and ``refusals_not_recorded``. A stream has ``node``, ``count``, ``standing`` (how many records
+        stand on what, and how many do not and why: ``{"attested:current_key": 12}``), ``conflict_from_seq``, ``verify_error``,
+        ``head_hash`` and ``records``. A record's ``standing`` is ``{"is", "basis", "why", "key", "seen_at_ms"}``; :func:`audit_stands`
+        reads it. ``node`` asks for one stream, ``limit`` for the newest records of each.
+        """
+        params: Dict[str, Any] = {k: v for k, v in (("node", node), ("limit", limit)) if v is not None}
+        with self._pool.sync() as c:
+            resp = c.get("/gateway/audit", params=params)
+            raise_for_refusal(resp)
+            return resp.json()
+
     def grant_decide(
         self,
         *args: Any,
@@ -1047,7 +1079,9 @@ class MyceliumAgent:
         its body's ``error`` naming it:
 
         - the scope: 403 ``insufficient scope`` (neither ``grant:issue`` nor ``grant:relay``);
-        - the request: 400 ``bad_request``; 404 ``unknown_request``; 409 ``not_a_member`` (an agent on no member
+        - the request: 400 ``bad_request``; 400 ``malformed_request_id`` (an id no Mycelium door makes: no grant is issued on it);
+          409 ``revocation_key_taken`` (something stands where the grant's revocation would go, so no door would take it: have
+          the agent ask again); 404 ``unknown_request``; 409 ``not_a_member`` (an agent on no member
           node this gateway knows); 409 ``unreadable_request``; 409 ``already_answered``; 410 ``expired``; 409
           ``decision_in_flight`` while another decision on the request is being answered at that node — retry, and it
           answers ``already_answered`` once that one is written;
@@ -1137,7 +1171,7 @@ class MyceliumAgent:
         """
         import json as _json
         url = f"{self._base_url}/gateway/grants/stream"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 async for event in event_source.aiter_sse():
                     data = _json.loads(event.data) if event.data else {}
@@ -1264,7 +1298,7 @@ class MyceliumAgent:
                     break
         """
         url = f"{self._base_url}/gateway/signal/sse/{path_segment(kind)}"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1613,7 +1647,7 @@ class MyceliumAgent:
                 handed.pop(next(iter(handed)))
             return req
 
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url, params=params) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1723,7 +1757,7 @@ class MyceliumAgent:
         """
         import json as _json
         url = f"{self._base_url}/gateway/schedules/run"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url, params={"toml": decl.toml()}) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1816,7 +1850,7 @@ class MyceliumAgent:
         if stops_on_cancel:
             request["stops_on_cancel"] = True
         held: Dict[str, ToolCall] = {}
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "POST", url, json=request) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -1955,7 +1989,7 @@ class MyceliumAgent:
                 print(event.sender, event.payload)
         """
         url = f"{self._base_url}/gateway/mailbox/{path_segment(kind)}"
-        async with httpx.AsyncClient(timeout=None, headers=self._pool.headers, verify=self._pool.verify) as client:
+        async with self._pool.stream_client() as client:
             async with aconnect_sse(client, "GET", url) as event_source:
                 resp = event_source.response
                 if resp.status_code >= 400:
@@ -2214,7 +2248,7 @@ class MyceliumAgent:
         entry is yielded.
         """
         params = {"stream": stream, "since": since_hlc}
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=None, headers=self._pool.headers, verify=self._pool.verify) as c:
+        async with self._pool.stream_client() as c:
             async with aconnect_sse(c, "GET", "/gateway/overlay/log/subscribe", params=params) as es:
                 await _raise_if_stream_refused(es.response, stream)
                 async for event in es.aiter_sse():
@@ -2253,7 +2287,7 @@ class MyceliumAgent:
         group's claim is contended for.
         """
         params = {"stream": stream, "group": group}
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=None, headers=self._pool.headers, verify=self._pool.verify) as c:
+        async with self._pool.stream_client() as c:
             async with aconnect_sse(c, "GET", "/gateway/overlay/log/group/subscribe", params=params) as es:
                 await _raise_if_stream_refused(es.response, stream)
                 async for event in es.aiter_sse():
@@ -2360,3 +2394,10 @@ class MyceliumAgent:
         """Return the node's stats (store entries, dropped frames, etc.)."""
         with self._pool.sync(timeout=5.0) as c:
             return c.get("/stats").raise_for_status().json()
+
+
+def audit_stands(record: Dict[str, Any]) -> bool:
+    """Whether a record of :meth:`MyceliumAgent.audit` counts: its ``standing`` is ``attested``. ``unattested``, ``conflict`` and a
+    record without a standing do not; ``record["standing"]["why"]`` says what is missing."""
+    standing = record.get("standing")
+    return isinstance(standing, dict) and standing.get("is") == "attested"

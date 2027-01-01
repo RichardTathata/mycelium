@@ -2,9 +2,10 @@ import { sseStream } from "./sse";
 import { parseLossless, stringifyLossless, toBigInt } from "./json";
 import { Federation } from "./federation";
 import { Artifacts } from "./artifacts";
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { look, nodeFetch, requestHeaders } from "./version";
 import { pathSegment, wholeSeconds, withCausal } from "./wire";
-import { shownFromRecord, type ClientSigner, type Shown } from "./client_sig";
+import { shownFromRecord, type ClientSigner, type Shown, type SignedMandateGrant } from "./client_sig";
 import {
   KvReceipt,
   CausalOptions,
@@ -396,6 +397,71 @@ export interface PendingGrant {
   [field: string]: unknown;
 }
 
+/** One row of `grantsIssued`: what became of one holder's request. */
+export interface IssuedGrant {
+  /** `grant/{agent}/{request}`. */
+  key: string;
+  /**
+   * `live`, `ended`, `revoked`, or `barred` (no door takes the grant for a new call, and `grantRevoke` still stops what runs under it);
+   * `issued_elsewhere`, with the `issuer` whose node can revoke it; `unreadable`; `refused`, `expired` or `pending`, where no grant
+   * was issued.
+   */
+  state: "live" | "ended" | "revoked" | "barred" | "issued_elsewhere" | "unreadable" | "refused" | "expired" | "pending";
+  /** The signed grant, where this node issued one. */
+  grant?: SignedMandateGrant;
+  arguments?: unknown;
+  issuer?: string;
+}
+
+/** Whether an audit record counts, on what basis or why not, and what is known of the key that signed it. */
+export interface AuditStanding {
+  is: "attested" | "unattested" | "conflict";
+  basis: string;
+  why: string;
+  key: "current" | "past" | "retired" | "stolen" | null;
+  seen_at_ms: number | null;
+}
+
+/** One sealed record. */
+export interface AuditRecord {
+  seq: number;
+  hlc: number | string;
+  principal: string;
+  action: string;
+  target: string;
+  outcome: string;
+  detail: string | null;
+  content_hash: string;
+  standing: AuditStanding;
+}
+
+/** One node's stream. */
+export interface AuditStream {
+  node: string;
+  count: number;
+  /** How many records stand on what, and how many do not and why: `{"attested:current_key": 12}`. */
+  standing: Record<string, number>;
+  conflict_from_seq: number | null;
+  verify_error: string | null;
+  head_hash: string | null;
+  records: AuditRecord[];
+  [field: string]: unknown;
+}
+
+/** The answer of `audit`. */
+export interface AuditAnswer {
+  streams: AuditStream[];
+  refusals_not_recorded: { presenters: number; most: unknown[] };
+}
+
+/**
+ * Whether a record of `audit` counts: its `standing` is `attested`. `unattested`, `conflict` and a record without a standing do not;
+ * `record.standing.why` says what is missing.
+ */
+export function auditStands(record: { standing?: { is?: string } | null }): boolean {
+  return record.standing?.is === "attested";
+}
+
 /**
  * One event of `grantsStream`: a request record (`event: "grant_request"`), an answer (`event: "grant_answered"`,
  * with `outcome` issued · refused · revoked) or an expiry (`event: "grant_expired"`).
@@ -452,7 +518,7 @@ export class MyceliumAgent {
     this.base = baseUrl(host, port, opts.scheme);
     this.timeout = timeout ?? DEFAULT_TIMEOUT_MS;
     this.consensusTimeout = timeout ?? CONSENSUS_TIMEOUT_MS;
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────
@@ -462,6 +528,7 @@ export class MyceliumAgent {
     if (params) {
       for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     }
+    if (path !== "/health") await look(this.base, this.auth);
     const resp = await fetch(url.toString(), {
       headers: this.auth,
       signal: AbortSignal.timeout(this.timeout),
@@ -489,7 +556,7 @@ export class MyceliumAgent {
    * refusal can say which one it was.
    */
   private async _post(path: string, body: unknown, subject: Subject = {}, timeoutMs = this.timeout): Promise<unknown> {
-    const resp = await fetch(`${this.base}${path}`, {
+    const resp = await nodeFetch(this.base, path, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.auth },
       // A `bigint` in the body is written as a bare JSON integer, exactly (S1).
@@ -501,7 +568,7 @@ export class MyceliumAgent {
   }
 
   private async _delete(path: string, subject: Subject = {}): Promise<void> {
-    const resp = await fetch(`${this.base}${path}`, {
+    const resp = await nodeFetch(this.base, path, {
       method: "DELETE",
       headers: this.auth,
       signal: AbortSignal.timeout(this.timeout),
@@ -577,8 +644,8 @@ export class MyceliumAgent {
   // ── Introspection ─────────────────────────────────────────────────────────
 
   /** Returns `{ status: "ok", node_id: "..." }`. */
-  async health(): Promise<{ status: string; node_id: string }> {
-    return this._get("/health") as Promise<{ status: string; node_id: string }>;
+  async health(): Promise<{ status: string; node_id: string; api?: number; [field: string]: unknown }> {
+    return this._get("/health") as Promise<{ status: string; node_id: string; api?: number }>;
   }
 
   /** Returns a snapshot of store statistics. */
@@ -693,6 +760,28 @@ export class MyceliumAgent {
   }
 
   /**
+   * `GET /gateway/grants/issued/{request}` (`grant:read`): what became of the requests with this id, one row for each holder that
+   * has one, for a supervisor about to revoke.
+   */
+  async grantsIssued(request: string): Promise<IssuedGrant[]> {
+    const data = (await this._get(`/gateway/grants/issued/${pathSegment(request)}`)) as { grants?: IssuedGrant[] };
+    return data.grants ?? [];
+  }
+
+  // ── The audit trail ───────────────────────────────────────────────────────
+
+  /**
+   * `GET /gateway/audit` (`audit:read`; a node built with `compliance`): the audit streams this node holds, and for each record
+   * whether it stands ({@link auditStands}). `node` asks for one stream, `limit` for the newest records of each.
+   */
+  async audit(options: { node?: string; limit?: number } = {}): Promise<AuditAnswer> {
+    const params: Record<string, string> = {};
+    if (options.node !== undefined) params.node = options.node;
+    if (options.limit !== undefined) params.limit = String(options.limit);
+    return (await this._get("/gateway/audit", params)) as AuditAnswer;
+  }
+
+  /**
    * `POST /gateway/grants/{agent}/{request}` (`grant:issue`, or `grant:relay` with `signer`): answer a pending
    * request. `record` is the request as `grantsPending()` lists it or `grantsStream()` reports it, and the decision
    * **names what was decided on** (identity-and-lifecycle I7-S): its tool, resource, arguments digest and expiry
@@ -709,7 +798,9 @@ export class MyceliumAgent {
    * route's answer: the record's `key`, the write's `operation_id` and `local_durability`. Every refusal is thrown,
    * its body's `error` naming it:
    * - the scope: 403 `insufficient scope` (neither `grant:issue` nor `grant:relay`);
-   * - the request: 400 `bad_request`; 404 `unknown_request`; 409 `not_a_member` (an agent on no member node this
+   * - the request: 400 `bad_request`; 400 `malformed_request_id` (an id no Mycelium door makes: no grant is issued on it);
+   *   409 `revocation_key_taken` (something stands where the grant's revocation would go, so no door would take it: have the
+   *   agent ask again); 404 `unknown_request`; 409 `not_a_member` (an agent on no member node this
    *   gateway knows); 409 `unreadable_request`; 409 `already_answered`; 410 `expired`; 409 `decision_in_flight` while
    *   another decision on the request is being answered at that node — retry, and it answers `already_answered` once
    *   that one is written;
@@ -774,7 +865,7 @@ export class MyceliumAgent {
    */
   async *grantsStream(options: { signal?: AbortSignal } = {}): AsyncGenerator<GrantEvent> {
     const url = this._sseUrl("/gateway/grants/stream");
-    yield* sseStream<GrantEvent>({ url, headers: this.auth }, (data, event) => {
+    yield* sseStream<GrantEvent>({ url, base: this.base, headers: this.auth }, (data, event) => {
       const raw = parseLossless(data) as Record<string, unknown>;
       return { ...raw, event: (typeof event === "string" && event) || "grant_request" } as GrantEvent;
     }, { signal: options.signal });
@@ -874,7 +965,7 @@ export class MyceliumAgent {
     const url = this._sseUrl(`/gateway/signal/sse/${pathSegment(kind)}`);
     // A kind the stream refuses (`403 protected_kind`: protected work, an RPC reply kind, one of the substrate's
     // own, a hosted capability's) is thrown as ProtectedKindError, not as an SSE failure (0.2.10).
-    yield* sseStream<Signal>({ url, headers: this.auth }, (data, event) => {
+    yield* sseStream<Signal>({ url, base: this.base, headers: this.auth }, (data, event) => {
       const raw = parseLossless(data) as {
         kind?: string; sender: string; payload_b64: string; nonce: number | string;
       };
@@ -1073,7 +1164,7 @@ export class MyceliumAgent {
       return undefined;
     };
     type Item = { req?: RpcRequest; evicted?: { kind: string; message: string } };
-    const items = sseStream<Item>({ url, headers: this.auth }, (data, event) => {
+    const items = sseStream<Item>({ url, base: this.base, headers: this.auth }, (data, event) => {
       const raw = JSON.parse(data) as {
         kind?: string; nonce_hex: string; sender: string; payload_b64: string; error?: string; message?: string;
         caller?: { principal: string; via: string; scopes: string[]; attested: boolean }; cancel?: boolean; stream?: string;
@@ -1170,7 +1261,7 @@ export class MyceliumAgent {
   async rpcConfirmStopped(request: RpcRequest): Promise<boolean> {
     if (!CANCEL_RECEIVED.has(request)) throw new CancelNotReceivedError(request.nonceHex);
     const path = "/gateway/rpc/respond";
-    const resp = await fetch(`${this.base}${path}`, {
+    const resp = await nodeFetch(this.base, path, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.auth },
       body: JSON.stringify({ nonce_hex: request.nonceHex, sender: request.sender, stopped: true, stream: request.stream }),
@@ -1226,7 +1317,7 @@ export class MyceliumAgent {
       run_id: string; schedule: string; slot: number; kind: ScheduleRun["kind"]; first_slot: number;
       slot_start_ms: number; operation_id: string;
     };
-    const events = sseStream<ScheduleRun | null>({ url, headers: this.auth }, (data, event) => {
+    const events = sseStream<ScheduleRun | null>({ url, base: this.base, headers: this.auth }, (data, event) => {
       // What the node says when it hands out nothing — `not_eligible` (it does not match `holders`), `warming_up`,
       // `not_holder`, `stood_down`, … — once per change.
       if (event === "status") {
@@ -1279,7 +1370,7 @@ export class MyceliumAgent {
     // Only the call in hand can still be cancelled: the node hands out the next once it has ended.
     let held: ToolCall | undefined;
     const target = {
-      url, method: "POST", body: stringifyLossless(request),
+      url, base: this.base, method: "POST", body: stringifyLossless(request),
       headers: { "content-type": "application/json", ...this.auth },
     };
     type Withdrawn = { withdrawn: string; message: string };
@@ -1351,7 +1442,7 @@ export class MyceliumAgent {
    */
   async respondTool(call: ToolCall, result?: unknown, error?: string): Promise<void> {
     const body = error !== undefined ? { call_id: call.callId, error } : { call_id: call.callId, result: result ?? null };
-    const resp = await fetch(`${this.base}/gateway/mcp/provide/respond`, {
+    const resp = await nodeFetch(this.base, "/gateway/mcp/provide/respond", {
       method: "POST",
       headers: { "content-type": "application/json", ...this.auth },
       body: stringifyLossless(body),
@@ -1483,7 +1574,7 @@ export class MyceliumAgent {
    */
   async *mailbox(kind: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<MailboxEvent> {
     const url = this._sseUrl(`/gateway/mailbox/${pathSegment(kind)}`);
-    yield* sseStream<MailboxEvent>({ url, headers: this.auth }, (data) => {
+    yield* sseStream<MailboxEvent>({ url, base: this.base, headers: this.auth }, (data) => {
       const raw = JSON.parse(data) as {
         kind: string; sender: string; payload_b64: string;
       };
@@ -1671,7 +1762,7 @@ export class MyceliumAgent {
     // `since`, as the gateway reads it; `since_hlc` was ignored and every resume replayed from 0.
     if (options.sinceHlc !== undefined) params.since = options.sinceHlc.toString();
     const url = this._sseUrl("/gateway/overlay/log/subscribe", params);
-    yield* sseStream<LogEntry>({ url, headers: this.auth }, (data) => {
+    yield* sseStream<LogEntry>({ url, base: this.base, headers: this.auth }, (data) => {
       const raw = parseLossless(data) as { hlc: number | string; value_b64: string };
       return { hlc: toBigInt(raw.hlc), value: fromb64(raw.value_b64) };
     }, { refusal: streamRefusal(stream), signal: options.signal });
@@ -1714,7 +1805,7 @@ export class MyceliumAgent {
    */
   async *subscribeLogGroup(stream: string, group: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {
     const url = this._sseUrl("/gateway/overlay/log/group/subscribe", { stream, group });
-    yield* sseStream<LogEntry>({ url, headers: this.auth }, (data) => {
+    yield* sseStream<LogEntry>({ url, base: this.base, headers: this.auth }, (data) => {
       const raw = parseLossless(data) as { hlc: number | string; value_b64: string };
       return { hlc: toBigInt(raw.hlc), value: fromb64(raw.value_b64) };
     }, { refusal: streamRefusal(stream), signal: options.signal });
@@ -1755,8 +1846,9 @@ export class MyceliumAgent {
    * Throws when no providers match the filter.
    */
   async shardFor(ns: string, name: string, key: string): Promise<string> {
-    const resp = await fetch(
-      `${this.base}/gateway/shard/${pathSegment(ns)}/${pathSegment(name)}?key=${encodeURIComponent(key)}`,
+    const resp = await nodeFetch(
+      this.base,
+      `/gateway/shard/${pathSegment(ns)}/${pathSegment(name)}?key=${encodeURIComponent(key)}`,
       // The agent's request timeout, as every other verb has it (ER27: this one had none).
       { headers: this.auth, signal: AbortSignal.timeout(this.timeout) },
     );

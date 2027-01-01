@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { authHeaders, resolveToken, type AuthOptions } from "./auth";
+import { resolveToken, type AuthOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import { a2aBinding, holdsUnsafeInteger, type ClientSigner } from "./client_sig";
 
 /**
@@ -153,6 +154,23 @@ export class A2aError extends Error {
   ) {
     super(`A2A error ${code}: ${detail}`);
     this.name = "A2aError";
+  }
+
+  /**
+   * The machine-readable reason, `data.reason`, where the gateway gave one. `cancel_not_standing` after {@link A2aClient.cancel}:
+   * the cancel is made and its record is written over by another member; the task is kept, cancel it again. `cancelled`: the call
+   * was withdrawn while it ran.
+   */
+  get reason(): string | undefined {
+    return this.data.reason as string | undefined;
+  }
+
+  /**
+   * Why the provider did not take the call's own mandate, `data.cause`: `revoked`, `barred` (it may have been cancelled, and did
+   * not run), `expired` and others.
+   */
+  get mandateCause(): string | undefined {
+    return this.data.cause as string | undefined;
   }
 }
 
@@ -318,7 +336,7 @@ export class A2aClient {
   constructor(agentCardUrl: string, { timeoutMs = 30_000, token, signer }: { timeoutMs?: number; signer?: ClientSigner } & Pick<AuthOptions, "token"> = {}) {
     this.baseUrl   = agentCardUrl.replace(/\/$/, "");
     this.timeoutMs = timeoutMs;
-    this.auth      = authHeaders(resolveToken(token));
+    this.auth      = requestHeaders(resolveToken(token));
     this.signer    = signer;
   }
 
@@ -326,7 +344,7 @@ export class A2aClient {
 
   /** Fetch the AgentCard from `/.well-known/agent.json`. */
   async fetchCard(): Promise<AgentCard> {
-    const resp = await fetch(`${this.baseUrl}/.well-known/agent.json`, {
+    const resp = await nodeFetch(this.baseUrl, "/.well-known/agent.json", {
       headers: this.auth,
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -354,7 +372,7 @@ export class A2aClient {
       params:  taskParams(taskId, skillId, message, opts, this.signer),
     };
 
-    const resp = await fetch(`${this.baseUrl}/a2a`, {
+    const resp = await nodeFetch(this.baseUrl, "/a2a", {
       method:  "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body:    JSON.stringify(payload),
@@ -396,7 +414,7 @@ export class A2aClient {
   }
 
   private async taskCall(method: "tasks/get" | "tasks/cancel", taskId: string): Promise<Task> {
-    const resp = await fetch(`${this.baseUrl}/a2a`, {
+    const resp = await nodeFetch(this.baseUrl, "/a2a", {
       method:  "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body:    JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { id: taskId } }),
@@ -432,7 +450,7 @@ export class A2aClient {
       params:  taskParams(taskId, skillId, message, opts, this.signer),
     };
 
-    const resp = await fetch(`${this.baseUrl}/a2a`, {
+    const resp = await nodeFetch(this.baseUrl, "/a2a", {
       method:  "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body:    JSON.stringify(payload),

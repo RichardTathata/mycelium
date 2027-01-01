@@ -1,5 +1,6 @@
 import { refusal } from "./refusal";
-import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
 /**
@@ -61,13 +62,13 @@ export class Blackboard {
     opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Post a fact (Linda `out`) — non-destructive. Returns the fact id. */
   async post(attributes: Record<string, string>, payload: Uint8Array): Promise<string> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/post`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/post", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -79,7 +80,7 @@ export class Blackboard {
 
   /** Non-destructive read (Linda `rd`): all facts matching the predicate. */
   async read(eq: Record<string, string> = {}, present: string[] = []): Promise<Fact[]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/read`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/read", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -97,7 +98,7 @@ export class Blackboard {
    * selects this door, onto its decision record — work naming an unresolved effect as its parent is then held (403).
    */
   async claim(eq: Record<string, string> = {}, present: string[] = [], causal?: CausalOptions): Promise<Claimed | null> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/claim`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -115,7 +116,7 @@ export class Blackboard {
    * throws {@link BlackboardNotFoundError}: both did the work, and the first ack counts.
    */
   async ack(claim: string): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -127,7 +128,7 @@ export class Blackboard {
 
   /** Release a claim: the fact returns to claimable. */
   async release(claim: string): Promise<void> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/bb/release", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       signal: AbortSignal.timeout(this.timeoutMs),
@@ -139,7 +140,7 @@ export class Blackboard {
 
   /** Live `[available, inflight]` counts for the board. */
   async depth(): Promise<[number, number]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
+    const r = await nodeFetch(this.baseUrl, `/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!r.ok) throw await refusal("blackboard depth", r);
     const body = (await r.json()) as { available: number; inflight: number };
     return [body.available, body.inflight];

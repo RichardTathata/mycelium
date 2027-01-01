@@ -47,7 +47,7 @@ fn stat(n: &super::call_mint_tests::N, family: &str, label: &str) -> u64 {
 }
 
 /// §9 O17: `n`'s cancel answer bound held at `ms` while this lives (`call_cancel::test_hooks::CANCEL_BOUND_MS`).
-struct Bound(String);
+pub(super) struct Bound(String);
 
 impl Drop for Bound {
     fn drop(&mut self) {
@@ -55,14 +55,14 @@ impl Drop for Bound {
     }
 }
 
-fn bound(n: &super::call_mint_tests::N, ms: u64) -> Bound {
+pub(super) fn bound(n: &super::call_mint_tests::N, ms: u64) -> Bound {
     call_cancel::test_hooks::CANCEL_BOUND_MS.pin().insert(n.a.node_id().to_string(), ms);
     Bound(n.a.node_id().to_string())
 }
 
 /// §9 O17: the bound a test that is not about it runs a door's cancel under — `cancel_answer_timeout_ms`' cap, past
 /// every wait such a test holds a write for, so its answer is the one it asserts and never the bound's.
-const NOT_THIS_TESTS_BOUND_MS: u64 = mycelium_core::config::CANCEL_ANSWER_TIMEOUT_CAP_MS;
+pub(super) const NOT_THIS_TESTS_BOUND_MS: u64 = mycelium_core::config::CANCEL_ANSWER_TIMEOUT_CAP_MS;
 
 /// **The cancel-forward stops a running call without the KV** (the maintainer's H1: the primary path). A client's
 /// call through `g`'s `/mcp` runs at `p`; the gateway's revoking checkpoint is signed and sent to `p` directly — and

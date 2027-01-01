@@ -75,6 +75,21 @@ asyncio.run(main())
 
 ---
 
+### Which nodes it speaks to
+
+mycelium-py 1.x speaks to nodes of Mycelium 3.x. Before its first call a handle reads `api` from the node's public `GET /health`: the
+generation of the HTTP API, a number that moves with a major version. Another generation is refused with `IncompatibleNodeError`, which names this
+package's version and what the node said (`.node_version`), and nothing was sent. Where a node names no generation, the SDK
+asks `GET /gateway/guarantees` for its version, and where the token may not read that (`fleet:read`) it says *older than 3.0*. `health()` is never
+refused.
+
+**Silence is no mismatch.** Where `/health` cannot be read, behind a proxy that keeps it back, say, or within 5 s, nothing is refused, and the call gives
+its own error.
+
+Every request says `User-Agent: mycelium-py/<version>`, for your logs. Anyone can send it, and no decision at a node rests on it.
+
+---
+
 ### Authentication (gateway bearer)
 
 A node with `gateway_auth_token` (or scoped tokens / OIDC) set answers every `/gateway/*` route
@@ -259,7 +274,7 @@ answers `400 unsafe_integer`, and a call presenting a grant over it is refused a
 **Refusals, and which to retry.** A refused `tools/call` raises `ActionRefusedError` for the evaluator's three answers
 (`.reason`: `action_denied` is final; `authority_not_established` means nobody decided — a grant not yet established,
 a revoked or used one, or a possession proof that did not verify; `evidence_not_recorded` is worth a retry) and
-`McpError` otherwise, with the provider's reason in `.data["reason"]`: `client_key_unknown` (the gateway has not read
+`McpError` otherwise, with the provider's reason in `.reason`, and in `.mandate_cause` why it did not take the call's own mandate (`barred`: the call may have been cancelled, and did not run). Reasons: `client_key_unknown` (the gateway has not read
 the certificate yet — retry), `client_key_superseded`, `client_signature_wrong_fleet`, `client_signature_invalid`, `client_signature_unsafe_integer`
 (final). A replayed `cn` is dropped unanswered, so it surfaces as a timeout. The grant door refuses with an HTTP
 status, raised as `httpx.HTTPStatusError` whose JSON body names `error`: `not_a_client_holder` (publish the
@@ -277,7 +292,9 @@ event: since 0.2.16 the decision **names what it was made on** — the record's 
 The ids-only `grant_decide(agent, request, decision)` is deprecated: a gateway after identity-and-lifecycle I7-S
 refuses it (`decision_names_nothing`) unless its operator sets `gateway_accept_unnamed_decisions`. Upgrade the gateways first: one before I7-S refuses a
 signed decision naming the block, and **admits a bearer's `shown` while ignoring it** (no comparison); issuing is itself an action the node's evaluator decides,
-so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. A node's
+so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. `grants_issued(request)` says what became of a
+request, one row for each holder (`live`, `ended`, `revoked`, `barred`, `issued_elsewhere` …), for a supervisor about to revoke. Two refusals of an issue are not for a retry:
+`malformed_request_id` and `revocation_key_taken`; after the second the agent asks again. A node's
 grant is presented by its holder, the agent's node; a client's own grant by the client (above). `grant_revoke(agent, request, reason=…)` revokes at the issuing
 node, and `grants_stream()` is the requests as they come (an async iterator of `grant_request` and `grant_answered`
 events). **Pass `signer=` (a `ClientSigner`) to both verbs: the gateway refuses a decision without one**
@@ -290,7 +307,7 @@ cancel records the task `canceled`, which its send, its stream and `get_task` th
 gateway that mints `call:` mandates and where the provider's agent promised to stop; a terminal task raises
 `A2aError` (adopter-surface X7, the adapter contract). A `send` whose task was cancelled raises `TaskCanceledError`
 (an `A2aError`, `code` `0`, `task_id`), never `""`; a send or stream whose cancel was not recorded, or whose outcome the
-gateway does not know, gets the cancel's `-32603` (`A2aError`) or a final event with no `status` (engineering review
+gateway does not know, gets the cancel's `-32603` (`A2aError`; `.reason` is `cancel_not_standing` where the cancel is made and another member writes over its record: cancel again) or a final event with no `status` (engineering review
 ER26).
 
 ### A refused signal stream is an error you can catch (0.2.14)
@@ -502,9 +519,24 @@ async for event in agent.mailbox("task.result"):
 ### Introspection
 
 ```python
-agent.health()  # → {"status": "ok", "node_id": "..."}
+agent.health()  # → {"status": "ok", "api": 3, "node_id": "...", "persistence": {...}, "certificate": {...}}: the whole answer
 agent.node_id   # → "IP:PORT" — this node's id, read once from /health and cached (since 0.2.6)
 agent.stats()   # → {"node_id": "...", "store_entries": N, "dropped_frames": N}
+```
+
+#### `audit(*, node=None, limit=None) → dict`
+
+`GET /gateway/audit` (`audit:read`, a node built with `compliance`): the audit streams this node holds. A record's `standing` says whether it
+counts, on what basis, and why not ([the table](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/audit.md#3-verifying-evidence)):
+
+```python
+from mycelium import audit_stands
+
+for stream in agent.audit(limit=100)["streams"]:
+    print(stream["node"], stream["standing"])              # {"attested:current_key": 98, "unattested:key_stolen": 2}
+    for r in stream["records"]:
+        if not audit_stands(r):
+            print(r["seq"], r["standing"]["why"])
 ```
 
 ---
@@ -786,6 +818,9 @@ except FederationError as e:
         retry_later()
 ```
 
+`e.partner_status` and `e.partner_code` are the HTTP status and the JSON-RPC code the partner answered with, `None` where no answer of it is behind the error;
+a partner's edge that refused the credential or a catalogue request says so there. `e.attempted_via` is on every refusal that names gateways.
+
 `e.delivery` is `none` · `refused` · `completed` · `unknown`, and `e.sent` is false only
 when no byte can have reached the partner. `unknown` is a gateway that went silent, or a partner that does not know itself. `repeatable=True` on `call` states that *your* effect tolerates being run
 twice — it is the only thing that lets a silent gateway be retried elsewhere, and it defaults to
@@ -860,7 +895,10 @@ these codes) stays an `httpx.HTTPStatusError`.
 | `ProtectedKeyError` (since 0.2.7; reads since 0.2.16) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `set_with_min_acks`, `consistent_set`; `get`, `consistent_get`, `scan_prefix`, `keys` (a prefix inside a hidden namespace) | `.key`, `.message`, `.response` |
 | `ProtectedStreamError` (since 0.2.7; reads since 0.2.16) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compact_log`; `scan_log`, `subscribe_log`, `subscribe_log_group` (raised before any entry) | `.stream`, `.message`, `.response` |
 | `ProtectedSlotError` (since 0.2.16) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `cross_group_propose` (raised before anything is proposed) | `.slot`, `.message`, `.response` |
+| `IncompatibleNodeError` | another generation of the HTTP API ([above](#which-nodes-it-speaks-to)) | every verb but `health` | `.sdk_version`, `.node_version` |
 | `SupersededError` (since 0.2.8) | `409 superseded` — the slot was decided for another value (a concurrent writer, holder or leader won) | `consistent_set`, `cross_group_propose`, `distributed_lock`, `elect_leader` | `.response` |
+
+A tuple-space or blackboard payload, name or answer that is too long is a `400` or `413` with the node's text, which names the limit: no type of its own.
 
 `ProtectedKeyError` and `ProtectedStreamError` are also `httpx.HTTPStatusError`s — what these verbs
 raised for the same `403` before 0.2.7 — so an existing `except httpx.HTTPStatusError` still catches them.
@@ -925,6 +963,8 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `mailbox` | `GET /gateway/mailbox/{kind}` | SSE stream |
 | `deliver_event` | `POST /gateway/mailbox/deliver` | |
 | `health` | `GET /health` | |
+| `audit` | `GET /gateway/audit` | |
+| `grants_issued` | `GET /gateway/grants/issued/{request}` | |
 | `stats` | `GET /stats` | |
 | `consistent_set` | `POST /gateway/overlay/consistent/set` | |
 | `consistent_get` | `GET /gateway/overlay/consistent/get` | |

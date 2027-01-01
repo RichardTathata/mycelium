@@ -105,6 +105,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The SDKs know a 3.0 node's answers, and refuse a node of another generation**. `GET /health` names the generation of the
+  HTTP API, `"api": 3`, and `mycelium-py` and `mycelium-ts` read it before their first call: another one is `IncompatibleNodeError`, with both versions,
+  and nothing is sent. New in both: `audit` and `audit_stands`, `grants_issued`, `attempted_via` on every federated refusal, `partner_status`,
+  `partner_code`, and `reason` and `mandate_cause` on an A2A or MCP error. Python exports `A2aError`, `ActionRefusedError` and `Blackboard` at its top, as
+  TypeScript does, and a test compares the two packages' names. Each request says `User-Agent: mycelium-py/…` or `mycelium-ts/…`.
+- **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.

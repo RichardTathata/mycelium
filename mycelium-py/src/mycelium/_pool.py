@@ -36,6 +36,8 @@ from urllib.parse import quote
 
 import httpx
 
+from ._version import LOOK_SECS, USER_AGENT, api_of, verdict
+
 
 class _Bound:
     """A borrowed client with an optional per-borrow timeout override.
@@ -215,6 +217,19 @@ DEFAULT_TIMEOUT = 15.0
 _LIMITS = httpx.Limits(max_connections=None, max_keepalive_connections=None)
 
 
+def _json_or_none(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+def _version_in(resp: httpx.Response) -> Any:
+    """The version a guarantee report names, or ``None`` where this token may not read it."""
+    body = _json_or_none(resp) if resp.status_code == 200 else None
+    return body.get("version") if isinstance(body, dict) else None
+
+
 class ClientPool:
     """Lazily-created persistent httpx clients (one sync; one async per loop)."""
 
@@ -230,7 +245,9 @@ class ClientPool:
         self._timeout = timeout
         #: Headers every pooled request carries (the gateway bearer, if any). Handles
         #: that open dedicated clients (SSE streams) pass this to them too.
-        self.headers: dict[str, str] = auth_headers(resolve_token(token))
+        self.headers: dict[str, str] = {"User-Agent": USER_AGENT, **auth_headers(resolve_token(token))}
+        # Whether the node was asked which API it speaks (`_version`). A refusal is not kept: an upgraded node is asked again.
+        self._looked = False
         #: The ``verify=`` every client built here is given (and the dedicated SSE clients): the
         #: system trust store, or a context pinned to ``ca_file``. Never ``False``.
         self.verify: ssl.SSLContext | bool = ssl_verify(ca_file)
@@ -251,7 +268,7 @@ class ClientPool:
             if self._sync_client is None or self._sync_client.is_closed:
                 self._sync_client = httpx.Client(
                     base_url=self._base_url, timeout=self._timeout, limits=_LIMITS,
-                    headers=self.headers, verify=self.verify,
+                    headers=self.headers, verify=self.verify, event_hooks={"request": [self._before]},
                 )
             client = self._sync_client
         yield _Bound(client, timeout)
@@ -272,10 +289,65 @@ class ClientPool:
                         self._async_clients.pop(k, None)
                 client = httpx.AsyncClient(
                     base_url=self._base_url, timeout=self._timeout, limits=_LIMITS,
-                    headers=self.headers, verify=self.verify,
+                    headers=self.headers, verify=self.verify, event_hooks={"request": [self._alook]},
                 )
                 self._async_clients[key] = (loop, client)
         yield _Bound(client, timeout)
+
+    def stream_client(self) -> httpx.AsyncClient:
+        """A client of its own for one stream: the pool's headers, trust and look at the node, and no timeout."""
+        return httpx.AsyncClient(
+            base_url=self._base_url, timeout=None, headers=self.headers, verify=self.verify,
+            event_hooks={"request": [self._alook]},
+        )
+
+    # ── the look at the node before the first call ───────────────────────────
+    #
+    # Each look is a client of its own, so no hook runs in a hook. A node that cannot be reached is asked again at the
+    # next call; any other silence (a timeout, a proxy's page) is taken once, and the call gives its own error.
+
+    # `/health` itself is never refused: it is what shows an operator the node that is.
+
+    def _before(self, request: httpx.Request) -> None:
+        if request.url.path != "/health":
+            self.look()
+
+    def look(self) -> None:
+        """Ask the node which API it speaks, once; raises :class:`IncompatibleNodeError` for another one than this SDK's."""
+        if self._looked:
+            return
+        with httpx.Client(base_url=self._base_url, timeout=LOOK_SECS, headers=self.headers, verify=self.verify) as c:
+            try:
+                r = c.get("/health")
+                api, version = api_of(r.status_code, _json_or_none(r)), None
+                if api == 0:
+                    version = _version_in(c.get("/gateway/guarantees"))
+            except httpx.ConnectError:
+                return
+            except httpx.HTTPError:
+                api, version = None, None
+        self._decide(api, version)
+
+    async def _alook(self, request: httpx.Request) -> None:
+        if self._looked or request.url.path == "/health":
+            return
+        async with httpx.AsyncClient(base_url=self._base_url, timeout=LOOK_SECS, headers=self.headers, verify=self.verify) as c:
+            try:
+                r = await c.get("/health")
+                api, version = api_of(r.status_code, _json_or_none(r)), None
+                if api == 0:
+                    version = _version_in(await c.get("/gateway/guarantees"))
+            except httpx.ConnectError:
+                return
+            except httpx.HTTPError:
+                api, version = None, None
+        self._decide(api, version)
+
+    def _decide(self, api: Optional[int], version: Any) -> None:
+        refusal = verdict(self._base_url, api, version) if api is not None else None
+        if refusal is not None:
+            raise refusal
+        self._looked = True
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 

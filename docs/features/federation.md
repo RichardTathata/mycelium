@@ -92,7 +92,7 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
 - **What the partner does not know is not a refusal.** An answer reads as `Refused` only if this release knows that it is
   given before anything runs. A provider that did not answer in time, a call withdrawn while it ran, a code or an HTTP status
   not known here: each is `OutcomeUnknown`, recorded `unknown` and answered `delivery: "unknown"`, which both SDKs raise as
-  their own type (`a_partners_unknown_outcome_arrives_as_unknown`, two gateways, in
+  their own type, with the partner's HTTP status and code and the gateways tried on the error (`a_partners_unknown_outcome_arrives_as_unknown`, two gateways, in
   [`src/federation_call_tests.rs`](../../src/federation_call_tests.rs)). A refusal is believed. So a skill
   that has had its effect and then returns exactly the fields `error`, `reason` and `data` reads as one that refused.
 - **Key exchange:** the edge's pinned client offers `X25519MLKEM768` first, on the mesh's provider, so a partner gateway

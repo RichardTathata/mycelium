@@ -5,6 +5,8 @@
 //! cargo run --example companions_node --features gateway -- 9331 9332
 //! ```
 //!
+//! With `--features gateway,compliance` the node has an identity too, and one record in its audit trail.
+//!
 //! The arguments are the gossip port and the gateway's. Both namespaces are `live`, in memory, and both are on loopback without a token.
 
 use mycelium::{GossipAgent, GossipConfig, NodeId};
@@ -20,6 +22,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.bind_address = "127.0.0.1".into();
     config.bind_port = gossip;
     config.http_port = Some(gateway);
+    #[cfg(feature = "compliance")]
+    let certs = {
+        let dir = std::env::temp_dir().join(format!("companions-node-{gossip}-{}", std::process::id()));
+        let mut tls = mycelium::TlsConfig::default();
+        tls.auto_cert_dir = dir.clone();
+        config.tls = Some(tls);
+        dir
+    };
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip)?, config));
 
     let mut tuples = TupleConfig::default();
@@ -35,10 +45,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     agent.with_http_routes(Arc::clone(&tuples).http_router().merge(Arc::clone(&board).http_router()));
     let shutdown = mycelium::shutdown::ShutdownSignal::install()?;
     agent.start().await?;
+    #[cfg(feature = "compliance")]
+    agent.audit(mycelium::AuditAction::Admin, "node:companions", "live", mycelium::AuditOutcome::Success, None)?;
     println!("tuple space and blackboard `live` at http://127.0.0.1:{gateway}");
     shutdown.wait().await?;
     tuples.shutdown().await;
     board.shutdown().await;
     agent.shutdown().await;
+    #[cfg(feature = "compliance")]
+    std::fs::remove_dir_all(certs)?;
     Ok(())
 }

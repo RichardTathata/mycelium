@@ -1,4 +1,5 @@
-import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, baseUrl, resolveToken, type ClientOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import { wholeSeconds } from "./wire";
 /**
  * mycelium/wiki — TypeScript client for the Mycelium group wiki.
@@ -67,13 +68,13 @@ export class Wiki {
     opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Read a page (manifest + live sections), or `null` if it has no manifest. Served directly from the store. */
   async read(page: string): Promise<Page | null> {
-    const r = await fetch(`${this.baseUrl}/gateway/wiki/read`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/wiki/read", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, page }),
@@ -85,7 +86,7 @@ export class Wiki {
 
   /** Query sections by attribute (all-of equality — structured filter, not similarity search). */
   async query(equals: Record<string, string> = {}): Promise<SectionRef[]> {
-    const r = await fetch(`${this.baseUrl}/gateway/wiki/query`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/wiki/query", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, equals }),
@@ -101,7 +102,7 @@ export class Wiki {
    * on the curator's `section_id_remints`), and the returned id then names the other section.
    */
   async propose(args: ProposeArgs): Promise<{ proposal: string; section: string }> {
-    const r = await fetch(`${this.baseUrl}/gateway/wiki/propose`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/wiki/propose", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, ...args }),
@@ -117,7 +118,7 @@ export class Wiki {
    * a batch = one meeting. `timeoutSecs` is sent in whole seconds, a fraction rounded up (0.2.4: the
    * route reads an integer and refused a fraction 422). */
   async ingest(reference: string, timeoutSecs = 60): Promise<{ summary: { applied: number; refused: number; findings: string[] } }> {
-    const r = await fetch(`${this.baseUrl}/gateway/wiki/ingest`, {
+    const r = await nodeFetch(this.baseUrl, "/gateway/wiki/ingest", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, reference, timeout_secs: wholeSeconds(timeoutSecs) }),

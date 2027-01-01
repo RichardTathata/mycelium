@@ -1489,7 +1489,8 @@ async fn handle_tasks_cancel_from(
             }
             let mut bound = bound;
             return match write.settled_by(&mut bound).await {
-                Some(super::call_cancel::DoorSettled::Record(pending)) => answer_from_record(state, task_id, id, generation, &pending),
+                Some(super::call_cancel::DoorSettled::Record(pending)) => answer_from_record(state, task_id, id, generation, &pending, None),
+                Some(super::call_cancel::DoorSettled::NotStanding(pending)) => answer_from_record(state, task_id, id, generation, &pending, Some(CANCEL_NOT_STANDING)),
                 // Past the bound, or an outcome not known here: the same delivery-unknown result (M1).
                 Some(super::call_cancel::DoorSettled::Unknown) | None => answer_delivery_unknown(state, task_id, id, generation),
             };
@@ -1627,7 +1628,7 @@ async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink
     if let Err(e) = recorded {
         warn!("A2A tasks/cancel: the call's cancel was not recorded: {e}");
         if matches!(e, super::call_cancel::CancelRefusal::NotStanding { .. }) {
-            return DoorSettled::Record(format!("{e}; the task is kept, cancel it again").into());
+            return DoorSettled::NotStanding(format!("{e}; the task is kept, cancel it again").into());
         }
         return DoorSettled::Record(format!("the cancel could not be recorded; the task is kept, cancel it again: {e}").into());
     }
@@ -1648,7 +1649,7 @@ fn answer_delivery_unknown(state: &A2aState, task_id: &str, id: Option<Value>, g
         Generation::V03 | Generation::V10 => render_task(&t.task, &t.context_id, generation),
     });
     let Some(mut task) = as_it_stands else {
-        return answer_from_record(state, task_id, id, generation, "the cancel's outcome is not known here; the task is kept, cancel it again");
+        return answer_from_record(state, task_id, id, generation, "the cancel's outcome is not known here; the task is kept, cancel it again", None);
     };
     task["metadata"] = json!({ "mycelium": { "cancel": super::call_cancel::DELIVERY_UNKNOWN } });
     state.task_ctx.call_issuer.cancel_forwards.door_answers_delivery_unknown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1657,11 +1658,16 @@ fn answer_delivery_unknown(state: &A2aState, task_id: &str, id: Option<Value>, g
     jsonrpc_ok(id, task)
 }
 
+/// `data.reason` of a cancel that is made and that another member writes over in the KV.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) const CANCEL_NOT_STANDING: &str = "cancel_not_standing";
+
 /// **A cancel's answer, read from the task's record once it has done what it does** (ER26; the review's round 1, item
 /// 2): `canceled` where the record says so — this cancel's or another's that won meanwhile — *"task already completed"*
 /// where it holds a completion, and `-32603` with `pending` where the task is still pending (kept for a second cancel).
+/// With `reason`, that answer carries it as `data.reason`.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-fn answer_from_record(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation, pending: &str) -> Value {
+fn answer_from_record(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation, pending: &str, reason: Option<&str>) -> Value {
     match state.tasks.pin().get(task_id) {
         Some(t) if t.pending.is_none() && t.task.status.state == "canceled" => {
             let answer = match generation {
@@ -1671,7 +1677,10 @@ fn answer_from_record(state: &A2aState, task_id: &str, id: Option<Value>, genera
             jsonrpc_ok(id, answer)
         }
         Some(t) if t.pending.is_none() && t.task.status.state == "completed" => jsonrpc_error(id, -32002, "task already completed"),
-        Some(_) => jsonrpc_error(id, -32603, pending),
+        Some(_) => match reason {
+            Some(reason) => jsonrpc_error_with_data(id, -32603, pending, json!({ "reason": reason })),
+            None => jsonrpc_error(id, -32603, pending),
+        },
         None => jsonrpc_error(id, -32001, "task not found"),
     }
 }

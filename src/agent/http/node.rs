@@ -52,6 +52,10 @@ fn without_metric(body: &str, name: &str) -> String {
         .collect()
 }
 
+/// **The generation of the HTTP API**, which `GET /health` tells anyone: the major version whose routes and answers this node has. An SDK
+/// reads it before its first call and refuses another one. The node's exact version is not here: who reaches the port would learn it.
+pub(crate) const API_GENERATION: u32 = 3;
+
 pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     // The WAL writer's state, so a writer refusing appends after a failed write is visible here and
     // not only in the log (the adversarial review of #584). Liveness is unchanged: the process is
@@ -73,6 +77,7 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
     #[allow(unused_mut)]
     let mut body = json!({
         "status":  "ok",
+        "api":     API_GENERATION,
         "node_id": ctx.agent_ctx.node_id.to_string(),
         "persistence": persistence,
     });

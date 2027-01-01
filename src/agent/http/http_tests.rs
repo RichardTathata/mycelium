@@ -1794,6 +1794,12 @@ async fn regression_node_level_routes_require_bearer_when_token_set() {
         let r = client.get(format!("{base}{path}")).send().await.unwrap();
         assert_ne!(r.status(), 401, "{path} is public (M16 edge criterion)");
     }
+    // An SDK reads the API's generation here before its first call. Not the version: whoever reaches the port reads this.
+    let health = client.get(format!("{base}/health")).send().await.unwrap().text().await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&health).unwrap()["api"], super::node::API_GENERATION, "{health}");
+    assert!(!health.contains(env!("CARGO_PKG_VERSION")), "{health}");
+    let major: u32 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    assert!(major <= super::node::API_GENERATION, "a new major version has a new API_GENERATION, and the SDKs theirs");
     let r = client.get(format!("{base}/bulk/0000000000000001")).send().await.unwrap();
     assert_eq!(r.status(), 404, "/bulk/{{id}} is a nonce-capability URL: public, unknown nonce → 404");
 

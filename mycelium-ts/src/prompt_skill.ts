@@ -1,4 +1,5 @@
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { nodeFetch, requestHeaders } from "./version";
 import { pathSegment } from "./wire";
 /**
  * mycelium/prompt_skill — TypeScript client for LLM Prompt Skills.
@@ -117,7 +118,7 @@ export class PromptSkillClient {
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
     this.defaultTimeoutMs = timeoutMs;
-    this.auth = authHeaders(resolveToken(opts.token));
+    this.auth = requestHeaders(resolveToken(opts.token));
   }
 
   // ── Template management ────────────────────────────────────────────────────
@@ -241,13 +242,13 @@ export class PromptSkillClient {
     opts: RequestInit & { ignoreNotFound?: boolean } = {},
   ): Promise<Response> {
     const { ignoreNotFound, headers, ...rest } = opts;
-    const fetchOpts: RequestInit = {
+    const fetchOpts = {
       ...rest,
       headers: { ...this.auth, ...((headers as Record<string, string> | undefined) ?? {}) },
       // Every request has a deadline (review round 1 of ER27): the client's timeout unless the call set its own.
       signal: rest.signal ?? AbortSignal.timeout(this.defaultTimeoutMs),
     };
-    const resp = await globalThis.fetch(`${this.baseUrl}${path}`, fetchOpts);
+    const resp = await nodeFetch(this.baseUrl, path, fetchOpts);
     if (!resp.ok && !(ignoreNotFound && resp.status === 404)) {
       const text = await resp.text().catch(() => "");
       throw new Error(`Mycelium gateway error ${resp.status}: ${text}`);

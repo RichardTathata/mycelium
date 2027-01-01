@@ -114,6 +114,9 @@ pub(crate) enum DoorSettled {
     /// The record says how it ended: the answer is read from it (`canceled`, `-32002`, `-32001`), and a record still
     /// pending is answered `-32603` with this text — the `NotDurable` shape, **only for a write the disk refused**.
     Record(Arc<str>),
+    /// As `Record`, and where the record is still pending the answer carries `data.reason` `cancel_not_standing`: the cancel is made, and
+    /// another member writes over it in the KV ([`CancelRefusal::NotStanding`]).
+    NotStanding(Arc<str>),
     /// The outcome is not known here — the provider's answer to the forward was lost or forgotten, or the write's task
     /// ended without an answer (a panic, an abort): answered as at the bound, delivery-unknown, never the `NotDurable`
     /// shape (the lead's decision M1 on #1028's review, 2026-12-17, delegated: a timeout or an unknown is never a

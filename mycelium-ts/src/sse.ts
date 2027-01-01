@@ -1,4 +1,5 @@
 import { createParser, type ParseEvent } from "eventsource-parser";
+import { look } from "./version";
 
 /** Options for {@link sseStream}. */
 export interface SseOptions {
@@ -44,7 +45,8 @@ export class SseOverflowError extends Error {
  * event without bound.
  */
 export async function* sseStream<T>(
-  target: string | { url: string; headers?: Record<string, string>; method?: string; body?: string },
+  /** With `base`, the node there is asked first which API it speaks. */
+  target: string | { url: string; base?: string; headers?: Record<string, string>; method?: string; body?: string },
   // `event` is the SSE event name (a string, or undefined). Typed loosely so an existing caller that
   // passes `JSON.parse` — whose second parameter is a reviver — keeps compiling; at run time
   // `JSON.parse` ignores a second argument that is not a function.
@@ -52,8 +54,8 @@ export async function* sseStream<T>(
   parse: (data: string, event?: any) => T,
   options: SseOptions = {},
 ): AsyncGenerator<T> {
-  const { url, headers, method, body } =
-    typeof target === "string" ? { url: target, headers: undefined, method: undefined, body: undefined } : target;
+  const { url, base, headers, method, body } =
+    typeof target === "string" ? { url: target, base: undefined, headers: undefined, method: undefined, body: undefined } : target;
   const maxPending = Math.max(1, options.maxPending ?? 1024);
   // An aborted signal's `abort` event has fired already and does not fire again: read it, and ask for nothing.
   if (options.signal?.aborted) return;
@@ -63,6 +65,7 @@ export async function* sseStream<T>(
 
   let resp: Response;
   try {
+    if (base !== undefined) await look(base, headers ?? {});
     resp = await fetch(url, { method, body, headers, signal: controller.signal });
   } catch (e) {
     options.signal?.removeEventListener("abort", onAbort);

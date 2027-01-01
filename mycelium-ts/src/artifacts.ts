@@ -32,6 +32,8 @@
  * installs a reserved line either way (§235).
  */
 
+import { nodeFetch } from "./version";
+
 /** The gateway's receipt for a published line. */
 export interface PublishReceipt {
   key: string;
@@ -91,7 +93,7 @@ export class Artifacts {
   /** Publish one signed catalogue line (lowercase hex of the manifest line). Returns the receipt;
    * throws `ArtifactError` with the refusal's name otherwise. */
   async publish(entryHex: string): Promise<PublishReceipt> {
-    const r = await fetch(`${this.base}/gateway/artifacts/publish`, {
+    const r = await nodeFetch(this.base, "/gateway/artifacts/publish", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ entry_hex: entryHex.trim() }),
