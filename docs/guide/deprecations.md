@@ -234,6 +234,7 @@ the notice.
 | 286 | code that builds a `Leadership` or matches all its fields; a leader that counts its term from its own call; a client of `GET /gateway/overlay/log/group/subscribe` | 3.0.0 | lead until `Leadership::deadline`; reconnect when the stream ends | the literal only ([§286](#286-a-leadership-says-when-its-lease-ends-300)) |
 | 287 | **code that calls `audit_verify`, `verify_chain`, `verify_chain_keys`, `verify_linked` or `verify_stream_from_genesis`, builds or verifies a `SignedAuditRecord` or a `SignedAuditCheckpoint`, matches `AuditVerifyError`, or uses `prove_denials`**; a reader of `verified` in `GET /gateway/audit`; whoever prunes the audit log; a fleet that will drop an old CA | 3.0.0 | read a record's `standing` with its basis; keep the certificates the sink is given; make a checkpoint before pruning ([§287](#287-an-audit-record-is-shown-with-what-its-standing-rests-on-300)) | **Yes** for Rust; **no** for the route, the pruning and the CA |
 | 288 | an alert or a dashboard on the reading `legacy` of `GET /stats` `grant_use` or `mycelium_grant_use_reads_total`, or on `GET /stats` `grant_markers_without_window` | 3.0.0 | remove it; watch `unverifiable` | **No** — the names are no longer there ([§288](#288-the-reading-legacy-of-a-grants-use-marker-and-the-counter-of-markers-without-a-window-are-gone-300)) |
+| 295 | a client that reads the state of its grant (`barred` is new); whoever shows a holder who revoked a grant and why; a program that reads `grant/…/revoked` | 3.0.0 (#1167) | treat `barred` as `revoked`; read who and why with `audit:read` at the node that issued the grant |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13496,3 +13497,41 @@ means a member wrote a marker key that is not its own.
 
 - ***Check:*** `curl -s http://NODE:HTTP_PORT/stats | jq '.grant_use, .grant_markers_without_window'`: seven readings, and `null`.
 - **Code:** `src/agent/grant_use.rs` (`Odd`), `src/agent/call_issuer.rs` (`collect`).
+
+## 295. A revocation stands against what a member writes, and `grant/…/revoked` is signed (3.0.0, #1167)
+
+**What changes.** Any member could prevent a grant's revocation, or undo one. `grant/{agent}/{request}/revoked` was signed by nobody, and where
+one stood the revoke route answered `409 already_revoked` and signed nothing. And the signed record, the grant's checkpoint, could be written
+over with the first one, which says that nothing is revoked: a provider that had not read the revocation, or restarted, took the grant again.
+
+- **The issuing node writes its signed revocation twice**, over the checkpoint and at `grant/…/revoked`, and again whenever a member changed one,
+  while the grant stands. A door refuses a new call on either, and on **anything** at `grant/…/revoked`, a deletion too. How, and what can still hide a
+  revocation, is on [the page](../features/grants.md#what-it-guarantees-and-what-it-does-not).
+- **`POST /gateway/grants/{agent}/{request}/revoke`** answers `already_revoked` only where both stand under a key the node has today, and `200` only
+  where the store held them when it was read back; `stands` in the answer names what is at each key. New: `503 superseded`, where a member keeps
+  writing over them. On a gateway whose store is full, `revoked` in `stands` is `deletion`, which refuses too; `507 store_full` says that the deletion
+  is all there is, and the node writes the signed records when there is room. New in `/stats`: `grant_endings`.
+- **`POST /gateway/grants/{agent}/{request}`** has two new refusals of an issue: `409 revocation_key_taken`, where something stands at
+  `grant/…/revoked` already, and `503 superseded`, as above. A refusal and a client's request can be `503 superseded` too; all four
+  were answered as written.
+- **`GET /gateway/grants/request/{request}`** says `issued` and `revoked` only on the signature of the node that issued the grant, under a key that
+  counts today, or, for `revoked` at that node, from its own journal. New state: **`barred`**, where something else stands at `grant/…/revoked`; no
+  door takes the grant. `revocation` holds `authority`, and `checkpoint_seq` and `at_ms` where the record is there; it held `issuer`,
+  `reason`, `signed`, `signed_with` and `relayed_by`.
+- **`GET /gateway/grants/stream`**: a `grant_answered` with `outcome` `revoked` has no `issuer` and no `reason`, and an issue is
+  reported only under its issuer's signature.
+- The evidence record of a refused second revocation reads `deny`; it read `indeterminate`.
+
+**Who is affected.** A client of its own that reads the state and does not know `barred`: treat it as `revoked`. A holder or a dashboard that shows
+who revoked a grant and why: that is in the evidence journal of the node that issued the grant, for a token with `audit:read`. A
+program that reads `grant/…/revoked`: it holds a signed checkpoint now.
+
+**Not changed.** A member that removes or writes over the grant itself (`…/issued`) still prevents its revocation, `404 not_issued` or `409
+unreadable_grant` ([#1219](https://github.com/RichardTathata/mycelium/issues/1219)); the grant then ends at its `valid_until`, at most an hour after its issue.
+
+**Will the compiler tell me?** In TypeScript, a `switch` over `GrantStatus["state"]` that has to be exhaustive. Otherwise no.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_member_that a_revocation_that_arrived a_provider_that_was_away an_issuing_node records_at
+  a_provider_whose_store_is_full only_the_issuers_revocation the_holder_is_told grant_revocations`.
+- **Code:** `src/agent/grant_revocations.rs`, `src/agent/http/grants.rs` (`revoke_grant_checked`, `write_record_durable`),
+  `src/agent/gateway_authority.rs` (`unless_barred`), `src/agent/grant_use.rs` (`remember_ended`).

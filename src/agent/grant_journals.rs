@@ -50,7 +50,7 @@ pub(crate) fn decisions_path(base: &Path, node: &NodeId) -> PathBuf {
 }
 
 /// The kinds of entry the two grant journals hold (`e`). A journal with another one is a later version's, as one with another `v` is.
-const KINDS: [&str; 4] = ["used", "released", "answered", "withdrawn"];
+const KINDS: [&str; 5] = ["used", "released", "ended", "answered", "withdrawn"];
 
 /// What wrote an entry that is not of this form.
 #[derive(Clone, Copy, PartialEq, Eq)]

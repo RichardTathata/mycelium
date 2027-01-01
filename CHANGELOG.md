@@ -332,6 +332,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A grant's revocation stands against what a member writes** (#1167, `docs/guide/deprecations.md` §295). A member could prevent one by writing an
+  unsigned `grant/…/revoked`, and undo one by writing the grant's first checkpoint back. The issuing node writes its signed
+  revocation at two keys and keeps it there while the grant stands; a door refuses on anything at the second, a deletion too. New for a holder:
+  the state `barred`. A grant record that another member wrote over is no longer answered as written (`503 superseded`).
 - **`mycelium-artifact publish` refuses a name every node refuses** (#1128): one of the shadow lane's or of the substrate's. It signed
   and stored the line, and no node took it. The gateway's publish route refuses a shadow-lane name too.
 - **A silent holder no longer holds up a stem's installs** (2026-12-27). A stem fetched artifacts inside its provisioning round, one after

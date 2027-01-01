@@ -1286,7 +1286,7 @@ async fn ae_decide_verified(
                 super::gateway_authority::Presented::Mandate(p) => {
                     // A presented grant's checkpoint, from the KV, before it is assessed (adopter-surface X3, second PR).
                     super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
-                    assess(Some(&p))
+                    super::gateway_authority::unless_barred(ctx, &p.grant.mandate, assess(Some(&p)))
                 }
             }
         }

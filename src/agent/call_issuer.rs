@@ -877,8 +877,8 @@ pub(crate) async fn collect(ctx: &Arc<TaskCtx>, now_ms: u64) -> Collected {
                 if delete(key, *stamp) {
                     out.grant_records += 1;
                 }
-                let cp_key = format!("{base}/checkpoint");
-                if let Some((k, b, st)) = records.iter().find(|(k, _, _)| k.as_ref() == cp_key) {
+                let of_grant = [format!("{base}/checkpoint"), super::grant_revocations::revocation_key(&base)];
+                for (k, b, st) in records.iter().filter(|(k, _, _)| of_grant.iter().any(|of| of == k.as_ref())) {
                     if fleet.is_some_and(|f| own_grant_checkpoint(f, &base, b, &me, &members)) {
                         if delete(k, *st) {
                             out.grant_records += 1;

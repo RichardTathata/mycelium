@@ -435,6 +435,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let g = &ctx.agent_ctx.grant_uses;
             body["grant_use"] = json!(Odd::ALL.iter().map(|o| (o.label(), g.counted(*o))).collect::<std::collections::BTreeMap<_, _>>());
             // Entries of this node's grant-use journal that did not decode at start: each is a use it has forgotten.
+            // The deletions at grants' revocation keys this node remembers, and those that found no room (#1167).
+            body["grant_endings"] = json!({ "held": g.ended_len(), "refused": g.ended_refused.load(std::sync::atomic::Ordering::Relaxed) });
             body["grant_use_journal_undecoded"] = json!(g.undecoded.load(std::sync::atomic::Ordering::Relaxed));
         }
         // Identity-and-lifecycle I7-S, PR 2: the spent-decision memory — decisions refused because this node's own record
@@ -451,6 +453,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
                 "journal_undecoded": n(&m.undecoded),
                 "compactions_failed": n(&m.compactions_failed),
                 "revocations_restated": n(&m.restated),
+                "revocations_reasserted": n(&m.reasserted),
                 "revocation_journal_failures": n(&m.revocation_journal_failures),
                 "remembers": m.remembers(),
                 "held": m.len(),
