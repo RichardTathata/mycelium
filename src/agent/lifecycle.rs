@@ -1327,10 +1327,11 @@ impl GossipAgent {
                 if let Some(t) = self.task_ctx.tls.get() {
                     t.set_anchor_sink(sink);
                     // Weak: the context holds the identity, which holds these.
-                    let (own, judge) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx));
+                    let (own, judge, proof) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx));
                     t.set_record_hooks(
                         Arc::new(move || super::revocation::own_certificate_frame(&*own.upgrade()?)),
                         Arc::new(move |node| if let Some(ctx) = judge.upgrade() { super::revocation::judge_node(&ctx, node) }),
+                        Arc::new(move |path, bytes, may_check| super::revocation::proves_itself(&*proof.upgrade()?, path, bytes, may_check)),
                     );
                 }
             }

@@ -89,6 +89,10 @@ which needs two processes and lives in the Docker suites.
   `a_start_under_a_new_key_retires_the_old_one_no_earlier_than_its_last_write`, in
   [`src/agent/revocation_tests.rs`](../../src/agent/revocation_tests.rs). **Not** where the record has not arrived, or was never
   written because the node found no certificate of the old key: there the old key is good until its certificate ends.
+- **The end of a key needs nothing else to arrive first:** the record proves itself, so a peer that has not the new key's certificate takes it, stops trusting the
+  old key and trusts the new one: `a_revocation_counts_at_a_peer_without_the_new_keys_certificate`. What does not prove itself is refused
+  (`a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write`), and a connection has a bounded number of such checks
+  (`junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one`), all in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **An ended key stays ended:** `a_revocation_counts_after_its_signers_certificate_has_ended` and
   `the_earliest_cut_off_holds_in_any_order_and_after_a_restart`, in the same file.
 - **A renewed node keeps its trust:** `a_renewed_node_is_trusted_when_its_old_certificate_ends`,

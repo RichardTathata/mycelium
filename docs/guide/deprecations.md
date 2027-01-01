@@ -1502,7 +1502,7 @@ receipt as the `SignedData` arm verifies — a wire change with its own window, 
 (pre-existing, unchanged): a receiver records a `Data` frame's nonce in the early-dedup path and a `SignedData` frame's
 before it checks the signature, so a member relaying an unsigned or badly signed copy of another's frame ahead of the
 genuine one makes that receiver drop the genuine frame as a duplicate — one hop suppressed until the next anti-entropy
-exchange, not a forged write.
+exchange, not a forged write. (3.0 closes this for writes: one counts as seen only once its signature is good.)
 Role claims, audit records and revocation events are still signed over untagged canonical bytes
 (`what-is-proven.md`).
 

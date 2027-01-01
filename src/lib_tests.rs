@@ -4219,6 +4219,341 @@ async fn two_compromise_rotations_learned_out_of_order_leave_the_oldest_key_revo
     assert!(!k0_trusted, "ORDER: k0 is trusted after both revocations");
 }
 
+// ── A revocation stands by its own proof, and a write is marked as seen only once it is proven ────
+
+/// The gate for `x`'s receiver: what `held` names is not let through, until [`let_through`].
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+fn hold_back(x: &GossipAgent, held: Vec<String>) {
+    use crate::store::FrameView;
+    x.task_ctx.kv_state.frame_filter.pin().insert(77, Arc::new(move |v: &FrameView<'_>| match v {
+        FrameView::Kv { key, .. } => held.iter().any(|h| key.starts_with(h.as_str())),
+        _ => false,
+    }));
+}
+
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+fn let_through(x: &GossipAgent) {
+    x.task_ctx.kv_state.frame_filter.pin().remove(&77);
+}
+
+/// `a` sends `frame` on to its peers, as one it relays.
+#[cfg(feature = "tls")]
+fn pass_on(a: &GossipAgent, frame: WireMessage) {
+    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, frame, a.node_id.id_hash(), crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+}
+
+/// A write of `as_node` under `sk`, as its frame.
+#[cfg(feature = "tls")]
+fn signed_write(x: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: Vec<u8>, tomb: bool) -> WireMessage {
+    let mut u = crate::framing::make_gossip_update(as_node, 3, Arc::from(key), Bytes::from(value), tomb, &x.task_ctx.hlc);
+    u.sender = as_node.id_hash();
+    let message = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u));
+    signed_data_over(u, as_node.id_hash(), sk, &message)
+}
+
+/// **A node's old key ends at a peer that never had the new key's certificate**, retired and called stolen, and the peer then takes what the node
+/// signs with the new one. The peer's next state pull is three minutes away. Seen failing first: B trusted C's old key after the whole wait.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_revocation_counts_at_a_peer_without_the_new_keys_certificate() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-lost", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record) = (tls.verifying_key_bytes(), tls.node_record());
+    let before = b.task_ctx.trusted_keys(&nc).contains(&k0);
+    hold_back(&b, vec![format!("sys/identity-cert/{nc}/")]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0) && b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    let (path, stolen) = crate::test_util::revocation_by(&nc, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (k0, &k0_record), crate::RevocationKind::Stolen, c.task_ctx.hlc.tick());
+    let _ = c.kv().set(path, stolen);
+    let called = within_3s(|| b.task_ctx.key_standing.end_of(&nc, &k0).is_some_and(|e| e.stolen.is_some())).await;
+    let _ = c.kv().set("after/new-key", b"v".to_vec());
+    let after = within_3s(|| b.kv().get("after/new-key").is_some()).await;
+    let held = b.kv().get(&crate::agent::revocation::cert_record_key(&nc, &k1)).is_some();
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before && !held, "setup: B trusted C's key and never had the new certificate ({before}, {held})");
+    assert!(ended, "STOLEN KEY: B still trusts the key C replaced");
+    assert!(called && after, "B reads the theft ({called}) and C's next write ({after})");
+}
+
+/// **A write that came before its key's certificate is taken when it comes again**: B knows C, has not the certificate of C's new key, and drops what
+/// C signs with it. The certificate comes late, and then the same frame by another path. Seen failing first: dropped as a copy.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_write_dropped_before_its_keys_certificate_is_taken_when_it_comes_again() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-late", false).await;
+    hold_back(&b, vec!["sys/".into()]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let write = signed_write(&c, &nc, &sk, "late/x", b"v".to_vec(), false);
+    let WireMessage::SignedData { update, .. } = &write else { unreachable!() };
+    let nonce = update.nonce;
+    pass_on(&c, write.clone());
+    let read = eventually(|| b.task_ctx.seen.contains(nonce) || b.kv().get("late/x").is_some()).await;
+    let early = b.kv().get("late/x").is_some();
+    let_through(&b);
+    let path = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let record = c.kv().get(&path).unwrap();
+    let mut u = crate::framing::make_gossip_update(&nc, 1, Arc::from(path.as_str()), record, false, &c.task_ctx.hlc);
+    u.sender = nc.id_hash();
+    pass_on(&a, WireMessage::Data(u));
+    let trusted = eventually(|| b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    pass_on(&a, write);
+    let taken = within_3s(|| b.kv().get("late/x").is_some()).await;
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(read && !early && trusted, "setup: read {read}, taken early {early}, certificate there {trusted}");
+    assert!(taken, "DROPPED: the same write by another path was dropped as a copy");
+}
+
+/// **What comes right behind a revocation is taken too**: the record brings the new key's certificate, and B judges it before it reads on. A sends B both
+/// frames in a row, on one connection. B has nothing else of C's new key. Seen failing with the judging left to the watcher: the write was dropped.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn a_write_right_behind_a_revocation_is_taken_with_it() {
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-behind", false).await;
+    hold_back(&b, vec!["sys/".into()]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let (path, record) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let unknown = !b.task_ctx.trusted_keys(&nc).contains(&k1);
+    let linked = eventually(|| a.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst))).await;
+    let_through(&b);
+    for (key, value) in [(&*path, record.to_vec()), ("behind/x", b"v".to_vec())] {
+        let frame = mycelium_core::codec::wire_to_bytes(&signed_write(&c, &nc, &sk, key, value, false));
+        let _ = a.peer_writers.pin().get(&nb).expect("A's writer").tx.try_send_counted("test", frame);
+    }
+    let taken = within_3s(|| b.kv().get("behind/x").is_some()).await;
+    let trusted = b.task_ctx.trusted_keys(&nc) == vec![k1];
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(unknown && linked, "setup: {unknown} {linked}");
+    assert!(taken && trusted, "DROPPED: the write behind the revocation taken {taken}, only the new key trusted {trusted}");
+}
+
+/// **No other frame takes a write's place.** Whoever passes a write on reads its nonce. A sends a frame of its own under it first: a write in C's name
+/// with a bad signature, one signed with C's ended key, an unsigned one, a signal; **and frames that are good themselves**: a write of A's own, C's certificate
+/// record, and C's revocation under a signature that is not good, also under that of the very write. C's write comes after it, and is taken. Seen failing first for each.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_frame_under_a_writes_nonce_does_not_take_its_place() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-nonce", false).await;
+    let old = c.task_ctx.tls.get().unwrap().signing_key();
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let sk = c.task_ctx.tls.get().unwrap().signing_key();
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[0x61; 32]);
+    let its_own = a.task_ctx.tls.get().unwrap().signing_key();
+    let (revocation, revoked) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let certificate = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let certified = c.kv().get(&certificate).expect("C's certificate record");
+    let mut out = Vec::new();
+    for shape in ["bad signature", "ended key", "unsigned", "signal", "its own write", "certificate", "revocation", "revocation and signature"] {
+        let key = format!("genuine/{}", shape.replace(' ', "-"));
+        let genuine = signed_write(&c, &nc, &sk, &key, b"genuine".to_vec(), false);
+        let WireMessage::SignedData { update: of, signature: good, .. } = &genuine else { unreachable!() };
+        let mut u = GossipUpdate { value: Bytes::from_static(b"other"), ..of.clone() };
+        u.key = Arc::from("other/x");
+        let over = |u: GossipUpdate, sk| { let m = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)); signed_data_over(u, nc.id_hash(), sk, &m) };
+        let nonce = of.nonce;
+        let first = match shape {
+            "bad signature" => over(u, &stranger),
+            "ended key" => over(u, &old),
+            "unsigned" => WireMessage::Data(u),
+            "its own write" => {
+                let u = GossipUpdate { sender: a.node_id.id_hash(), key: Arc::from("its/own"), ..u };
+                let m = crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u));
+                signed_data_over(u, a.node_id.id_hash(), &its_own, &m)
+            }
+            "certificate" => WireMessage::Data(GossipUpdate { key: Arc::from(certificate.as_str()), value: certified.clone(), ..u }),
+            "revocation" => over(GossipUpdate { key: Arc::from(&*revocation), value: revoked.clone(), ..u }, &stranger),
+            "revocation and signature" => WireMessage::SignedData { update: GossipUpdate { key: Arc::from(&*revocation), value: revoked.clone(), ..u }, signer: nc.id_hash(), signature: *good },
+            _ => WireMessage::Signal {
+                ttl: 3, nonce, from: a.task_ctx.names.mine(), to: 0, sender: a.node_id.clone(), scope: crate::signal::SignalScope::Cluster,
+                kind: Arc::from("other.kind"), payload: Bytes::new(), hlc_seq: None,
+            },
+        };
+        pass_on(&a, first);
+        let read = eventually(|| b.task_ctx.seen.contains(nonce)).await;
+        pass_on(&a, genuine);
+        out.push((shape, read, within_3s(|| b.kv().get(&key).is_some()).await));
+    }
+    let other = b.kv().get("other/x").is_some() || b.kv().get("its/own").is_none();
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(turned && !other && out.iter().all(|(_, read, _)| *read), "setup: {turned} {other} {out:?}");
+    assert!(out.iter().all(|(_, _, taken)| *taken), "SUPPRESSED: (first frame, read, C's write taken) {out:?}");
+}
+
+/// **The same write by two roads counts once**, whatever it was taken for: an ordinary write, a revocation in a good frame, and one that came first under a bad
+/// signature and then under its own. C and A each send B the frame, with different hops left.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn the_same_write_by_two_roads_counts_once() {
+    use crate::store::FrameView;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-once", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record) = (tls.verifying_key_bytes(), tls.node_record());
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let linked = |x: &GossipAgent| x.peer_writers.pin().get(&nb).is_some_and(|w| w.connected.load(Ordering::SeqCst));
+    let ready = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1] && linked(&a) && linked(&c)).await;
+    let (sk, stranger) = (tls.signing_key(), ed25519_dalek::SigningKey::from_bytes(&[0x64; 32]));
+    let ending = || crate::test_util::revocation_by(&nc, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (k0, &k0_record), crate::RevocationKind::Stolen, c.task_ctx.hlc.tick());
+    let mut out = Vec::new();
+    for (what, (key, value), by_proof_first) in [("a write", ("twice/x".to_string(), b"v".to_vec()), false), ("a revocation", ending(), false), ("by its own proof first", ending(), true)] {
+        let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (n, of) = (Arc::clone(&read), key.clone());
+        b.task_ctx.kv_state.frame_filter.pin().insert(78, Arc::new(move |v: &FrameView<'_>| {
+            if let FrameView::Kv { key, .. } = v && **key == *of { n.fetch_add(1, Ordering::SeqCst); }
+            false
+        }));
+        let of: Arc<str> = Arc::from(key.as_str());
+        let mut took = mycelium_core::arrivals::observe(&b.task_ctx.kv_state, mycelium_core::arrivals::Wanted { stream: "t.twice", prefix: of, wants: Arc::new(|_, _| true), largest: 1 << 20, queue: 64 });
+        let good = signed_write(&c, &nc, &sk, &key, value, false);
+        let WireMessage::SignedData { update, signer, signature } = good else { unreachable!() };
+        let first = if by_proof_first { mycelium_core::unenveloped::sign_kv_update(&stranger, &update) } else { signature };
+        for (x, ttl, signature) in [(&a, 1, first), (&c, 2, signature), (&a, 1, signature)] {
+            let was = read.load(Ordering::SeqCst);
+            let frame = WireMessage::SignedData { update: GossipUpdate { ttl, ..update.clone() }, signer, signature };
+            let _ = x.peer_writers.pin().get(&nb).expect("a writer").tx.try_send_counted("test", mycelium_core::codec::wire_to_bytes(&frame));
+            let _ = eventually(|| read.load(Ordering::SeqCst) > was).await;
+        }
+        let _ = c.kv().set(format!("after/{what}"), b"v".to_vec());
+        let _ = eventually(|| b.kv().get(&format!("after/{what}")).is_some()).await;
+        b.task_ctx.kv_state.frame_filter.pin().remove(&78);
+        let mut applied = 0;
+        while took.try_next().is_some() { applied += 1; }
+        out.push((what, read.load(Ordering::SeqCst) >= 3, applied));
+    }
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ready && out.iter().all(|(_, read, _)| *read), "setup: {ready} {out:?}");
+    assert!(out.iter().all(|(_, _, applied)| *applied == 1), "TWICE: (what, three frames read, applied) {out:?}");
+}
+
+/// **What is remembered of a proven write goes in its time**, as every nonce does, by the same clock: a signed write, a certificate record and a revocation taken by its own proof.
+/// Seen failing with the wall clock for the certificate record's time: that one never went.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn what_is_remembered_of_a_proven_write_goes_in_its_time() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-cleared", false).await;
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let (sk, stranger) = (c.task_ctx.tls.get().unwrap().signing_key(), ed25519_dalek::SigningKey::from_bytes(&[0x65; 32]));
+    let certificate = crate::agent::revocation::cert_record_key(&nc, &k1);
+    let (revocation, revoked) = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let seen = &b.task_ctx.seen;
+    let write = signed_write(&c, &nc, &sk, "cleared/x", b"v".to_vec(), false);
+    let WireMessage::SignedData { update: u, signer, signature } = &write else { unreachable!() };
+    let signed = seen.signed_entry(u.nonce, *signer, signature);
+    let by_proof = signed_write(&c, &nc, &stranger, &revocation, revoked.to_vec(), false);
+    let WireMessage::SignedData { update: u, .. } = &by_proof else { unreachable!() };
+    let proven = seen.record_entry(u);
+    let mut u = crate::framing::make_gossip_update(&nc, 1, Arc::from(certificate.as_str()), c.kv().get(&certificate).unwrap(), false, &c.task_ctx.hlc);
+    u.sender = nc.id_hash();
+    let certified = seen.record_entry(&u);
+    let entries = [signed, proven, certified];
+    for frame in [write, by_proof, WireMessage::Data(u)] { pass_on(&a, frame); }
+    let there = eventually(|| entries.iter().all(|e| seen.contains(*e))).await;
+    seen.collect(mycelium_core::seen::now_ms() + 2 * mycelium_core::seen::AT_LEAST_MS, usize::MAX, 0);
+    let left = entries.map(|e| seen.contains(e));
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(turned && there, "setup: {turned} {there}");
+    assert_eq!(left, [false; 3], "KEPT FOR EVER: (a signed write, a revocation by its own proof, a certificate record)");
+}
+
+/// **Only a genuine revocation is taken from a frame nobody vouches for**: signature, both certificates, rank, path and sender are each held against
+/// it, and the same bytes anywhere else are an ordinary write with a bad signature. C's own record is taken last, so the channel works.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_revocation_that_does_not_prove_itself_is_refused_like_any_other_write() {
+    use crate::agent::revocation_record::SignedRevocation;
+    let (a, b, c, nb, nc, dir) = three_signed_nodes("own-proof-junk", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let (k0, k0_record, k0_pair) = (tls.verifying_key_bytes(), tls.node_record(), tls.identity_pair());
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let turned = eventually(|| b.task_ctx.trusted_keys(&nc) == vec![k1]).await;
+    let (k1_record, k1_pair) = (tls.node_record(), tls.identity_pair());
+    let now = || c.task_ctx.hlc.tick();
+    let by = |signer: (&mycelium_core::sig::SecretKey, &[u8]), ended: ([u8; 32], &[u8])| crate::test_util::revocation_by(&nc, tls.fleet(), signer, ended, crate::RevocationKind::Stolen, now());
+    let (path, genuine) = by((&k1_pair, &k1_record), (k0, &k0_record));
+    let altered = |f: &dyn Fn(&mut SignedRevocation)| { let mut r = SignedRevocation::decode(&genuine).unwrap(); f(&mut r); r.encode().to_vec() };
+    let foreign = std::env::temp_dir().join(format!("myc-own-proof-foreign-{}", alloc_port()));
+    let strange = ed25519_dalek::SigningKey::from_bytes(&[0x62; 32]);
+    crate::mint_ca(&foreign).unwrap();
+    let other_ca = crate::test_util::certified(&foreign, &nc, strange.verifying_key().to_bytes());
+    let rows: Vec<(&str, String, Vec<u8>, NodeId, bool)> = vec![
+        ("altered", path.clone(), altered(&|r| r.revocation.reason = Some("x".into())), nc.clone(), false),
+        ("signature", path.clone(), altered(&|r| { let n = r.signature.len() - 1; r.signature[n] ^= 1 }), nc.clone(), false),
+        ("old key over new", by((&k0_pair, &k0_record), (k1, &k1_record)).0, by((&k0_pair, &k0_record), (k1, &k1_record)).1, nc.clone(), false),
+        ("another CA's", by((&crate::test_util::secret_pair(&strange), &other_ca), (k0, &k0_record)).0, by((&crate::test_util::secret_pair(&strange), &other_ca), (k0, &k0_record)).1, nc.clone(), false),
+        ("another path", path.replace("/stolen", "/retired"), genuine.clone(), nc.clone(), false),
+        ("another node's path", path.replace(&nc.to_string(), &nb.to_string()), genuine.clone(), nc.clone(), false),
+        ("another sender", path.clone(), genuine.clone(), a.node_id.clone(), false),
+        ("a delete marker", path.clone(), Vec::new(), nc.clone(), true),
+        ("another kind of record", format!("sys/identity-signed/{nc}"), genuine.clone(), nc.clone(), false),
+        ("an application's key", "app/x".into(), genuine.clone(), nc.clone(), false),
+    ];
+    let mut out = Vec::new();
+    for (what, at, bytes, sender, tomb) in rows {
+        let held = b.kv().get(&at);
+        let frame = signed_write(&c, &sender, &strange, &at, bytes, tomb);
+        let WireMessage::SignedData { update, .. } = &frame else { unreachable!() };
+        let nonce = update.nonce;
+        pass_on(&a, frame);
+        let read = eventually(|| b.task_ctx.seen.contains(nonce)).await;
+        out.push((what, read, b.kv().get(&at) == held));
+    }
+    let called = || b.task_ctx.key_standing.end_of(&nc, &k0).is_some_and(|e| e.stolen.is_some());
+    let none = !called() && b.task_ctx.trusted_keys(&nc) == vec![k1];
+    pass_on(&a, signed_write(&c, &nc, &strange, &path, genuine, false));
+    let taken = within_3s(called).await;
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&foreign));
+    assert!(turned && out.iter().all(|(_, read, _)| *read), "setup: {turned} {out:?}");
+    assert!(none && out.iter().all(|(_, _, refused)| *refused), "TAKEN: (what, read, refused) {out:?}");
+    assert!(taken, "and the genuine record is taken from such a frame");
+}
+
+/// **Junk in the shape of revocations buys a bounded number of checks, and holds up no genuine one.** A sends B five hundred, each with C's real
+/// certificates; C's own, on C's connection, counts within the time it always has. It says nothing of the base it was written on, which takes no record by
+/// its own proof and fails in the setup. Seen failing with the bound taken out.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn junk_revocations_cost_a_bounded_number_of_checks_and_hold_up_no_genuine_one() {
+    use crate::agent::revocation_record::SignedRevocation;
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("own-proof-flood", false).await;
+    let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
+    let k0 = tls.verifying_key_bytes();
+    hold_back(&b, vec![format!("sys/identity-cert/{nc}/")]);
+    let strange = ed25519_dalek::SigningKey::from_bytes(&[0x63; 32]);
+    let k1 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
+    let path = c.kv().scan_prefix(&format!("sys/revocation/{nc}/")).pop().expect("C's record");
+    let read = SignedRevocation::decode(&path.1).unwrap();
+    let checked = || b.task_ctx.identity_ledger.revocations_checked.load(Ordering::Relaxed);
+    let (before, started) = (checked(), std::time::Instant::now());
+    let mut last = 0;
+    for i in 0..500 {
+        let mut r = read.clone();
+        r.revocation.reason = Some(format!("junk {i}"));
+        let frame = signed_write(&c, &nc, &strange, &path.0, r.encode().to_vec(), false);
+        if let WireMessage::SignedData { update, .. } = &frame { last = update.nonce; }
+        pass_on(&a, frame);
+        if i % 16 == 15 { tokio::time::sleep(Duration::from_millis(1)).await; }
+    }
+    let k2 = c.rotate_identity(Duration::from_millis(300)).await.unwrap();
+    let next = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
+    let through = eventually(|| b.task_ctx.seen.contains(last)).await;
+    let (n, most) = (checked() - before, 64 + started.elapsed().as_millis() / 250 + 8);
+    a.shutdown().await; b.shutdown().await; c.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ended && through, "setup: {ended} {through}");
+    assert!(next, "HELD UP: C's next key change did not reach B through the junk");
+    assert!((64..=most).contains(&u128::from(n)), "{n} checks, at most {most}");
+}
+
 // ── Row Q, the audit safety net's review: H1, M1, L1 ───────────────────────────────────────────
 
 /// A persisted, gateway-fronted single node for the audit tests: `(id, cfg, base, http_port)`.
