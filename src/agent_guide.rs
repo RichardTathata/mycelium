@@ -96,7 +96,7 @@ mod tests {
         (6, "gw.token_tables:"),
     ];
     /// Each subcommand's `--format json` schema ids, and the source file that holds the literal.
-    const CLI_SCHEMAS: [(&str, &[(&str, &str)]); 12] = [
+    const CLI_SCHEMAS: [(&str, &[(&str, &str)]); 13] = [
         ("init", &[]),
         ("declare", &[("mycelium.declare/1", include_str!("declare.rs"))]),
         ("doctor", &[("mycelium.doctor/1", include_str!("doctor.rs"))]),
