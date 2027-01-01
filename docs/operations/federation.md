@@ -340,13 +340,14 @@ the edge, so one partner's burst does not refuse another's calls.
 
 ## Partitions, and why some answers are "unknown"
 
-A federated call returns one of four things. Two are the interesting ones:
+A federated call returns one of five things. Three are the interesting ones:
 
 | Outcome | What it means operationally |
 |---|---|
 | `Completed` | it ran and answered |
 | `Refused(..)` | the verifier said no, with a reason — **look at which reason** |
 | `DeliveryUnknown { attempted_via, reason }` | a gateway stopped answering. **Nothing was learned** about whether the far side ran it |
+| `OutcomeUnknown { status, code, message, attempted_via }` | the partner answered, and **the call may have run**: its provider did not answer in time, or stopped a call that was running; or the answer is not one this release knows to be a refusal |
 | `NoCapacity { partner, slots_per_partner }` | every gateway's slots for that partner were full. Refused, **not queued** |
 
 `DeliveryUnknown` carries the gateways it tried, in order, so you can go and look at the right one.
@@ -406,8 +407,9 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
 than you accept. Defaults are a 300-second maximum lifetime and 30 seconds of clock-skew tolerance.
 
 - **`Tls(PinMismatch)` is not `DeliveryUnknown`.** A pin mismatch means the handshake never
-  completed, so the partner received nothing and even an at-most-once call is safe to retry once the
-  cause is fixed. Do not treat it as a possible execution. Check it against the rotation order above
+  completed, so that gateway received nothing and even an at-most-once call is safe to retry once the
+  cause is fixed. Do not treat it as a possible execution, unless `attempted_via` names more than one gateway: then an
+  earlier one went silent, and may have run the call. The same holds for `Egress`. Check it against the rotation order above
   before assuming an attack.
 
 ## Reading a refusal from an SDK
@@ -423,6 +425,15 @@ body, because an SDK caller cannot see `ClientError`:
 Both SDKs raise a distinct type for `unknown` (`DeliveryUnknown` in Python,
 `DeliveryUnknownError` in TypeScript) precisely so it cannot be caught by accident alongside
 ordinary failures and retried.
+
+An `error` of `outcome-unknown` is a partner that answered without knowing whether the call ran: `partner_status` and
+`partner_code` say what it answered. Its log and its evidence say more. Which answers are refusals is one table,
+`src/federation/answer.rs`: an HTTP status whose body holds the edge's own `reason` (`federation_credential_refused`, say),
+and the JSON-RPC codes a door answers before it dispatches. Everything else is unknown, a proxy's bare 403, 413, 429 or 502
+included. `attempted_via` names the gateways tried, in order.
+
+**Not covered: a balancer that sends the call again.** If it passes the POST to a second gateway after the first timed out, the
+second answers for itself. The first may have run the call, and nothing in the answer says so. Set it not to retry a POST.
 
 ## Starting under `secure-multi-domain`
 

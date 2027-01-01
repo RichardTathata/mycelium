@@ -272,7 +272,11 @@ def fresh(path: Path) -> None:
     if path.exists():
         if not (path / MARKER).is_file():
             raise SystemExit(f'{path} exists and was not made by this script: move it away first')
-        shutil.rmtree(path)
+        for child in path.iterdir():  # the marker stays to the end, so that a killed run does not block the next
+            if child.name == MARKER:
+                continue
+            shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+        return
     path.mkdir(parents=True)
     (path / MARKER).write_text('made by scripts/build-docs-site.py\n')
 

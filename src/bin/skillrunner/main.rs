@@ -403,7 +403,7 @@ async function refresh(){
           var parts=String(rec.target||'').split('/');
           auditEntries.push({skill_ns:parts[0]||'?',skill_name:parts.slice(1).join('/')||'?',
             // An HLC's physical part is its upper 48 bits, in milliseconds.
-            success:rec.outcome==='Success',duration_ms:d.duration_ms,ts_ms:Math.floor((rec.hlc||0)/65536)});
+            success:rec.outcome==='Success',standing:rec.standing,duration_ms:d.duration_ms,ts_ms:Math.floor((rec.hlc||0)/65536)});
         }
       }
       auditEntries.sort(function(a,b){return b.ts_ms-a.ts_ms;});
@@ -439,6 +439,8 @@ async function refresh(){
           +'<span class="audit-skill">'+esc(e.skill_ns+'/'+e.skill_name)+'</span>'
           +'<span class="'+(e.success?'audit-ok':'audit-err')+'">'+(e.success?'✓ ok':'✗ err')+'</span>'
           +'<span class="audit-dur">'+(e.duration_ms||'?')+'ms</span>'
+          // What the record's standing rests on; the unsigned trail of a build without `compliance` has none.
+          +'<span class="audit-dur">'+esc(e.standing?String(e.standing.basis).replace(/_/g,' '):'unsigned')+'</span>'
           +'<span class="audit-ts">'+esc(timeStr)+'</span>'
           +'</div>';
       }).join('');

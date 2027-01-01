@@ -24,7 +24,8 @@
  * none can have: the refusal happened at your own gateway before any request could cross, and a
  * retry is safe. `delivery` names the rung: `none` · `refused`
  * · `completed` · `unknown`, and `unknown` throws {@link DeliveryUnknownError}, which is **not**
- * a failure: a gateway went silent and nobody can say whether the call ran.
+ * a failure: a gateway went silent, or the partner answered that it does not know, and nobody can say
+ * whether the call ran.
  */
 
 import { pathSegment } from "./wire";
@@ -118,6 +119,9 @@ export class DeliveryUnknownError extends FederationError {
   }
 }
 
+/** What `delivery` can say. */
+const DELIVERIES = ["none", "refused", "completed", "unknown"];
+
 async function raiseFor(resp: Response): Promise<never> {
   let body: Record<string, unknown> = {};
   try {
@@ -130,7 +134,8 @@ async function raiseFor(resp: Response): Promise<never> {
   const kind = typeof body["error"] === "string" ? (body["error"] as string) : `http-${resp.status}`;
   const detail = typeof body["detail"] === "string" ? (body["detail"] as string) : kind;
   const sent = typeof body["sent"] === "boolean" ? (body["sent"] as boolean) : true;
-  const delivery = typeof body["delivery"] === "string" ? (body["delivery"] as string) : "unknown";
+  // Only a rung this SDK knows is one: anything else is unknown.
+  const delivery = DELIVERIES.includes(body["delivery"] as string) ? (body["delivery"] as string) : "unknown";
   const Cls = delivery === "unknown" ? DeliveryUnknownError : FederationError;
   throw new Cls(kind, detail, sent, delivery, resp.status, body);
 }

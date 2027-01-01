@@ -62,10 +62,14 @@ pub enum ClientError {
     Resolve(ResolveFailure),
     /// A pool or delivery outcome: no capacity, or delivery unknown after a silent gateway.
     Outcome(CallOutcome),
-    /// The partner's gateway answered and refused: the auth layer's status, or the JSON-RPC error.
+    /// The partner's gateway answered and refused, before anything ran: the auth layer's status, or the JSON-RPC error.
     Refused { status: u16, code: Option<i64>, message: String },
+    /// The partner's gateway answered, and **the call may have run**: it says that it does not know, its answer is none
+    /// this version knows to be a refusal, or it refused after an earlier
+    /// gateway had gone silent. As little a negative as [`CallOutcome::DeliveryUnknown`].
+    OutcomeUnknown { status: u16, code: Option<i64>, message: String, attempted_via: Vec<String> },
     /// A reply arrived but was not the shape of an A2A task.
-    Transport(String),
+    Transport { message: String, attempted_via: Vec<String> },
     /// The catalogue arrived but is not one this client will rely on: unsigned, forged, from
     /// another time, for another domain, or filtered for someone else (item 2 PR 10a).
     Catalogue(CatalogRefusal),
@@ -89,8 +93,9 @@ pub enum ClientError {
     Principal(String),
     /// Refused locally, before any byte was sent: the node's outbound allow-list
     /// (`egress.allow_hosts`) does not permit this endpoint's host (`report.egress`, plan §8).
-    /// Like [`Self::Tls`], not a [`CallOutcome::DeliveryUnknown`] — the partner received nothing.
-    Egress { gateway: String, base_url: String },
+    /// Nothing was sent to this endpoint. `attempted_via` names the gateways tried, in order, this one last: with more than
+    /// one, an earlier one went silent and may have run the call.
+    Egress { gateway: String, base_url: String, attempted_via: Vec<String> },
 }
 
 /// Why the transport was refused before it carried anything. See [`ClientError::Tls`].
@@ -104,7 +109,10 @@ pub enum TlsRefusal {
     /// not the partner. Both are an operator's decision, not something to retry around.
     /// `presented` is the digest that arrived, lower-case hex, so it can be compared against a
     /// bundle by eye — it is *not* a value to paste in without asking the partner first.
-    PinMismatch { gateway: String, presented: Option<String> },
+    ///
+    /// `attempted_via` names the gateways tried, in order, this one last: with more than one, an earlier one went silent and
+    /// may have run the call.
+    PinMismatch { gateway: String, presented: Option<String>, attempted_via: Vec<String> },
     /// Pins are configured and this endpoint's URL is not `https://`, so nothing would be encrypted
     /// and no certificate would be presented to check. Refused with no connection attempted.
     PlaintextEndpoint { gateway: String, base_url: String },
@@ -113,7 +121,7 @@ pub enum TlsRefusal {
 impl std::fmt::Display for TlsRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::PinMismatch { gateway, presented } => match presented {
+            Self::PinMismatch { gateway, presented, .. } => match presented {
                 Some(p) => write!(f, "gateway {gateway} presented an unpinned key (spki sha256 {p})"),
                 None => write!(f, "gateway {gateway} presented an unpinned key"),
             },
@@ -131,11 +139,14 @@ impl std::fmt::Display for ClientError {
             Self::Resolve(r) => write!(f, "resolve: {r:?}"),
             Self::Outcome(o) => write!(f, "outcome: {o:?}"),
             Self::Refused { status, code, message } => write!(f, "refused ({status}, {code:?}): {message}"),
-            Self::Transport(s) => write!(f, "transport: {s}"),
+            Self::OutcomeUnknown { status, code, message, attempted_via } => {
+                write!(f, "outcome unknown ({status}, {code:?}): {message} (tried: {})", attempted_via.join(", "))
+            }
+            Self::Transport { message, .. } => write!(f, "transport: {message}"),
             Self::Catalogue(r) => write!(f, "catalogue: {r}"),
             Self::Tls(r) => write!(f, "tls: {r}"),
             Self::Principal(why) => write!(f, "principal: {why}"),
-            Self::Egress { gateway, base_url } => write!(f, "egress: the allow-list does not permit {gateway} at {base_url}"),
+            Self::Egress { gateway, base_url, .. } => write!(f, "egress: the allow-list does not permit {gateway} at {base_url}"),
         }
     }
 }
@@ -580,7 +591,7 @@ impl FederationClient {
         for gw in &self.endpoints {
             if !self.egress_permits(&gw.base_url) {
                 // Refused locally: the policy does not permit the host, so nothing is dialled.
-                passed_over(0, ClientError::Egress { gateway: gw.id.clone(), base_url: gw.base_url.clone() });
+                passed_over(0, ClientError::Egress { gateway: gw.id.clone(), base_url: gw.base_url.clone(), attempted_via: vec![gw.id.clone()] });
                 continue;
             }
             let url = format!("{}{}", gw.base_url, CATALOG_PATH);
@@ -595,6 +606,7 @@ impl FederationClient {
                     return Err(ClientError::Tls(TlsRefusal::PinMismatch {
                         gateway: gw.id.clone(),
                         presented: pin_mismatch(&e).map(|m| crate::federation::pinning::hex32(&m.presented)),
+                        attempted_via: vec![gw.id.clone()],
                     }));
                 }
                 Err(e) => {
@@ -609,7 +621,7 @@ impl FederationClient {
             let body = match resp.text().await {
                 Ok(b) => b,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport(e.to_string()));
+                    passed_over(1, ClientError::Transport { message: e.to_string(), attempted_via: vec![gw.id.clone()] });
                     continue;
                 }
             };
@@ -624,7 +636,7 @@ impl FederationClient {
             let reply: CatalogReply = match serde_json::from_str(&body) {
                 Ok(r) => r,
                 Err(e) => {
-                    passed_over(1, ClientError::Transport(format!("catalogue reply: {e}")));
+                    passed_over(1, ClientError::Transport { message: format!("catalogue reply: {e}"), attempted_via: vec![gw.id.clone()] });
                     continue;
                 }
             };
@@ -664,7 +676,7 @@ impl FederationClient {
             s.last_catalogue = Some(reply.exports.clone());
             return Ok(reply.exports);
         }
-        Err(worst.map_or_else(|| ClientError::Transport("no gateway configured".to_string()), |(_, why)| why))
+        Err(worst.map_or_else(|| ClientError::Transport { message: "no gateway configured".to_string(), attempted_via: Vec::new() }, |(_, why)| why))
     }
 
     /// Mark the link down: discovery is forgotten, and the next call is refused with no HTTP until
@@ -741,12 +753,13 @@ impl FederationClient {
             s.resolver.resolve(&self.partner, export).map_err(ClientError::Resolve)?;
             s.pool.admit(&self.partner, &[]).map_err(ClientError::Outcome)?
         };
+        let mut slot = Slot { client: self, gateway: Some(first.clone()) };
         let mut attempted = vec![first.clone()];
         let mut gateway = first;
         loop {
             let Some(ep) = self.endpoint(&gateway) else {
                 // A pool id with no endpoint is a configuration fault, treated as a silent gateway.
-                match self.silent(repeatability, &mut attempted, "gateway id has no endpoint") {
+                match self.silent(repeatability, &mut attempted, &mut slot, "gateway id has no endpoint") {
                     Ok(next) => { gateway = next; continue; }
                     Err(e) => return Err(e),
                 }
@@ -754,9 +767,8 @@ impl FederationClient {
             let body_bytes = request_body(export, text);
             let presented = self.present(principal, export, Some(&body_bytes));
             if !self.egress_permits(&ep.base_url) {
-                // Refused before any byte is sent — not a `DeliveryUnknown`: the partner received
-                // nothing, so the call is safe to retry once the policy or the endpoint changes.
-                return Err(ClientError::Egress { gateway: ep.id.clone(), base_url: ep.base_url.clone() });
+                // Refused before any byte is sent to this gateway.
+                return Err(ClientError::Egress { gateway: ep.id.clone(), base_url: ep.base_url.clone(), attempted_via: attempted });
             }
             let sent = self
                 .http
@@ -769,48 +781,76 @@ impl FederationClient {
             let resp = match sent {
                 Ok(r) => r,
                 Err(e) if pin_mismatch(&e).is_some() => {
-                    // The slot comes back — the gateway is not busy, it is not the partner — and the
-                    // call ends here rather than becoming `DeliveryUnknown`, because the handshake
-                    // failed: nothing was sent, so a non-repeatable call stays retryable.
-                    self.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.partner);
+                    // The call ends here rather than becoming `DeliveryUnknown`: the handshake failed, so nothing was
+                    // sent to this gateway.
                     return Err(ClientError::Tls(TlsRefusal::PinMismatch {
                         gateway: gateway.clone(),
                         presented: pin_mismatch(&e).map(|m| crate::federation::pinning::hex32(&m.presented)),
+                        attempted_via: attempted,
                     }));
                 }
-                Err(e) => match self.silent(repeatability, &mut attempted, &e.to_string()) {
+                Err(e) => match self.silent(repeatability, &mut attempted, &mut slot, &e.to_string()) {
                     Ok(next) => { gateway = next; continue; }
                     Err(err) => return Err(err),
                 },
             };
             // Critical section 2: the slot comes back whatever the answer was.
-            self.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.partner);
+            drop(slot);
             let status = resp.status().as_u16();
             let value: serde_json::Value = match resp.text().await {
                 Ok(t) => serde_json::from_str(&t).unwrap_or(serde_json::Value::String(t)),
-                Err(e) => return Err(ClientError::Transport(e.to_string())),
+                Err(e) => return Err(ClientError::Transport { message: e.to_string(), attempted_via: attempted }),
             };
             if status != 200 {
                 let message = value.get("error").and_then(|e| e.as_str()).map(str::to_owned).unwrap_or_else(|| value.to_string());
-                return Err(ClientError::Refused { status, code: None, message });
+                let reason = value.get("reason").and_then(|r| r.as_str());
+                return Err(not_a_result(status, None, reason, message, attempted));
             }
             if let Some(err) = value.get("error") {
-                return Err(ClientError::Refused {
-                    status,
-                    code: err.get("code").and_then(|c| c.as_i64()),
-                    message: err.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-                });
+                let code = err.get("code").and_then(|c| c.as_i64());
+                let reason = err.get("data").and_then(|d| d.get("reason")).and_then(|r| r.as_str());
+                let message = err.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                return Err(not_a_result(status, code, reason, message, attempted));
             }
             return value["result"]["artifacts"][0]["parts"][0]["text"]
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| ClientError::Transport(format!("reply is not an A2A task: {value}")));
+                .ok_or_else(|| ClientError::Transport { message: format!("reply is not an A2A task: {value}"), attempted_via: attempted });
         }
     }
 
-    fn silent(&self, repeatability: Repeatability, attempted: &mut Vec<String>, reason: &str) -> Result<String, ClientError> {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        on_gateway_silent(&mut s.pool, &self.partner, repeatability, attempted, reason).map_err(ClientError::Outcome)
+    fn silent(&self, repeatability: Repeatability, attempted: &mut Vec<String>, slot: &mut Slot<'_>, reason: &str) -> Result<String, ClientError> {
+        slot.gateway = None; // `on_gateway_silent` gives this one back, and takes the next
+        let next = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            on_gateway_silent(&mut s.pool, &self.partner, repeatability, attempted, reason).map_err(ClientError::Outcome)?
+        };
+        slot.gateway = Some(next.clone());
+        Ok(next)
+    }
+}
+
+/// The error for a partner's answer that is no result. A refusal by the second gateway says nothing about the first, which
+/// went silent and may have run the call.
+fn not_a_result(status: u16, code: Option<i64>, reason: Option<&str>, message: String, attempted_via: Vec<String>) -> ClientError {
+    use super::answer::{partner_says, PartnerSays};
+    match partner_says(status, code, reason) {
+        PartnerSays::Refused if attempted_via.len() <= 1 => ClientError::Refused { status, code, message },
+        _ => ClientError::OutcomeUnknown { status, code, message, attempted_via },
+    }
+}
+
+/// One call's slot at a partner's gateway: given back however the call ends, a caller that stops waiting for it included.
+struct Slot<'a> {
+    client: &'a FederationClient,
+    gateway: Option<String>,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if let Some(gateway) = self.gateway.take() {
+            self.client.state.lock().unwrap_or_else(|e| e.into_inner()).pool.release(&gateway, &self.client.partner);
+        }
     }
 }
 

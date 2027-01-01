@@ -50,6 +50,9 @@ pub mod session;
 // authenticates and authorises it, the catalogue reply.
 #[cfg(feature = "tls")]
 pub mod edge;
+// What a partner's answer says about whether a call ran.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod answer;
 // The transport's consumer side (item 2 PR 8): link, resolver and pool driven by HTTP.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub mod client;

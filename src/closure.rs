@@ -720,10 +720,13 @@ fn trace_line(out: &mut TraceLookup, line: &mut Vec<u8>, newline: bool, hash: &s
     None
 }
 
-/// A journal is length-prefixed frames: the file's first four bytes are a little-endian length that fits the file,
-/// and that frame's body is a JSON object. Tried first — a text file is read as a journal only if it is one, so a
+/// A journal begins with its marker. One that 2.x wrote begins with a little-endian length that fits the file and a JSON object of that length:
+/// taken for a journal too, so that reading it says what it is. Tried first — a text file is read as a journal only if it is one, so a
 /// trace line that happens to spell a length cannot pass (an empty file is neither; it reads as an empty trace).
 fn looks_like_journal(bytes: &[u8]) -> bool {
+    if crate::agent::journal::begins_as_one(bytes) {
+        return true;
+    }
     if bytes.len() < 4 {
         return false;
     }
@@ -1148,11 +1151,12 @@ mod tests {
         let o = Corpus::load(&[dir.join("other.jsonl")]).unwrap();
         assert!(o.files[0].dropped.is_none());
         let body = evidence(1, "op-1", "decided", None, None, "p");
-        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
-        frame.extend_from_slice(body.as_bytes());
-        std::fs::write(dir.join("evidence.log"), &frame).unwrap();
+        std::fs::write(dir.join("evidence.log"), crate::agent::journal::frame(body.as_bytes()).unwrap()).unwrap();
         let j = Corpus::load(&[dir.join("evidence.log")]).unwrap();
         assert_eq!((j.files[0].kind, j.files[0].records), (SourceKind::Journal, 1));
+        // One that 2.x wrote is named as one, and not read as a trace with nothing in it.
+        std::fs::write(dir.join("old.log"), [&(body.len() as u32).to_le_bytes()[..], body.as_bytes()].concat()).unwrap();
+        assert!(Corpus::load(&[dir.join("old.log")]).is_err_and(|e| e.to_string().contains("a release before 3.0 or a later release wrote it")));
         std::fs::write(dir.join("empty"), b"").unwrap();
         let e = Corpus::load(&[dir.join("empty")]).unwrap();
         assert_eq!((e.files[0].kind, e.files[0].records), (SourceKind::Trace, 0));

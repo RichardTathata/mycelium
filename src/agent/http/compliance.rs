@@ -31,73 +31,145 @@ pub(super) async fn gw_audit(
     State(ctx): State<Arc<HttpCtx>>,
     Query(q): Query<AuditQuery>,
 ) -> Response {
-    let tc = &ctx.agent_ctx;
-    let nodes: Vec<crate::node_id::NodeId> = match q.node.as_deref() {
-        Some(s) => match s.parse() {
-            Ok(n) => vec![n],
-            Err(_) => {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"})))
-                    .into_response();
-            }
-        },
-        None => super::audit::stream_nodes(tc),
+    let asked = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+        Some(Ok(node)) => Some(node),
+        None => None,
     };
     let limit = q.limit.unwrap_or(usize::MAX);
-
-    let mut streams = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let records = super::audit::read_stream(tc, &node);
-        let verify  = super::audit::verify_stream(tc, &node);
-        let seg     = super::audit::segments(tc, &node);
-        let head_hash = records.last().map(|sr| hex32(&sr.record.content_hash()));
-        let shown: Vec<_> = records
-            .iter()
-            .rev()
-            .take(limit)
-            .rev()
-            .map(|sr| {
-                let r = &sr.record;
-                json!({
-                    "seq":          r.seq,
-                    "hlc":          r.hlc,
-                    "principal":    r.principal,
-                    "action":       format!("{:?}", r.action),
-                    "target":       r.target,
-                    "outcome":      format!("{:?}", r.outcome),
-                    "detail":       r.detail,
-                    "content_hash": hex32(&r.content_hash()),
-                })
-            })
-            .collect();
-        streams.push(json!({
-            "node":         node.to_string(),
-            "count":        records.len(),
-            "verified":     verify.is_ok(),
-            "verify_error": verify.err().map(|e| format!("{e:?}")),
-            // Post-360 plan row Q: which records verify (the prefix and the tail linked to it) and
-            // which do not — kept, never sealed over.
-            "segments": {
-                "verified": seg.linked.len(),
-                "unverified": seg.unverified.len(),
-                "unverified_seqs": seg.unverified.iter().take(64).collect::<Vec<_>>(),
-                // #995: records among `verified` that link across a gap (signed by the node; the slots between them
-                // and the previous record are held, or lost from the store below the head journal's high-water).
-                "linked_across_gap": seg.linked_across_gap.len(),
-                "linked_across_gap_seqs": seg.linked_across_gap.iter().take(64).collect::<Vec<_>>(),
-                "malformed_keys": seg.malformed,
-                "head_seq": seg.head.map(|(s, _)| s),
-            },
-            "head_hash":    head_hash,
-            "records":      shown,
-        }));
+    // Reading a stream costs its length in signatures: off the runtime.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    let taken = tokio::task::spawn_blocking(move || match asked {
+        Some(node) => {
+            let rows = super::audit::StreamRows::of(&tc, &node);
+            vec![(node, rows)]
+        }
+        None => super::audit::StreamRows::of_all(&tc).into_values().collect(),
+    });
+    let Ok(taken) = taken.await else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let mut streams = Vec::with_capacity(taken.len());
+    for (node, rows) in taken {
+        // The turn is waited for here, not on a thread of the pool, where the journals write too.
+        let (tc, turn) = (Arc::clone(&ctx.agent_ctx), ctx.agent_ctx.audit_history.turn().await);
+        match tokio::task::spawn_blocking(move || stream_answer(&tc, &node, rows, limit, turn)).await {
+            Ok(stream) => streams.push(stream),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
     }
     // Whose refusals this gateway's evidence leaves out (#1079): the journal and the streams above hold nothing of them.
-    let left_out = tc.refusal_rate.left_out();
+    let left_out = ctx.agent_ctx.refusal_rate.left_out();
     // 64 of each point, so that the names one gateway sends to a provider push nobody else off the list.
     let presenters = left_out.len();
     let mut of_point = std::collections::BTreeMap::<String, usize>::new();
     let shown: Vec<_> = left_out.into_iter().filter(|p| { let n = of_point.entry(p.point.clone()).or_default(); *n += 1; *n <= 64 }).collect();
     Json(json!({ "streams": streams, "refusals_not_recorded": { "presenters": presenters, "most": shown } })).into_response()
+}
+
+/// One stream of `GET /gateway/audit`.
+#[cfg(feature = "compliance")]
+fn stream_answer(tc: &TaskCtx, node: &crate::node_id::NodeId, rows: super::audit::StreamRows, limit: usize, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> serde_json::Value {
+    let read = super::audit::judge_rows(tc, node, &rows);
+    drop(turn);
+    let verify = read.verify();
+    let (judged, seg) = (read.judged, read.seg);
+    let records = &judged.records;
+    let head_hash = records.last().map(|j| hex32(&j.signed.record.content_hash()));
+    let shown: Vec<_> = records
+        .iter()
+        .rev()
+        .take(limit)
+        .rev()
+        .map(|j| {
+            let r = &j.signed.record;
+            json!({
+                "seq":          r.seq,
+                "hlc":          r.hlc,
+                "principal":    r.principal,
+                "action":       format!("{:?}", r.action),
+                "target":       r.target,
+                "outcome":      format!("{:?}", r.outcome),
+                "detail":       r.detail,
+                "content_hash": hex32(&r.content_hash()),
+                "standing":     standing_json(&j.standing),
+            })
+        })
+        .collect();
+    // How many records stand, on what basis, and how many do not and why. Never one yes for a stream.
+    let mut tally = std::collections::BTreeMap::new();
+    for j in records {
+        *tally.entry(format!("{}:{}", j.standing.name(), j.standing.basis())).or_insert(0u64) += 1;
+    }
+    json!({
+        "node":         node.to_string(),
+        "count":        records.len(),
+        "standing":     tally,
+        "conflict_from_seq": judged.conflict,
+        // The points this node remembers of the other history: what `POST /gateway/audit/branch` on the node itself takes.
+        "conflict_points": judged.unexplained.iter().map(|p| json!({ "seq": p.seq, "content_hash": hex32(&p.hash), "seen_at_ms": p.at_ms })).collect::<Vec<_>>(),
+        "explained_branches": judged.explained.iter().map(|b| json!({
+            "seq": b.seq, "content_hash": hex32(&b.content_hash), "reason": b.reason, "asked_by": b.asked_by, "said_at_seq": b.said_at_seq,
+        })).collect::<Vec<_>>(),
+        "verify_error": verify.err().map(|e| format!("{e:?}")),
+        // Post-360 plan row Q: which records a key of the node signed and a hash links to the ones before (the prefix and the tail linked to it), and
+        // which not — kept, never sealed over. **Not whose records they are**: a stolen key signs and links too; that is `standing`.
+        "segments": {
+            "signed_and_linked": seg.linked.len(),
+            "unverified": seg.unverified.len(),
+            "unverified_seqs": seg.unverified.iter().take(64).collect::<Vec<_>>(),
+            // #995: records among `signed_and_linked` that link across a gap (signed by the node; the slots between them
+            // and the previous record are held, or lost from the store below the head journal's high-water).
+            "linked_across_gap": seg.linked_across_gap.len(),
+            "linked_across_gap_seqs": seg.linked_across_gap.iter().take(64).collect::<Vec<_>>(),
+            "malformed_keys": seg.malformed,
+            "head_seq": seg.head.map(|(s, _)| s),
+        },
+        "head_hash":    head_hash,
+        "records":      shown,
+    })
+}
+
+#[cfg(feature = "compliance")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BranchBody {
+    branches: Vec<BranchPoint>,
+    reason: String,
+}
+
+#[cfg(feature = "compliance")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchPoint {
+    seq: u64,
+    content_hash: String,
+}
+
+/// `POST /gateway/audit/branch` (scope `identity:write`): this node says in its own log that a second history of it was its own too
+/// ([`GossipAgent::explain_audit_branch`](crate::GossipAgent::explain_audit_branch)). The caller's principal is on the record.
+#[cfg(feature = "compliance")]
+pub(super) async fn gw_audit_branch(State(ctx): State<Arc<HttpCtx>>, caller: Option<axum::Extension<ResolvedPrincipal>>, Json(body): Json<BranchBody>) -> Response {
+    let mut points = Vec::with_capacity(body.branches.len());
+    for b in &body.branches {
+        let Some(hash) = super::audit_start::unhex32(&b.content_hash) else {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": format!("the content hash at seq {} is not 64 hex characters", b.seq)}))).into_response();
+        };
+        points.push((b.seq, hash));
+    }
+    let who = caller.map_or_else(|| "gateway".to_string(), |c| c.0.principal);
+    match super::audit_start::explain(&ctx.agent_ctx, &points, &body.reason, &who) {
+        Ok(sealed) => Json(json!({ "ok": true, "content_hash": sealed.content_hash().map(|h| hex32(&h)), "waiting": sealed.content_hash().is_none() })).into_response(),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+/// A record's standing as every answer here shows it: whether it counts, on what basis, and what is known of the key.
+#[cfg(feature = "compliance")]
+fn standing_json(s: &crate::AuditStanding) -> serde_json::Value {
+    let at = match s {
+        crate::AuditStanding::Attested { basis: crate::AuditBasis::SeenHere { at_ms }, .. } => Some(at_ms),
+        _ => None,
+    };
+    json!({ "is": s.name(), "basis": s.basis(), "why": s.explain(), "key": s.key(), "seen_at_ms": at })
 }
 
 /// `GET /gateway/transparency` (scope `transparency:read`) — the revocation transparency log
@@ -522,22 +594,24 @@ type FoundEvidence = (Vec<u8>, serde_json::Value);
 /// stream's verified segment if any is, so an unverified record cannot hide a genuine one — and whether it verifies.
 #[cfg(feature = "compliance")]
 fn chain_reference(tc: &TaskCtx, hash: &str) -> serde_json::Value {
-    let records = super::audit::read_stream(tc, &tc.node_id);
-    let linked: std::collections::HashSet<u64> = super::audit::segments(tc, &tc.node_id).linked.into_iter().collect();
-    let cites = |sr: &&super::audit::SignedAuditRecord| {
-        sr.record.detail.as_deref().and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()).is_some_and(|v| {
+    let read = super::audit::read_judged(tc, &tc.node_id);
+    let records = read.judged.records;
+    let linked: std::collections::HashSet<u64> = read.seg.linked.into_iter().collect();
+    let cites = |j: &&crate::JudgedRecord| {
+        j.signed.record.detail.as_deref().and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()).is_some_and(|v| {
             v["schema"] == super::action_evaluator::AE_REFERENCE_SCHEMA && v["journal_sha256"] == hash
         })
     };
     let citing: Vec<_> = records.iter().filter(cites).collect();
-    let chosen = citing.iter().find(|sr| linked.contains(&sr.record.seq)).or_else(|| citing.first());
+    let chosen = citing.iter().find(|j| j.standing.is_attested() && linked.contains(&j.signed.record.seq)).or_else(|| citing.first());
     match chosen {
         None => json!({ "state": "not_referenced" }),
-        Some(sr) => json!({
+        Some(j) => json!({
             "state": "referenced",
-            "seq": sr.record.seq,
-            "linked": linked.contains(&sr.record.seq),
-            "reference_content_hash": hex32(&sr.record.content_hash()),
+            "seq": j.signed.record.seq,
+            "linked": linked.contains(&j.signed.record.seq),
+            "standing": standing_json(&j.standing),
+            "reference_content_hash": hex32(&j.signed.record.content_hash()),
             "citing_records": citing.len(),
         }),
     }

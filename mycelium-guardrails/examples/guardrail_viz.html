@@ -178,10 +178,10 @@ function render(st){
     d.innerHTML=`<div class="h">${a.emoji} ${a.role} <span class="id">${a.caller}</span>
       <span class="verdict">${a.admitted?"ADMITTED":"STOPPED"}</span></div><div class="dt">${a.detail}</div>`;lg.appendChild(d);});
   // proof
-  const pr=st.proof||{denials:[],verified:false};
+  const pr=st.proof||{denials:[],basis:null};
   $("#obs").textContent=pr.observer||"";
   const v=$("#verified");
-  if(pr.denials.length && pr.verified){ v.className="verified yes"; v.textContent="✓ chain verifies"; }
+  if(pr.denials.length && pr.basis){ v.className="verified yes"; v.textContent="chain verifies: "+pr.basis; }
   else if(pr.denials.length){ v.className="verified no"; v.textContent="verifying…"; }
   else { v.className="verified no"; v.textContent="no seals yet"; }
   const s=$("#seals");s.innerHTML="";

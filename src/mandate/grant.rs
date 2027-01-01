@@ -309,6 +309,12 @@ pub struct GrantVerifier {
 }
 
 impl GrantVerifier {
+    /// Is `authority` entitled to answer for `scope`, by configuration?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn is_entitled(&self, scope: &str, authority: &PrincipalId) -> bool {
+        self.entitlements.is_entitled(scope, authority)
+    }
+
     /// A verifier over `entitlements`.
     pub fn new(entitlements: EntitlementTable) -> Self {
         Self { entitlements, highest: BTreeMap::new() }

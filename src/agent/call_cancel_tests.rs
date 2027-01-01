@@ -319,7 +319,7 @@ async fn a_cancel_of_work_whose_agent_made_no_promise_to_stop_is_unbounded() {
 }
 
 /// One MCP request to `n`'s `/mcp` under `token`.
-async fn mcp(n: &super::call_mint_tests::N, token: &str, body: serde_json::Value) -> (u16, String) {
+pub(super) async fn mcp(n: &super::call_mint_tests::N, token: &str, body: serde_json::Value) -> (u16, String) {
     let resp = reqwest::Client::new().post(format!("http://127.0.0.1:{}/mcp", n.http_port)).bearer_auth(token).json(&body).send().await.expect("the gateway answers");
     (resp.status().as_u16(), resp.text().await.unwrap_or_default())
 }
@@ -457,7 +457,7 @@ async fn a_cancel_before_the_mint_sends_nothing_and_revokes_the_term() {
 
 /// One A2A request to `n`'s `/a2a` under `token`.
 #[cfg(feature = "a2a")]
-async fn a2a(n: &super::call_mint_tests::N, token: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
+pub(super) async fn a2a(n: &super::call_mint_tests::N, token: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
     let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     let resp = reqwest::Client::new().post(format!("http://127.0.0.1:{}/a2a", n.http_port)).bearer_auth(token).json(&body).send().await.expect("the gateway answers");
     resp.json().await.unwrap_or_default()
@@ -943,20 +943,16 @@ async fn the_mcp_tables_eviction_leaves_a_fresh_call_registered_at_a_stale_key()
 
 // ── §9 O10: the cancel is forwarded at once; only the caller's acknowledgement waits for the disk ───────────────
 
-/// What a burst queued at the gateway's WAL ahead of a cancel is made of.
+/// What a burst ahead of a cancel is made of.
 #[derive(Clone, Copy, Debug)]
 enum Burst {
-    /// Concurrent mints (`call_issuer::record`): two required-sync writes each, synced under any mode. Each mint gossips
-    /// its records only once synced, so few frames are ahead of the forward on the connection: probed for #821's CI,
-    /// 800 mints held the stop 11.8 ms, as 800 synced appends gossiped nowhere did.
+    /// Concurrent mints (`call_issuer::record`): two records each, gossiped to the provider ahead of a cancel.
     Mints,
 }
 
 /// How [`queue_burst`] spawns its units and waits for them to begin.
 #[derive(Clone, Copy, Debug)]
 enum Begin {
-    /// All `n` at once, every one begun (the calibration), within 30 s.
-    All,
     /// The burst ahead of a cancel (#868): spawned [`BURST_CHUNK`] at a time, with at most `window` spawned and not yet
     /// begun, until all `n` are spawned and begun or `by` passes, whichever comes first — and then at least `floor`
     /// begun, or the round fails naming the starvation. The units not spawned by `by` are never spawned: spawned after
@@ -968,8 +964,7 @@ enum Begin {
 /// How many mints [`Begin::AllOrBy`] spawns before it waits for them to begin.
 const BURST_CHUNK: usize = 256;
 
-/// One unit of `burst`, spawned: a mint whose first write is handed to the WAL in the same poll that counts it in
-/// `begun`.
+/// One unit of `burst`, spawned; counted in `begun` as its records are about to be written.
 fn spawn_unit(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, begun: &Arc<std::sync::atomic::AtomicUsize>) -> tokio::task::JoinHandle<()> {
     match burst {
         Burst::Mints => {
@@ -984,16 +979,11 @@ fn spawn_unit(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst,
     }
 }
 
-/// Queue units of `burst` at `g`'s WAL, ahead of whatever is asked next, as `begin` says: the units' tasks, still
+/// Begin units of `burst` at `g`, ahead of whatever is asked next, as `begin` says: the units' tasks, still
 /// writing; how many had begun when it returned; and how many of the `n` it did not spawn.
 async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, n: usize, begin: Begin) -> (Vec<tokio::task::JoinHandle<()>>, usize, usize) {
     let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     match begin {
-        Begin::All => {
-            let tasks: Vec<_> = (0..n).map(|_| spawn_unit(g, target, burst, &begun)).collect();
-            assert!(until(|| begun.load(Ordering::SeqCst) == n, Duration::from_secs(30)).await, "every mint of the burst began");
-            (tasks, n, 0)
-        }
         Begin::AllOrBy { by, floor, window, round } => {
             let started = std::time::Instant::now();
             let mut tasks = Vec::with_capacity(n);
@@ -1019,9 +1009,7 @@ async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst:
             assert!(
                 b >= floor,
                 "round {round}: the machine is too starved for this test to show bound 1 (#868) — {b} of {n} mints had begun \
-                 {:?} into queuing the burst, fewer than the {floor} that drain in F = {F_MS} ms by this run's calibration. \
-                 The cancel could not be asked behind F's worth of the gateway's own writes before half the `slow` tool's \
-                 run had gone",
+                 {:?} into queuing the burst, fewer than the {floor} that make a flood, before half the `slow` tool's run had gone",
                 started.elapsed(),
             );
             let unspawned = n - tasks.len();
@@ -1030,39 +1018,18 @@ async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst:
     }
 }
 
-/// How long `n` units of `burst` take to drain through `g`'s WAL with nothing else asked: the calibration that sizes
-/// a burst to this machine's disk, so a fast disk is given a longer burst rather than a pass.
-async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, n: usize) -> Duration {
-    let began = std::time::Instant::now();
-    let (tasks, _, _) = queue_burst(g, target, burst, n, Begin::All).await;
-    for t in tasks {
-        t.await.expect("a mint of the calibration ran");
-    }
-    // Behind every append queued above: the WAL serves its queue in order.
-    let op = mycelium_core::receipt::OperationId::generate(g.a.node_id());
-    let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
-    mycelium_core::ops::kv_set_requiring_sync(g.ctx(), op, attempt, Arc::from("o10/calibration/marker"), Bytes::from_static(b"m"), None).await.expect("the marker is on disk");
-    began.elapsed()
-}
-
-/// **§9 O10's test: during a burst of synced appends ahead of the cancel, the provider's stop arrives inside bound 1
-/// while the caller's acknowledgement still waits for the disk.** A gateway with `[persistence]` under `mode` and a
-/// provider; a client's call runs at the provider; `burst` is queued at the gateway's WAL, sized from a calibration
-/// to drain in about three times *F* on this machine's disk; then `cancel_call`. Asserted, by structure: the call stops at
-/// the provider inside *F* (bound 1) **while the revocation's durable write is still pending** — the gateway's own
-/// record, read just after the stop is seen, is still the first checkpoint, since the revoking one enters the KV only
-/// once its sync returns (#826's confirm round) — and the answer comes only once the revocation is on disk (the
-/// gateway's record is then the revoking checkpoint). A round whose burst did not hold the write until the stop (the
-/// calibration overshot the disk, as when writes are committed in groups) proves nothing: the burst is doubled and the
-/// round run again, at most three rounds, and three such rounds fail the test.
+/// **The provider's stop arrives inside bound 1 behind the gateway's own flood, and does not wait for the disk.** A gateway and a
+/// provider; a client's call runs at the provider; [`FLOOD`] mints are begun at the gateway, whose records it gossips; then `cancel_call`. Asserted, by
+/// the order of events: the revocation's durable write is held at its gate (`hold_revoke_writes`), **the call stops at the provider while
+/// it is held and the cancel unanswered**, inside *F* of the cancel, and the cancel is answered once the write is let go.
 ///
-/// **What holds the write** (#868, #931's review): the WAL's queue of the burst's begun mints' records, ahead of the
-/// revocation's. The burst is queued only until half the `slow` tool's run less *F* has passed since the client's call;
-/// a mint not spawned by then is never spawned, so nothing spawned after the cancel competes with its path for the
-/// runtime (mints spawned after it had starved the lane's TLS connect to 1.9 s). Mints are spawned with a window of
-/// two chunks not yet begun in round 0, one more each round: a one-chunk window paced the mints to the WAL's own rate,
-/// so no queue formed ahead of the revocation's write and round 0 was mostly inconclusive (#931's review: 3 of 12
-/// conclusive with one chunk, 12 of 12 with two, under light load).
+/// **No disk is in it.** The gateway has no `[persistence]`, so the mints' records are written in memory, and a disk that answers late
+/// neither fails a mint nor thins the flood: with one, the mints were refused after 5 s on a slow CI disk. What a slow disk does to an
+/// acknowledgement is the gate's part here, and `a_burst_of_calls_waits_for_a_place`'s (`call_journal_tests.rs`) for the mints' own entries.
+///
+/// The mints are queued only until half the `slow` tool's run less *F* has passed since the client's call; one not spawned by then is never
+/// spawned, so nothing spawned after the cancel competes with its path for the runtime (mints spawned after it had starved
+/// the lane's TLS connect to 1.9 s). They are spawned with a window of two chunks not yet begun.
 ///
 /// **The order of the stop and the acknowledgement is not the promise** (#826's review). The acknowledgement waits for
 /// the disk *and* the forward's answer. When the disk is the later of the two, the acknowledgement comes after the
@@ -1070,9 +1037,8 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// releases the acknowledgement, and this test's poll of the provider can see the stop a few milliseconds after it
 /// (#826's CI: the stop seen at 463.9 ms, the acknowledgement at 461.8 ms, the receipt `Stopped`). That is the poll's
 /// race, not a broken promise: a `Stopped` receipt is the provider's answer, sent only after the work ended. So what
-/// is asserted is the receipt's rung — **when `cancel_call` returns `Stopped`, the provider's work has stopped** —
-/// read inside the cancel's own task, not by a racing poll, beside the pending write above, which is what shows the
-/// stop did not wait for the disk.
+/// is asserted beside the held write is the receipt's rung — **when `cancel_call` returns `Stopped`, the provider's work has
+/// stopped** — read inside the cancel's own task, not by a racing poll.
 ///
 /// **Bound 1 is counted from the cancel** — `cancel_call`'s entry, read inside the task that calls it — **not from the
 /// test's spawn of that task** (#868's family; main's runs 46795887362, 46951604858, 46968426836). The task waits for a
@@ -1081,58 +1047,40 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// saturated by its own work must answer for the wait before its cancel path runs is #868's open question.
 /// `first_poll_delay` plants that wait (`bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_task`).
 ///
-/// **What each round checks.** Every round that asserts — round 0, and a later one only when the rounds before it were
-/// inconclusive, exactly as before #864 — checks all of the above: the call registers, bound 1, the receipt's rung,
-/// the revoking checkpoint, the client's `cancelled`, and, once conclusive, that the tool never finished and no append
-/// was dropped.
-///
-/// **`round_one`** (#864, #865, the maintainer's decisions of 2026-12-01): after the first conclusive round, one more
+/// **`round_one`** (#864, #865, the maintainer's decisions of 2026-12-01): after the round that asserts, one more
 /// round is **forced**, started behind that round's flood of the gateway's own gossip. It asserts only what #864 was
 /// about: **the client's call registers at the provider, and no request was answered `not_sent`** — the call's request
 /// was not lost behind the flood. Its bound 1 and receipt are printed, not asserted: on CI, after the marker wait below,
 /// the gateway's data writer to the provider had no socket, the request went through the shard and the cancel-forward by
 /// the shared path while the lane reconnected, and the stop came 3.56 s after the cancel (run 46659544068; why the
-/// writer was unconnected is #867, not established). Bound 1 stays asserted on every round that asserts.
+/// writer was unconnected is #867, not established).
 ///
-/// **Every round after the first starts once a marker the gateway writes after the previous flood has reached the
+/// **It starts once a marker the gateway writes after the previous flood has reached the
 /// provider** (#865, option (a)). The marker is behind whatever was already in the gateway's writer queue to the
 /// provider; it can pass frames still in a shard queue, so the wait can end early — weaker, but it never makes an
-/// assertion pass falsely. A later inconclusive-retry round also starts after this wait now: a changed precondition,
-/// not a changed assertion. The wait covers in-order latency behind the gateway's own gossip, which no promise bounds
+/// assertion pass falsely. The wait covers in-order latency behind the gateway's own gossip, which no promise bounds
 /// (A1; on CI the provider applied about 125 `call/` records/s, #866, and the call's request, handed on, arrived after
 /// the 20 s registration wait). It does not hide a drop: a request dropped on a full writer queue (#864's hop, fixed)
 /// is the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
-async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool, first_poll_delay: Duration) {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
+async fn the_stop_beats_the_acknowledgement_behind(burst: Burst, round_one: bool, first_poll_delay: Duration) {
+    /// How many mints, and the fewest that make a flood.
+    const FLOOD: usize = 10_000;
+    const LEAST: usize = 1_000;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let target = p.a.node_id().clone();
-    // The disk's pace, then a burst sized to it: about 3·F of syncs, at least 400 and at most 50 000 units — long
-    // enough that a forward which waited for it would land outside bound 1 by a clear margin.
-    let calibration = 200;
-    let per = drain_time(&g, &target, burst, calibration).await / (calibration as u32 + 1);
-    let mut n = ((3 * F_MS) as u128 * 1_000_000 / per.as_nanos().max(1)).clamp(400, 50_000) as usize;
+    let n = FLOOD;
     let seq_of = |term: &str| g.kv(&call_checkpoint_key(&g.gateway(), term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map(|c| c.checkpoint.seq);
-
-    // A round counts only if the burst still held the revocation's durable write when the stop was seen (#826's
-    // confirm round): the revoking checkpoint (sequence 2) enters the gateway's KV only once its sync returns, so a
-    // first checkpoint (1) read at the stop proves the stop did not wait for the disk. A calibration that overshot —
-    // the disk drained the burst inside F, as when writes are committed in groups — is inconclusive, not a pass: the
-    // burst is doubled and the round run again, at most three rounds.
-    // `round_one`: set once a round was conclusive and every assertion of it held; the next round is the forced one.
-    let mut forced = false;
-    // The last asserting round's begun mints and spawn window, for the failure after three inconclusive rounds.
-    let mut last = (0usize, 0usize);
+    // The gateway's disk is not done with a revocation before the test says so.
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
     let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
-    // At most three rounds that assert, and after the first conclusive one, under `round_one`, the forced round.
-    for round in 0..4 {
-        if round == 3 && !forced {
-            break;
-        }
-        if round > 0 {
-            // #865: a later round starts once the previous round's flood has reached the provider — a marker the
+    // The round that asserts, and after it, under `round_one`, the forced one.
+    for round in 0..2 {
+        let forced = round == 1;
+        if forced {
+            // #865: it starts once the previous round's flood has reached the provider — a marker the
             // gateway writes now is behind what its writer queue to the provider already holds (it can pass frames
-            // still in a shard queue, so the wait can end early: weaker, never a false pass). An inconclusive-retry
-            // round waits too: a changed precondition, not a changed assertion. This covers in-order latency behind
+            // still in a shard queue, so the wait can end early: weaker, never a false pass). This covers in-order latency behind
             // the gateway's own gossip, which no promise bounds (A1, `docs/design/gateway-own-flood.md`): on CI the
             // provider applied about 125 `call/` records/s and the call's request, handed on, arrived after the 20 s
             // below. A dropped request is not hidden by it: drops
@@ -1204,20 +1152,12 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // tool's own end and `/mcp`'s dispatch timeout, both 30 s from the call. `by` is half the tool's run less *F*:
         // the cancel is then asked, and the stop is due inside bound 1, by half the run, leaving the other half for the
         // stop's answer to reach the client by the shared path, behind the flood (A1, unbounded; seconds on CI). The
-        // mints not spawned by then are never spawned: what holds the revocation's durable write is the WAL's queue of
-        // the begun mints' records, ahead of it, and nothing after the cancel may compete with its path for the
-        // runtime. The window of spawned-not-begun mints widens each round (a chunk per round), so a round after an
-        // inconclusive one begins more inside the same deadline. The floor is *F*'s worth by the calibration (capped
-        // at `n`): a burst that could not hold the write past *F* proves nothing, and the conclusiveness check below
-        // rejects one that did not hold it to the stop. "Begun" counts mints whose first write was handed to the WAL,
-        // drained ones included.
+        // mints not spawned by then are never spawned: nothing after the cancel may compete with its path for the
+        // runtime.
         let by = called + Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS) / 2 - Duration::from_millis(F_MS);
         // The forced round asks only whether the call registered behind the flood (#864): no floor.
-        let floor = if forced { 0 } else { (((F_MS as u128 * 1_000_000) / per.as_nanos().max(1)) as usize).min(n) };
-        // Two chunks in round 0, one more each round (see the doc comment): enough ahead of the WAL to form a queue.
-        let window = BURST_CHUNK * (round + 2);
-        let (tasks, begun, unspawned) = queue_burst(&g, &target, burst, n, Begin::AllOrBy { by, floor, window, round }).await;
-        last = (begun, window);
+        let floor = if forced { 0 } else { LEAST };
+        let (tasks, begun, unspawned) = queue_burst(&g, &target, burst, n, Begin::AllOrBy { by, floor, window: 2 * BURST_CHUNK, round }).await;
         // Bound 1 is counted from the cancel: `cancel_call`'s entry, read inside the task that calls it. The task is
         // spawned on the runtime the burst's 10⁴ mint tasks fill, and its first poll can come late: probed locally at
         // 33–659 ms under load while the cancel path itself, to the provider's `WorkGuard` drop, took 4–364 ms; on CI's
@@ -1259,6 +1199,10 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         .await;
         let stop_seen = stop_seen.get().copied().unwrap_or_else(std::time::Instant::now);
         let seq_at_stop = seq_at_stop.load(Ordering::SeqCst);
+        // The order: the call has stopped, the revocation is not on disk, and nobody has been told that it is.
+        let unanswered_at_stop = !cancel.is_finished();
+        assert!(until(|| held.reached() == round + 1, Duration::from_secs(30)).await, "the revocation reached its durable write");
+        held.release(1);
         let answered_cancel = tokio::time::timeout(Duration::from_secs(300), cancel).await;
         // The cancel's own clock; a cancel that never answered falls back to the spawn, the earlier (stricter) instant.
         let asked = answered_cancel.as_ref().ok().and_then(|r| r.as_ref().ok()).map_or(spawned, |(_, asked, _, _)| *asked);
@@ -1289,7 +1233,7 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             // `not_sent`. Bound 1 and the receipt are recorded, not asserted — see the doc comment.
             let not_sent = g.ctx().request_sends.not_sent.load(Ordering::Relaxed);
             eprintln!(
-                "§9 O10, {mode:?} round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}, {begun} begun before the cancel, {unspawned} never spawned (asked {call_to_cancel:?} after the client's call): the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms; the cancel's task first ran {first_poll:?} after its spawn), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
+                "§9 O10, round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}, {begun} begun before the cancel, {unspawned} never spawned (asked {call_to_cancel:?} after the client's call): the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms; the cancel's task first ran {first_poll:?} after its spawn), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
                 answered_cancel.as_ref().map(|r| r.as_ref().map(|(receipt, _, acked, _)| (receipt, acked.saturating_duration_since(asked)))),
                 g.ctx().call_issuer.cancel_forwards.to_json()
             );
@@ -1303,11 +1247,12 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         let (receipt, _, acked, running_at_ack) = answered_cancel.expect("the cancel is answered").unwrap();
         let ack_took = acked.saturating_duration_since(asked);
         eprintln!(
-            "§9 O10, {mode:?} round {round} behind {n} {burst:?}, {begun} begun before the cancel, {unspawned} never spawned (one drains in {per:?} here; the cancel asked {call_to_cancel:?} after the client's call): the provider's stop seen {stop_took:?} after the cancel (whose task first ran {first_poll:?} after its spawn, not counted), the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
+            "§9 O10, round {round} behind {n} {burst:?}, {begun} begun before the cancel, {unspawned} never spawned (the cancel asked {call_to_cancel:?} after the client's call): the provider's stop seen {stop_took:?} after the cancel (whose task first ran {first_poll:?} after its spawn, not counted), the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
             g.ctx().call_issuer.cancel_forwards.to_json()
         );
         eprintln!("{t1b}");
-        assert!(stopped, "the call stopped at the provider");
+        assert!(stopped, "the call stopped at the provider while the gateway's disk was not done with the revocation");
+        assert!(unanswered_at_stop, "cancel_call answered before its revocation was on disk");
         assert!(
             stop_took < Duration::from_millis(F_MS),
             "the provider's stop came {stop_took:?} after `cancel_call` began, outside bound 1 (F = {F_MS} ms), behind {n} {burst:?} (the cancel's task first ran {first_poll:?} after its spawn, not counted; acknowledged {ack_took:?} after it began)"
@@ -1358,38 +1303,14 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             );
         }
         assert!(reply.to_string().contains("cancelled"), "{reply}");
-        if !first_poll_delay.is_zero() {
-            // The planted delay lets the burst drain before the cancel is asked, so whether the round is conclusive is not
-            // this run's question: bound 1, counted from the cancel, and the receipt's rung are, and both held above.
-            g.a.shutdown().await;
-            p.a.shutdown().await;
-            let _ = std::fs::remove_dir_all(&cert_dir);
-            return;
+        assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
+        if !round_one {
+            break;
         }
-        if seq_at_stop == 1 {
-            // Conclusive: the stop came inside F while the revocation's write still waited behind the burst.
-            assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
-            assert_eq!(g.ctx().wal.get().expect("persists").dropped_appends(), 0, "every append of the burst reached the WAL");
-            if round_one {
-                // Every assertion of the conclusive round has held; the forced round runs next, behind this flood.
-                forced = true;
-                continue;
-            }
-            g.a.shutdown().await;
-            p.a.shutdown().await;
-            let _ = std::fs::remove_dir_all(&cert_dir);
-            return;
-        }
-        // Clamped (#826's review): a calibration that keeps overshooting must not double the burst past what one test
-        // should queue.
-        n = (n * 2).min(100_000);
     }
-    panic!(
-        "in three rounds, up to {} {burst:?} sized, the burst never held the revocation's durable write until the stop ({} mints begun in the last \
-         round, spawned with at most {} not yet begun): the calibration ({per:?} a unit) overshot the disk, or the time cap (half the `slow` tool's \
-         run less F from the client's call) and the spawn pacing let too few queue ahead of the write, so the test showed nothing",
-        n / 2, last.0, last.1,
-    );
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
 /// **§9 O10: the forward does not wait for the gateway's own durable write, under `mode`, whatever the disk does.** A
@@ -1457,18 +1378,16 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_whi
     the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(crate::config::SyncMode::default()).await;
 }
 
-/// §9 O10 under the default `sync_mode` (`async`), behind concurrent mints — required-sync writes queue behind each
-/// other under any mode. Seen failing first on main at 7e9486f7. **Since the WAL's group commit (§9 O11, #824) it is
-/// §9 O13's test, B1's T1b**: a mint drains in about 0.4 ms, so the calibration queues 10⁴ or more of them, and their
-/// gossip floods the gateway's own outbound queues; the cancel-forward keeps bound 1 behind that flood on the control
-/// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes. **#952**: the
+/// §9 O10 behind concurrent mints: **§9 O13's test, B1's T1b.** The records of 10⁴ mints flood the gateway's own outbound queues, and the
+/// cancel-forward keeps bound 1 behind that flood on the control lane (#838). That the forward does not wait for the disk is
+/// the gated test above too, in both modes and without a flood. **#952**: the
 /// lane opened with the cancel's own frame until then, so its TCP and mTLS connect, each await waiting behind the mints'
 /// tasks, sat inside bound 1 — in every local round the stop came 6–117 ms after the lane's connect completed, and on CI
 /// a 2 317 ms connect made a 2 467 ms stop (run 48509291704). The lane now opens with the call's dispatch
 /// (`a_cancel_does_not_wait_for_its_lanes_connect`, in `call_cancel_lane_tests`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints() {
-    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, true, Duration::ZERO).await;
+    the_stop_beats_the_acknowledgement_behind(Burst::Mints, true, Duration::ZERO).await;
 }
 
 /// **Bound 1 is counted from `cancel_call`'s entry, not from the test's spawn of the task that calls it.** The mints
@@ -1479,7 +1398,7 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_beh
 /// cancel runs, the burst has drained. Seen failing first with the clock started before the spawn, as main's test did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_task() {
-    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, false, Duration::from_millis(F_MS + 500)).await;
+    the_stop_beats_the_acknowledgement_behind(Burst::Mints, false, Duration::from_millis(F_MS + 500)).await;
 }
 
 /// **A cancel the disk refuses still stops the call, and the caller is told it is not durable** (§9 O10, the
@@ -1500,7 +1419,7 @@ async fn a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not
     // #1054: the mint's own checkpoint write woke the re-assertion; it is handled before the revoke, so a late drain
     // cannot write the revoking checkpoint to the KV (and by `append_try` to the WAL) before its sync (K1).
     assert!(until(|| call_issuer::test_hooks::reassertion_drained(g.ctx(), 1), Duration::from_secs(10)).await, "the mint's re-assertion wake was handled");
-    g.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    g.ctx().call_issuer.journal.fail_for_test(&g.dir);
     let refused = g.a.cancel_call(&term).await;
     // #821's review, F2: the refusal carries what the provider answered, so the caller learns its call stopped.
     assert!(
@@ -1530,7 +1449,7 @@ async fn a_notifications_cancelled_the_disk_refuses_still_stops_the_call() {
         mcp(&g2, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "slow", "arguments": {"aisle": 4}}})).await
     });
     p.running(1).await;
-    g.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    g.ctx().call_issuer.journal.fail_for_test(&g.dir);
     let (status, _) = mcp(&g, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7, "reason": "user"}})).await;
     assert_eq!(status, 202);
     let (_, reply) = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call was stopped all the same").unwrap();
@@ -1557,7 +1476,7 @@ async fn a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_sto
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     let started = until(|| p.authority.running_count() == 1 || answered.is_finished(), Duration::from_secs(20)).await;
     assert!(started && p.authority.running_count() == 1, "the skill runs under its call: mandate");
-    g.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
+    g.ctx().call_issuer.journal.fail_for_test(&g.dir);
     let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await;
     assert_eq!(v["error"]["code"], -32603, "not recorded, so not canceled here: {v}");
     p.running(0).await;
@@ -1661,9 +1580,8 @@ async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
 /// WAL carries its records into the restart. After the restart the gateway's KV holds the call's first checkpoint,
 /// not the revoking one. The provider restarts; the call's envelope, presented again inside its window, **is
 /// admitted and runs** — no record says otherwise. The bound: such a cancel lasts as long as the provider process
-/// that holds it, and at most to the call's window. A cancel asked again after the restart writes the revocation
-/// durably (`NotForwarded`: the restarted gateway does not know where the call went) and the KV then stops the
-/// re-presented call. Seen failing first with the forward planted after the write (the old order): the provider never
+/// that holds it, and at most to the call's window. A cancel asked again after the restart puts the revocation
+/// on disk and forwards it (the gateway's journal says where the call went), and that stops the re-presented call. Seen failing first with the forward planted after the write (the old order): the provider never
 /// stopped the call while the write was held. The cancel waits for the mint's re-assertion wake to be handled (#1054):
 /// drained after `begin_revoke`, it would write the revoking checkpoint to the KV and the WAL before its sync (K1), and
 /// the restart would find it — seen failing so with that drain planted to wait for the revoke.
@@ -1716,7 +1634,7 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     restore_start_snapshot(&kv_dir);
     let g = node(gopts).await;
     let cp = call_checkpoint_key(&g.gateway(), &term);
-    let after = serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&cp).expect("the first checkpoint came back from the WAL")).unwrap();
+    let after = serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&cp).expect("the first checkpoint is there, from the KV log or the journal")).unwrap();
     assert!(after.checkpoint.seq == 1 && after.checkpoint.revoked.is_empty(), "no record of the revocation after the gateway's restart: {:?}", after.checkpoint);
 
     // The provider restarts: the revocation it held in memory is gone, and the envelope, inside its window, runs.
@@ -1736,10 +1654,10 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     assert!(ran, "the call re-presented inside its window is admitted after the provider's restart: {:?}", if again.is_finished() { Some(again.await) } else { None });
     p.began(1).await;
 
-    // The remedy: a cancel asked again is written durably, and the KV carries it to the provider.
+    // The remedy: a cancel asked again is written durably and forwarded.
     let receipt = g.a.cancel_call(&term).await.expect("on disk now");
-    assert_eq!(receipt.class, CancelClass::NotForwarded, "the restarted gateway does not know where the call went (D-4)");
-    let reply = tokio::time::timeout(Duration::from_secs(10), again).await.expect("the KV stopped the re-presented call").unwrap();
+    assert_eq!(receipt.class, CancelClass::Stopped, "the gateway's journal says where the call went");
+    let reply = tokio::time::timeout(Duration::from_secs(10), again).await.expect("the cancel stopped the re-presented call").unwrap();
     assert!(reply.to_string().contains("cancelled"), "{reply}");
     assert_eq!(p.finished.load(Ordering::SeqCst), 0);
     g.a.shutdown().await;
@@ -3366,6 +3284,113 @@ async fn a_cancel_refused_unread_and_sent_again_keeps_its_first_answer() {
     assert_eq!(receipt.map(|r| r.class).ok(), Some(CancelClass::NotRunning));
 }
 
+/// **A skill that is stopped while it runs is a call that may have run, to a partner and to a client here.** The call's
+/// authority lapses, the skill stops and answers a text of its own; the federated caller reads `OutcomeUnknown` and the A2A
+/// client an error with the reason `cancelled`, and neither a completed task that holds the text. Then the same for a skill
+/// that does not stop, and answers its result after the lapse.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skill_stopped_while_it_runs_is_never_a_completed_call() {
+    use crate::federation::{client::ClientError, gateway::Repeatability};
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
+    let client = Arc::new(crate::federation_call_tests::caller(&[("gw", g.http_port)]));
+    client.connect().await.unwrap();
+    // Cancels the call that is running: the one term not seen before.
+    let mut seen: Vec<String> = Vec::new();
+    let mut said = Vec::new();
+    let mut began = 0;
+    for text in ["go", "deaf"] {
+        for door in ["federated", "tasks/send", "tasks/sendSubscribe"] {
+            let (g2, client) = (Arc::clone(&g), Arc::clone(&client));
+            let asked = tokio::spawn(async move {
+                if door == "federated" {
+                    let answer = client.call("depot/dispatch", text, Repeatability::AtMostOnce).await;
+                    let unknown = matches!(&answer, Err(ClientError::OutcomeUnknown { code: Some(-32003), .. }));
+                    return (unknown, format!("{answer:?}"));
+                }
+                let send = serde_json::json!({"skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}});
+                let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": door, "params": send});
+                let r = reqwest::Client::new().post(format!("http://127.0.0.1:{}/a2a", g2.http_port)).bearer_auth("alice-secret").json(&body).send().await.unwrap();
+                let answer = r.text().await.unwrap();
+                (answer.contains("cancelled"), answer)
+            });
+            began += 1;
+            p.running(1).await;
+            p.began(began).await;
+            let term = g.ctx().call_issuer.issued_terms().into_iter().find(|t| !seen.contains(t)).expect("minted");
+            let _ = g.a.cancel_call(&term).await;
+            seen.push(term);
+            let (as_it_should, answer) = tokio::time::timeout(Duration::from_secs(15), asked).await.expect("answered").unwrap();
+            p.running(0).await;
+            said.push((text, door, as_it_should, answer));
+        }
+    }
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    for (text, door, as_it_should, answer) in said {
+        assert!(as_it_should && !answer.contains("completed") && !answer.contains("stopped: authority"), "{text} at {door}: {answer}");
+    }
+}
+
+/// Alice's send of `text` is cancelled, and ends by the provider's `cancelled` before the cancel decides: the forward's receipt
+/// `class`, the cancel's answer, and the send's. `lost`: the forward's answers do not come.
+#[cfg(feature = "a2a")]
+async fn cancelled_by_the_provider(opts: Opts, text: &str, class: &str, lost: bool) -> (serde_json::Value, serde_json::Value) {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..opts }).await;
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
+    let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let (g2, id) = (Arc::clone(&g), format!("t-{class}-{text}"));
+    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}});
+    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    if lost { call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().insert(node.clone(), ()); }
+    let cancel = cancel_task(&g, &id);
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    let parked = until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains(id.as_str()), Duration::from_secs(10)).await;
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().remove(&node);
+    let receipts = stat(&g, "receipts", class);
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(parked, "the send's end is held for the cancel: {v}");
+    assert!(receipts >= 1, "the forward was answered {class}");
+    (v, sent)
+}
+
+/// **The provider's `cancelled` is no proof that the work stopped**: a skill that ran on after the lapse is answered so too. So the
+/// cancel of a send that has ended is `canceled` by the forward's `stopped` alone; where the forward's answer is lost, where the skill has not ended, or
+/// never promised to stop, it is unknown, and the send is answered no result.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_answered_cancelled_is_canceled_only_where_its_stop_is_confirmed() {
+    let (v, sent) = cancelled_by_the_provider(Opts::default(), "go", "stopped", false).await;
+    assert_eq!((&v["result"]["status"]["state"], &sent["result"]["status"]["state"]), (&"canceled".into(), &"canceled".into()), "{v} {sent}");
+    // It went on to its end, which the provider cannot tell from a stop: `canceled` says that no result comes, no more.
+    let (v, sent) = cancelled_by_the_provider(Opts::default(), "deaf", "stopped", false).await;
+    assert_eq!((&v["result"]["status"]["state"], &sent["result"]["status"]["state"]), (&"canceled".into(), &"canceled".into()), "{v} {sent}");
+    for (opts, text, class, lost) in [
+        (Opts::default(), "go", "delivery_unknown", true),
+        (Opts::default(), "deaf", "delivery_unknown", true),
+        (Opts::default(), "slow to stop", "stop_requested", false),
+        (Opts { plain: true, no_promise: true, ..Opts::default() }, "go", "unbounded", false),
+    ] {
+        let (v, sent) = cancelled_by_the_provider(opts, text, class, lost).await;
+        assert_delivery_unknown(&v);
+        assert_eq!(sent["error"]["code"], -32603, "{class}: {sent}");
+        assert!(!sent.to_string().contains("completed"), "{class}: {sent}");
+    }
+}
+
 /// **A receipt that is due is given before one more attempt is sent.** The provider refuses every attempt `unknown_signer`, and the
 /// gateway's thread is held past both the next attempt and the receipt: the receipt names the refusal. Seen failing first: the attempt
 /// went out, had no answer yet, and the receipt said `delivery_unknown`.
@@ -3398,4 +3423,57 @@ async fn a_forward_held_past_both_bounds_keeps_the_refusals_reason() {
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(said, CancelClass::Refused("unknown_signer".into()));
+}
+
+/// **A cancel does not wait for a skill that still runs**: it is `canceled` once it is recorded, and the skill may run on.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_of_a_skill_that_still_runs_is_canceled_at_once() {
+    let (g, p, answered, cert_dir) = a2a_running("t-runs", "slow to stop").await;
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let v = tokio::time::timeout(Duration::from_secs(20), cancel_task(&g, "t-runs")).await.expect("the cancel is answered").unwrap();
+    let runs = p.authority.running_count();
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((v["result"]["status"]["state"].as_str(), runs), (Some("canceled"), 1), "{v}");
+    assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
+}
+
+/// **`not_running` beside a call answered `cancelled` is unknown, not a completion**: there is no result to record. The provider has
+/// stopped the skill on a revocation that came another way, has dropped the stop's record since, and answers the forward as if the call
+/// had ended by itself.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_answered_cancelled_that_does_not_run_is_unknown() {
+    let (g, p, answered, cert_dir) = a2a_running("t-not-running", "go").await;
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let (node, provider) = (g.a.node_id().to_string(), p.a.node_id().to_string());
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let forward = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_FORWARD.pin().insert(node.clone(), Arc::clone(&forward));
+    let cancel = cancel_task(&g, "t-not-running");
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let v = forward_from(g.ctx(), p.a.node_id(), &call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true)).await;
+    assert_eq!(v["class"], "stopped", "{v}");
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains("t-not-running"), Duration::from_secs(10)).await, "the send's end is held");
+    p.authority.evict_stop_records();
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().insert(provider.clone(), ());
+    forward.add_permits(1);
+    let not_running = until(|| stat(&g, "receipts", "not_running") == 1, Duration::from_secs(10)).await;
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().remove(&provider);
+    call_cancel::test_hooks::HOLD_FORWARD.pin().remove(&node);
+    forward.close();
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(not_running, "the provider answered the forward not_running");
+    assert_delivery_unknown(&v);
+    assert_eq!(sent["error"]["code"], -32603, "{sent}");
 }
