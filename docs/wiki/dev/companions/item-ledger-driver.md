@@ -1,0 +1,82 @@
+# The driver of a companion's store
+
+↑ [companions](companions.md) · siblings: [item-ledger](item-ledger.md) · [item-ledger-roles](item-ledger-roles.md)
+
+Code: `src/item_ledger/driver.rs` (`StoreDriver`), `wire.rs` (the messages as bytes), `role/advert.rs` (what is advertised),
+`lease.rs`. Tests: `driver_tests.rs`, on real nodes over loopback. **No companion uses it yet.**
+
+## The idea
+
+**One task owns the machine**, and everything that happens comes to it one at a time. **Callers do not go through it.** They use
+the `Store`, whose one lock holds the ledger, the leases and the doors. A step of the machine runs under that lock. So a door is
+shut for all callers at one moment, and the leases that go to the next primary are all there are.
+
+What the machine says is done after the step, in its order, before it is told anything else. Three things take effect in the step
+itself: the doors, a lease from another store, a new term.
+
+## Decisions, and why
+
+- **The machine is told of a change after the store holds it.** Told before, it lists an id that has nothing to be sent.
+- **A write that lands after the doors were shut is reported all the same.** Its caller is told that it is accepted. The machine
+  then takes "ended" back and makes another pass.
+- **Each life of a store has a key of its own**, `cap/{node}/{ns}/{name}.{term}.store`. Under one key, what an earlier life wrote
+  with a clock that was ahead would win against all that the present one writes. The new key is written before the old one is
+  withdrawn. A node that starts removes what its earlier lives left, by the stamps those entries have.
+- **An advertisement that cannot be read hides its node**, and is logged once. A node is not taken for something it did not say.
+- **A mirror and its primary keep a direct link**, both ways. A message that is relayed may come after its time.
+- **A stop is not a death.** It shuts the doors, waits for the writes under way, sends the mirrors what they lack and the leases, asks
+  one of them to serve, and withdraws, all in 2 s at most. See [item-ledger-roles](item-ledger-roles.md).
+- **A node that starts asks at once for the others' state.** With the failure detector on, a node asks nobody before its first health
+  tick, and that waits for up to half the health interval, 5 s, so that a fleet which starts together does not storm one seed. The
+  first hearing is over after 2 s. A primary that came back with an older log heard nobody in most starts, and opened with work that
+  was finished. So the driver asks the bootstrap peers itself, as only nodes with a store have to.
+- **The end of the task shuts the doors**, also when it panics. A store that nobody drives does not serve.
+
+## How long nobody serves
+
+| | what happens | nobody serves for |
+|---|---|---|
+| the primary **stops** (`stop`) | it hands over, and its mirror serves | no longer than a pause without a stop: a few messages |
+| the primary **dies** | its advertisement lapses after three looks, and the mirror acts after two more | four to five looks: 30 to 50 s with a look of 10 s |
+| the primary dies and **is back at once**, with its log | it reads the log, makes one pass over its mirrors and serves | the time to read the log and the pass |
+
+`DriverConfig::look` moves the second one, and only that. No setting is needed for the first.
+
+Three nodes with logs, 10,000 items waiting, each stopped, down for 1 s and started again in turn, while a caller puts, takes and
+finishes: 22,004 items handed out with a look of 10 s, none twice, none lost, and the longest pause was 0.5 s; with a look of 1 s
+6,390 items and 0.4 s. One run each, on a machine under load, which makes such pauses by itself.
+
+## What a restart costs
+
+The pass, by the time that a message and its answer take (one or two runs each, a log and one mirror, items of 200 bytes):
+
+| items | at 1 ms | at 50 ms |
+|---|---|---|
+| 100,000 | 0.1 s | 1.5 s |
+| 1,000,000 | 0.8 s | 13.5 s |
+
+**Reading the log** of a million such items, 244 MB, is 0.4 s of computing. With the file in the system's cache, as after a restart of
+the process, it took 0.6 s; after other files had pushed it out, as after a restart of the machine, 7 to 10 s on the disk used here.
+That is the disk's speed, and grows with the log.
+
+## What is slow, and what is not
+
+A step does not grow with the store: with a million items and four mirrors a look takes 0.8 µs of computing, the status 0.1 µs, and the
+advertisement 1.5 µs (medians), and with a thousand items no less. A pass does, and reading the log.
+
+## Limits
+
+- One node runs one store of a name. A second one takes the key over, and the first says `blind`.
+- What a caller was told is accepted is not on a disk yet: the log is synced about every second.
+- With a look of 1 s or less, a primary that restarts may lose the role to its mirror.
+- **A mirror that joins for the first time may start to copy a look later:** it follows a primary once it has seen its advertisement.
+- The rolling restarts were measured with callers in the same process. Callers over the network are not covered.
+- With a bootstrap peer that does not answer, a node that starts hears the others up to 5 s later, and a primary with an older log may
+  open before.
+- A member can send whatever it likes: the doc of `Act` lists what follows.
+
+## How it is tested
+
+Each node of a test has a runtime of its own, so it can be killed: its sockets close, and nobody is told. **Blocking a worker
+thread to make a node hang does not work:** tasks that wait in that thread's own queue are stranded with it, and unrelated parts
+of the node stop. A test asks the driver to stop answering instead.

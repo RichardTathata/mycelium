@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Text(String);
+pub(super) struct Text(pub String);
 impl Body for Text {
     fn fingerprint(&self) -> Fingerprint {
         let mut print = [0; 16];
@@ -79,7 +79,7 @@ struct Files {
 }
 /// What happens at an effect: nothing; it fails, having written part of what it should; the power goes, likewise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     None,
     Fails,
     PowerLoss,
@@ -89,7 +89,7 @@ type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// A disk in memory. The files outlive it: [`after_power_loss`](Mem::after_power_loss) makes another of what is left.
 #[derive(Clone)]
-struct Mem {
+pub(super) struct Mem {
     /// Bytes read so far.
     read: Arc<std::sync::atomic::AtomicU64>,
     files: Arc<Mutex<Files>>,
@@ -109,23 +109,23 @@ impl MemFile {
 /// How much of what was not synced is there after a power loss: none, all, or each sector of 512 bytes by itself, in any
 /// order, with zeros where one is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Left {
+pub(super) enum Left {
     Nothing,
     All,
     Some(u64),
 }
 
 impl Mem {
-    fn new() -> Mem {
+    pub(super) fn new() -> Mem {
         Mem::of(Files::default())
     }
     fn of(files: Files) -> Mem {
         Mem { read: Arc::default(), files: Arc::new(Mutex::new(files)), plan: Arc::new(Mutex::new(Box::new(|_, _| Fault::None))), hook: Arc::default() }
     }
-    fn plan(&self, plan: impl FnMut(usize, &str) -> Fault + Send + 'static) {
+    pub(super) fn plan(&self, plan: impl FnMut(usize, &str) -> Fault + Send + 'static) {
         *self.plan.lock().unwrap() = Box::new(plan);
     }
-    fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+    pub(super) fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         *self.hook.lock().unwrap() = Some(Arc::new(hook));
     }
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -156,10 +156,10 @@ impl Mem {
         if fault == Fault::None { Ok(()) } else { Err(io::Error::from(io::ErrorKind::StorageFull)) }
     }
     /// The process is gone and the machine is not: all that was written is there.
-    fn after_a_kill(&self) -> Mem {
+    pub(super) fn after_a_kill(&self) -> Mem {
         Mem::of(Files { dead: false, asked: vec![], ..self.files().clone() })
     }
-    fn after_power_loss(&self, left: Left) -> Mem {
+    pub(super) fn after_power_loss(&self, left: Left) -> Mem {
         let f = self.files().clone();
         let mut r = Rng(if let Left::Some(seed) = left { seed } else { 0 });
         let names = match left {
@@ -202,6 +202,14 @@ impl Mem {
         }).collect();
         Mem::of(Files { nodes, names: names.clone(), kept: names, ..Files::default() })
     }
+    /// The newest log, with one byte in it changed.
+    pub(super) fn with_a_byte_changed(&self, at: usize) -> Mem {
+        let mut files = self.files().clone();
+        let node = *files.names.iter().rev().find(|(n, _)| n.starts_with("log-")).unwrap().1;
+        files.nodes[node].seen[at] ^= 1;
+        files.nodes[node].kept = files.nodes[node].seen.clone();
+        Mem::of(files)
+    }
     fn bytes(&self, name: &str) -> Vec<u8> {
         let f = self.files();
         f.nodes[f.names[name]].seen.clone()
@@ -212,7 +220,7 @@ impl Mem {
         let names: BTreeMap<String, usize> = files.iter().enumerate().map(|(i, (n, _))| (n.to_string(), i)).collect();
         Mem::of(Files { nodes, kept: names.clone(), names, ..Files::default() })
     }
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         self.files().names.keys().cloned().collect()
     }
 }
@@ -314,7 +322,7 @@ const NODE: &str = "10.0.0.1:7000";
 fn config() -> LogConfig {
     LogConfig { fleet: Some([7; 32]), ..LogConfig::new("/log", "tuple/orders") }
 }
-fn try_open(disk: &Mem) -> Result<(Store<Text>, Opening), LogError> {
+pub(super) fn try_open(disk: &Mem) -> Result<(Store<Text>, Opening), LogError> {
     Log::open_on(Arc::new(disk.clone()), &config(), None).map(|o| Store::with(NODE, o))
 }
 fn open(disk: &Mem) -> (Store<Text>, Opening) {

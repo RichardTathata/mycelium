@@ -162,12 +162,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
   mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
   whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
-  by step against a model of the design (`mycelium-model`). Nothing drives it yet.
+  by step against a model of the design (`mycelium-model`).
+
+- **`item_ledger::driver`** (2026-12-27, #1176, #1181): runs a companion's store on a live node: it advertises the store's state
+  under `{name}.{life}.store`, talks to the other nodes, opens and shuts the doors for callers, and keeps the log. A primary
+  that is stopped hands over to its mirror in a few messages; one that dies is replaced after its advertisement has lapsed. Neither
+  companion uses it yet.
+
+- **The detector of a coordinator that nobody declared counts a store that serves** (2026-12-27): `role_concentration_pct`
+  reads the state in a `{name}.store` advertisement, and counts no mirror.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
 
+- **Breaking: a capability name that ends in `.store` is reserved** (`deprecations.md` §293, #1176) for the state of a companion's
+  store: every door that advertises for a client refuses it, and no catalogue line may provide it.
 - **Breaking: knowledge records, stream heads, cohort declarations and rights heads are signed in the signing envelope**
   (`deprecations.md` §289). A member's are for its fleet and count in no other, also under the same name and key; an outside
   issuer's name no fleet and read everywhere. The form follows from the issuer's name. Every reader takes its own fleet's id.

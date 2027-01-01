@@ -43,6 +43,7 @@ boundary/             # agent/opacity.rs: the opacity governor's ControlSpec act
 cap.invoke/           # mycelium-wasm-host runtime.rs cap_invoke_kind: the rpc_call kind for a component capability
 
 # ── identifiers that are not keys
+item-store/           # item_ledger/driver.rs: timer stream names of a store's driver
 tuple/{}/{}/{}        # mycelium-effects tuple_consumer.rs operation_id: an item's stable OperationId, never a KV key
 llm/                  # mycelium-reason route.rs: the `{ns}/{name}` prompt id in an llm.invoke request (the key is prompts/llm/{model})
 

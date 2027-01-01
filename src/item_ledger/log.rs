@@ -266,6 +266,8 @@ pub struct Opened<B> {
     pub cut: Option<Cut>,
     /// Damaged files, under the names they were kept as.
     pub kept: Vec<PathBuf>,
+    /// While the history is incomplete: the name of the newest damaged file, also of an earlier life's.
+    pub lost_with: Option<String>,
 }
 
 impl<B> std::fmt::Debug for Opened<B> {
@@ -670,6 +672,8 @@ fn numbered(name: &str, kind: &str) -> Option<u64> {
 const UNFINISHED: &str = "new";
 /// A damaged file is kept under this and its number.
 const KEPT: &str = "damaged-";
+/// Damage whose file somebody has taken away.
+const UNNAMED: &str = "damaged-unnamed";
 
 impl Log {
     /// Open the log of `config`, or begin one, and read what it holds.
@@ -845,7 +849,12 @@ impl Log {
         if damaged {
             tracing::error!(log = %config.dir.display(), ?kept, live = ledger.live_len(), "item log: damaged before its last synced record; every whole record was taken, the file is kept, and the history is incomplete");
         }
-        Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept })
+        let lost_with = (history == History::Incomplete).then(|| {
+            let now = kept.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let newest = names.iter().cloned().chain(now).filter(|n| numbered(n, KEPT).is_some()).max();
+            newest.unwrap_or_else(|| UNNAMED.into())
+        });
+        Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept, lost_with })
     }
 
     /// Everything up to the end is on the disk: say so in the file, and put that on the disk too.
