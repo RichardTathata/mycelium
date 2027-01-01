@@ -201,6 +201,8 @@
 }
 .md-typeset .md-clipboard { color: var(--brand-muted); }
 .md-typeset :not(pre) > code { font-size: 0.85em; background-color: var(--brand-surface); color: var(--brand-ink); }
+/* A table sets smaller text, so its code shrinks less: 11 px is the floor (docs/brand/README.md). */
+.md-typeset table :not(pre) > code { font-size: 0.9em; }
 .md-typeset table:not([class]) { border: 1px solid var(--brand-line); border-radius: 0; box-shadow: none; }
 .md-typeset table:not([class]) th { background-color: var(--brand-surface); }
 .md-typeset table:not([class]) td { border-top: 1px solid var(--brand-line); }
@@ -300,7 +302,7 @@
   .flow-player * { transition: none !important; animation: none !important; }
 }
 
-/* The step text, behind a "Text description" disclosure (docs/assets/flow-text.js wraps the player's list). */
+/* The step text, behind a "Text description" disclosure. */
 .md-typeset details.flow-player__text {
   margin: 0.5rem 0 0; padding: 0; font-size: 0.75rem;
   border: 0; border-top: 1px solid var(--brand-line); border-radius: 0; background: none; box-shadow: none;
@@ -333,3 +335,11 @@
     border: 0 !important;
   }
 }
+
+/* The home page's three doors, and the line at the foot of a page that names its source. */
+.brand-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.8rem; margin: 1.2rem 0; }
+.md-typeset .brand-cards p { margin: 0; padding: 0.8rem; border: 1px solid var(--brand-line); background: var(--brand-raised); }
+.md-typeset .brand-cards p a { display: block; font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; margin-bottom: 0.3rem; }
+.md-typeset .page-source { margin-top: 2.4rem; padding-top: 0.6rem; border-top: 1px solid var(--brand-line); font-size: 0.7rem; color: var(--brand-muted); }
+/* A step link is the step's anchor, so it stops below the fixed header. */
+.md-typeset a.flow-step { scroll-margin-top: 6rem; }

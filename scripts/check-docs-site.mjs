@@ -1,21 +1,25 @@
 // Browser checks on the built documentation site, in headless Chrome over the DevTools protocol (Node 22+, no
 // packages). It serves the site directory itself, on a port the OS assigns, and holds that socket open.
 //
-//   node scripts/check-docs-site.mjs <site-dir> [--self-test]
+//   node scripts/check-docs-site.mjs <site-dir> [--self-test] [--shots DIR]
 //
-// At 360 px, light scheme, it asserts:
-//   - every page: no horizontal overflow, and no visible text under 11 px (SVG text scaled by its transform);
+// It asserts:
+//   - every page at 360 px: no sideways scrolling, and no visible text under 11 px (SVG text scaled by its transform);
+//   - the pages in LOOKED_AT at 360, 768 and 1280 px, light and dark: the same, and on a page with a player that it has
+//     drawn, no glyph has a radius under 16 px and every button of the player is at least 40 by 40. --shots keeps a
+//     picture of each for a person to look at;
 //   - first-stem-fleet, motion allowed: exactly one diagram visible (the player has drawn; the Mermaid figure is
 //     clipped to 1 px), and the "Text description" disclosure is closed;
 //   - first-stem-fleet, reduced motion: the Mermaid figure is visible and the disclosure is open;
-//   - microgrid (the canvas player), motion allowed: it paints, and its Mermaid figure is clipped.
+//   - microgrid (the canvas player), motion allowed: it paints, and its Mermaid figure is clipped. Its trace is
+//     recorded in CI; where the build has none, this check says so and is left out.
 // --self-test also serves the site with a fault planted in each renderer (generic.js's toSVG, microgrid.js's render
 // throws), and asserts each page's Mermaid figure is visible: a player that fails before its first frame must not
 // hide the fallback.
 // Chrome: $CHROME, else google-chrome / chromium on PATH, else the macOS application.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { join, extname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -23,7 +27,11 @@ const [siteArg, ...flags] = process.argv.slice(2);
 if (!siteArg) { console.error('usage: check-docs-site.mjs <site-dir> [--self-test]'); process.exit(2); }
 const SITE = resolve(siteArg);
 const SELF_TEST = flags.includes('--self-test');
-const PAGES = ['site-index/', 'examples/first-stem-fleet/', 'examples/microgrid/'];
+const SHOTS = flags.includes('--shots') ? resolve(flags[flags.indexOf('--shots') + 1]) : null;
+const ALL = readdirSync(SITE, { recursive: true }).map(String).filter((f) => /(^|\/)index\.html$/.test(f)).map((f) => f.slice(0, -'index.html'.length)).sort();
+const LOOKED_AT = ['', 'start-here/', 'journey/', 'examples/redistribution-cn/', 'examples/first-stem-fleet/', 'examples/microgrid/',
+  'examples/reading-the-diagrams/', 'develop/', 'operate/', 'secure/', 'audit/', 'guide/01-gossip-kv/', 'reference/configuration/', 'repo/examples/'];
+const WIDTHS = [360, 768, 1280];
 const PLAYER_PAGE = 'examples/first-stem-fleet/';   // the scene player (an SVG stage)
 const CANVAS_PAGE = 'examples/microgrid/';         // the recorded-trace player (a canvas)
 const WIDTH = 360;
@@ -92,7 +100,9 @@ const TEXT_FLOOR = `(() => { let min = 1e9, at = null;
     if (el.closest('svg') && el.getScreenCTM) { const m = el.getScreenCTM(); if (m) px *= Math.hypot(m.a, m.b); }
     if (px < min) { min = px; at = el.tagName + ' "' + el.textContent.trim().slice(0, 30) + '"'; }
   }
-  return { min: Math.round(min * 100) / 100, at, overflow: document.documentElement.scrollWidth > innerWidth }; })()`;
+  const over = document.documentElement.scrollWidth > innerWidth;
+  const wide = over ? [...document.querySelectorAll('body *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).slice(-1)[0] : null;
+  return { min: Math.round(min * 100) / 100, at, overflow: over, widest: wide ? wide.tagName + '.' + wide.className + ' "' + wide.textContent.trim().slice(0, 40) + '"' : null }; })()`;
 
 const DIAGRAMS = `(async () => {
   const deadline = Date.now() + 8000;
@@ -107,14 +117,23 @@ const DIAGRAMS = `(async () => {
     details: d ? d.open : null, caption: (document.querySelector('.flow-player__caption') || {}).textContent || null };
 })()`;
 
-async function open(b, origin, page, motion) {
-  await b.send('Page.navigate', { url: 'about:blank' }); await wait(200);
-  await b.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: 800, deviceScaleFactor: 1, mobile: true });
-  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: motion }] });
+const PLAYER = `(() => { const svg = document.querySelector('.flow-player__svg');
+  const k = svg ? svg.getScreenCTM().a : 1;
+  const radii = [...document.querySelectorAll('.flow-player__svg .flow-glyph circle[r]')].filter((c) => +c.getAttribute('r') > 12).map((c) => +c.getAttribute('r') * k);
+  const small = [...document.querySelectorAll('.flow-player--scene button')].map((x) => [x, x.getBoundingClientRect()]).filter(([, r]) => r.width < 39.9 || r.height < 39.9).map(([x]) => x.textContent);
+  return { players: document.querySelectorAll('[data-flow-scene]').length, painted: document.querySelectorAll('.flow-player--painted').length,
+    radius: radii.length ? Math.round(Math.min(...radii) * 10) / 10 : null, small }; })()`;
+
+async function open(b, origin, page, motion, { width = WIDTH, scheme = 'light', quick = false } = {}) {
+  await b.send('Page.navigate', { url: 'about:blank' }); await wait(quick ? 30 : 200);
+  // The theme remembers the scheme of the last visit: forget it, once that page is gone.
+  await b.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+  await b.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 700 });
+  await b.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, { name: 'prefers-reduced-motion', value: motion }] });
   await b.send('Page.navigate', { url: `${origin}/${page}` });
   for (let i = 0; i < 80; i++) { await wait(100); if (await b.evaluate('document.readyState') === 'complete') break; }
   await b.evaluate('document.fonts.ready.then(() => true)');
-  await wait(400);
+  await wait(quick ? 60 : 400);
 }
 
 const failures = [];
@@ -125,11 +144,34 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const b = await browser();
 try {
   await b.send('Page.enable'); await b.send('Runtime.enable');
-  for (const page of PAGES) {
-    await open(b, origin, page, 'no-preference');
+  let bad = 0;
+  for (const page of ALL) {
+    await open(b, origin, page, 'reduce', { quick: true });
     const t = await b.evaluate(TEXT_FLOOR);
-    check(!t.overflow, `${page} at ${WIDTH} px: no horizontal overflow`);
-    check(t.min >= 11, `${page} at ${WIDTH} px: no visible text under 11 px`, t);
+    if (t.overflow) { bad++; check(false, `${page || 'home'} at ${WIDTH} px: no sideways scrolling`, t.widest); }
+    if (t.min < 11) { bad++; check(false, `${page || 'home'} at ${WIDTH} px: no visible text under 11 px`, t); }
+  }
+  check(!bad, `${ALL.length} pages at ${WIDTH} px: no sideways scrolling, no visible text under 11 px`);
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+  for (const page of LOOKED_AT) {
+    if (!ALL.includes(page)) { check(false, `${page} is on the site`); continue; }
+    const wrong = [];
+    for (const width of WIDTHS) for (const scheme of ['light', 'dark']) {
+      await open(b, origin, page, 'no-preference', { width, scheme });
+      const t = await b.evaluate(TEXT_FLOOR), p = await b.evaluate(PLAYER), at = `${width} ${scheme}`;
+      if ((await b.evaluate('document.body.dataset.mdColorScheme')) !== (scheme === 'dark' ? 'slate' : 'default')) wrong.push(`${at}: the page is in the other scheme`);
+      if (t.overflow) wrong.push(`${at}: sideways scrolling, ${t.widest}`);
+      if (t.min < 11) wrong.push(`${at}: ${t.min} px text in ${t.at}`);
+      if (p.painted < p.players) wrong.push(`${at}: ${p.painted} of ${p.players} players have drawn`);
+      if (p.radius !== null && p.radius < 16) wrong.push(`${at}: a glyph of radius ${p.radius}`);
+      if (p.small.length) wrong.push(`${at}: buttons under 40 px: ${p.small}`);
+      if (SHOTS) {
+        const shot = await b.send('Page.captureScreenshot', { format: 'jpeg', quality: 70, captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width, height: Math.min(2400, await b.evaluate('document.documentElement.scrollHeight')), scale: 1 } });
+        writeFileSync(join(SHOTS, `${page.replace(/\/$/, '').replace(/\//g, '_') || 'home'}-${width}-${scheme}.jpg`), Buffer.from(shot.result.data, 'base64'));
+      }
+    }
+    check(!wrong.length, `${page || 'home'} at ${WIDTHS.join(', ')} px, light and dark`, wrong.length ? wrong : undefined);
   }
   await open(b, origin, PLAYER_PAGE, 'no-preference');
   let d = await b.evaluate(DIAGRAMS);
@@ -142,7 +184,9 @@ try {
   check(d.details === true, 'reduced motion: the text description is open', d.details);
   await open(b, origin, CANVAS_PAGE, 'no-preference');
   d = await b.evaluate(DIAGRAMS);
-  check(d.painted && d.canvasWidth > 100 && d.mermaid[0] <= 1, 'microgrid, motion allowed: the canvas player paints and is the one diagram', d);
+  const recorded = existsSync(join(SITE, 'examples/traces/microgrid.jsonl'));
+  if (!recorded) console.log('left out: this build has no recorded trace for microgrid');
+  if (recorded) check(d.painted && d.canvasWidth > 100 && d.mermaid[0] <= 1, 'microgrid, motion allowed: the canvas player paints and is the one diagram', d);
 
   if (SELF_TEST) {
     // The planted faults: each renderer's draw throws (generic.js's toSVG, microgrid.js's render), as a renderer bug

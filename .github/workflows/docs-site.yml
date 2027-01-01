@@ -1,53 +1,60 @@
-# The documentation site PROTOTYPE: two example pages whose animated flows are drawn from traces.
+# The documentation site: recorded, built, looked at in a browser, and published.
 #
-# Prototype A: it records the microgrid example's run (microgrid_viz --record, a fixed seed and simulated time; the
-# recorder exits non-zero, leaving no trace, when a walkthrough step is missing, a read changes the pool, a claimed
-# fact is still readable, a fact is claimed twice, or consumed differs from posted), drawn by its own renderer, and
-# checks the trace names the commit built.
-# Prototype B: it checks the authored first-stem-fleet scene's names against the library code, records
-# first_stem_fleet (--record; the recorder exits non-zero unless the floor is met, a provider stops and another
-# stem restores it, with every walkthrough step seen in order), and runs the generic renderer's seek test over the
-# scene and the recording.
-# Then it builds the site twice from the one mkdocs.yml, each strictly (a missing snippet region, a broken link or a
-# missing anchor fails it): with MkDocs and Material, the fallback, and with Zensical, the record, which it uploads
-# as the `docs-prototype-site` artifact. Recorded traces are generated here and never committed: the artifact is
-# the record. The path filter includes the libraries the recordings run and the scene's anchors, so a library change
-# re-records here; the Blackboard and wasm-host jobs in ci.yml also record on every change, which is what the
-# matrix rows (✓) for microgrid_viz and first_stem_fleet count.
-name: Docs prototype
+# It records the runs that two pages show (microgrid_viz and first_stem_fleet, each with --record; a recorder exits
+# non-zero when the run does not show what its page says) and checks that each trace names the commit that was built.
+# It builds the site from the repository's Markdown (scripts/build-docs-site.py), strictly, with MkDocs and Material,
+# the fallback, and with Zensical, the record. It opens every page in headless Chrome at 360 px, and the pages that
+# lead at 360, 768 and 1280 px in light and dark (scripts/check-docs-site.mjs). The site and the pictures are kept as
+# artifacts. Recorded traces are made here and never committed. What needs no browser and no recording runs on every
+# change, in ci.yml's `documentation` job.
+#
+# On main it also publishes the site to GitHub Pages, once the repository's owner has switched that on: Settings >
+# Pages > Source "GitHub Actions", and the repository variable DOCS_DEPLOY set to "true". Until then `publish` is
+# skipped and nothing fails.
+name: Docs site
 
 on:
-  pull_request:
-    paths:
+  push:
+    branches: [main]
+    paths: &paths
+      - '**/*.md'
       - 'docs/**'
       - 'mkdocs.yml'
       - 'mycelium-blackboard/examples/microgrid*'
       - 'mycelium-wasm-host/examples/first_stem_fleet.rs'
-      - 'scripts/check-scene-names.py'
-      - 'scripts/test-check-scene-names.py'
+      - 'scripts/build-docs-site.py'
       - 'scripts/check-docs-site.mjs'
-      - '.github/workflows/docs-prototype.yml'
-      # The libraries a recording runs (plan D20: a library change re-runs the recording).
+      - 'scripts/check-front-doors.py'
+      - 'scripts/example-*'
+      - '.github/workflows/docs-site.yml'
+      # The libraries a recording runs: a library change records again.
       - 'mycelium-blackboard/src/**'
       - 'mycelium-wasm-host/src/**'
       - 'mycelium-core/src/**'
       - 'src/**'
+      - '**/Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  docs-prototype:
-    name: Docs prototype (record, build, upload)
+  build:
+    name: Docs site (record, build, look)
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the newest release tag, for the line at the foot of each page
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
@@ -64,19 +71,11 @@ jobs:
           echo "MYCELIUM_TRACE_GIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_PR_HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          # The commit the site's links into the repository point at (docs/ext/outlinks.py).
+          # The commit the site's links into the repository point at (scripts/build-docs-site.py).
           echo "MYCELIUM_DOCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_ENV"
       # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, a claimed fact
       # leaves the readable pool, no fact handed out twice, consumed equals posted) run against this commit's
       # library, config and dependencies.
-      # Prototype B, before anything is built: the authored scene draws, seeks and lays out (node, no browser), and
-      # every rule id, reason, key path and capability it names is in the code (a grep; the test plants each kind).
-      - name: Test the generic renderer on the authored scene
-        run: node docs/assets/viz/generic.test.mjs docs/examples/scenes/first-stem-fleet.scene.jsonl
-      - name: Check the authored scene's names against the code
-        run: |
-          python3 scripts/check-scene-names.py
-          python3 scripts/test-check-scene-names.py
       - name: Record the microgrid trace
         run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
       - name: Show the trace's walkthrough steps
@@ -100,27 +99,43 @@ jobs:
           head -1 docs/examples/traces/first-stem-fleet.jsonl | python3 -c 'import json,sys; h=json.load(sys.stdin); [print(s["n"], s["t"], s["alt"]) for s in h["steps"]]; print(h["config"])'
       - name: Install the pinned docs tools
         run: python3 -m pip install -r docs/requirements-docs.txt
-      # The outlinks extension (docs/ext/outlinks.py) is on PYTHONPATH for both builds.
-      - name: Test the outlinks extension (unit, and a strict build with each generator)
-        run: PYTHONPATH=docs/ext python3 -m pytest docs/ext -v -p no:cacheprovider
       - name: Build the site with MkDocs and Material, strictly (the fallback)
-        env:
-          NO_MKDOCS_2_WARNING: "1"
-          PYTHONPATH: docs/ext
-        run: mkdocs build --strict -d site-material
-      # Zensical has no -d flag: it writes to mkdocs.yml's site_dir, site/.
+        run: python3 scripts/build-docs-site.py --generator mkdocs --out site-mkdocs
       - name: Build the site with Zensical, strictly (the record)
-        env:
-          PYTHONPATH: docs/ext
-        run: zensical build --strict -f mkdocs.yml
-      # In headless Chrome at 360 px: no overflow, the 11 px floor, one diagram at a time, the reduced-motion
-      # fallback and disclosure, and (--self-test) the fallback shown when the renderer throws before its first frame.
-      - name: Check the built site in a browser
-        run: node scripts/check-docs-site.mjs site --self-test
-      - name: Upload the built site
+        run: python3 scripts/build-docs-site.py
+      - name: Look at the built site in a browser
+        run: node scripts/check-docs-site.mjs site --self-test --shots shots
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: docs-prototype-site
+          name: docs-site-pictures
+          path: shots/
+          retention-days: 14
+      - name: Keep the built site
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-site
           path: site/
           if-no-files-found: error
           retention-days: 30
+      - name: Hand the site to Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DOCS_DEPLOY == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
+
+  publish:
+    name: Publish to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DOCS_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

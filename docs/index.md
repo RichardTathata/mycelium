@@ -11,9 +11,26 @@
 
 </div>
 
-This is a prototype of the documentation site: one example page, with an animated, recorded illustration
-of one run, and the four theme hubs it links to.
+<div class="brand-cards" markdown>
 
-- **See it work:** [A microgrid shares its surplus with no dispatcher](examples/microgrid.md)
-- **Themes:** [Developer](themes/developer.md) · [Operations](themes/operations.md) ·
-  [Security](themes/security.md) · [Audit](themes/audit.md)
+**[Start here](start-here.md)** Watch a fleet grow what it lacks, then run one yourself.
+
+**[The journey](journey/README.md)** Ten short chapters, from shared state to proof, each built on examples.
+
+**[Examples](../examples/README.md)** Every example, by what it shows.
+
+</div>
+
+## By what you want to do
+
+| You want to | Start with |
+|---|---|
+| Build on the library | [Developer](develop/README.md) |
+| Run, watch and repair a fleet | [Operations](operate/README.md) |
+| Decide who is in and who may act | [Security](secure/README.md) |
+| Show, prove and replay what happened | [Audit](audit/README.md) |
+| Check what has been shown, and what has not | [What is proven](operations/what-is-proven.md) |
+| Look something up | [Reference](features/README.md) |
+
+Mycelium is a library, not a platform. There is no daemon to run and no control plane: the nodes of your own
+application find each other and do the rest. [Why it is built this way](philosophy.md).

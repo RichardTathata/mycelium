@@ -46,7 +46,7 @@ This is the `mycelium-agentfacts` crate.
 sequenceDiagram
     participant B as domain B (coop-b)<br/>separate cluster + CA
     participant A as domain A (coop-a)<br/>edge gateway
-    A->>A: advertise route/optimize; mount_agent_facts
+    A->>A: advertise route/optimize, mount_agent_facts
     B->>A: GET /.well-known/agent-facts.json
     A-->>B: self-signed JSON-LD {capabilities, identity_pubkey, sig}
     B->>B: verify signature against the embedded key (no shared CA)
