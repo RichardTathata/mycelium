@@ -41,7 +41,9 @@ use tracing::{error, warn};
 /// And the node's audit stream and its checkpoints (`sys/audit/{node}/…`, `sys/audit-checkpoint/{node}/…`):
 /// only the node seals into its own stream, so a peer writing there is planting a record — kept and
 /// reported as unverified, never sealed over, and now counted here too.
-const SELF_OWNED_SYS_PREFIXES: [&str; 14] = [
+const SELF_OWNED_SYS_PREFIXES: [&str; 15] = [
+    // The name of its process (`process`).
+    crate::signal::kv_ns::PROCESS,
     "sys/identity/", "sys/load/", "sys/role/", "sys/tuple/", "sys/caller-context/",
     "sys/consensus-accepted/", "sys/identity-signed/", "sys/identity-proof/",
     "sys/identity-cert/", "sys/revocation/", "sys/audit/", "sys/audit-checkpoint/",
@@ -506,6 +508,23 @@ fn stamp_alive(ctx: &CoreCtx, origin: u64) {
     }
 }
 
+/// A signal for another process of this node, or one a relay brought with no name: counted, not run, and answered with this process's name, so that
+/// the caller knows at once that nothing here ran it, and whom to call now. Not answered: a copy of one this process has, or an answer,
+/// for which nobody waits.
+fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, (nonce, ts): (u64, u64), kind: &str, payload: &bytes::Bytes) {
+    use crate::signal::signal_kind::{BULK_RESULT, RPC_RESULT};
+    let n = ctx.names.refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "metrics")]
+    metrics::counter!("gossip_other_process_refused_total").increment(1);
+    if n.is_multiple_of(256) {
+        tracing::info!(%sender, kind, refused = n + 1, "a signal for another process of this node: not run");
+    }
+    // Each relay's copy comes here: one answer for all of them.
+    let again = ctx.seen.mark_and_check(nonce, ts);
+    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS].contains(&kind) { return; }
+    crate::ops::emit_answer(ctx, Arc::from(crate::process::PROCESS_IS), sender.clone(), from, ctx.names.answer(payload));
+}
+
 pub async fn handle_connection(
     socket: GossipStream,
     peer_addr: SocketAddr,
@@ -545,6 +564,11 @@ pub async fn handle_connection(
     let session_key: Option<[u8; 32]> = session.as_ref().and_then(|(_, der)| crate::tls::ed25519_key_from_cert_der(der));
     #[cfg(feature = "tls")]
     let mut removal_judged: u64 = u64::MAX;
+    // The nodes its certificate names: whose connection this is.
+    #[cfg(feature = "tls")]
+    let session_nodes: Vec<String> = session.as_ref().and_then(|(_, der)| crate::tls::cert_identity(der)).map_or_else(Vec::new, |id| {
+        id.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://")).map(str::to_owned).collect()
+    });
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -1124,7 +1148,7 @@ pub async fn handle_connection(
                 metrics::counter!("gossip_anti_entropy_rounds_total").increment(1);
             }
 
-            WireMessage::Signal { ttl, nonce, sender, scope, kind, payload, hlc_seq } => {
+            WireMessage::Signal { ttl, nonce, from, to, sender, scope, kind, payload, hlc_seq } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 if crate::store::frame_filtered(&kv_state, &crate::store::FrameView::Signal {
                     kind: &kind, payload: &payload, sender: sender.id_hash() }) {
@@ -1143,6 +1167,26 @@ pub async fn handle_connection(
                 // hops is counted — once per nonce — before it is dropped as before. Detection only: no forward and no
                 // admission changes.
                 let addressed_here = matches!(&scope, SignalScope::Individual(peer) if *peer == node_id);
+                let is_question = &*kind == crate::process::PROCESS_ASK;
+                // Under TLS a certificate names the node whose connection this is. In plaintext a call with no name is taken from any: a
+                // caller behind a translated address, or with several, has no other, and a relay that would take a name off could as well
+                // make up the call.
+                #[cfg(feature = "tls")]
+                let unnamed_counts = tls.is_none() || session_nodes.iter().any(|n| n == sender.as_str());
+                #[cfg(not(feature = "tls"))]
+                let unnamed_counts = true;
+                task_ctx.names.heard(&sender, from);
+                // **It is for this process, or it is not run** (`process`), whatever its kind, before any signature and any handler. A question is
+                // for whoever is there.
+                if addressed_here && !is_question && !task_ctx.names.is_for_me(to, unnamed_counts) {
+                    refuse_for_another_process(&task_ctx, &sender, from, (nonce, ts), &kind, &payload);
+                    continue;
+                }
+                // No honest node sends a call by a relay without a name: passed on, it could run twice.
+                if !addressed_here && to == 0 && !is_question && matches!(&scope, SignalScope::Individual(_)) {
+                    if let SignalScope::Individual(peer) = &scope { task_ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::Unnamed, 1, peer); }
+                    continue;
+                }
                 let mark = seen.mark_signal(nonce, ts, (!addressed_here).then(|| ttl.min(max_ttl)));
                 if let crate::seen::SignalMark::LaterWithMoreHops { spent_first } = mark {
                     signal_handlers.count_later_copy_more_hops(spent_first);
@@ -1151,6 +1195,27 @@ pub async fn handle_connection(
                     continue;
                 }
                 stamp_alive(&task_ctx, sender.id_hash());
+                // The two kinds about names end here, for no handler and no relay.
+                if addressed_here && is_question {
+                    crate::ops::emit_answer(&task_ctx, Arc::from(crate::process::PROCESS_IS), sender, from, task_ctx.names.answer(&[]));
+                    continue;
+                }
+                if addressed_here && &*kind == crate::process::PROCESS_IS {
+                    // A call of this node's waits for it, and is told; or this node asked. Else it is any member's word, and changes nothing by itself.
+                    let name = payload.clone();
+                    let told = task_ctx.reply_interceptor.as_ref()
+                        .is_some_and(|claim| claim(&Signal { kind, scope, payload, sender: sender.clone(), nonce, process: from, named: to }));
+                    if told {
+                        task_ctx.names.turned_away.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    } else if !task_ctx.names.answered_question(&sender, from, &name)
+                        && task_ctx.names.of(&sender).is_some_and(|known| known != from)
+                    {
+                        // Perhaps it refused a signal nobody waits for, and this node names a process that has gone: the peer is asked. Its record
+                        // would say so too, unless its clock was set back.
+                        crate::ops::ask_process(&task_ctx, &sender);
+                    }
+                    continue;
+                }
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
                 if let Some(seq) = hlc_seq {
@@ -1176,7 +1241,7 @@ pub async fn handle_connection(
                     if admit {
                         let raw_signal = Signal {
                             kind: Arc::clone(&kind), scope: scope.clone(),
-                            payload: payload.clone(), sender: sender.clone(), nonce,
+                            payload: payload.clone(), sender: sender.clone(), nonce, process: from, named: to,
                         };
                         // When ordered delivery is enabled and the signal carries an
                         // hlc_seq, route through the reorder buffer; otherwise deliver
@@ -1250,7 +1315,7 @@ pub async fn handle_connection(
                     let fwd_kind = Arc::clone(&kind);
                     let mut fwd_buf = BytesMut::with_capacity(recv_buf.len());
                     crate::codec::encode_wire(&mut fwd_buf, &WireMessage::Signal {
-                        ttl: fwd_ttl - 1, nonce,
+                        ttl: fwd_ttl - 1, nonce, from, to,
                         sender: sender.clone(), scope, kind, payload, hlc_seq,
                     });
                     relay_signal(&gossip_txs, &signal_handlers, &task_ctx.transport_bounds.individual_drops, shard, &fwd_kind, (fwd_buf.freeze(), sender.id_hash(), hint), &peer_addr);

@@ -52,7 +52,7 @@ pub const WIRE_VERSION: u8 = 13;
 /// followed by the signed bytes of every vector in `tests/fixtures/sig-v3/`: a changed signed layout is another digest too. In the
 /// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
 /// wire, and no peer checks it.
-pub const WIRE_DIGEST: &str = "7f594e5eca32";
+pub const WIRE_DIGEST: &str = "1c9e2fa93c86";
 
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
@@ -153,6 +153,10 @@ pub enum WireMessage {
     Signal {
         ttl:     u8,
         nonce:   u64,
+        /// The name of the process that sent it ([`process`](crate::process)).
+        from:    u64,
+        /// The process it is for, or 0: whoever is there. Only a signal to one node names one.
+        to:      u64,
         sender:  NodeId,
         scope:   SignalScope,
         kind:    Arc<str>,
@@ -183,17 +187,27 @@ pub(crate) fn addressed_frame(frame: &[u8]) -> bool {
     matches!(tag, Some(1..=3)) || individual_frame(frame)
 }
 
-/// Whether an encoded `Individual` signal is another node's, relayed by one whose own frames leave with `own_ttl` hops:
-/// each relay takes at least one (`connection`'s `Signal` arm clamps the budget to its own and subtracts one).
-pub(crate) fn relayed_frame(frame: &[u8], own_ttl: u8) -> bool {
-    individual_frame(frame) && frame.get(4).is_some_and(|ttl| *ttl < own_ttl)
+/// Where an encoded signal says which process it is for: after its tag, `ttl`, `nonce` and `from`.
+pub const SIGNAL_TO_OFFSET: usize = 4 + 1 + 8 + 8;
+
+/// The process an encoded signal is for; 0 for whoever is there, and for any other frame.
+pub fn signal_is_for(frame: &[u8]) -> u64 {
+    if frame.get(..4) != Some(&4u32.to_le_bytes()[..]) { return 0; }
+    frame.get(SIGNAL_TO_OFFSET..SIGNAL_TO_OFFSET + 8).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes)
+}
+
+/// `frame`, an encoded signal, for the process `to`: a copy, since the frame itself may be on its way elsewhere.
+pub fn signal_for(frame: &[u8], to: u64) -> bytes::Bytes {
+    let mut named = bytes::BytesMut::from(frame);
+    if let Some(at) = named.get_mut(SIGNAL_TO_OFFSET..SIGNAL_TO_OFFSET + 8) { at.copy_from_slice(&to.to_le_bytes()); }
+    named.freeze()
 }
 
 /// Whether an encoded frame is an `Individual`-scoped signal, read from its header without decoding it: the variant tag,
 /// `ttl`, `nonce`, the sender's string, then the scope's tag (`codec::put_scope`). `false` for anything else.
 pub(crate) fn individual_frame(frame: &[u8]) -> bool {
     const SIGNAL_TAG: [u8; 4] = 4u32.to_le_bytes();
-    const SENDER_AT: usize = 4 + 1 + 8;
+    const SENDER_AT: usize = SIGNAL_TO_OFFSET + 8;
     if frame.get(..4) != Some(&SIGNAL_TAG[..]) {
         return false;
     }
@@ -444,9 +458,24 @@ pub enum ForwardHint {
     Group(Arc<str>),
     /// Forward only to the named target peer.
     Individual(crate::node_id::NodeId),
-    /// [`Individual`](Self::Individual), for a request whose caller waits until this instant (monotonic nanoseconds): a
-    /// shard that has no route for it holds it no longer than that.
-    Request(crate::node_id::NodeId, u64),
+    /// [`Individual`](Self::Individual), for a signal of this node's own that leaves with no process named (`to` is 0): it goes so by the
+    /// straight road, and by relays only under the name [`CallName`] says. With a caller that waits until an instant (monotonic
+    /// nanoseconds), a shard that has no route for it holds it no longer than that.
+    Own(crate::node_id::NodeId, CallName, Option<u64>),
+}
+
+/// Which process a call of this node's own names if it leaves by relays ([`process`](crate::process)). Chosen once for each call, before it is signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallName {
+    /// This one. A signed call carries the same name in its envelope.
+    Process(u64),
+    /// This one, on the straight road too: the same envelope has been sent before, and an earlier copy may have run. **`to` is 0 only on a frame
+    /// that is the only copy of its call.**
+    Again(u64),
+    /// No name was found: it goes the straight road, or not at all.
+    StraightOnly,
+    /// Nothing is signed, and nobody could wait for a name: the shard takes the one the node knows, and holds the frame while it knows none.
+    AsKnown,
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.

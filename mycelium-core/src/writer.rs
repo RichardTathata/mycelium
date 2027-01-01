@@ -1,4 +1,4 @@
-use crate::framing::{addressed_frame, individual_frame, relayed_frame, write_frame, WireMessage};
+use crate::framing::{addressed_frame, individual_frame, write_frame, WireMessage};
 use crate::node_id::NodeId;
 use crate::store::store_hash_acc;
 use crate::stream::GossipStream;
@@ -231,9 +231,6 @@ pub struct WriterTiming {
     /// Where a data writer counts the `Individual` frames it lost, by door (`GET /stats` `individual_frames_dropped`).
     /// `None` counts them only in the counters above (a control lane, whose frames also go by the shared path; tests).
     pub individual_drops: Option<Arc<crate::bounds::IndividualDrops>>,
-    /// The hop budget this node's own frames leave with (`default_ttl`). A frame it relays has at least one hop less, which
-    /// tells the two apart ([`relayed_frame`](crate::framing)).
-    pub own_ttl: u8,
     /// How long at a stretch a peer whose port refuses, or that closes each connection, passes for gone
     /// ([`PeerLink::found_gone`]): the longest this node's configuration takes to declare a dead member dead.
     pub gone_at_most: Duration,
@@ -251,7 +248,6 @@ impl WriterTiming {
             dropped_on_evict: None,
             self_connects: None,
             individual_drops: None,
-            own_ttl: cfg.default_ttl,
             gone_at_most: declared_dead_within(cfg),
         }
     }
@@ -558,9 +554,6 @@ pub async fn run_peer_writer(
         let now = crate::sim_seam::mono_now_ns();
         crate::sim_seam::mono_since(*since.get_or_insert(now)) < timing.gone_at_most
     };
-    // How many of the frames queued now were queued before the last connection ended. One that another node sent may have
-    // reached the process that has gone by another relay: it is dropped, not carried to the next process.
-    let mut from_before = 0usize;
     // A dial failed with `$frame` in hand: that frame and the `$behind` queued with it are dropped, so no frame waits out
     // one failure after another and reaches the peer long after a copy that flooded.
     macro_rules! drop_after_failed_dial {
@@ -573,8 +566,6 @@ pub async fn run_peer_writer(
                 behind += usize::from(individual_frame(&f));
             }
             note_individual(crate::bounds::IndividualDoor::Backoff, behind);
-            // What was queued when a connection ended has gone with it.
-            from_before = 0;
             match dial_report.failed(crate::sim_seam::mono_now_ns(), $held.len()) {
                 Some((frames, dials)) => warn!("{}; {frames} frame(s) dropped since the last such warning, in {dials} failed dial(s)", $why),
                 None => debug!("{}; {} frame(s) dropped", $why, $held.len()),
@@ -692,7 +683,6 @@ pub async fn run_peer_writer(
         // a frame in hand that must not go into it.
         let closed_now = std::mem::take(&mut closed_while_idle) || (taken.is_some() && is_closed_now(&mut conn).await);
         if closed_now {
-            from_before = rx.len();
             let lived = Duration::from_nanos(crate::sim_seam::mono_now_ns().saturating_sub(connected_at));
             debug!("{peer} closed the connection after {lived:?}");
             if lane.is_none() {
@@ -727,16 +717,6 @@ pub async fn run_peer_writer(
         } else {
             taken
         };
-        if let Some((data, held)) = &taken {
-            // The frame in hand at a close was taken before it was counted.
-            let before = closed_now || from_before > 0;
-            if !closed_now { from_before = from_before.saturating_sub(held.len()); }
-            if before && relayed_frame(data, timing.own_ttl) {
-                count_never_left(held.len());
-                note_individual(crate::bounds::IndividualDoor::RelayLate, 1);
-                continue;
-            }
-        }
         let Some((data, mut held)) = taken else {
             // The tick fired. Checked after the `select!`, which has ended, so a test hold here is past it.
             #[cfg(any(test, feature = "test-support"))]
@@ -792,13 +772,6 @@ pub async fn run_peer_writer(
                 // gap; a write, which anti-entropy repairs, is dropped.
                 if addressed_frame(&data) {
                     let gap = fail_gap.min(fail_backoff).saturating_sub(crate::sim_seam::mono_since(fail_time));
-                    // Another node's frame does not wait: other relays have it, and by the next dial one may have delivered
-                    // it to a process that has gone again.
-                    if !gap.is_zero() && relayed_frame(&data, timing.own_ttl) {
-                        count_never_left(1);
-                        note_individual(crate::bounds::IndividualDoor::RelayLate, 1);
-                        continue;
-                    }
                     if !gap.is_zero() {
                         let ms = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX).saturating_add(1);
                         tokio::select! { biased;
@@ -1047,8 +1020,6 @@ pub async fn run_peer_writer(
         // whole frame, so a large frame to a slow but healthy peer still crosses. Shutdown and eviction
         // interrupt the writes too; before, they were polled only between frames.
         let stall = timing.stall;
-        // Relayed frames of the batch from before the last connection ended, taken and not written.
-        let late = std::sync::atomic::AtomicUsize::new(0);
         // The batch's `Individual` frames, counted as each is put in the buffer.
         let individual = std::sync::atomic::AtomicUsize::new(0);
         let tally = |f: &[u8]| if individual_frame(f) { individual.fetch_add(1, Ordering::Relaxed); };
@@ -1072,12 +1043,6 @@ pub async fn run_peer_writer(
             if !fits { untally(&data); }
             wrote_any |= fits;
             while let Some(more) = rx.try_recv_into(&mut held) {
-                let before = from_before > 0;
-                from_before = from_before.saturating_sub(1);
-                if before && relayed_frame(&more, timing.own_ttl) {
-                    late.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
                 tally(&more);
                 let fits = frame_fits(&peer, write_frame(c, &more).await)?;
                 if !fits { untally(&more); }
@@ -1108,10 +1073,7 @@ pub async fn run_peer_writer(
             r = write => Some(r),
         };
         // The batch's frames whose fate a failed or interrupted write leaves unknown: all it took but the oversize.
-        let late = late.load(Ordering::Relaxed);
-        count_never_left(late);
-        note_individual(crate::bounds::IndividualDoor::RelayLate, late);
-        let unknown = held.len().saturating_sub(oversize.load(Ordering::Relaxed) + late);
+        let unknown = held.len().saturating_sub(oversize.load(Ordering::Relaxed));
         let individual = individual.load(Ordering::Relaxed);
         let Some(written) = written else {
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
@@ -1151,7 +1113,6 @@ pub async fn run_peer_writer(
             }
             // Row 4 of #867's enumeration: the batch may have partly arrived — fate unknown, not dropped. What is
             // queued behind it is taken during the backoff and dropped there (row 2), or goes on a new connection.
-            from_before = rx.len();
             count_fate_unknown(unknown);
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
             if backs_off {
@@ -1877,7 +1838,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_millis(100), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1894,7 +1855,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_millis(100), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1914,7 +1875,7 @@ mod tests {
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
         let stalls = Arc::new(AtomicU64::new(0));
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_millis(300), min_rate: 0 }, stalls: Some(Arc::clone(&stalls)), fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_millis(300), min_rate: 0 }, stalls: Some(Arc::clone(&stalls)), fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_secs(30), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1971,7 +1932,7 @@ mod tests {
         let hold = WriteHold::new();
         TEST_WRITE_HOLD.pin().insert(peer.to_string(), Arc::clone(&hold));
         let idle = Duration::from_secs(2);
-        let timing = WriterTiming { idle, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
@@ -2024,7 +1985,7 @@ mod tests {
         let (_sd, sd_rx) = watch::channel(false);
         let (psd, psd_rx) = watch::channel(false);
         let (idle, connect) = (Duration::from_millis(500), Duration::from_millis(1_000));
-        let timing = WriterTiming { idle, connect, stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle, connect, stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let sent = std::time::Instant::now();
         let handle = tokio::spawn(run_peer_writer(
             peer.clone(), rx, Duration::from_secs(30), timing, sd_rx, psd_rx,
@@ -2079,7 +2040,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(5), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20) };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(5), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None, individual_drops: None, gone_at_most: Duration::from_secs(20) };
         let tx = get_or_spawn_writer(&peer, &writers, 16, Duration::from_secs(30), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         let frame_len = 4 * 1024 * 1024;
@@ -2117,7 +2078,7 @@ mod tests {
             idle: Duration::ZERO, connect: Duration::from_secs(5),
             stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 },
             stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: Some(Arc::clone(&self_connects)),
-            individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20),
+            individual_drops: None, gone_at_most: Duration::from_secs(20),
         };
         let connected = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicU64::new(0));
@@ -2187,7 +2148,7 @@ mod tests {
                 idle, connect, stall: crate::stall::StallBound { stall, min_rate: 0 }, stalls: None,
                 fate_unknown: Some(Arc::clone(&self.fate)), dropped_on_evict: Some(Arc::clone(&self.evict)),
                 self_connects: None,
-                individual_drops: None, own_ttl: 5, gone_at_most: Duration::from_secs(20),
+                individual_drops: None, gone_at_most: Duration::from_secs(20),
             }
         }
 
@@ -2663,7 +2624,7 @@ mod tests {
     /// An encoded `Individual` signal, told apart by `n`.
     fn individual_signal(n: u64) -> Bytes {
         crate::codec::wire_to_bytes(&WireMessage::Signal {
-            ttl: 3, nonce: n, sender: id(1), scope: crate::signal::SignalScope::Individual(id(2)),
+            ttl: 3, nonce: n, from: 1, to: 0, sender: id(1), scope: crate::signal::SignalScope::Individual(id(2)),
             kind: Arc::from("t"), payload: Bytes::from_static(b"p"), hlc_seq: None,
         })
     }
@@ -2684,7 +2645,7 @@ mod tests {
     /// Counts for a data writer with every node-wide counter, and its timing.
     fn counted(idle: Duration) -> (Arc<crate::bounds::TransportBounds>, WriterTiming) {
         let b = Arc::new(crate::bounds::TransportBounds::default());
-        let t = WriterTiming { idle, connect: Duration::from_secs(5), own_ttl: 3, ..WriterTiming::with_idle(idle) }.counting_bounds(&b);
+        let t = WriterTiming { idle, connect: Duration::from_secs(5), ..WriterTiming::with_idle(idle) }.counting_bounds(&b);
         (b, t)
     }
 
@@ -2755,7 +2716,7 @@ mod tests {
         let w = writer(&peer, Duration::from_secs(60), &t);
         let _ = w.tx.try_send_counted("t", individual_signal(1));
         let _ = w.tx.try_send_counted("t", crate::codec::wire_to_bytes(&WireMessage::Signal {
-            ttl: 3, nonce: 2, sender: id(1), scope: crate::signal::SignalScope::Individual(id(2)), kind: Arc::from("t"),
+            ttl: 3, nonce: 2, from: 1, to: 0, sender: id(1), scope: crate::signal::SignalScope::Individual(id(2)), kind: Arc::from("t"),
             payload: Bytes::from(vec![0; crate::framing::MAX_FRAME_BYTES]), hlc_seq: None,
         }));
         let _conn = within("the dial", l.accept()).await.unwrap();
@@ -2764,40 +2725,6 @@ mod tests {
         reaches("the batch is accounted for", || w.unsent.get() == 0).await;
         TEST_WRITE_HOLD.pin().remove(&peer.to_string());
         assert_eq!((b.individual_drops.at(FateUnknown), b.individual_drops.at(Oversize)), (1, 1));
-    }
-
-    /// **A frame this node relays is not carried to the peer's next process** (#1187's review, a probe: three requests run by
-    /// both, two relays, forty restarts). One relay had delivered the frame to the process that then went; the other had it
-    /// in hand, or queued, when its connection ended. This node's own frames, queued among them, go on the new connection.
-    #[tokio::test]
-    async fn a_relayed_frame_is_not_carried_over_a_close() {
-        let relayed = relayed_signal;
-        for in_hand in [true, false] {
-            let (l, peer) = listening().await;
-            let (b, t) = counted(Duration::ZERO);
-            let w = writer(&peer, Duration::from_secs(60), &t);
-            let _ = w.tx.try_send_counted("t", individual_signal(1));
-            let (mut s, _) = within("the first dial", l.accept()).await.unwrap();
-            assert!(next_frame(&mut s).await.is_some());
-            reaches("the first frame is written", || w.unsent.get() == 0).await;
-            drop(s);
-            let_the_close_arrive();
-            // The writer has had no turn since the close: all of these are from before it.
-            let frames = if in_hand { vec![relayed(2), individual_signal(3), relayed(4)] } else { vec![individual_signal(3), relayed(4), relayed(5)] };
-            for f in frames { assert_eq!(w.tx.try_send_counted("t", f), crate::sim_seam::ChanVerdict::Sent); }
-            let (mut s, _) = within("the next process", l.accept()).await.unwrap();
-            assert_eq!(next_frame(&mut s).await, Some(individual_signal(3)));
-            reaches("the frames are accounted for", || w.unsent.get() == 0).await;
-            // One relayed after the close goes: this process is the one it was sent to.
-            for n in [6, 7] { let _ = w.tx.try_send_counted("t", relayed(n)); }
-            for n in [6, 7] {
-                let got = within("LOST: a frame relayed after the close", next_frame(&mut s)).await;
-                assert_eq!(got, Some(relayed(n)), "TWICE: a frame from before the close (in hand: {in_hand})");
-            }
-            assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate), 2);
-            assert_eq!(w.dropped.load(Ordering::SeqCst), 2);
-            let _ = w.sd.send(true);
-        }
     }
 
     /// **The same when the peer sent bytes before it closed**, which hide the close from a look at the socket's next byte.
@@ -2968,41 +2895,10 @@ mod tests {
         let _ = w.sd.send(true);
     }
 
-    /// **What goes with a failed dial is no longer waiting from before a close** (#1187's review, `rv_m1`): the frames relayed
-    /// once the peer is back all reach it. Eleven writes wait when the connection ends, and are dropped with the dial.
+    /// **A relayed frame waits for the next dial as an own one does**: it names the process it is for, so it can run in no other
+    /// (`process`), and the callee may just have come back. The writer is between dials, and each frame queued then arrives.
     #[tokio::test]
-    async fn frames_relayed_once_the_peer_is_back_are_not_taken_for_late_ones() {
-        let (l, peer) = listening().await;
-        let addr = l.local_addr().unwrap();
-        let (b, t) = counted(Duration::ZERO);
-        let w = writer(&peer, Duration::from_secs(600), &t);
-        let _ = w.tx.try_send_counted("t", individual_signal(1));
-        let (mut s, _) = within("the first dial", l.accept()).await.unwrap();
-        assert!(next_frame(&mut s).await.is_some());
-        reaches("the first frame is written", || w.unsent.get() == 0).await;
-        drop(l);
-        drop(s);
-        let_the_close_arrive();
-        for _ in 0..11 { let _ = w.tx.try_send_counted("t", Bytes::from_static(b"\0\0\0\0a write")); }
-        reaches("the dial fails", || w.dropped.load(Ordering::SeqCst) == 11).await;
-        let l = listen_again(addr);
-        // A frame of this node's own waits for the dial; the relayed ones queue behind it.
-        let _ = w.tx.try_send_counted("t", individual_signal(2));
-        for n in 0..12 { let _ = w.tx.try_send_counted("t", relayed_signal(100 + n)); }
-        let (mut s, _) = within("the peer is back", l.accept()).await.unwrap();
-        assert_eq!(within("the node's own frame", next_frame(&mut s)).await, Some(individual_signal(2)));
-        for n in 0..12 {
-            assert_eq!(within("LOST: a frame relayed after the peer came back", next_frame(&mut s)).await, Some(relayed_signal(100 + n)));
-        }
-        assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate), 0);
-        let _ = w.sd.send(true);
-    }
-
-    /// **A relayed frame does not wait for the next dial** (#1187's review: 17 930 of 49 382 requests ran twice when copies
-    /// did). The writer is between dials: another node's frame is dropped and counted at once, and this node's own is the one
-    /// the peer gets when it is back. Once the gap has passed a relayed frame dials.
-    #[tokio::test]
-    async fn a_relayed_frame_does_not_wait_out_the_gap() {
+    async fn a_relayed_frame_waits_for_the_next_dial() {
         let (l, peer) = listening().await;
         let addr = l.local_addr().unwrap();
         drop(l);
@@ -3012,12 +2908,15 @@ mod tests {
             let _ = w.tx.try_send_counted("t", individual_signal(n));
             reaches("the frame is taken", || w.unsent.get() == 0).await;
         }
-        let l = listen_again(addr); // the gap after the last dial is half a second at least
-        let _ = w.tx.try_send_counted("t", relayed_signal(20));
-        let _ = w.tx.try_send_counted("t", individual_signal(21));
+        let lost = || crate::bounds::IndividualDoor::ALL.iter().map(|d| b.individual_drops.at(*d)).sum::<u64>();
+        let before = lost();
+        let l = listen_again(addr);
+        for f in [relayed_signal(20), individual_signal(21), relayed_signal(22)] { let _ = w.tx.try_send_counted("t", f); }
         let (mut s, _) = within("the peer is back", l.accept()).await.unwrap();
-        assert_eq!(within("the node's own frame", next_frame(&mut s)).await, Some(individual_signal(21)), "TWICE: a relayed frame waited");
-        assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate), 1);
+        for f in [relayed_signal(20), individual_signal(21), relayed_signal(22)] {
+            assert_eq!(within("LOST: a frame queued between two dials", next_frame(&mut s)).await, Some(f));
+        }
+        assert_eq!(lost(), before);
         let _ = w.sd.send(true);
     }
 
@@ -3120,31 +3019,6 @@ mod tests {
         }
     }
 
-    /// **A failed write ends a connection as a close does**: a relayed frame queued behind it is not carried over. The
-    /// writer is held between its batch and the flush while the peer resets the connection, and the frames are queued then.
-    #[tokio::test]
-    async fn a_relayed_frame_is_not_carried_over_a_failed_write() {
-        let (l, peer) = listening().await;
-        let (b, t) = counted(Duration::ZERO);
-        let w = writer(&peer, Duration::from_secs(600), &t);
-        let hold = WriteHold::new();
-        TEST_WRITE_HOLD.pin().insert(peer.to_string(), Arc::clone(&hold));
-        let _ = w.tx.try_send_counted("t", individual_signal(1));
-        let (s, _) = within("the first dial", l.accept()).await.unwrap();
-        reaches("the batch reaches its hold", || hold.reached.load(Ordering::SeqCst) == 1).await;
-        socket2::SockRef::from(&s).set_linger(Some(Duration::ZERO)).unwrap();
-        drop(s);
-        let_the_close_arrive();
-        for f in [relayed_signal(2), individual_signal(3), relayed_signal(4)] { let _ = w.tx.try_send_counted("t", f); }
-        TEST_WRITE_HOLD.pin().remove(&peer.to_string());
-        hold.release();
-        let (mut s, _) = within("the next process", l.accept()).await.unwrap();
-        assert_eq!(within("the node's own frame", next_frame(&mut s)).await, Some(individual_signal(3)), "TWICE: a relayed frame was carried over");
-        reaches("the frames are accounted for", || w.unsent.get() == 0).await;
-        assert_eq!((b.individual_drops.at(crate::bounds::IndividualDoor::FateUnknown), b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate)), (1, 2));
-        let _ = w.sd.send(true);
-    }
-
     /// **A retired writer writes what it accepted; an evicted one drops it** (#990). Held in its connect with one frame in
     /// hand and one queued, the writer leaves the map, a later frame is refused (its sender opens a new writer), and on
     /// release a retired one delivers both.
@@ -3199,11 +3073,11 @@ mod tests {
         use crate::signal::SignalScope;
         let f = individual_signal(1);
         assert!(individual_frame(&f));
-        for n in 0..f.len().min(4 + 1 + 8 + 8 + id(1).as_str().len() + 4) {
+        for n in 0..f.len().min(4 + 1 + 8 + 16 + 8 + id(1).as_str().len() + 4) {
             assert!(!individual_frame(&f[..n]), "{n} bytes");
         }
         let signal = |scope| crate::codec::wire_to_bytes(&WireMessage::Signal {
-            ttl: 3, nonce: 1, sender: id(1), scope, kind: Arc::from("t"), payload: Bytes::new(), hlc_seq: None });
+            ttl: 3, nonce: 1, from: 1, to: 0, sender: id(1), scope, kind: Arc::from("t"), payload: Bytes::new(), hlc_seq: None });
         for scope in [SignalScope::Cluster, SignalScope::Group(Arc::from("g")), SignalScope::Groups(vec![])] {
             assert!(!individual_frame(&signal(scope)));
         }
@@ -3212,7 +3086,7 @@ mod tests {
         assert!(addressed_frame(&ping) && addressed_frame(&f));
         assert!(!addressed_frame(&signal(SignalScope::Cluster)) && !addressed_frame(&[0; 40]) && !addressed_frame(&[1]));
         let mut long = f.to_vec();
-        long[13..21].copy_from_slice(&u64::MAX.to_le_bytes());
+        long[29..37].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(!individual_frame(&long), "a length past the frame");
     }
 }
