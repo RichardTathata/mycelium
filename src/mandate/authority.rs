@@ -327,6 +327,13 @@ impl RevocationView {
         self.newest.get(&(authority.clone(), scope.to_string())).is_some_and(|c| c.seq >= seq)
     }
 
+    /// Does the view know every term `c` revokes to be revoked? Also where `c` was dated ahead of this node's clock and is not held
+    /// ([`CheckpointOffer::FutureDated`]), so that it is not verified again each time it comes.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn knows_revoked(&self, c: &RevocationCheckpoint) -> bool {
+        self.revoked.get(&(c.authority.clone(), c.scope.clone())).is_some_and(|known| c.revoked.is_subset(known))
+    }
+
     /// **Forget `scope`** of `authority` (identity-and-lifecycle I4): its newest checkpoint and every term it has
     /// seen revoked there. For a scope whose every mandate is past its window — a `call:` scope, reclaimed by
     /// `ExecutionAuthority::sweep` — where a

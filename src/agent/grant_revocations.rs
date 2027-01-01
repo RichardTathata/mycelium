@@ -45,7 +45,7 @@ fn base_of(key: &str) -> Option<&str> {
 }
 
 /// Whether a revocation may be written at `key`: a grant's revocation key, or its checkpoint's.
-fn holds_revocations(key: &str) -> bool {
+pub(crate) fn holds_revocations(key: &str) -> bool {
     key.ends_with("/revoked") || key.ends_with("/checkpoint")
 }
 
@@ -305,6 +305,63 @@ pub(crate) fn start(ctx: &Arc<TaskCtx>) {
     });
 }
 
+/// Is `c`, found at `key`, a checkpoint for the grant that key names, by a node this one takes grants from? Asked before the signature is checked: what
+/// is verified is kept by the authority's view for good, and any member can sign a record of its own about a grant nobody issued.
+pub(crate) fn concerns_a_grant(authority: &super::gateway_authority::ExecutionAuthority, key: &str, c: &RevocationCheckpoint) -> bool {
+    let Some(request) = key.rsplit_once('/').and_then(|(base, _)| base.rsplit('/').next()) else { return false };
+    c.scope.strip_prefix(GRANT_SCOPE_PREFIX) == Some(request) && authority.takes_grants_from(request, &c.authority)
+}
+
+/// How many arrived records wait to be read, and how long one may be: a signed checkpoint that names one term is under 1 KiB.
+const ARRIVALS_QUEUE: usize = 1_024;
+const LONGEST_REVOCATION: usize = 4_096;
+/// What the JSON of a checkpoint holds that revokes something, and the first one of a mandate does not.
+const REVOKES: &[u8] = br#""revoked":[""#;
+
+/// **Read each revocation as it arrives** ([`mycelium_core::arrivals`]) at `keys` under `prefix`, and offer it to `authority`, which verifies it
+/// and stops the work under it. By the time the store is read a member may have written over it; and it may have lost there to the member's record, or
+/// found no room. `concerns`: whether the record at this key is one this node has a use for. What finds the queue full is counted (`/stats`
+/// `kv_arrivals_missed`) and is left to the readers of the store ([`feed`], `feed_call_checkpoints`), and to the next time its owner writes it.
+pub(crate) fn read_on_arrival(
+    ctx: &Arc<TaskCtx>,
+    authority: Arc<super::gateway_authority::ExecutionAuthority>,
+    stream: &'static str,
+    prefix: &str,
+    keys: fn(&str) -> bool,
+    concerns: fn(&super::gateway_authority::ExecutionAuthority, &str, &RevocationCheckpoint) -> bool,
+) {
+    // Only what names something revoked takes a place in the queue, as its owner writes it: not the first checkpoint, junk or a deletion.
+    let wants = move |key: &str, value: Option<&[u8]>| keys(key) && value.is_some_and(|v| v.windows(REVOKES.len()).any(|w| w == REVOKES));
+    let wanted = mycelium_core::arrivals::Wanted { stream, prefix: Arc::from(prefix), wants: Arc::new(wants), largest: LONGEST_REVOCATION, queue: ARRIVALS_QUEUE };
+    let mut arrivals = mycelium_core::arrivals::observe(&ctx.kv_state, wanted);
+    let (ctx2, mut shutdown) = (Arc::clone(ctx), ctx.shutdown_tx.subscribe());
+    ctx.spawn_task(async move {
+        loop {
+            let mut arrived = tokio::select! { biased;
+                _ = super::capability_ops::await_shutdown(&mut shutdown) => return,
+                first = arrivals.next() => { if first.is_none() { return; } first }
+            };
+            // The member keys once for so many, and only where there is something to verify.
+            let mut members = None;
+            for n in 1.. {
+                let Some(a) = arrived else { break };
+                let signed = a.value.and_then(|v| serde_json::from_slice::<SignedRevocationCheckpoint>(&v).ok());
+                if let Some(s) = signed.filter(|s| {
+                    let c = &s.checkpoint;
+                    !c.revoked.is_empty() && !authority.knows_revoked(c) && concerns(&authority, &a.key, c)
+                }) {
+                    let members = members.get_or_insert_with(|| super::gateway_member_keys(&ctx2));
+                    let _ = authority.offer_checkpoint(&s, ctx2.hlc.decision_now_ms(), super::fleet_of(&ctx2), members);
+                    #[cfg(test)]
+                    authority.told_on_arrival.fetch_add(u64::from(authority.knows_revoked(&s.checkpoint)), Ordering::Relaxed);
+                }
+                arrived = if n < FEED_AT_ONCE { arrivals.try_next() } else { None };
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+}
+
 /// How many records are verified before the grants with running work are looked at again.
 const FEED_AT_ONCE: usize = 64;
 
@@ -336,10 +393,15 @@ async fn feed_all(ctx: &TaskCtx, authority: &super::gateway_authority::Execution
         let Some((stamp, Some(bytes))) = entry(ctx, &key) else { continue };
         if seen.stamps.get(&key) != Some(&stamp) {
             // One the view holds already is not verified again (#678's review, finding 4).
-            let Some(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(&bytes).ok().filter(|s| !authority.holds_checkpoint(&s.checkpoint.authority, &s.checkpoint.scope, s.checkpoint.seq)) else { continue };
-            let _ = authority.offer_checkpoint(&signed, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), &seen.checked_with);
-            offered += 1;
-            if offered.is_multiple_of(FEED_AT_ONCE) {
+            let Some(signed) = serde_json::from_slice::<SignedRevocationCheckpoint>(&bytes).ok().filter(|s| {
+                let c = &s.checkpoint;
+                !authority.holds_checkpoint(&c.authority, &c.scope, c.seq)
+            }) else { continue };
+            if concerns_a_grant(authority, &key, &signed.checkpoint) {
+                let _ = authority.offer_checkpoint(&signed, ctx.hlc.decision_now_ms(), super::fleet_of(ctx), &seen.checked_with);
+                offered += 1;
+            }
+            if offered > 0 && offered.is_multiple_of(FEED_AT_ONCE) {
                 tokio::task::yield_now().await;
                 super::gateway_authority::feed_running_grants(ctx, authority);
             }
@@ -432,6 +494,17 @@ impl GrantEndings {
 #[cfg(all(test, feature = "compliance"))]
 mod tests {
     use super::*;
+
+    /// **What is taken from the arrivals is what this library writes as a revocation**, and not the first checkpoint beside it.
+    #[test]
+    fn a_revocation_is_told_by_its_json() {
+        let of = |revoked: &[&str]| serde_json::to_vec(&RevocationCheckpoint {
+            authority: crate::mandate::PrincipalId::new("node:127.0.0.1:1").unwrap(), scope: "grant:r1".into(), seq: 2, issued_at_ms: 1,
+            revoked: revoked.iter().map(|t| crate::mandate::TermId::new(*t).unwrap()).collect(),
+        }).unwrap();
+        let tells = |json: Vec<u8>| json.windows(REVOKES.len()).any(|w| w == REVOKES);
+        assert_eq!((tells(of(&["r1"])), tells(of(&[]))), (true, false));
+    }
 
     /// **A member that writes without end costs a bounded number of frames** (#1167): at once, then after 1, 2, 4, 8, 16 and each 30 s; and
     /// a grant left alone for a minute is put right at once again. What stands as it should is not written.

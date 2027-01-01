@@ -527,6 +527,9 @@ pub struct ExecutionAuthority {
     pub(crate) call_kv_reads: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(crate) call_rescans: std::sync::atomic::AtomicU64,
+    /// Test-only: revocations this authority was told of by their arrival, before any reader of the store.
+    #[cfg(test)]
+    pub(crate) told_on_arrival: std::sync::atomic::AtomicU64,
     /// Test-only: written keys the feeder has taken from its queue and dealt with — how a test knows it has caught up.
     #[cfg(test)]
     pub(crate) call_keys_seen: std::sync::atomic::AtomicU64,
@@ -635,6 +638,9 @@ pub(crate) fn feed_grant_checkpoint(ctx: &super::TaskCtx, authority: &ExecutionA
     for key in [grant_checkpoint_key(grant), super::grant_revocations::revocation_key(&grant_base(grant))] {
         if let Some(bytes) = mycelium_core::ops::kv_get(ctx, &key)
             && let Ok(signed) = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes)
+            // The grant's own issuer's, for this grant: what is verified is kept.
+            && signed.checkpoint.authority == grant.established_by
+            && signed.checkpoint.scope == grant.scope
         {
             let _ = authority.offer_checkpoint(&signed, now_ms, super::fleet_of(ctx), &super::gateway_member_keys(ctx));
         }
@@ -1062,6 +1068,8 @@ impl ExecutionAuthority {
             #[cfg(test)]
             call_rescans: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
+            told_on_arrival: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
             call_keys_seen: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -1094,6 +1102,12 @@ impl ExecutionAuthority {
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) fn takes_grants_from(&self, request: &str, authority: &crate::mandate::PrincipalId) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).verifier.is_entitled(&format!("{}{request}", crate::mandate::grant::GRANT_SCOPE_PREFIX), authority)
+    }
+
+    /// Is every term `c` revokes known to be revoked here?
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn knows_revoked(&self, c: &crate::mandate::authority::RevocationCheckpoint) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).revocations.knows_revoked(c)
     }
 
     /// Does this authority already hold a checkpoint of `authority` for `scope` at or past `seq`?
