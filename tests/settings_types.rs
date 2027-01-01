@@ -73,9 +73,9 @@ const SETTINGS_NAMES: &[&str] = &["Config", "Settings", "Options", "Policy", "De
 /// The types named like settings and left unmarked, each with why. An entry that matches none fails the test.
 const EXEMPT: &[(&str, &str, &str)] = &[
     ("mycelium-core/src/context.rs", "HotConfig", "internal: the node's own runtime-changeable values, built by the agent"),
-    ("src/agent/capauthz.rs", "CapAuthzPolicy", "internal: not exported, the older unsigned record of a policy"),
     ("src/capability_config.rs", "LaneDecl", "closed: a lane is a name and a side, and nothing more"),
     ("src/capability_config.rs", "RankingDecl", "closed: an attribute and an order"),
+    ("mycelium-core/src/tls/standing.rs", "CapabilityPolicy", "signed content: what an authority says, whole, so a new field is a new form"),
     ("src/federation.rs", "DomainPolicy", "signed content: a revision and the grants it permits"),
     ("src/mandate/authority.rs", "FreshnessPolicy", "closed: the three terms of the freshness bound, each stated by its author"),
 ];
