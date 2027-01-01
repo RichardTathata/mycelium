@@ -375,6 +375,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

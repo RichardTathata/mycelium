@@ -19,11 +19,11 @@ use crate::node_id::NodeId;
 
 type Found<V> = HashMap<[u8; 32], V>;
 
-pub(crate) struct RecordMemory<V>(papaya::HashMap<NodeId, Arc<Found<V>>>);
+pub(crate) struct RecordMemory<V>(papaya::HashMap<NodeId, Arc<Found<V>>>, papaya::HashMap<NodeId, String>);
 
 impl<V> Default for RecordMemory<V> {
     fn default() -> Self {
-        Self(papaya::HashMap::default())
+        Self(papaya::HashMap::default(), papaya::HashMap::default())
     }
 }
 
@@ -43,9 +43,15 @@ impl<V: Copy> RecordMemory<V> {
         for node in gone {
             memory.remove(&node);
         }
+        let last = self.1.pin();
+        let gone: Vec<NodeId> = last.keys().filter(|n| !nodes.contains(n)).cloned().collect();
+        for node in gone {
+            last.remove(&node);
+        }
     }
 
     /// How many of `node`'s records it knows.
+    #[cfg(test)]
     pub(crate) fn held(&self, node: &NodeId) -> usize {
         self.0.pin().get(node).map_or(0, |found| found.len())
     }
@@ -78,6 +84,22 @@ impl<V: Copy> Pass<'_, V> {
     pub(crate) fn learn(&self, digest: [u8; 32], found: V) {
         self.now.borrow_mut().insert(digest, found);
         self.learnt.set(true);
+    }
+
+    /// **Where the next checks begin** in `paths`, which are in order: after the last record whose signature was checked, so that each
+    /// has its turn.
+    pub(crate) fn begins_at<T>(&self, paths: &[T], path: impl Fn(&T) -> &str) -> usize {
+        let last = self.memory.1.pin();
+        let Some(last) = last.get(&self.node) else { return 0 };
+        match paths.partition_point(|p| path(p) <= last.as_str()) {
+            at if at == paths.len() => 0,
+            at => at,
+        }
+    }
+
+    /// The signature of the record at `path` was checked, and the next checks begin after it.
+    pub(crate) fn checked(&self, path: &str) {
+        self.memory.1.pin().insert(self.node.clone(), path.to_string());
     }
 
     /// The pass has looked at every record of the node.

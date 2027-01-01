@@ -824,6 +824,67 @@ async fn the_records_that_wait_are_checked_without_another_event() {
     assert_eq!(found, [(false, true, true), (true, true, true)], "WAITS: for an event that does not come (the CA's, found, all checked)");
 }
 
+/// **A revocation is counted within a few passes, whatever else members write**: one of the node's own, and one of the CA's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revocation_counts_within_a_few_passes_whatever_else_is_written() {
+    let dir = fresh("busy");
+    let node: NodeId = "127.0.0.1:9100".parse().unwrap();
+    // Stopped again: each pass below is this test's own.
+    let (_, a) = started(config(alloc_port(), &dir, vec![])).await;
+    a.shutdown().await;
+    let ctx = &a.task_ctx;
+    let mut found = Vec::new();
+    for (by_the_ca, seed) in [(false, 1u8), (true, 3)] {
+        let old = record_of(&dir, &node, &key(seed), T, 2099);
+        type Others = Box<dyn Fn(u32) -> (String, Vec<u8>)>;
+        let (path, value, junk): (String, Vec<u8>, Others) = if by_the_ca {
+            let word = crate::SignedCaRevocation::from_pem(&by_ca(&dir, &node, &old, RevocationKind::Stolen, T)).unwrap();
+            (word.path(), word.encode(), Box::new(move |i| {
+                let mut r = word.clone();
+                (r.revocation.revoked_key, r.revocation.reason) = ([0; 32], Some(format!("junk {i}")));
+                (r.path(), r.encode())
+            }))
+        } else {
+            let next = record_of(&dir, &node, &key(2), T + 1_000, 2099);
+            put(&a, certificate(&node, &key(2), &next));
+            let own = ended_by(&dir, &node, (&key(2), &next), &old, 1, 2);
+            let signed = SignedRevocation::decode(&own.1).unwrap();
+            let elsewhere = fresh("busy-other");
+            let other = elsewhere.join("ca");
+            crate::mint_ca(&other).unwrap();
+            let theirs: Vec<([u8; 32], Vec<u8>)> = (0u32..).map(|i| SigningKey::from_bytes(&[&i.to_le_bytes()[..], &[5; 28]].concat().try_into().unwrap()))
+                .filter(|k| public(k) < public(&key(seed))).take(150)
+                .map(|k| (public(&k), record_of(&other, &node, &k, T, 2099))).collect();
+            let _ = std::fs::remove_dir_all(&elsewhere);
+            (own.0, own.1.to_vec(), Box::new(move |i| {
+                let (key, record) = &theirs[i as usize % theirs.len()];
+                let mut r = signed.clone();
+                (r.revocation.revoked_key, r.revocation.revoked_certificate) = (*key, mycelium_core::tls::sha256(record));
+                (r.revoked_record, r.revocation.reason) = (record.clone(), Some(format!("junk {i}")));
+                (r.path(), r.encode().to_vec())
+            }))
+        };
+        let _ = mycelium_core::ops::kv_set(ctx, path.into(), value.into());
+        let mut before: Vec<String> = Vec::new();
+        let counted = || end_of(&a, &node, &key(seed)).is_some();
+        let passes = (1..=40u32).find(|pass| {
+            for path in std::mem::take(&mut before) {
+                let _ = mycelium_core::ops::kv_delete(ctx, path.into());
+            }
+            for i in 0..150 {
+                let (path, value) = junk(pass * 1_000 + i);
+                before.push(path.clone());
+                let _ = mycelium_core::ops::kv_set(ctx, path.into(), value.into());
+            }
+            revocation::refresh_through_for_test(ctx);
+            counted()
+        });
+        found.push((by_the_ca, passes));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(found.iter().all(|(_, passes)| passes.is_some_and(|p| p <= 12)), "NOT COUNTED: (the CA's, after passes) {found:?}");
+}
+
 /// **A judging walks over the store as often for a hundred names as for one**: each kind of record is read once and shared out by
 /// node. One tiny record under each made-up name was enough to make it slow, since every name cost walks of its own. The same holds
 /// for the list of the keys ended.

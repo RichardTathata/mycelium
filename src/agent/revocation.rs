@@ -1797,7 +1797,7 @@ struct Ahead {
 /// the lock then finds the answers.
 fn check_ahead(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, rows: &NodeRows) -> Ahead {
     let ledger = &ctx.identity_ledger;
-    let own = match super::ca_ended::slice(ledger.judged_records.held(node)) {
+    let own = match super::ca_ended::slice(rows.revocations.len()) {
         0 => HashMap::new(),
         most => {
             let anchors = ledger.anchors_seen.pin().get(node).map(|m| m.keys().map(|k| (*k, 0)).collect()).unwrap_or_default();
@@ -1828,7 +1828,7 @@ fn checked_records(
 type Looked = (Vec<(Candidate, Checked)>, Verdicts, usize);
 
 /// Go through `rows`, the store's revocations of `node`, and then the ones this node remembers and the store no longer holds. At most `most` are
-/// checked for the first time, those signed by a key among `anchors` before the others. One that is no record of this node, or lies at
+/// checked for the first time: half of them beginning where the last pass stopped, the others those that name a key among `anchors` first. One that is no record of this node, or lies at
 /// another path than its own, is passed over and takes the place of none.
 fn look(
     ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, rows: &Rows, anchors: &HashMap<[u8; 32], u64>,
@@ -1836,7 +1836,7 @@ fn look(
 ) -> Looked {
     let ledger = &ctx.identity_ledger;
     let mut found: Vec<(String, Vec<u8>)> = rows
-        .iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
+        .iter().filter(|(_, bytes)| bytes.len() <= MAX_REVOCATION).map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
     for c in ledger.ended.records(node) {
         if !found.iter().any(|(path, bytes)| *path == c.path && **bytes == *c.bytes) {
             found.push((c.path, c.bytes.to_vec()));
@@ -1861,9 +1861,18 @@ fn look(
             (None, Some(c)) => fresh.push((digest, c, before.is_some())),
         }
     }
-    fresh.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
+    fresh.sort_by(|(_, a, _), (_, b, _)| a.path.cmp(&b.path));
+    let at = pass.begins_at(&fresh, |(_, c, _)| &c.path);
+    fresh.rotate_left(at);
     let waiting = fresh.len().saturating_sub(most);
-    for (digest, c, known_signed) in fresh.into_iter().take(most) {
+    // Half the turns in order; the others for those that name an anchored key.
+    let mut rest = fresh.split_off(fresh.len().min(most.div_ceil(2)));
+    if let Some((_, c, _)) = fresh.last() {
+        pass.checked(&c.path);
+    }
+    rest.sort_by_key(|(_, c, _)| !anchors.contains_key(&c.signed.revoker()));
+    rest.truncate(most - fresh.len());
+    for (digest, c, known_signed) in fresh.into_iter().chain(rest) {
         #[cfg(test)]
         ledger.certs_asked.fetch_add(2, Ordering::Relaxed);
         let v = check_record(ctx, tls, &c, known_signed, endorsed);
