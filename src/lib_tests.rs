@@ -320,8 +320,6 @@ fn spawn_handler_on(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
-        #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         execution_authority: std::sync::OnceLock::new(),
@@ -373,6 +371,8 @@ fn spawn_handler_on(
         grant_issued_refused: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        refusal_rate: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_request_refusals: Default::default(),
         #[cfg(feature = "compliance")]
@@ -5982,8 +5982,6 @@ async fn test_subscribe_notified_via_gossip() {
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
-        #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         execution_authority: std::sync::OnceLock::new(),
@@ -6035,6 +6033,8 @@ async fn test_subscribe_notified_via_gossip() {
         grant_issued_refused: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        refusal_rate: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_request_refusals: Default::default(),
         #[cfg(feature = "compliance")]

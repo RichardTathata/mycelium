@@ -115,6 +115,11 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
         let gone = nodes.pop().unwrap();
         gone.shutdown().await;
         drop(gone);
+        // The node may have cut a writer off itself while it stopped, and the stand-in below would be the second to: two cuts in a
+        // row are a node that is there and turns this one away, which is not this test's case. A new writer has none behind it.
+        if down == Down::HandshakeCut {
+            for a in &nodes { mycelium_core::writer::evict_peer_writer(&a.peer_writers, &last); }
+        }
         let cut = (down == Down::HandshakeCut).then(|| {
             let s = tokio::net::TcpSocket::new_v4().unwrap();
             s.set_reuseaddr(true).unwrap();
@@ -122,8 +127,7 @@ async fn after_restarts(n: usize, rounds: usize, down: Down) -> (Vec<String>, u1
             let (l, met) = (s.listen(64).unwrap(), Arc::new(AtomicUsize::new(0)));
             let count = Arc::clone(&met);
             // From the first dial on, for less than any gap between two dials, so it cuts no writer off twice; then its port refuses, as
-            // a stopped node's does. Its time does not start before that dial: the node may have cut the writer off itself while it
-            // stopped, and the writer dials again only after such a gap.
+            // a stopped node's does. Its time does not start before that dial.
             (tokio::spawn(async move {
                 let Ok((first, _)) = l.accept().await else { return };
                 drop(first);

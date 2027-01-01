@@ -483,9 +483,10 @@ impl GossipAgent {
                 mycelium_core::sim_seam::sleep_ms("membership/jitter", jitter_ms).await;
                 converge(&ctx, &kv, &spec, &mut groups);
                 tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for(|v| *v) => break,
                     r = rx.changed() => { if r.is_err() { break; } }
                     _ = tick.tick() => {}
-                    _ = shutdown.wait_for(|v| *v) => break,
                 }
             }
         });

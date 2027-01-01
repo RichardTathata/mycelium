@@ -37,6 +37,7 @@ pair crash=2 log=dd
 cpair crash=2 log=dd
 cpair crash=2 log=dn late=0 hang=1
 cpair crash=2 log=nw late=0 calm=1
+# NOT FINISHED: nothing broken in 484 million states, after 42 minutes. Open: a damaged primary beside two whole mirrors, in full.
 cpair2 crash=1 log=dww takes=0 two=0 late=0 blind=0 walk=0 hops=1
 cpair2 crash=2 log=nww takes=0 two=0 late=0 blind=0 calm=1 walk=0
 confconf crash=1 takes=0 two=0
@@ -133,6 +134,7 @@ cold crash=1 stale=1 takes=0 two=0
 one stale=1
 confconf stale=1 takes=0 two=0
 cfgone stale=1 takes=0 two=0
+# NOT FINISHED: stopped after an hour. Open: two mirrors that read advertisements of any earlier moment.
 cpair2 crash=1 stale=1 late=0 takes=0 two=0 blind=0 walk=0 hops=1
 # a log that refuses for good: a mirror that has taken in all that the primary holds takes the role
 pair crash=1 log=ww sick=1 forgood=1

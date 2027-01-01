@@ -1,5 +1,6 @@
 //! The role machine of `mycelium::item_ledger`, run against the model of its design: 20,000 random runs of each kind, or
-//! `MYCELIUM_WORLD_RUNS`, from seed `MYCELIUM_WORLD_SEED`. A failure names its seed; `MYCELIUM_WORLD_TAIL` prints more of the run.
+//! `MYCELIUM_WORLD_RUNS`, from seed `MYCELIUM_WORLD_SEED`. CI runs them from seed 0, and then from a fresh one. A failure names its
+//! seed: `MYCELIUM_WORLD_SEED` with that and `MYCELIUM_WORLD_RUNS=1` repeats it, and `MYCELIUM_WORLD_TAIL` prints more of the run.
 
 use mycelium::item_ledger::role::Part::{self, Auto, Mirror, Primary};
 use mycelium_model::world::{Setup, World};
@@ -13,21 +14,34 @@ fn runs() -> u64 {
     std::env::var("MYCELIUM_WORLD_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000)
 }
 
+/// With fewer runs than this, some kind of event may be in none of them.
+const ENOUGH: u64 = 1_000;
+
+fn one(name: &str, setup: Setup, seed: u64) -> World {
+    let mut world = World::new(setup, seed.wrapping_mul(0x9E37_79B9).wrapping_add(1));
+    if let Err(why) = world.run() {
+        panic!("{name}, seed {seed}: {why}");
+    }
+    world
+}
+
 fn all(name: &str, make: impl Fn(u64) -> Setup) -> BTreeMap<String, u64> {
     let from = std::env::var("MYCELIUM_WORLD_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
     let mut seen = BTreeMap::new();
+    eprintln!("world {name}: {} runs from seed {from}", runs());
     for seed in from..from + runs() {
-        let mut world = World::new(make(seed), seed.wrapping_mul(0x9E37_79B9) + 1);
-        if let Err(why) = world.run() {
-            panic!("{name}, seed {seed}: {why}");
-        }
+        let world = one(name, make(seed), seed);
         for (what, n) in world.seen {
             *seen.entry(what).or_insert(0) += n;
         }
     }
     eprintln!("world {name}: {seen:?}");
+    if runs() < ENOUGH {
+        eprintln!("world {name}: too few runs to say that each kind of event was among them");
+        return seen;
+    }
     for what in ["crash", "take", "work", "timeout", "sent compare", "sent values", "warned: rivals", "warned: gave way", "warned: fill limit"] {
-        assert!(seen.contains_key(what), "{name}: no run had a {what}, so nothing was shown about it");
+        assert!(seen.contains_key(what), "{name}: no run had a {what}, so nothing was shown about it: {} runs from seed {from}", runs());
     }
     seen
 }
@@ -58,7 +72,33 @@ fn two_configured_primaries() {
     all("two configured", |s| random(&[Primary, Primary], s));
 }
 
+fn three(s: u64) -> Setup {
+    random([&[Auto, Auto, Auto], &[Primary, Mirror, Mirror], &[Auto, Primary, Auto], &[Mirror, Auto, Primary], &[Primary, Primary, Auto]][s as usize % 5], s / 5)
+}
+
 #[test]
 fn three_nodes() {
-    all("three", |s| random([&[Auto, Auto, Auto], &[Primary, Mirror, Mirror], &[Auto, Primary, Auto], &[Mirror, Auto, Primary], &[Primary, Primary, Auto]][s as usize % 5], s / 5));
+    all("three", three);
+}
+
+/// Runs that found something once, far from seed 0. Three nodes, the first four: a node opened beside a mirror that it had heard of a
+/// moment before. The next two: the model had no step for a node that leaves the role to a candidate, as its log refuses. The
+/// others: here a machine that takes "it has taken in all" for "it has given all" opens beside one that holds more.
+#[test]
+fn seeds_that_found_something() {
+    for seed in [9_003_470, 20_011_025, 30_025_289, 40_006_290, 61_039_514, 83_006_038] {
+        one("three", three(seed), seed);
+    }
+    // One more draw of the dice, in the world or in a machine, and a seed is another run. So each says that it still gets there.
+    let gets_there = |name: &str, setup: Setup, seed: u64| {
+        let seen = one(name, setup, seed).seen;
+        assert!(seen.contains_key("a mirror took all and holds more"), "{name}, seed {seed}: it shows nothing any more; find another");
+    };
+    for seed in [44_424, 200_065_602] {
+        gets_there("three", three(seed), seed);
+    }
+    for seed in [94_484, 200_065_548] {
+        gets_there("configured", random(&[Primary, Mirror], seed), seed);
+    }
+    gets_there("two configured", random(&[Primary, Primary], 69_708), 69_708);
 }

@@ -11573,6 +11573,10 @@ Wire **v12** unchanged.
   on `GET /stats`, `evidence_refusals_not_recorded` (new), and in `mycelium_evidence_refusals_not_recorded_total{reason}`, and warned
   of once a minute. Until now refusals and permits shared the journal's 1,024 places, so a flood of refusals refused other
   callers' permits.
+- **A presenter's refusals are under a budget at a gateway**, 600 in a minute (`evidence_refusals_per_minute`, new; `0` for none). The first
+  one past it is recorded and says so, the others are counted by presenter, and the presenter's next record says how many. `GET
+  /gateway/audit` names the presenters (`refusals_not_recorded`), as `GossipAgent::evidence_refusals_not_recorded` does. A provider's
+  refusals are under none.
 - **The guarantee `ae.recorded_before_dispatch` is revision 3**: every decision **that lets an action run** is journalled, fsynced, before
   the action is dispatched. Revision 2 said every decision. Permits, and what a door under the `observe` profile lets run, are waited
   for as before.
@@ -11580,13 +11584,18 @@ Wire **v12** unchanged.
 **Why.** A refusal is complete once it is answered, and nothing waits for its record. A permit is not: the action waits.
 
 **Who is affected.** Whoever reads the journal, its export or the chain as every decision taken: `docs/operations/audit.md` §10 says what
-to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**, his own or another's, and so
-can one who is permitted often enough; no limit for each caller is built yet. **Up to 32 refusals just answered can be missing after a crash**,
-or a shutdown that ran out of time, and nothing shows it. Code or a test that reads a refusal's record as soon as it has the answer: wait for the record. A policy
-whose rule counts refusals over a window counts too few while refusals are left out. A tool that pins the guarantee at revision 2.
+to read beside them. **A caller who is refused often enough can keep refusals out of the record on purpose**: his own past the budget,
+and for a short time another's, while his take the 32 places; one
+who is permitted often enough can do the latter too. The counts by presenter show whose were left out. **Up to 32 refusals just answered
+can be missing after a crash**, or a shutdown that ran out of time, and nothing shows it. While
+the evidence disk does not answer, a stop takes its full bound (5 s by default). Code or a test that reads a refusal's record
+as soon as it has the answer: wait for the record. A policy
+whose rule counts refusals over a window counts too few while refusals are left out: keep its
+threshold below the budget. A tool that pins the guarantee at revision 2.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- a_flood_of_refusals_leaves_room_for_a_permit
-  permits_that_wait_push_out_no_refusal a_refusal_is_answered_as_itself_whatever_becomes_of_its_record`; alert on
+  permits_that_wait_push_out_no_refusal a_refusal_is_answered_as_itself_whatever_becomes_of_its_record
+  a_presenters_flood_is_recorded_up_to_its_budget`; alert on
   `evidence_refusals_not_recorded` above 0.
 
 ## 256. A lock acquire whose own envelope a rival committed is granted, not reported failed (2.45.0, #1116)
@@ -11698,19 +11707,18 @@ divergence there. It fails cleanly; it does not replay wrongly.
 choice. When another loop's recorded wait sits just ahead of the stop in the trace but falls due on the replay's paused
 clock later than the arbiter holds a choice, the replay diverges *at the heartbeat's stop point*: seen when the run's
 own unrecorded wait before shutdown is longer than about 600 ms (`health/tick tick(1000ms)` recorded, `stop(0ms)`
-replayed). The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too. The
-cure is the other loops' recorded stops (#1107).
+replayed). The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too.
+**Closed in 3.0.0 (#1107):** shutdown records two fences for every loop (`sim_seam::fence`), and `stop_point`, `step_or_stop`, `tick_or_stop`
+and `Waited` are gone from `sim_seam`. A bundle with a shutdown in it is recorded again.
 
 **Will the compiler tell me?** **No.** A run-time divergence in a replay; no API changes.
 
 **What you do.** Re-record the bundle with the new build. The checked-in y2 corpus (`tests/replay-corpus/y2-schedule-run`)
 is re-recorded in this change.
 
-- ***Check:*** `cargo test --features sim,test-util --test schedule_replay -- shutdown_records_the_tally_heartbeats_stop_once_and_last`;
-  `cargo test --features sim,test-util --test faults_replay` (the replay class's recording, a stop in the ticker's
-  phase, two shutdowns at once).
-- **Code:** `mycelium-core/src/sim_seam.rs` (`stop_point`, `SleepGrid::step_or_stop`, `Ticker::tick_or_stop`),
-  `src/agent/fleet_history.rs` (`HeartbeatStop`, `start_heartbeat`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).
+- ***Check:*** `cargo test --features sim,test-util --test schedule_replay -- the_checked_in_recording_holds_the_shutdowns_fences`;
+  `cargo test --features sim,test-util --test faults_replay`.
+- **Code:** `mycelium-core/src/sim_seam.rs` (`fence`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).
 
 ## 257. A split decision under `consensus/life/` is detected, counted and kept (2.45.0, #1133)
 

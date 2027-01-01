@@ -1483,6 +1483,13 @@ pub struct GossipConfig {
     /// Set via `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`.
     #[serde(default = "default_evidence_ack_timeout_ms")]
     pub evidence_ack_timeout_ms: u64,
+    /// **How many refusals of one presenter are recorded in a minute** (#1079), at a gateway, all its doors together. Past it a
+    /// refusal is answered as usual and counted by presenter, not recorded in the evidence journal and the audit chain. The
+    /// presenter is who sent the request; callers without an identity are one. A permit and an execution are always recorded, and
+    /// a provider's refusals are not under this bound. `0`: no bound. Default `600`. Set via
+    /// `GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE`.
+    #[serde(default = "default_evidence_refusals_per_minute")]
+    pub evidence_refusals_per_minute: u32,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
     /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
     ///
@@ -2427,6 +2434,9 @@ fn default_wal_ack_timeout_ms() -> u64 { DEFAULT_WAL_ACK_TIMEOUT_MS }
 /// The default [`GossipConfig::evidence_ack_timeout_ms`], and every other node-local journal's bound.
 pub const DEFAULT_EVIDENCE_ACK_TIMEOUT_MS: u64 = 5_000;
 fn default_evidence_ack_timeout_ms() -> u64 { DEFAULT_EVIDENCE_ACK_TIMEOUT_MS }
+/// The default [`GossipConfig::evidence_refusals_per_minute`].
+pub const DEFAULT_EVIDENCE_REFUSALS_PER_MINUTE: u32 = 600;
+fn default_evidence_refusals_per_minute() -> u32 { DEFAULT_EVIDENCE_REFUSALS_PER_MINUTE }
 fn default_gossip_room_timeout_ms() -> u64 { DEFAULT_GOSSIP_ROOM_TIMEOUT_MS }
 /// The most `cancel_answer_timeout_ms` may be: the default call window, 300 s — a cancel's answer bounded past the call
 /// it cancels bounds nothing.
@@ -2626,6 +2636,7 @@ impl Default for GossipConfig {
             gossip_room_timeout_ms: DEFAULT_GOSSIP_ROOM_TIMEOUT_MS,
             wal_ack_timeout_ms: DEFAULT_WAL_ACK_TIMEOUT_MS,
             evidence_ack_timeout_ms: DEFAULT_EVIDENCE_ACK_TIMEOUT_MS,
+            evidence_refusals_per_minute: DEFAULT_EVIDENCE_REFUSALS_PER_MINUTE,
             max_seen_entries: 100_000,
             peer_eviction_intervals: 3,
             #[cfg(not(feature = "sim"))]
@@ -3518,6 +3529,7 @@ impl GossipConfig {
     ("GOSSIP_GOSSIP_ROOM_TIMEOUT_MS", "gossip_room_timeout_ms"),
     ("GOSSIP_WAL_ACK_TIMEOUT_MS", "wal_ack_timeout_ms"),
     ("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS", "evidence_ack_timeout_ms"),
+    ("GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE", "evidence_refusals_per_minute"),
     ("GOSSIP_MAX_SEEN_ENTRIES", "max_seen_entries"),
     ("GOSSIP_PEER_EVICTION_INTERVALS", "peer_eviction_intervals"),
     ("GOSSIP_GOSSIP_SHARDS", "gossip_shards"),
@@ -3673,6 +3685,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS") {
             self.evidence_ack_timeout_ms = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_EVIDENCE_REFUSALS_PER_MINUTE") {
+            self.evidence_refusals_per_minute = v.parse().map_err(GossipError::Parse)?;
         }
         if let Ok(v) = env::var("GOSSIP_MAX_SEEN_ENTRIES") {
             self.max_seen_entries = v.parse().map_err(GossipError::Parse)?;

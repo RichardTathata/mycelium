@@ -160,24 +160,27 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`item_ledger::role`** (2026-12-26, #1176, #1181): who serves a companion's namespace, as a state machine without a clock or a
   network. Two primaries become one without an item being lost or going out of service, an empty store fills from its
-  mirrors before it serves, and beside a store whose log was damaged one that lost nothing takes the role and names what may be
-  lost. Checked step by step
-  against a model of the design (`mycelium-model`). Nothing drives it yet.
+  mirrors before it serves, a node that comes back makes one pass over the mirrors in sight before it opens, and beside a store
+  whose log was damaged one that lost nothing takes the role and says that the other may have lost its last changes. Checked step
+  by step against a model of the design (`mycelium-model`). Nothing drives it yet.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
 
+- **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). A refusal is
+  answered at once and its record follows; while 32 refusals wait for the disk, a further one is counted and not recorded. New on
+  `/stats`: `evidence_refusals_not_recorded`. The guarantee `ae.recorded_before_dispatch` (rev 3) speaks of the decisions that let
+  an action run.
+- **A gateway records at most 600 refusals of one caller in a minute** (2026-12-27, #1079, §254;
+  `evidence_refusals_per_minute`, `0` for all). The rest are answered and counted by caller: `GET /gateway/audit` and the caller's next
+  record say how many were left out. Permits and executions are always recorded.
 - **Breaking: a reviewer's acceptance names the fleets it is for** (2026-12-27, `deprecations.md` §282): the one the reviewer's key was
   made for, those of `--for <ca-cert.pem>`, or every fleet with `--any-fleet`, which has to be typed. In another fleet the proposal stays
   in the shadow lane (`acceptance_not_for_this_fleet`).
 - **Breaking: a catalogue line and an acceptance are signed by a key pair, Ed25519 and ML-DSA-65** (§282), and `[hosts]` names a
   key by its id, `pair:<64 hex>`. **Source breaks** in `mycelium-wasm-host`, each named by the compiler: `KeyId` for `[u8; 32]`,
   `PairKey` for `SigningKey`, `signed_by` returns a `Result`, and `is_loadable` and `resolve_bound` take the node's fleet.
-- **A flood of refusals no longer refuses other callers' permits** (2026-12-27, #1079, `docs/guide/deprecations.md` §254). A refusal is
-  answered at once and its record follows; while 32 refusals wait for the disk, a further one is counted and not recorded. New on
-  `/stats`: `evidence_refusals_not_recorded`. The guarantee `ae.recorded_before_dispatch` (rev 3) speaks of the decisions that let
-  an action run.
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
@@ -368,12 +371,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A clock that was wrong for a moment no longer leaves genuine certificates refused** (2026-12-27). A node or client certificate
   judged while the node's clock was far ahead, or far behind, was remembered as refused until its own end date, though the
   clock was right again.
+- **A shutdown replays as recorded for every loop** (#1107; builds with `sim` only). It records its place among the loops' waits twice, and a
+  replay's shutdown waits for that place; until now only the tally heartbeat's stop was recorded. `sim_seam::fence` replaces `stop_point`,
+  `step_or_stop`, `tick_or_stop` and `Waited`. Twelve background loops now look at the shutdown before their timer, so none does one more
+  pass after it. A bundle with a shutdown in it is recorded again.
 - **A replay follows a bounded wait whoever won it, and a named random stream advances** (#833, #891; builds with `sim` only, which no
   release ships). A bound on work was a sleep of a recomputed length, recorded whether it ran out or not; a stream answered every
   read of it with one value. A bundle of a run with a cancelled or repeated call, an A2A cancel, or a governed group is recorded again.
 - **A bound that runs out is the answer, in every build** (#833). The waits on a cancel's path looked at the work once more after
   the bound; they answer now. So a cancel whose work ends in the instant the provider's wait runs out is `stop_requested`, where it could be
   `stopped`: a stop asked for, which claims less. Work that has ended when the bound fires is `stopped`, as before.
+- **A cancel's receipt that is due is given before one more attempt is sent** (#833). A gateway held past both sent first, and answered
+  `delivery_unknown` where the provider had refused every attempt so far `unknown_signer`.
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
   given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
@@ -5331,7 +5340,6 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
   `call_windows_refused`). Needs `compliance`. **Not yet built:** the gateway's
   mint, the provider reading `cm` from a call, and every cancel door — until they land, nothing presents a `call:`
   mandate at a live door.
-
 
 - The `call/` key family is owned: the raw KV routes answer it `403 protected_key`. A mandate whose scope begins
   `call:` is never established in the first mandate slot, and no entitlement table entitles one; `offer_checkpoint` keeps a
@@ -12557,7 +12565,6 @@ stronger than the primitive beneath it. Each is tracked for the next release.
 > page cache — which is exactly what `Buffered` claims. The release notes under-sold their own fix;
 > the tag message carries the original wording and is left as the historical record.
 
-
 ## [2.9.0] — 2026-09-19
 
 **The axis proves itself.** A MINOR whose headline is not new capability but new *evidence*: a whole
@@ -13337,7 +13344,6 @@ client that never returns cannot deliver that verdict.
 - Expiry is reported as `OutOfWindow`, not as supersession: a current mandate past its window failed
   for a different reason and says so.
 
-
 ### Added — fail-closed authority restart and durable proposals (item 5 PR 5)
 
 - **`RestartGuard` starts closed and admits nothing** until its installed epoch is read back from
@@ -13356,7 +13362,6 @@ client that never returns cannot deliver that verdict.
   reads it back byte-identical through `scan_log`.
 - A `Proposal` carries the **term** that made it: a proposal outlives its appointment, and a reader
   needs to know which one it was rather than inferring it from a timestamp.
-
 
 ### Added — the handover journal and incumbency rules (item 5 PR 4)
 
@@ -13379,7 +13384,6 @@ client that never returns cannot deliver that verdict.
 - `mandate`'s module doc corrected: it said the enforcement point was a later PR, and PR 3 landed
   it.
 
-
 ### Added — the mandate fence inside `GitStore`'s own transactions (item 5 PR 3)
 
 - `mycelium-wiki::mandate_fence` plus `GitStoreConfig::mandate` (**`None` by default — today's
@@ -13400,7 +13404,6 @@ client that never returns cannot deliver that verdict.
   property the change touches.
 - Stated rather than implied: the **remote's** atomicity and the **pre-receive hook** that verifies
   the signed epoch are the other half of the fence, and are not covered by these tests.
-
 
 ### Added — the scoped-mandate contract (item 5 PR 2)
 
@@ -13423,7 +13426,6 @@ client that never returns cannot deliver that verdict.
 - An installed epoch never goes backwards: the invariant is about what happens *after* an
   installation, so an installation that could be undone would undo it.
 
-
 ### Added — the authorized knowledge store and its heads (item 3 PR 3)
 
 - `knowledge::store`: records live here; the gossip KV namespace carries **bounded signed heads
@@ -13443,7 +13445,6 @@ client that never returns cannot deliver that verdict.
 - A head may point at a record we have not fetched. That is **ordinary, not an error** — refusing it
   would make discovery depend on having already discovered — and `is_resolvable` says so plainly.
 
-
 ### Added — typed knowledge records (item 3 PR 2)
 
 - `mycelium::knowledge` (`tls`): the four record types — `Claim` · `Observation` · **`Assessment`**
@@ -13461,7 +13462,6 @@ client that never returns cannot deliver that verdict.
 - A record's **kind** is in its signed bytes, so an observation's signature can never authenticate
   an assessment — judging is not recording, down to the cryptography.
 
-
 ### Added — the federation example and guide (item 2 PR 7, completing the item)
 
 - `cargo run --example federated_domains --features tls` walks the whole item-2 lifecycle in one
@@ -13475,7 +13475,6 @@ client that never returns cannot deliver that verdict.
 - Guide 17 gains the invoke-edge half, with D25's boundary stated once: *NANDA is what a domain says
   about itself, verifiable by any fetcher; federation is who may invoke what, between partners.* No
   second well-known document, no registry, no trust-registry service.
-
 
 ### Added — partition, reconnect, revocation and rotation (item 2 PR 6)
 
@@ -13498,7 +13497,6 @@ client that never returns cannot deliver that verdict.
   `TrustBundle::trusting(..)` builds the simple case. Both types are unreleased, so this is not a
   break against v2.7.0.
 
-
 ### Added — two-gateway operation, budgets and outcomes (item 2 PR 5)
 
 - **Failover only for repeatable exports.** `Repeatability` is declared per export by the domain
@@ -13515,7 +13513,6 @@ client that never returns cannot deliver that verdict.
   message exchanged to decide. A leader would be a coordination dependency that must be up and
   agreed upon for two *healthy* domains to keep talking — the thing the substrate exists not to need.
 - A silent gateway's slot is released, so a timeout does not leak capacity.
-
 
 ### Added — the authenticated federation call and the provider adapter (item 2 PR 4)
 
@@ -13540,7 +13537,6 @@ client that never returns cannot deliver that verdict.
   other says we chose not to grant it, and reading the first as the second sends the operator to
   edit the wrong file.
 
-
 ### Added — filtered catalogs and the remote resolver (item 2 PR 3)
 
 - **Outbound: filter, then publish.** `federation::catalog::filtered_catalog` gives a partner only
@@ -13561,7 +13557,6 @@ client that never returns cannot deliver that verdict.
   we may invoke it is the gateway's question at the invocation edge. Merging them would let a cache
   grant something.
 
-
 ### Added — federation identity and policy objects (item 2 PR 2)
 
 - `mycelium::federation`: `DomainId`, the signed `DomainDescriptor`, the revisioned `DomainPolicy`,
@@ -13581,7 +13576,6 @@ client that never returns cannot deliver that verdict.
 - **Absence is denial** in `DomainPolicy::permits` — no wildcard, no inheritance, no default-allow,
   because each is a way for a grant to exist that nobody wrote down.
 
-
 ### Added — the enforced domain profile and the two-mesh harness (item 2 PR 1, completing it)
 
 - **`DomainProfile::{Open, Enforced}`** (`GOSSIP_DOMAIN_PROFILE`), default `Open` so every existing
@@ -13597,7 +13591,6 @@ client that never returns cannot deliver that verdict.
   the record's release gate demands instead of a narrative. The test also runs those assertions
   against a **deliberately merged** pair and requires them to *fail*, so a harness that checked
   nothing could not pass.
-
 
 ### Added — the scoped-mandates ADR, and `mandate/` + `log/wiki/` reserved (item 5 PR 1)
 
@@ -13616,7 +13609,6 @@ client that never returns cannot deliver that verdict.
   guarantee.
 - `mandate/{scope}` and `log/wiki/{group}/proposals` reserved in both front doors before any code writes them.
 
-
 ### Added — the knowledge-layer ADR, and `knowledge/` reserved (item 3 PR 1)
 
 - `docs/design/knowledge-layer.md`: four record types (**judging is not recording**), six explicit link kinds,
@@ -13628,7 +13620,6 @@ client that never returns cannot deliver that verdict.
 - The record states what it refuses (reputation scalars, inferred independence, mandatory LLM judgment,
   consensus over truth) and keeps its two gates apart — a semantic one that is a CI property, and a
   behavioural experiment that can only ever support a bounded claim.
-
 
 ### Added — the federated-domains ADR and the KV namespace sweep (item 2 PR 1)
 
@@ -13687,7 +13678,6 @@ client that never returns cannot deliver that verdict.
 - **An effect's request no longer embeds absolute paths.** `fs_rename` recorded
   `/tmp/run-123/snapshot.tmp->…`, so a bundle could only replay in the directory that produced it.
   File names only — both ends still recorded.
-
 
 ### Added — `MeshHandle::last_signal_age`, and the clock seams that own a decision
 
@@ -13794,7 +13784,6 @@ reverted.
 - Left deliberately: four sends inside `tasks.rs` macro bodies and two SSE sends in `a2a.rs`. They
   are recorded debt, not oversights.
 
-
 ### Added — the recovery-read and channel-readiness seams (item 6 PR 3)
 
 - `persistence.rs`'s three recovery reads — the snapshot, the WAL, and the WAL tail the snapshot
@@ -13823,7 +13812,6 @@ reverted.
 - With that, `try_send` joins the forbidden-call pattern. The inventory's §6 list covered clocks,
   RNG and storage but **omitted channels**, though the coverage map assigns them to the kernel.
   Baseline **199 sites across 45 files** — 15 unrouted channel sends were invisible.
-
 
 ### Added — the first replay seams: the HLC wall clock and the WAL writes (item 6 PR 3)
 
@@ -13860,7 +13848,6 @@ reverted.
   could compare, so a changed shuffle would replay as identical. `tasks.rs` 9 → 3 sites.
 - Gated: `make check-full` and CI build and test `-p mycelium-core --features sim`.
 
-
 ### Added — the static forbidden-call check (item 6 PR 3, D12)
 
 - `scripts/check-sim-seams.sh` enforces the inventory's §6 rule: a new `SystemTime::now`,
@@ -13873,7 +13860,6 @@ reverted.
 - **Measured baseline: 190 sites across 45 files** — the debt PR 3's adapters and PR 4–7 draw down,
   now visible rather than estimated.
 - Runs in `make check` and CI's clippy job.
-
 
 ### Added — `mycelium-sim`, the deterministic replay kernel (item 6 PR 2)
 
@@ -13895,7 +13881,6 @@ reverted.
 - The bundle carries a **witness** — the assertion *and* the `cfg(test)` toggle that must make it
   fail again. A bundle that replays but cannot fail proves only that the harness works.
 - Gated from the first commit: `make check`, `make check-full` and CI all run it.
-
 
 ## [2.7.0] — 2026-09-16
 
@@ -14571,7 +14556,6 @@ A **security PATCH** on the 2.4 line. Wire **v12** (`PREV = 11`) unchanged; no p
 - **h2 0.4.14 → 0.4.16 — RUSTSEC-2026-0258** (unbounded empty DATA frames).
 - **`chacha20` 0.10.0 (yanked) → 0.10.2** — a yanked crate in the lock; `cargo audit` only warns
   on yanks, so it had passed CI (Run 60 finding).
-
 
 - **`mycelium-reason` 0.6.0 — three imports from the NVIDIA PAIR comparison (2026-09-04).**
   A same-day comparative read of NVIDIA's Personal AI Router (a per-node inference placer over

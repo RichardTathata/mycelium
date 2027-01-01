@@ -32,6 +32,10 @@ use tokio::sync::watch;
 pub struct SoftStateGate {
     closed:    std::sync::atomic::AtomicBool,
     in_flight: std::sync::atomic::AtomicUsize,
+    /// Told by [`close`](Self::close), for a task that waits.
+    closing:   tokio::sync::watch::Sender<bool>,
+    /// The claims that a shutdown waits for ([`claimed`](Self::claimed)).
+    claims:    tokio::sync::watch::Sender<usize>,
 }
 
 impl SoftStateGate {
@@ -59,9 +63,30 @@ impl SoftStateGate {
     pub fn close(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         self.closed.store(true, SeqCst);
+        self.closing.send_replace(true);
         while self.in_flight.load(SeqCst) != 0 {
             std::thread::yield_now();
         }
+    }
+
+    /// Resolves once [`close`](Self::close) has been called: this node is leaving.
+    pub async fn leaving(&self) {
+        let _ = self.closing.subscribe().wait_for(|c| *c).await;
+    }
+
+    /// A task holds, or asks for, something in this node's name that its end gives back: a shutdown waits for that
+    /// ([`claims_given_back`](Self::claims_given_back)). Call [`given_back`](Self::given_back) once, after the giving back.
+    pub fn claimed(&self) { self.claims.send_modify(|n| *n += 1); }
+
+    /// The end of one [`claimed`](Self::claimed).
+    pub fn given_back(&self) { self.claims.send_modify(|n| *n = n.saturating_sub(1)); }
+
+    /// Whether any claim is out.
+    pub fn has_claims(&self) -> bool { *self.claims.borrow() > 0 }
+
+    /// Resolves when no claim is out: at once when there is none.
+    pub async fn claims_given_back(&self) {
+        let _ = self.claims.subscribe().wait_for(|n| *n == 0).await;
     }
 
     /// Whether [`close`](Self::close) has been called.

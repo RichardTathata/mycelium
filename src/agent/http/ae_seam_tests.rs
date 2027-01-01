@@ -996,6 +996,8 @@ async fn a_flood_of_refusals_leaves_room_for_a_permit() {
     let permit = permit.await.unwrap();
     while flood.join_next().await.is_some() {}
     let left_out = node.left_out();
+    let by_presenter: u64 = node.agent.evidence_refusals_not_recorded().iter().map(|p| p.queue_room).sum();
+    assert_eq!(by_presenter, left_out, "each is counted for whoever sent it");
     let recorded = node.down().await;
     assert!(!answered_before_the_disk, "the permit found no room and was answered at once: {permit}");
     assert_eq!(permit, "proceeds", "it is written in time, behind the refusals that wait");
@@ -1078,4 +1080,100 @@ async fn a_refusal_is_answered_as_itself_whatever_becomes_of_its_record() {
     node.agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&node.dir);
     assert_eq!(answers, ["denied", "denied", "NotRecorded", "denied"]);
+}
+
+/// **A presenter's flood is recorded up to its budget, and the count says whose it was** (#1079). At a gateway a minute's budget is
+/// six here: of forty refusals of one caller seven are recorded, the last with a line that says so, and the rest are counted by
+/// presenter. Another caller has its own budget, all doors of the gateway share one, and permits and a provider's refusals are not
+/// under it. The first refusal of the next minute says how many were left out. A signed decision's refusals are its relay's, never
+/// the decider's. Seen failing without the budget: all forty were recorded.
+#[tokio::test]
+async fn a_presenters_flood_is_recorded_up_to_its_budget() {
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    use super::super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
+    use super::authz::{ae_preflight, ae_preflight_grant_decision, Preflight, ENFORCEMENT_POINT_FEDERATION, ENFORCEMENT_POINT_MCP};
+    use super::grants::{record_refusal, GrantRefusal, VerifiedDecision};
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.evidence_refusals_per_minute = 6;
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-rate")
+            .with_catalogue("cat-test", "1")
+            .map_action("tools/call", "tool:allowed")
+            .map_action("tools/call", "tool:denied")
+            .map_action("grant.issue", "tool:denied")
+            .allow(Rule::new("*", "tools/call", "tool:allowed"))
+            .prohibit(Rule::new("*", "*", "tool:denied")),
+    ));
+    let ctx = &agent.task_ctx;
+    let who = |name: &str| super::ResolvedPrincipal { principal: name.into(), scopes: vec![], subject_token: None };
+    let journal = || async {
+        let journal = ctx.evidence_journal.get().unwrap();
+        journal.refusals_recorded().await;
+        journal.records_for_test().iter().map(|b| serde_json::from_slice::<crate::AeEvidence>(b).unwrap()).collect::<Vec<_>>()
+    };
+    let calls = |name: &'static str, resource: &'static str, point: &'static str, n: usize| async move {
+        for _ in 0..n {
+            let refused = matches!(ae_preflight(ctx, Some(&who(name)), "tools/call", resource, &serde_json::json!({}), &serde_json::Value::Null, point).await, Preflight::Refuse(_));
+            assert_eq!(refused, resource == "tool:denied", "the answer is the same, recorded or not");
+        }
+    };
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_MCP, 20).await;
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_FEDERATION, 20).await;
+    let first = journal().await;
+    assert_eq!(first.len(), 7, "one budget for all the doors, and the refusal past it");
+    assert!(first[6].checked.iter().any(|l| l.contains("loud was refused more than 6 times in a minute at gateway")), "{:?}", first[6].checked);
+    calls("loud", "tool:allowed", ENFORCEMENT_POINT_MCP, 10).await;
+    calls("quiet", "tool:denied", ENFORCEMENT_POINT_MCP, 6).await;
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_PROVIDER, 10).await;
+    assert_eq!(journal().await.len(), 7 + 10 + 6 + 10, "permits, another caller, a provider's door");
+    for _ in 0..10 {
+        let verified = VerifiedDecision::for_test("relay");
+        let p = ae_preflight_grant_decision(ctx, Some(&who("decider")), "grant.issue", "tool:denied", &serde_json::json!({}), Some(verified)).await;
+        assert!(matches!(p, Preflight::Refuse(_)));
+        let refusal = GrantRefusal::authority(axum::http::StatusCode::FORBIDDEN, "not_a_decider", "a test's", super::super::action_evaluator::Verdict::Deny);
+        record_refusal(ctx, "relay", "issue", "127.0.0.1:1", "r1", &refusal, None).await;
+    }
+    assert_eq!(journal().await.len(), 33 + 7, "the decider's refusals and the relay's own are the relay's");
+    let left_out: Vec<_> = agent.evidence_refusals_not_recorded().into_iter().map(|p| (p.point, p.presenter, p.rate, p.queue_room)).collect();
+    assert_eq!(left_out, [("gateway".to_string(), Some("loud".to_string()), 33, 0), ("gateway".to_string(), Some("relay".to_string()), 13, 0)]);
+    mycelium_core::sim_seam::step_wall_clock_for_test(3_600_000);
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_MCP, 1).await;
+    mycelium_core::sim_seam::step_wall_clock_for_test(0);
+    assert_eq!(journal().await.len(), 33 + 7, "a wall clock that moved is no minute gone");
+    ctx.refusal_rate.a_minute_later_for_test();
+    calls("loud", "tool:denied", ENFORCEMENT_POINT_MCP, 1).await;
+    let last = journal().await.pop().unwrap();
+    assert!(last.checked.iter().any(|l| l.contains("refusals of loud at gateway answered and not recorded since its last record: 34 past its budget")), "{:?}", last.checked);
+}
+
+/// **The counts reach who has to see them** (#1079): `GET /stats` has the totals and no name, `GET /gateway/audit` names the
+/// presenters.
+#[tokio::test]
+async fn the_refusals_left_out_are_on_stats_and_the_audit_route() {
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    let (port, http) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    (cfg.bind_port, cfg.http_port, cfg.evidence_refusals_per_minute) = (port, Some(http), 1);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
+    let tool = format!("tool:forbidden@{}", agent.node_id());
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-shown").with_catalogue("cat-test", "1").map_action("tools/call", tool.clone()).prohibit(Rule::new("*", "tools/call", tool)),
+    ));
+    agent.start().await.unwrap();
+    let _tool = agent.mcp().register_mcp_tool("forbidden", serde_json::json!({"type": "object"}), |_| async { Ok(serde_json::json!("ran")) });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..5 {
+        assert_eq!(tools_call(http, "forbidden", serde_json::json!({})).await["error"]["code"], -32030);
+    }
+    let get = |path: &'static str| async move { reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().json::<serde_json::Value>().await.unwrap() };
+    let (stats, audit) = (get("/stats").await, get("/gateway/audit").await);
+    agent.shutdown().await;
+    assert_eq!(stats["evidence_refusals_not_recorded"], serde_json::json!({"queue_room": 0, "rate": 3}));
+    let shown = &audit["refusals_not_recorded"];
+    assert_eq!((&shown["presenters"], &shown["most"][0]["presenter"], &shown["most"][0]["rate"]), (&1.into(), &crate::PRINCIPAL_ANONYMOUS.into(), &3.into()), "{shown}");
 }

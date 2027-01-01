@@ -3440,3 +3440,37 @@ async fn a_call_answered_cancelled_is_canceled_though_the_forwards_answer_is_los
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert_eq!((&v["result"]["status"]["state"], &sent["result"]["status"]["state"]), (&"canceled".into(), &"canceled".into()), "{v} {sent}");
 }
+
+/// **A receipt that is due is given before one more attempt is sent.** The provider refuses every attempt `unknown_signer`, and the
+/// gateway's thread is held past both the next attempt and the receipt: the receipt names the refusal. Seen failing first: the attempt
+/// went out, had no answer yet, and the receipt said `delivery_unknown`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_held_past_both_bounds_keeps_the_refusals_reason() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    let now = g.now();
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), "c7", 2, now, true);
+    let (ctx, target) = (Arc::clone(g.ctx()), p.a.node_id().clone());
+    let said = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            // Attempts leave after 0, 0.1, 0.3, 0.7 and 1.5 s, the next after 3.1; the receipt is due after 5.
+            let held = async {
+                tokio::time::sleep(Duration::from_millis(2_300)).await;
+                std::thread::sleep(Duration::from_secs(3));
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                class = rx => class.expect("settled"),
+                _ = call_cancel::forward_once(&ctx, "c7", target, &revoking, now + 60_000, false, |class| { let _ = tx.send(class); }) => panic!("the forward ended first"),
+                _ = held => unreachable!(),
+            }
+        })
+    }).await.unwrap();
+    hook.pin().remove(&key);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(said, CancelClass::Refused("unknown_signer".into()));
+}
