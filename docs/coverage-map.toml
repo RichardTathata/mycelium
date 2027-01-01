@@ -56,6 +56,8 @@
 "docs/examples/redistribution-cn.md" = { state = "refreshed", fate = "new" }
 "docs/examples/repair-manuals.md" = { state = "refreshed", fate = "new" }
 "docs/examples/ride-share-signals.md" = { state = "refreshed", fate = "new" }
+"docs/examples/sdk-quickstart.md" = { state = "refreshed", fate = "new" }
+"docs/examples/seed-exchange-calls.md" = { state = "refreshed", fate = "new" }
 "docs/examples/stigmergy.md" = { state = "refreshed", fate = "new" }
 "docs/examples/strands-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/strict-eligibility.md" = { state = "refreshed", fate = "new" }

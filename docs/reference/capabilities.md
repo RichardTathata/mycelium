@@ -32,7 +32,7 @@ example shows it on its own.
 | <a id="kv10"></a>Who owns which keys, and how a stray write is noticed | — | — |
 | <a id="kv11"></a>How nodes find each other | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`hello_mesh`](../../examples/README.md#the-capability-matrix) |
 | <a id="kv12"></a>Noticing that a node has failed | [Failure detection (SWIM, local-health aware)](../features/failure-detector.md) | — |
-| <a id="kv13"></a>Nearest first | [Topology locality](../features/locality.md) | — |
+| <a id="kv13"></a>Nearest first | [Topology locality](../features/locality.md) | [`seed_exchange_calls`](../examples/seed-exchange-calls.md) |
 
 ## 3. Signal
 
@@ -43,11 +43,11 @@ example shows it on its own.
 | <a id="sg3"></a>Routing by load, with no router | [Opacity and stigmergic routing](../features/opacity.md) | [`stigmergy`](../examples/stigmergy.md) |
 | <a id="sg4"></a>Intents: a wanted state that fades when nobody renews it | [Intents (evaporating desired state)](../features/intents.md) | [`elastic_intent`](../examples/elastic-intent.md) |
 | <a id="sg5"></a>A mailbox: delivered in order, and kept | [The mailbox (durable, ordered delivery)](../features/mailbox.md) | [`mailbox_llm`](../examples/mailbox-llm.md) |
-| <a id="sg6"></a>Calls: to one node, to many, and in bulk | [Service calls: RPC, scatter-gather and bulk](../features/service-calls.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix) |
+| <a id="sg6"></a>Calls: to one node, to many, and in bulk | [Service calls: RPC, scatter-gather and bulk](../features/service-calls.md) | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`seed_exchange_calls`](../examples/seed-exchange-calls.md) |
 | <a id="sg7"></a>Signals that are confirmed, ordered or spread over shards | — | [`three_node_demo`](../../examples/README.md#the-capability-matrix), [`ride_share_signals`](../examples/ride-share-signals.md) |
 | <a id="sg8"></a>Lanes, so that urgent traffic is not held up | — | — |
 | <a id="sg9"></a>Coordinating by meaning instead of address | — | [`semantic_coordination`](../../examples/README.md#the-capability-matrix), [`ride_share_signals`](../examples/ride-share-signals.md) |
-| <a id="sg10"></a>Signals over HTTP | — | — |
+| <a id="sg10"></a>Signals over HTTP | — | [`sdk_quickstart`](../examples/sdk-quickstart.md) |
 
 ## 4. Agree
 
@@ -177,10 +177,10 @@ example shows it on its own.
 | <a id="ex7"></a>Pipelines that slow down instead of filling up | — | [`fluid_pipeline`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex8"></a>Several prompts that decide together | — | [`llm_council`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex9"></a>Models on your own machine | — | [`ollama_serve`](../../examples/README.md#the-capability-matrix), [`openai_serve`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex10"></a>Python | — | [`langgraph`](../examples/langgraph.md), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
-| <a id="ex11"></a>TypeScript | — | — |
+| <a id="ex10"></a>Python | — | [`langgraph`](../examples/langgraph.md), [`a2a_langchain`](../../examples/README.md#the-capability-matrix), [`sdk_quickstart`](../examples/sdk-quickstart.md) |
+| <a id="ex11"></a>TypeScript | — | [`sdk_quickstart`](../examples/sdk-quickstart.md) |
 | <a id="ex12"></a>LangGraph checkpoints | — | [`langgraph`](../examples/langgraph.md) |
 | <a id="ex13"></a>Strands sessions | — | [`strands_fleet_node`](../examples/strands-fleet.md) |
 | <a id="ex14"></a>A2A: agents of other frameworks | [A2A interoperability](../features/a2a.md) | [`a2a_skill_authority`](../../examples/README.md#the-capability-matrix), [`a2a_langchain`](../../examples/README.md#the-capability-matrix) |
 | <a id="ex15"></a>Eve agents | [The Eve loader](../features/eve-loader.md) | [`eve_fleet_node`](../examples/eve-weather.md) |
-| <a id="ex16"></a>What each adapter carries | [The adapter contract](../features/adapter-contract.md) | — |
+| <a id="ex16"></a>What each adapter carries | [The adapter contract](../features/adapter-contract.md) | [`sdk_quickstart`](../examples/sdk-quickstart.md) |

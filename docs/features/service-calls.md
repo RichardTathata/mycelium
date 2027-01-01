@@ -101,8 +101,9 @@ This feature is turned on in code, through `agent.service()`.
 
 ## See it work
 
-No runnable example exists: the [example index](../../examples/README.md#the-capability-matrix) has no row for service
-calls on their own; every example that calls a provider uses them. The end-to-end runs are tests:
+[Ask one library or all of them](../examples/seed-exchange-calls.md) shows it as a moving diagram and walks through the
+code of [`seed_exchange_calls`](../../examples/README.md#the-capability-matrix), which CI runs on every change: one call, a scatter-gather, a bulk call, and a
+callee that stops before it has answered. The end-to-end runs are tests as well:
 `scatter_gather_two_of_two`, in [`src/agent/scatter.rs`](../../src/agent/scatter.rs) (a provider's reply gathered, its
 payload and its node checked), and
 `a_bulk_call_completes_between_two_gateway_tls_nodes` and `a_bulk_call_over_the_cap_is_refused_before_it_is_staged`, in

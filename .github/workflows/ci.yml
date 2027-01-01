@@ -305,6 +305,10 @@ jobs:
       - run: scripts/example-case.sh cargo run --example harvest_log
       # Three depots from their unit files: the check, the round that moves on, declared against seen, a changed file.
       - run: scripts/example-case.sh cargo run --example bike_depots
+      # The nearest library, all of them, a catalogue over HTTP, and a callee that stops before it has answered.
+      - run: scripts/example-case.sh cargo run --example seed_exchange_calls
+      # The nearest library, all of them, a catalogue over HTTP, and a callee that stops before it has answered.
+      - run: scripts/example-case.sh cargo run --example seed_exchange_calls
       - run: scripts/example-case.sh cargo run --example coordinator_by_accretion
       # Identity travels as one record; two proof-requiring nodes still authenticate. The race it
       # prevents needs two processes, so that half stays in the Docker suites — the example says so
@@ -1881,6 +1885,7 @@ jobs:
           bash examples/fluid_pipeline/ci_smoke.sh --list
           bash examples/coop/ci_smoke.sh --list
           for f in examples/langgraph/[0-9][0-9]_*.py; do echo "@@case-list@@ examples/langgraph::$(basename "$f" .py)"; done
+          for l in python typescript; do echo "@@case-list@@ examples/sdk_quickstart::$l"; done
           echo "@@test-universe@@ end"
 
   a2a-sdk:
@@ -2001,6 +2006,20 @@ jobs:
           node-version: 24
       - run: npm ci --prefix examples/eve_weather
       - run: npm ci --prefix mycelium-ts && npm run build --prefix mycelium-ts
+      # One small program in each SDK, each against two nodes of its own. It is here because this job has the node with
+      # `compliance`, the built TypeScript SDK and a Node.js that runs TypeScript as it is; tsc checks its types.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ./mycelium-py
+      - run: |
+          echo "@@case@@ examples/sdk_quickstart::python"
+          examples/sdk_quickstart/with_two_nodes.sh python3 examples/sdk_quickstart/quickstart.py
+      - run: |
+          mycelium-ts/node_modules/.bin/tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 \
+            --types node --typeRoots mycelium-ts/node_modules/@types examples/sdk_quickstart/quickstart.mts
+          echo "@@case@@ examples/sdk_quickstart::typescript"
+          examples/sdk_quickstart/with_two_nodes.sh node examples/sdk_quickstart/quickstart.mts
       # The fleet CA, made by the node binary itself before the driver starts the fleet from it.
       - run: ./target/debug/examples/eve_fleet_node ca-init "$RUNNER_TEMP/eve-ca"
       # RUST_LOG: warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's
