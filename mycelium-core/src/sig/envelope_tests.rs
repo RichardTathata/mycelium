@@ -743,7 +743,7 @@ fn each_domains_judging_is_the_one_listed() {
     use KeyJudging::*;
     let want: &[(KeyJudging, &[&str])] = &[
         (Live, &[
-            "identity/role", "identity/process", "consensus/message", "call/envelope", "call/client", "call/window",
+            "identity/role", "identity/process", "call/busy", "consensus/message", "call/envelope", "call/client", "call/window",
             "grant/decision-service", "grant/decision-consent", "grant/use", "grant/refusal", "mandate/grant", "mandate/possession",
             "mandate/checkpoint", "facts/document", "facts/field",
         ]),

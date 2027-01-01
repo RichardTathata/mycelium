@@ -43,7 +43,7 @@ impl Blackboard {
 
 fn err_response(e: &BlackboardError) -> Response {
     let (status, mut headers) = match e {
-        BlackboardError::NoProvider => {
+        BlackboardError::NoProvider | BlackboardError::Busy => {
             let mut h = HeaderMap::new();
             h.insert("Retry-After", HeaderValue::from_static("1"));
             (StatusCode::SERVICE_UNAVAILABLE, h)
@@ -56,7 +56,7 @@ fn err_response(e: &BlackboardError) -> Response {
     };
     headers.insert("Content-Type", HeaderValue::from_static("application/json"));
     // Named as every door names it, so that a client tells it from a refusal.
-    let error = match e { BlackboardError::CalleeRestarted => "callee_restarted".to_string(), e => e.to_string() };
+    let error = match e { BlackboardError::CalleeRestarted => "callee_restarted".to_string(), BlackboardError::Busy => "busy".to_string(), e => e.to_string() };
     (status, headers, json!({ "error": error }).to_string()).into_response()
 }
 

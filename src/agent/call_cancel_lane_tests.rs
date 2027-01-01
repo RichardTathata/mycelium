@@ -449,7 +449,7 @@ async fn a_late_twin_of_a_cancel_is_counted_as_a_late_duplicate_not_a_replay() {
     assert_eq!(test_hooks::served(p.a.node_id()) - served, 1);
     let replayed = p.ctx().caller_replay.replayed.load(Ordering::Relaxed);
     // The emergency trim, to past every nonce held: the twin's nonce is forgotten.
-    p.ctx().seen.emergency_trim(u64::MAX);
+    p.ctx().seen.forget_before(u64::MAX);
     drop(hold);
     let late = || p.ctx().control_lane.stats.late_duplicates.load(Ordering::Relaxed);
     assert!(until(|| late() == 1, Duration::from_secs(15)).await, "REPLAY: the late twin was not counted as a late duplicate (caller replays {})", p.ctx().caller_replay.replayed.load(Ordering::Relaxed));

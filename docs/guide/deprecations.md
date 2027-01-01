@@ -242,10 +242,12 @@ the notice.
 | 297 | **every caller that treats a call without an answer**; whoever acts on a signal to a group or to all; Rust code that builds a `Signal`, or matches `BulkError` in full | 3.0.0 | treat `CalleeRestarted`, `504 callee_restarted` and `CalleeRestartedError` as a timeout: the call may have run | the literals and the match only ([§297](#297-a-call-that-leaves-by-relays-names-the-process-it-is-for-and-a-call-can-end-as-calleerestarted-300)) |
 | 298 | **a backup job, a sidecar, a log shipper or a person that reads a node's files as another user**; a node that is not always run as the same user | 3.0.0 | run the reader as the node's user ([§298](#298-what-a-node-keeps-on-disk-is-its-own-users-alone-to-read-300)) | **No** — the reader is refused by the file system |
 | 299 | code that calls `ExecutionAuthority::assess_call`, or matches `CancelRefusal`; whoever matches the cause of a refused `call:` mandate | 3.0.0 (#1225) | return what the store holds, a deletion included; treat `barred` as `revoked`; cancel again on `NotStanding` ([§299](#299-a-cancel-stands-against-what-a-member-writes-300-1225)) | **Yes** for `assess_call`; **no** for the two names |
+| 300 | **a worker that goes on after `TupleError::Timeout` and stops at any other error**; code that reads every failed call as a timeout; a client of the gateway that branches on a code | 3.0.0 | treat `Busy` / `busy` as not run, and send the call again after a pause ([§300](#300-a-node-that-is-full-answers-busy-and-the-call-did-not-run-300)) | no |
 | 301 | **every user of the tuple space**: its items' ids, its log, its SDK clients; an effect destination keyed on tuple items; whoever resolves `{ns}.primary`; four settings and four counters | 3.0.0 | **finish the work of every space with 2.x before you upgrade**; give `wal_path` a folder; upgrade every node of a space at once, and the clients with them; treat an id as a string ([§301](#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 302 | **every user of the blackboard**: its facts' ids, its log, its SDK clients; whoever uses `BoardStore` or resolves `{ns}.primary`; the counters; code that uses `election`'s `FirstLook`, `RivalWatch`, `ClockWatch`, `settle`, `has_peers` or `first_by_text` | 3.0.0 | **finish the work of every board with 2.x before you upgrade**, or post the facts again; give `wal_path` a folder; upgrade every node of a board at once, and the clients with them; treat an id as a string ([§302](#302-the-blackboard-stands-on-the-item-ledger-300-1176-1181)) | **Yes** for Rust and TypeScript; **no** for Python, for JSON clients, which get a 400 that names the new form, and for a 2.x log, which is refused by name |
 | 303 | **a node started on the data directory of a 2.x node**; a `DataAtRestCipher` that counts its calls; Rust code that calls `persistence::replay` or names `KvSnapshot`; a tool that reads `wal.bin` or `snapshot.bin` | 3.0.0 | start on an empty directory ([§303](#303-the-kvs-log-and-snapshot-carry-checksums-and-2x-files-are-refused-300)) | **Yes** for the two Rust names; **no** for the files |
 | 305 | **every application with a `Reconciler` or a `SqliteDestination`**, new or from 2.x; a 2.x fleet with schedules, commitments or a tuple space whose work acts outside | 3.0.0 | the checklist before the last 2.x node stops, then import; a new one declares its history once ([§305](#305-an-external-effect-needs-its-history-and-2xs-is-imported-300)) | **Yes** for the error type of `SqliteDestination::open`; **no** for the rest: an open is refused |
+| 307 | who reads `is_node_opaque` or `peer_load`, or sets `count_opaque_as_absent`; who relied on a node's stop to retract a group definition | 3.0.0 | give `max_age` ten seconds or more; drop the group's handle to retract it ([§307](#307-a-full-node-stays-full-at-its-peers-and-a-group-definition-outlives-its-definer-300)) | no |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -13884,6 +13886,37 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 - ***Check:*** `curl -s http://GATEWAY:HTTP_PORT/stats | jq .call_checkpoints_reasserted`: a number that keeps rising means a member writes over this gateway's records.
 - **Code:** `src/agent/call_issuer.rs` (`write_cancel`, `look_at`, `forward_again`), `src/agent/gateway_authority.rs` (`assess_call`).
 
+## 300. A node that is full answers `busy`, and the call did not run (3.0.0)
+
+A call to a node whose receivers of the kind were all full was dropped there, counted, and its caller waited out its timeout. The node answers now.
+
+| Where | What |
+|---|---|
+| `RpcError`, `BulkError`, both `#[non_exhaustive]` | a variant more, `Busy`: **not run**, and safe to send again |
+| the gateway's doors | `503` with `"error": "busy"`; JSON-RPC `-32029`, at `/mcp` with `data.reason` `busy`; the reliable emit answers `{"ack": "timeout"}` |
+| both SDKs | `CalleeBusyError`; in Python from `rpc_call` alone |
+| the tuple space, the blackboard | `TupleError::Backpressure`, from `take` too, and `BlackboardError::Busy`: both `503` over HTTP |
+| the evidence, a grant | nothing ran, and the grant's use is given back, under `[tls]` |
+| `SignalHandlers::deliver` | returns whether the node was full |
+| `GET /stats` | `busy_calls`: `told`, `untold`, `heard`, `refused` |
+
+**What you do.** Send a call that ended as `Busy` again after a pause, longer each time; `rpc_call_when_free` does. **A worker that loops on
+`take` must go on at `TupleError::Backpressure` as it does at `TupleError::Timeout`**: one that goes on at `Timeout` and stops at any other error stops the
+first time its primary is full, where it waited out its time before:
+
+```rust
+match ts.take("work", wait).await {
+    Ok((id, item)) => { /* … */ }
+    Err(TupleError::Timeout | TupleError::Backpressure { .. }) => tokio::time::sleep(pause).await,
+    Err(e) => return Err(e),
+}
+```
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `cargo test --lib --features tls,gateway -- callee_busy_tests`.
+- **Code:** `mycelium-core/src/busy.rs`, `mycelium-core/src/signal.rs` (`deliver_to_handlers`), `src/agent/rpc.rs`, `src/agent/gateway_caller.rs`.
+
 ## 301. The tuple space stands on the item ledger (3.0.0, #1176, #1181)
 
 **The queue must be empty before the upgrade.** An effect that was committed under 2.x is not recognised: its operation was
@@ -14092,6 +14125,27 @@ import_2_x orders.sqlite --write
 
 - ***Check:*** the first open after the upgrade succeeds, and an operation of the past is answered `Replayed`.
 - **Code:** `src/effects/history.rs`, `mycelium-effects/src/sqlite.rs`, `mycelium-effects/examples/import_2_x.rs`.
+
+## 307. A full node stays full at its peers, and a group definition outlives its definer (3.0.0)
+
+**What changes.**
+
+- **A node that is full reads as full for as long as it is.** Its mark was stamped once, so a peer read it as free once the stamp was older than
+  the peer's `max_age`, or than two health intervals in the consensus counters. Now whoever holds a mark stamps it again, every 3.3 s at the
+  defaults, one gossiped KV write per held mark. That is the governor's mark, a requirement's and a group requirement's.
+- **A governor's handle dropped while the node is full lowers its mark** and sends `BOUNDARY_TRANSPARENT`. The mark used to stay, and the node read
+  itself as full until something else lowered it.
+- **A node's stop no longer retracts the group definitions it declared.** Only dropping the `CapabilityGroupHandle` while the node runs does.
+
+**Who sees it.** Callers of `is_node_opaque`, `peer_load` and `suggest_leader`, and the gauge of opaque nodes: a node with a requirement nobody
+meets stays opaque there until it is met. With `count_opaque_as_absent` set, such a node is counted out of a quorum for as long as it is full, not
+for the first two health intervals only.
+
+**What you do.** Give `max_age` no less than ten seconds at the default settings. Drop the handle before the stop if the group is to end with the
+program. [Governed membership](../features/governed-membership.md) says how to remove a definition nobody declares any more.
+
+- ***Check:*** `cargo test --lib -- full_mark_tests`, `cargo test --lib -- group_definition_tests`.
+- **Code:** `src/agent/opacity.rs` (`mark_renewal_ms`), `mycelium-core/src/kv_persist.rs` (`run_kv_persist_task_kept`).
 
 ## 311. The decision trace says when a signal from another node was turned down (3.0.0)
 

@@ -105,6 +105,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A node that is full says so** (#1230, `deprecations.md` §300). A call that no receiver of its kind could take is answered `busy` at once, signed
+  under `[tls]`: it did not run, and may be sent again. It ended as a timeout before. `RpcError::Busy`, `503 busy` and JSON-RPC `-32029` at the
+  gateway, `CalleeBusyError` in both SDKs; `GET /stats` `busy_calls`.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
@@ -410,6 +413,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The decision trace says when a signal from another node was refused or shed** (#1250, `deprecations.md` §311). It held only refusals of a node's
   own signals. One record stands for each kind and scope a minute, with a count, and a member cannot fill the trace with them.
+- **A node remembers each frame's nonce for a minute at the least.** The memory that drops a frame's second copy was stamped with a clock that stands still on a
+  quiet node and judged by the wall clock, so a nonce could be forgotten at the next tick, and a late copy of a signal was taken again. A flood, a
+  small `default_ttl` or a wall clock set forward could do the same. It has a monotonic clock now, and nothing goes within 60 s. What bounds it instead: past 4,194,304 nonces, or twice
+  `max_seen_entries`, a connection is not read until there is room, the one that brings most first (`/stats` `seen_set_waits`). **Source break:** `SystemStats` literals.
+- **`GET /stats` serves every field of `SystemStats`.** Thirty-one were missing, `dead_shards`, `gc_alive` and `health_monitor_alive` among
+  them, and some that the pages said were there. Those three are also on `GET /health`, as `loops`, and on `/metrics`, as
+  `gossip_loops_dead{loop}`. A loop the runtime has not started yet no longer reads as dead.
+- **A group's definition stays when the node that declared it stops** (`deprecations.md` §307). The stopping node wrote a
+  retraction that usually did not leave it, and could come out when it started again from its disk; a pool without its
+  definition is healed by nobody. Now only a dropped `CapabilityGroupHandle` retracts it, and for certain when a stop follows at once.
+- **A node that stays full no longer reads as free at its peers.** The three long-held opacity marks (the governor's, an
+  unmet requirement's, a group requirement's) were stamped once, and every peer's reader counts a mark only while its
+  stamp is young: after `max_age`, or two health intervals in the consensus counters, a node still full was chosen again.
+  Whoever holds a mark now stamps it again about every 3.3 s at the defaults, one KV write per held mark.
+  `is_node_opaque`, `suggest_leader`, `opaque_node_pct` and, where `count_opaque_as_absent` is set, the counted quorum
+  see such a node as full for as long as it is (`deprecations.md` §307).
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is

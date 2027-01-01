@@ -942,6 +942,8 @@ fn rpc_err(e: RpcError) -> TupleError {
     match e {
         RpcError::Timeout => TupleError::Timeout,
         RpcError::CalleeRestarted => TupleError::CalleeRestarted,
+        // Not run, as when the primary refuses a put itself.
+        RpcError::Busy => TupleError::Backpressure { retry_after_ms: 1_000 },
         other => TupleError::Rpc(other.to_string()),
     }
 }

@@ -341,6 +341,50 @@ async fn test_http_stats_responds() {
     agent.shutdown().await;
 }
 
+/// **`GET /stats` serves every field of `SystemStats`**, read from the struct's own text, so that one left out of its serialization fails here
+/// by name. A loop that ended while the node runs is on `/stats`, `/health` and `/metrics`.
+#[tokio::test]
+async fn stats_serves_every_field_and_a_dead_loop_is_seen() {
+    // Fields that `/stats` does not serve, each with its reason.
+    const LEFT_OUT: &[(&str, &str)] = &[
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_split_decisions_pending", "a build without `consensus` cannot raise it"),
+        #[cfg(not(feature = "consensus"))]
+        ("consensus_same_value_other_identity", "a build without `consensus` cannot raise it"),
+    ];
+    let source = include_str!("../mod.rs");
+    let fields = source.split_once("\npub struct SystemStats {\n").unwrap().1.split_once("\n}\n").unwrap().0;
+    let fields: Vec<&str> = fields.lines().filter_map(|l| l.strip_prefix("    pub ")?.split_once(':').map(|(name, _)| name)).collect();
+    assert!(fields.len() > 60, "the struct's text was not read: {fields:?}");
+
+    let (gossip, http) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip;
+    cfg.http_port = Some(http);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg);
+    agent.start().await.unwrap();
+    let get = async |path: &str| reqwest::get(format!("http://127.0.0.1:{http}{path}")).await.unwrap().text().await.unwrap();
+    let json = async |path: &str| serde_json::from_str::<serde_json::Value>(&get(path).await).unwrap();
+    let stats = json("/stats").await;
+    let missing: Vec<&str> = fields.iter().copied().filter(|f| stats.get(f).is_none() && !LEFT_OUT.iter().any(|(l, _)| l == f)).collect();
+    assert!(missing.is_empty(), "not on /stats, and not named as left out: {missing:?}");
+    assert_eq!((&stats["dead_shards"], &stats["gc_alive"], &stats["health_monitor_alive"]), (&serde_json::json!(0), &true.into(), &true.into()));
+    assert!(stats["consensus_signal_drops"].is_object(), "by kind and door, as before");
+
+    let loops = &agent.task_ctx.loops;
+    for ended in [&loops.shards[0], &loops.gc, &loops.health_monitor] { ended.store(false, std::sync::atomic::Ordering::Relaxed); }
+    let (stats, health) = (json("/stats").await, json("/health").await);
+    for (at, seen) in [("/stats", &stats), ("/health", &health["loops"])] {
+        assert_eq!((&seen["dead_shards"], &seen["gc_alive"], &seen["health_monitor_alive"]), (&serde_json::json!(1), &false.into(), &false.into()), "{at}");
+    }
+    assert_eq!(health["status"], "ok", "the process is alive; the body says what in it is not");
+    agent.shutdown().await;
+    let stopped = agent.system_stats();
+    assert!(stopped.gc_alive && stopped.health_monitor_alive && stopped.dead_shards == 0, "a stop kills no loop");
+}
+
 /// Providers currently resolvable for `(scrape, worker)` on this gateway.
 async fn provider_count(client: &reqwest::Client, base: &str) -> usize {
     let v: serde_json::Value = client

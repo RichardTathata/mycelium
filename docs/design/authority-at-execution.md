@@ -142,7 +142,9 @@ it: a wall clock, never a value that advances only on events.
 
 **The audit (closure plan C11).** Every remaining read of `Hlc::current()` was classified. The nonce seen-set's
 TTL (seven sites) is a decision that **fails closed** on a frozen clock: entries age slower, so nonces are
-remembered longer, never shorter. It stays on the atomic load because it is the per-message hot path. The rest are
+remembered longer, never shorter. It stays on the atomic load because it is the per-message hot path. *(Corrected
+2027-01-01: it failed open. The eviction's cutoff came from the wall clock, so a nonce marked on a quiet node was old already, and
+a flood could have it forgotten at once. The seen-set has a monotonic clock now, `seen::now_ms`.)* The rest are
 stamps. `consensus::causal_now_ms` now calls `decision_now_ms`. `scripts/check-hlc-current.sh` (in CI) fails on a
 new read that is not classified. The node's confinement report states `clock_sync: Unverified`, since a node
 cannot vouch for its own clock. Gate: `test_c11_a_quiet_gateway_still_sees_a_mandate_expire`, where the HLC is

@@ -521,7 +521,7 @@ fn refuse_for_another_process(ctx: &crate::CoreCtx, sender: &NodeId, from: u64, 
     }
     // Each relay's copy comes here: one answer for all of them.
     let again = ctx.seen.mark_and_check(nonce, ts);
-    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS].contains(&kind) { return; }
+    if again || [RPC_RESULT, BULK_RESULT, crate::process::PROCESS_IS, crate::busy::CALL_BUSY].contains(&kind) { return; }
     crate::ops::emit_answer(ctx, Arc::from(crate::process::PROCESS_IS), sender.clone(), from, ctx.names.answer(payload));
 }
 /// How long a connection asked to make room is read on.
@@ -572,6 +572,17 @@ pub async fn handle_connection(
     let session_nodes: Vec<String> = session.as_ref().and_then(|(_, der)| crate::tls::cert_identity(der)).map_or_else(Vec::new, |id| {
         id.node_uris.iter().filter_map(|u| u.strip_prefix("mycelium://")).map(str::to_owned).collect()
     });
+    // The member whose frames these count as: the node its certificate names, or where it comes from.
+    let whose = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        #[cfg(feature = "tls")]
+        let named = session_nodes.first();
+        #[cfg(not(feature = "tls"))]
+        let named: Option<&String> = None;
+        match named { Some(node) => node.hash(&mut h), None => peer_addr.ip().hash(&mut h) }
+        h.finish()
+    };
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -625,6 +636,9 @@ pub async fn handle_connection(
     // Set once this node asked the connection to leave (`InboundLinks`): when it stops reading, whatever the peer does.
     // When it asked, by the monotonic clock.
     let mut leaves_at: Option<u64> = None;
+    let mut brought = crate::seen::Brought::new(Arc::clone(&seen), whose);
+    // The node whose `Ping` came here last.
+    let mut pinged_by: Option<NodeId> = None;
     // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
     // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
     let mut greeted = false;
@@ -634,6 +648,23 @@ pub async fn handle_connection(
     let mut conn_peer: u64 = 0;
 
     loop {
+        // The nonces this node holds have a bound (`seen`). Past it this connection is not read until there is room, and its peer waits. Asked before the first frame too,
+        // or a member with a new connection for every few frames would never be asked.
+        if brought.frames.is_multiple_of(crate::seen::LOOK_EVERY) {
+            brought.charge();
+            let full = || seen.must_wait(crate::seen::now_ms(), whose, 0, task_ctx.config.max_seen_entries);
+            let mut waits = full();
+            if waits { task_ctx.transport_bounds.count_seen_set_wait(&peer_addr); }
+            while waits && !*shutdown_rx.borrow() {
+                // It is this node that does not listen: its peer, perhaps a relay that only passes a flood on, is not silent, and not taken out of the peers for it.
+                if let Some(peer) = &pinged_by {
+                    peers.pin().update(peer.clone(), |_| crate::sim_seam::mono_instant());
+                    stamp_alive(&task_ctx, peer.id_hash());
+                }
+                crate::sim_seam::sleep_ms("connection/seen-set-room", 100).await;
+                waits = full();
+            }
+        }
         // A large frame grew the buffer (doubling, up to ~16 MiB for a 10 MB frame); give it back
         // before waiting on the next one rather than holding it for the connection's life (#602's
         // round 3, Q4). Frames forwarded zero-copy were split off and own their bytes.
@@ -710,6 +741,8 @@ pub async fn handle_connection(
             _ = shutdown_rx.wait_for(|v| *v) => break,
         }
         socket.get_mut().arm(None);
+
+        brought.frames += 1;
 
         #[cfg(feature = "tls")]
         if let (Some(t), Some((judged_at, der))) = (tls.as_ref(), session.as_mut())
@@ -797,12 +830,7 @@ pub async fn handle_connection(
                 recv_buf[NONCE_OFFSET..NONCE_OFFSET + 8].try_into()
                     .expect("NONCE_OFFSET..NONCE_OFFSET+8 is always 8 bytes; length checked above"),
             );
-            // Seen-set TTL eviction is keyed by physical milliseconds — extract
-            // the high 48 bits of the packed HLC so the "age" math the seen-set
-            // does internally still maps to real time.
-            // C11: a decision that fails closed on a frozen clock (entries age slower, so the node
-            // remembers nonces longer, never shorter); kept on the atomic load for the hot path.
-            if seen.mark_and_check(nonce, crate::hlc::physical_ms(hlc.current())) {
+            if seen.mark_and_check(nonce, crate::seen::now_ms()) {
                 continue;
             }
         }
@@ -829,6 +857,7 @@ pub async fn handle_connection(
                     task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Ping);
                     continue;
                 }
+                pinged_by = Some(sender.clone());
                 let now = std::time::Instant::now();
                 let sender_is_new = {
                     let guard = peers.pin();
@@ -1185,7 +1214,7 @@ pub async fn handle_connection(
                 }
                 // #917's detector: a member forwards to this node (counted before the seen-set).
                 signal_handlers.count_inbound_frame();
-                let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
+                let ts = crate::seen::now_ms();
                 // RG5 step 1: the seen-set entry also records the clamped budget a first copy is passed on with
                 // (none for a frame addressed to this node: its route ends here, #162), so a later copy carrying more
                 // hops is counted — once per nonce — before it is dropped as before. Detection only: no forward and no
@@ -1248,6 +1277,11 @@ pub async fn handle_connection(
                     let its_own = by_address();
                     calls.called_by(&sender, its_own);
                 }
+                // A peer that is full did not run some calls of this node's (`busy`).
+                if addressed_here && &*kind == crate::busy::CALL_BUSY {
+                    crate::busy::heard(&task_ctx, &sender, from, &payload);
+                    continue;
+                }
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
                 if let Some(seq) = hlc_seq {
@@ -1300,9 +1334,7 @@ pub async fn handle_connection(
                             Some(claim) => claim(&sig),
                             None => false,
                         };
-                        if !nonce_claimed {
-                            signal_handlers.deliver(&sig);
-                        }
+                        if !nonce_claimed && signal_handlers.deliver(&sig) { crate::busy::refuse(&task_ctx, &sig); }
                         // Quorum evidence: write sys/quorum/{kind}/{sender} to Layer I — through the helpers the
                         // emit path's local delivery shares (`ops::apply_quorum_evidence`, ER38 R10-10), so the two
                         // cannot drift. Applied first; persisted only if the store applied it (ER43's review, S1(b)).
@@ -1526,7 +1558,7 @@ pub async fn handle_connection(
                     continue;
                 }
                 // Dedup by nonce (no early fast-path — SignedData has a non-zero variant tag).
-                let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
+                let ts = crate::seen::now_ms();
                 #[cfg(not(feature = "tls"))]
                 if seen.mark_and_check(update.nonce, ts) {
                     continue;

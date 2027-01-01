@@ -74,7 +74,8 @@ impl Caller {
     /// Ask `to`, which a [`Search`] named. An answer that does not come leaves open whether it was done.
     pub async fn call(&self, to: &NodeId, op: &str, request: Bytes, within: Duration) -> Result<Bytes, RpcError> {
         let message: Arc<str> = format!("{}.{}.{op}", self.namespace, self.name).into();
-        let answer = self.agent.service().rpc_call(to.clone(), message, request, within).await;
+        // one that is full did not run it, and is asked again within the same time
+        let answer = self.agent.service().rpc_call_when_free(to.clone(), message, request, within).await;
         let mut reached = self.reached.lock();
         match &*reached {
             Some((node, _)) if node == to && answer.is_ok() => {}

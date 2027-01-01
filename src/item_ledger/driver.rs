@@ -814,7 +814,7 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             }
         };
         self.agent.task_ctx.spawn_task(async move {
-            let answer = service.rpc_call(to, message, bytes, Duration::from_millis(wait_ms)).await;
+            let answer = service.rpc_call_when_free(to, message, bytes, Duration::from_millis(wait_ms)).await;
             let reply = answer.ok().and_then(|bytes| wire::read_reply(&bytes)).map(Box::new);
             let _ = events.send(Event::Reply { call, reply });
         });
