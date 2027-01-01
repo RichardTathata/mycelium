@@ -50,7 +50,7 @@ flowchart LR
   c_church -->|"③ later wins: gossip"| c_library
   c_church -->|"③ later wins: gossip"| c_station
   c_library -->|"④ grow old"| c_church
-  c_church --x|"⑤ too large (refused: FrameTooLarge)"| c_church
+  c_church -->|"⑤ too large"| c_church
   c_library -->|"⑥ off and on: write"| c_library
   c_library -->|"⑥ off and on: compare"| c_station
   c_church -.->|"⑦ power cut (no answer: unknown)"| c_station
@@ -74,7 +74,7 @@ spread     the station reads from its own copy: church has 5 loaves
 later wins two fridges changed the bread: all three now read 3 loaves, the later change
 too old    the soup offer has run out: the entry is still there, and the reader leaves it out
 too large  a photo over the limit is refused, and nothing of it is kept
-back again the station starts with the bread it had: 3 loaves
+back again the station has the bread as soon as it starts: 3 loaves
 caught up  and hears of the milk, written while it was off: 2 bottles
 power cut  the station is gone without a word: the other two notice, and still have the whole list
 
@@ -142,7 +142,8 @@ assert!(accepted, "the change is queued for the others");
 ```
 
 1. `set` writes to this node's own copy and returns. It does not wait for the others.
-2. `true` says that the change is queued for the others. It does not say that they have it.
+2. `true` says that the change is queued for the others. It does not say that they have it, nor that it is
+   on a disk.
 
 The station reads with `get`, from its own copy. No message is sent for a read.
 
@@ -193,7 +194,7 @@ assert!(!church.kv().set("fridge/church/photo", photo));
 assert!(church.kv().get("fridge/church/photo").is_none(), "nothing was written, not even here");
 ```
 
-The limit is a little under ten megabytes for a key and its value. Put a picture in a file store and its address in the
+The limit is about ten megabytes for a key and its value. Put a picture in a file store and its address in the
 list.
 
 ### ⑥ A fridge is switched off, and on again
@@ -205,10 +206,10 @@ list.
 power.spawn(async move { station.shutdown().await }).await.unwrap();
 let _ = library.kv().set("fridge/library/milk", Bytes::from_static(b"2 bottles"));
 let station = start_station(&power).await.unwrap();
-let from_its_disk = read(&station, "fridge/church/bread");
+let at_once = read(&station, "fridge/church/bread"); // before a neighbour is waited for
 ```
 
-The station starts with what it had. Then it compares its copy with its neighbours', part by part, and takes what it
+The station has the bread as soon as it starts. Then it compares its copy with its neighbours', part by part, and takes what it
 lacks. That is how the milk arrives, which was written while it was off.
 
 ### ⑦ A fridge loses power
@@ -229,7 +230,8 @@ it is counted as gone. The list is whole without it.
 ## What to try next
 
 - Set `swim_failure_detector = false` in `fridge`, and see how long the others take to miss the station.
-- Take `persistence` out, and run it again. Does the station still have the bread when it starts?
+- Take `persistence` out, and run it again. The program most likely stops at
+  the bread: that is what the disk was for.
 - Next in the journey: what the answer to a write proves, in
   [contracts and receipts](../guide/18-contracts-and-receipts.md).
 

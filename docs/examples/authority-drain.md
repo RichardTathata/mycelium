@@ -43,7 +43,7 @@ flowchart LR
   c_desk -->|"① a right: call"| c_store
   c_office -->|"② it ends"| c_store
   c_desk --x|"③ refused (refused: mandate_revoked)"| c_store
-  c_desk --x|"④ a restart (refused: deny)"| c_store
+  c_desk --x|"④ a restart (refused: Superseded)"| c_store
   c_desk -->|"⑤ a cancel: call"| c_store
   c_desk -->|"⑤ a cancel: command"| c_store
 ```
@@ -61,7 +61,7 @@ cargo run --example authority_drain --features compliance
 <!-- output: examples::authority_drain -->
 ```text
 the shift   dana's front desk opens the store under the right shift-1
-the end     the office takes shift-1 back: 1 watch ran, and was stopped after … ms (the bound is … ms)
+the end     the office takes shift-1 back: 1 watch ran, and was stopped after … ms (to expect: … ms at most)
 afterwards  the same right opens nothing: …
 a restart   the store is configured with round 1 and still knows round 2: …
 a cancel    eli cannot stop dana's count, and dana can: …
@@ -72,13 +72,13 @@ authority_drain: PASS
 ## What this run shows, and what it does not
 
 **What it asserts.** The program stops with an error unless: the store opens under the right; the watch that runs when the
-right ends is stopped, this is confirmed, and it takes no longer than the bound that the store declares; no watch begins
-after the end, but for 100 milliseconds that two clocks may differ; the same right is refused afterwards; a right of the
+right ends is stopped, and this is confirmed; no watch begins after the end, but for 100 milliseconds that two clocks may differ; the same right is refused afterwards; a right of the
 first round is refused after a restart, while one of the second round works; and eli cannot stop dana's count, and dana can.
 
 **What is a stand-in.** The office is a key in the program, made from fixed bytes that anybody can read here. The store and
-the front desk are two nodes in one process, on loopback. The watch only waits, so stopping it is easy: work that writes or
-pays must be able to stop between two steps.
+the front desk are two nodes in one process, on loopback. The office's word reaches the store by a function call, and the
+program sets the new round at the store itself: nothing carries either over a network. The watch only waits, so stopping it
+is easy: work that writes or pays must be able to stop between two steps.
 
 **What was in force.** Node certificates from one CA, a rule at the store that asks for the right, the store's own check of
 each call (`with_provider_enforcement`), and the office's word, sent every second and good for two. The build needs the
@@ -87,10 +87,12 @@ feature `compliance`.
 **What it does not exercise.**
 
 - **Limitation:** the time of a real fleet. The bound counts from the moment the store hears of the end. A store that is cut
-  off hears nothing, and stops trusting the right after two seconds here
+  off hears nothing. After two seconds, here, it trusts no right any more, and stops the running work too
   ([mandates](../features/mandates.md)).
+- **Limitation:** the bound itself. The program prints the time beside it and does not insist on it, as a busy machine can
+  stand still for longer ([what is proven: running work stops](../operations/what-is-proven.md#running-work-stops)).
 - **Limitation:** work that cannot be stopped. It is recorded as not confirmed, and no bound is claimed for it
-  ([what is proven: running work stops](../operations/what-is-proven.md#running-work-stops)).
+  ([provider enforcement](../features/provider-enforcement.md)).
 - **Limitation:** what the work has already done. Stopping it takes nothing back
   ([side effects](../features/side-effects.md)).
 
@@ -250,13 +252,16 @@ let stops = cold.authority.stop_records();
 let report = drain_report(ended_at, &begun, &stops);
 let promise = StopContract {
     continuation: Continuation::ReauthorizeAt { interval_ms: cold.authority.sweep_interval_ms() },
-    cancellation_latency_ms: Some(50),
-    confirmation_latency_ms: Some(50),
+    cancellation_latency_ms: Some(50), // ours to say: how long this work needs to notice
+    confirmation_latency_ms: Some(50), // and to be gone
 };
 let DrainBound::Bounded(bound) = promise.drain_bound(ClockModel { skew_ms: SKEW_MS }, 0) else {
     panic!("work that can be stopped has a bound");
 };
 ```
+
+The bound adds up four times: what two clocks may differ by, how often the store looks, and the two that the program states
+for its own work, to notice the stop and to be gone. It leaves out how long the word takes to arrive.
 
 ### ③ More work is refused
 
@@ -265,20 +270,22 @@ let DrainBound::Bounded(bound) = promise.drain_bound(ClockModel { skew_ms: SKEW_
 The front desk went on trying all the time. The calls behind the running watch reached the check after the right had ended,
 and were refused before any work began.
 
-### ④ A restart does not bring it back
+### ④ A restart does not bring an old right back
 
 <a class="flow-step" id="step-4" href="#drain-flow" data-flow-step="4">▶ Show this step</a>
 
-Rights come in rounds, called epochs. A new round ends every right of the rounds before:
+Rights come in rounds, called epochs. Whoever runs the store sets the round, and a new one ends every right of the rounds
+before:
 
 <!-- snippet: examples/authority_drain.rs#epoch -->
 ```rust title="examples/authority_drain.rs"
-// The office starts a new round of rights. What it signed in an earlier round ends with it, each right by itself or not.
+// Whoever runs the store sets a new round. Every right that the office signed for an earlier round ends with it.
 cold.authority.install_epoch_durably(2).await.expect("the new epoch is on the disk");
 ```
 
 The store writes the number to its disk before it takes effect. Its configuration still says round 1. At the next start the
-higher of the two counts.
+higher of the two counts. The list of single rights that were taken back is not on the disk. The store gets it again with
+the office's next word, and until then trusts no right.
 
 ### ⑤ The one who asked can stop it
 

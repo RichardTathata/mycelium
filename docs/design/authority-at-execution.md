@@ -301,8 +301,9 @@ For a cooperative loop it is that **only if the loop races `authority_lapsed()`*
 model already says of a continuation that cannot confirm.
 
 **Measured** (closure plan C12). `examples/authority_drain`, run in CI, measures on a live node: calls admitted under a
-mandate, the term revoked, T_admit and T_drain taken from the node's own records and checked against
-`StopContract::drain_bound`. A first local run: T_drain 25 ms against a declared 300 ms, T_admit none, no unconfirmed
+mandate, the term revoked, T_admit and T_drain taken from the node's own records and printed beside
+`StopContract::drain_bound`. CI asserts that the work is stopped and confirmed, not the time, since a shared runner can
+stand still for longer than the bound. A first local run: T_drain 25 ms against a declared 300 ms, T_admit none, no unconfirmed
 stops. The same measurement in the confined-fleet cluster is open (it needs a node image in that job).
 
 **Gates.** `test_c10_running_work_stops_when_its_authority_lapses`:

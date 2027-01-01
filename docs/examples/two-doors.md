@@ -82,15 +82,16 @@ two_doors: PASS
 
 ## What this run shows, and what it does not
 
-**What it asserts.** The program stops with an error unless each of the eight orders is answered as above, exactly two of
-them are cooked, and the cook behind the A2A door is told that `token:kitchen/dana` asked.
+**What it asserts.** The program stops with an error unless each of the eight orders is answered as above, with a denial
+(`-32030`) told from an order that could not be decided (`-32031`), exactly two of them are cooked, and the cook behind the A2A door is told that `token:kitchen/dana` asked.
 
 **What is a stand-in.** The kitchen is a counter. The gateway, the rule and the kitchen run on one node, so no order crosses
 a network. The rule is a few lines of Rust; a policy file would stand behind the same interface.
 
 **What was in force.** Two named tokens with the scope `mcp:invoke`, a node certificate from a CA that the program makes for
 itself, and the rule. The build needs the features `tls`, `a2a` and `compliance`: without `a2a` the second door does not
-exist, and only a `compliance` build checks the scopes of a token.
+exist. Only a `compliance` build checks the scopes of a token, and a node built without it does not start with a table of
+tokens.
 
 **What it does not exercise.**
 
@@ -183,7 +184,7 @@ gateway refuses. A missing value does not count as a yes.
 <a class="flow-step" id="step-4" href="#doors-flow" data-flow-step="4">▶ Show this step</a>
 
 At `/mcp` a call without a token ends with HTTP 401, and the rule is not asked. At `/a2a` it is let in as `anonymous`, so the
-rule is the only check there.
+rule is the only check there. A token that the gateway does not know ends with 401 at both doors.
 
 <!-- snippet: examples/two_doors.rs#call -->
 ```rust title="examples/two_doors.rs"
@@ -236,7 +237,8 @@ tokio::spawn(async move {
 ## What to try next
 
 - Let eli order at one door only, by asking for `call.operation` in the rule.
-- Leave out `with_action_evaluator`, and order without a token over A2A.
+- Leave out `with_action_evaluator`. The program stops at dana's three hundred portions, which are now cooked. Take the part
+  over MCP out as well, and order without a token over A2A.
 - Next in the journey: what happens when a right ends while work is running, in
   [authorising actions](../guide/20-authorising-actions.md).
 
@@ -246,7 +248,7 @@ Use this where agents of your own and of others reach the same tools. If only yo
 to all of them, the scopes of a token are enough ([who may do what](../operations/rbac.md)). For security,
 [before you go live](../operate/before-go-live.md) has the checks for the door without a token, and
 [the Security pages](../secure/README.md) the rest. For developers, [tools and agents](../develop/tools-and-agents.md) and
-[the Developer pages](../develop/README.md). For operators, [the Operations pages](../operate/README.md) have the page on going live.
+[the Developer pages](../develop/README.md). For operators, [the Operations pages](../operate/README.md).
 
 ## Tested by
 

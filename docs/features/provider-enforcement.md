@@ -58,7 +58,8 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 The [example index](../../examples/README.md#the-capability-matrix) lists
 [`authority_drain`](../../examples/README.md#the-capability-matrix): a node with provider enforcement on serves a
 tool, the authority is revoked, and the node's own records give the time to the last admitted call and to the last
-confirmed stop, checked against the class's bound. CI runs it.
+confirmed stop, printed beside the class's bound ([a right ends while work runs under it](../examples/authority-drain.md)).
+CI runs it.
 
 ## What it guarantees, and what it does not
 
