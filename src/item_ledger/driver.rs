@@ -98,6 +98,21 @@ pub fn may_serve(agent: &GossipAgent, namespace: &str, name: &str) -> bool {
     !who_may_provide(&agent.task_ctx, namespace, &policy_name(name), false, vec![agent.node_id()], |n| n).is_empty()
 }
 
+/// Of the keys `own` with their stamps, those that nobody has written for longer than `after_ms`. `seen` keeps since when each stands as it is.
+fn over(seen: &mut HashMap<Arc<str>, (u64, u64)>, own: Vec<(&Arc<str>, u64)>, now: u64, after_ms: u64) -> Vec<(Arc<str>, u64)> {
+    seen.retain(|key, _| own.iter().any(|o| o.0 == key));
+    let mut out = Vec::new();
+    for (key, stamp) in own {
+        let (was, since) = *seen.entry(Arc::clone(key)).or_insert((stamp, now));
+        if was != stamp {
+            seen.insert(Arc::clone(key), (stamp, now));
+        } else if now - since > after_ms {
+            out.push((Arc::clone(key), stamp));
+        }
+    }
+    out
+}
+
 /// What the stores of one name are ranked by, where nothing else tells them apart.
 fn ring_of(namespace: &str, name: &str) -> String {
     format!("{namespace}/{name}.primary")
@@ -617,17 +632,10 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
     /// yet. **Only what nobody writes any more is removed**, by this node's own clock and for as long as an advertisement counts. An
     /// earlier life is not told by its term: that one is higher if the clock was set back.
     fn remove_what_is_over(&mut self, entries: &[(NodeId, Arc<str>, Option<Capability>, u64)]) {
-        let (me, now) = (self.agent.node_id(), now_ms());
         let present = format!("/{}", advert::name_of(&self.name, self.claim.term));
-        let others: Vec<(&Arc<str>, u64)> = entries.iter().filter(|e| e.0 == *me && !e.1.ends_with(&present)).map(|e| (&e.1, e.3)).collect();
-        self.old.retain(|key, _| others.iter().any(|o| o.0 == key));
-        for (key, stamp) in others {
-            let (was, since) = *self.old.entry(Arc::clone(key)).or_insert((stamp, now));
-            if was != stamp {
-                self.old.insert(Arc::clone(key), (stamp, now));
-            } else if now - since > LAPSE_LOOKS * self.look.as_millis() as u64 {
-                mycelium_core::ops::kv_delete_held(&self.agent.task_ctx.core, Arc::clone(key), stamp);
-            }
+        let own = entries.iter().filter(|e| e.0 == *self.agent.node_id() && !e.1.ends_with(&present)).map(|e| (&e.1, e.3)).collect();
+        for (key, stamp) in over(&mut self.old, own, now_ms(), LAPSE_LOOKS * self.look.as_millis() as u64) {
+            mycelium_core::ops::kv_delete_held(&self.agent.task_ctx.core, key, stamp);
         }
     }
 
@@ -817,5 +825,20 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             }
             None => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod old_keys {
+    use super::*;
+
+    #[test]
+    fn a_key_goes_when_nobody_has_written_it_for_long_enough() {
+        let (mut seen, a, b): (_, Arc<str>, Arc<str>) = (HashMap::new(), "a".into(), "b".into());
+        assert!(over(&mut seen, vec![(&a, 1), (&b, 1)], 100, 10).is_empty(), "seen for the first time");
+        assert!(over(&mut seen, vec![(&a, 1), (&b, 2)], 110, 10).is_empty(), "not long enough, and the other was written");
+        assert_eq!(over(&mut seen, vec![(&a, 1), (&b, 2)], 111, 10), [(Arc::clone(&a), 1)]);
+        assert!(over(&mut seen, vec![(&a, 3)], 112, 10).is_empty(), "written again after all");
+        assert_eq!(over(&mut seen, vec![(&a, 3), (&b, 2)], 130, 10), [(a, 3)], "one that was gone counts anew");
     }
 }

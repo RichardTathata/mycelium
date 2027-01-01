@@ -60,7 +60,7 @@ struct Net {
     nodes: Vec<One>,
     now: u64,
     /// The wall clock went on by this much while the steady one stood still.
-    slept: u64,
+    slept: i64,
     /// One that is gone does not run at all. Else it is cut off, and if it serves it goes on looking, and sees nobody.
     asleep: bool,
     queue: VecDeque<(usize, usize, u64, Request<Blob>, u64)>,
@@ -127,7 +127,7 @@ impl Net {
 
     fn here<R>(&self, i: usize, f: impl FnOnce(&Machine<Blob>, &Here<'_, Blob>) -> R) -> R {
         let n = &self.nodes[i];
-        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept })
+        f(&n.machine, &Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) })
     }
 
     fn status(&self, i: usize) -> Status {
@@ -167,7 +167,7 @@ impl Net {
         while let Some(input) = inputs.pop_front() {
             let n = &mut self.nodes[i];
             n.leases.1 = self.now;
-            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: WALL + self.now + self.slept };
+            let here = Here { ledger: &n.ledger, ids: &n.ids, leases: &n.leases, log_accepts: n.log_accepts, incomplete: n.incomplete, now_ms: self.now, wall_ms: (WALL + self.now).saturating_add_signed(self.slept) };
             for e in n.machine.step(&here, input) {
                 match e {
                     Effect::Send { call, to, request, wait_ms } => {
@@ -3045,6 +3045,18 @@ fn a_shorter_look_shortens_no_time() {
 
 // ── a primary that slept ──
 
+/// Either clock is enough. The steady one stands still while the machine sleeps, and the wall clock may be set back meanwhile.
+#[test]
+fn one_clock_is_enough_to_say_that_a_look_is_late() {
+    for (steady, wall, late) in [(5, 5, true), (0, 5, true), (5, 0, true), (1, 1, false), (0, -5, false)] {
+        let mut net = three();
+        net.now += steady * LOOK;
+        net.slept = (wall - steady as i64) * LOOK as i64;
+        net.look(0);
+        assert_eq!(net.stands()[0] != Serving, late, "{steady} looks by the steady clock, {wall} by the wall");
+    }
+}
+
 /// It wakes after more than an advertisement counts. Its mirror serves by now, or has heard of it: before it hands out again it asks.
 #[test]
 fn a_primary_that_wakes_late_asks_before_it_goes_on() {
@@ -3070,7 +3082,7 @@ fn a_primary_that_wakes_late_asks_before_it_goes_on() {
             }
             if by_the_wall {
                 // the machine slept, and its steady clock with it
-                net.slept = 5 * LOOK;
+                net.slept = 5 * LOOK as i64;
             }
             net.look(0);
             assert!(net.stands()[0] != Serving, "taken over {taken_over}, by the wall {by_the_wall}");

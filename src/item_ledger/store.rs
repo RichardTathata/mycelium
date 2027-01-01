@@ -276,6 +276,15 @@ impl<B: Stored> Store<B> {
         self.inner.lock().driven = Some(Driven { doors: Doors::Shut { why: Stand::Candidate, ask_instead: None }, stopping: false, changed: Vec::new(), puts: 0, wake, counts_ms: super::role::view_counts_ms(look_ms), counts_until_ms: u64::MAX });
     }
 
+    /// As a store that serves, and that looked last so that its view counts until `counts_until_ms`.
+    #[cfg(test)]
+    pub(super) fn serves_until(&self, counts_until_ms: u64) {
+        self.begin_to_drive(Arc::default(), 1);
+        let mut inner = self.inner.lock();
+        let driven = inner.driven.as_mut().unwrap();
+        (driven.doors, driven.counts_until_ms) = (Doors::Open, counts_until_ms);
+    }
+
     /// No more callers, whatever the role is: what was accepted can still go to the mirrors.
     pub(super) fn stop(&self) {
         if let Some(driven) = &mut self.inner.lock().driven {

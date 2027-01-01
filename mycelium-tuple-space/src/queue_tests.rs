@@ -138,6 +138,19 @@ async fn a_take_that_is_given_up_keeps_no_item() {
     }
 }
 
+/// The item was on its way to a take that is given up at that moment: it is free again at once, before those that came after it.
+#[tokio::test]
+async fn an_item_on_its_way_to_a_take_that_is_given_up_goes_back_to_the_front() {
+    let s = space();
+    let mut take = Box::pin(s.queues.take(&s.store, "s", None, LONG));
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(take.as_mut().poll(cx).is_pending())).await);
+    let (first, second) = (s.put("s", None, "1"), s.put("s", None, "2"));
+    assert_eq!(s.counts("s"), (1, 0, 1));
+    drop(take);
+    assert_eq!(s.counts("s"), (2, 0, 0));
+    assert_eq!([s.got("s", None).await, s.got("s", None).await], [first, second]);
+}
+
 /// Workers and producers at once: each item goes to one worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_item_goes_to_one_worker() {

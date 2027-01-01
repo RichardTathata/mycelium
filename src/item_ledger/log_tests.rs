@@ -549,6 +549,19 @@ fn a_full_disk_is_said_until_there_is_room() {
     assert_eq!(known(&open(&disk.after_a_kill()).0), known(&store), "what was tried left nothing behind");
 }
 
+/// A store that has not looked for longer than its view counts serves nobody: another may serve by now.
+#[test]
+fn a_store_whose_view_is_too_old_serves_nobody() {
+    let (store, _) = open(&Mem::new());
+    store.serves_until(u64::MAX);
+    let [a, b] = ["a", "b"].map(|t| store.put(text(t)).unwrap().ticket.unwrap());
+    assert_eq!(store.lease(&a, 1_000).unwrap(), Offer::Take);
+    store.serves_until(0);
+    let shut = |e: Option<StoreError>| matches!(e, Some(StoreError::Shut { .. }));
+    assert!(shut(store.put(text("c")).err()) && shut(store.lease(&b, 1_000).err()));
+    assert!(shut(store.finish(a.at).err()) && shut(store.advance(a.at, text("d")).err()));
+}
+
 /// A store whose log did not take a finish hands nothing out for a while, and one whose log refuses, nothing at all: it would be work for nothing.
 #[test]
 fn what_could_not_be_finished_is_not_handed_out() {

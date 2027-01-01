@@ -960,7 +960,7 @@ fn a_client_cannot_advertise_the_state_of_a_store() {
 #[test]
 fn what_dead_lives_said_does_not_pile_up() {
     let y = id();
-    let (mut a, b) = {
+    let (mut a, mut b) = {
         let a = One::start(&id(), Start::new(Part::Primary, &[&y]).config(empty));
         wait("it serves", || a.stand() == Stand::Serving);
         let b = One::start(&y, Start::new(Part::Mirror, &[&a.id]));
@@ -978,6 +978,10 @@ fn what_dead_lives_said_does_not_pile_up() {
     let of_a = |n: &One| n.adverts().iter().filter(|x| x.0 == a.id).count();
     wait("one is left at each", || of_a(&a) == 1 && of_a(&b) == 1);
     wait("one serves and the other has compared", || [&a, &b].iter().filter(|n| n.stand() == Stand::Serving).count() == 1 && same(&a, &b));
+    // what another node said is not this one's to remove, however long ago
+    b.kill();
+    std::thread::sleep(10 * LOOK);
+    assert_eq!(a.adverts().iter().filter(|x| x.0 == b.id).count(), 1);
 }
 
 /// A store of one name has one driver on a node. The second is refused by name, and when the first is gone it may start.
