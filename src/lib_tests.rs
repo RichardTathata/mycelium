@@ -22128,6 +22128,40 @@ async fn a_start_that_cannot_tell_whether_it_may_vote_is_refused() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// **A start that sets files aside goes on from the highest stamp it did read**, so that what the node writes next is newer than what it wrote before, its
+/// clock set back or not. Seen failing first: it went on from the wall clock.
+#[tokio::test]
+async fn a_start_over_a_damaged_log_keeps_the_highest_stamp_it_read() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use std::io::Write as _;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = std::env::temp_dir().join(format!("mycelium-stamp-{port}"));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.persistence = Some(PersistenceConfig::new(base.clone()));
+    cfg.persistence.as_mut().unwrap().sync_mode = SyncMode::Flush;
+    let a = GossipAgent::new(id.clone(), cfg.clone());
+    a.start().await.unwrap();
+    // A minute ahead, as a clock that is set back a minute afterwards would leave it.
+    a.task_ctx.hlc.observe(a.task_ctx.hlc.current() + crate::hlc::pack(60_000, 0));
+    let _ = a.kv().set("stamp/x", b"v".to_vec());
+    let written = a.kv_state.store.pin().get("stamp/x").map(|e| e.timestamp).expect("written");
+    a.shutdown().await;
+    let mut wal = std::fs::OpenOptions::new().append(true).create(true).open(base.join(id.to_string()).join("kv").join("wal.bin")).unwrap();
+    wal.write_all(&mycelium_core::frames::LOG.frame(&[0xFF; 8]).unwrap()).unwrap();
+    drop(wal);
+    cfg.persistence.as_mut().unwrap().on_unreadable = OnUnreadable::Quarantine;
+    let b = GossipAgent::new(id, cfg);
+    b.start().await.expect("the damaged log is set aside");
+    let (now, aside) = (b.task_ctx.hlc.current(), b.votes_withheld().is_some());
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(aside, "precondition: files were set aside");
+    assert!(now >= written, "BACK: the clock stands at {now}, before what the node wrote, {written}");
+}
+
 /// **Files that cannot be moved aside refuse the start, and nothing is written over them.** The folder takes no change (`0500`), but the mark and the lock
 /// are there already. Seen failing first: the failed move was passed over, and the node started.
 #[cfg(unix)]

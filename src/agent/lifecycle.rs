@@ -890,9 +890,12 @@ impl GossipAgent {
             let intern_keys  = self.config.intern_keys;
             let intern_max   = self.config.intern_max_keys;
 
+            // The highest stamp read, which a replay that ends in an error does not return.
+            let highest = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let apply_fn = {
-                let kv_state = Arc::clone(&kv_state);
+                let (kv_state, highest) = (Arc::clone(&kv_state), Arc::clone(&highest));
                 move |entry: crate::framing::SyncEntry| {
+                    highest.fetch_max(entry.timestamp, std::sync::atomic::Ordering::Relaxed);
                     let key = if intern_keys {
                         intern_key(entry.key, intern_max)
                     } else {
@@ -946,6 +949,8 @@ impl GossipAgent {
                         });
                     }
                     crate::config::OnUnreadable::Quarantine => {
+                        // What the node wrote before the damage is not newer than what it writes next, its clock set back or not.
+                        self.task_ctx.hlc.observe(highest.load(std::sync::atomic::Ordering::Relaxed));
                         // First the mark, then the move: a crash in between leaves a node that does not vote, never one that forgot and does.
                         crate::persistence::withhold_votes(&dir, &e.to_string()).map_err(|e| withheld(e, "cannot write"))?;
                         self.withhold_votes(e.to_string());

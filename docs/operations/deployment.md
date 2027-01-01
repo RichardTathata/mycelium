@@ -268,6 +268,8 @@ longer leaves the node marked self-opaque.
   - an event it had consumed may be delivered to it again, and a person may be asked a second time for the same approval;
   - a write it had confirmed as on its disk may be there no more;
   - a declarer that kept no award of its own can give work twice;
+  - its clock goes on from the highest time it could still read. Start it with a right clock, or what it writes next can be older than what it wrote before,
+    and lose.
 
   Not lost, since each stands in a file of its own that is not moved: which members were removed and who may provide a capability, as listed keys signed it;
   the uses and answers of grants; revocations; and the log of a tuple space or a blackboard. Those two go on serving: who serves is not decided by a vote.
