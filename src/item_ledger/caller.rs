@@ -166,11 +166,10 @@ impl Search<'_> {
         }
         // a direct route: without it a request to a node that is no active peer is relayed through the fleet
         caller.agent.connect_peer(node.clone());
-        if caller.reached.lock().as_ref().is_none_or(|r| r.0 != node) {
-            if caller.call(&node, REACH, Bytes::new(), Duration::from_millis(REACH_MS)).await.is_err() {
-                caller.not_there(&node);
-                return None;
-            }
+        let known = caller.reached.lock().as_ref().is_some_and(|r| r.0 == node);
+        if !known && caller.call(&node, REACH, Bytes::new(), Duration::from_millis(REACH_MS)).await.is_err() {
+            caller.not_there(&node);
+            return None;
         }
         if !self.follows
             && let Some((reached, until_ms)) = &mut *caller.reached.lock()

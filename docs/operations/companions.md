@@ -70,6 +70,8 @@ what is each one's own is below.
   [what the one that is ahead writes](../features/gossip-kv.md). That one sees the other store and is not seen by it. So **the store that is ahead does not serve while another that could is there**:
   it hands over all it holds, with what is out with workers, and mirrors. It begins with that when it is 3 minutes 45 seconds ahead (three quarters of the bound). Nobody can tell from this which clock is right: beside one that is an
   hour slow, the slow one serves. A store that is ahead and alone serves.
+  - **How long it takes,** measured at the defaults on one machine: of two that start together one serves, and is found, within 24 s, about as long as any first start of a space takes.
+    Where an empty store joins one that is ahead and holds items, both serve side by side for about 3 s, and then the one that joined, with every item.
   - **It is a state to end.** The store that is ahead logs `ClockAhead` with the other's name and by how much; `Status::ahead_of` says it in Rust, for both companions, and
     `store.clock_ahead` in the tuple space's overview **at that node**, since the others do not take what it writes. So ask each store's node for its overview when one is missing in another's. A board has no overview: read the log, or `Blackboard::status()`. Set the wrong clock, and restart that node: until then its stamps stay ahead.
   - **A client on a node whose own clock is that far behind** finds no primary but one that is as far behind.
