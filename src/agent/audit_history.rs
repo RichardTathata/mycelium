@@ -626,9 +626,20 @@ pub(crate) struct Remembered {
     full: HashSet<NodeId>,
 }
 
+/// A semaphore of one.
+struct OneAtATime(Arc<tokio::sync::Semaphore>);
+
+impl Default for OneAtATime {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(1)))
+    }
+}
+
 /// See the module.
 #[derive(Default)]
 pub(crate) struct AuditHistory {
+    /// One stream is read and judged at a time, by the look and for callers of the gateway: who comes after finds checked what the one before has checked.
+    reading: OneAtATime,
     inner: Mutex<Remembered>,
     /// Whether a certificate is genuine as of its issue, by digest, with the roots generation it was judged under.
     verdicts: papaya::HashMap<[u8; 32], (u64, bool)>,
@@ -731,17 +742,33 @@ impl AuditHistory {
         }
     }
 
+    /// The turn to read and judge one stream. It goes with the work, so a caller that gives up does not let the next one in beside it.
+    pub(crate) async fn turn(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.reading.0).acquire_owned().await.ok()
+    }
+
+    /// Keep who signed what, as a reading outside the look found it, so that nobody checks it again. The look judges the stream all the same.
+    pub(crate) fn keep_checked(&self, node: &NodeId, by: &Signers, judged: &mut Judged) {
+        let found = std::mem::take(&mut judged.checked);
+        if by.known.as_ref().is_none_or(|k| (k.under, &k.at) != (found.under, &found.at)) {
+            self.checked.pin().insert(node.clone(), Arc::new(Checked { print: 0, ..found }));
+        }
+    }
+
     /// **A record of this node's under its current key that it did not seal**: somebody else has the key. It is not remembered as seen, and it is said.
     fn only_what_it_sealed(&self, ctx: &TaskCtx, judged: &mut Judged) {
         // Read after the records were, so a seal in between is no stranger's. While it waits for its log, all of it is news.
-        let next = {
+        let (next, began_without_log) = {
             let chain = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-            if chain.waiting.is_some() { u64::MAX } else { chain.next_seq }
+            (if chain.waiting.is_some() { u64::MAX } else { chain.next_seq }, chain.began_without_log)
         };
         let strange: Vec<u64> = judged.tips.iter().map(|t| t.seq).filter(|seq| *seq >= next).collect();
         judged.tips.retain(|t| t.seq < next);
         let new = strange.iter().max().is_some_and(|seq| self.lock().strange.replace(*seq) != Some(*seq));
-        if new {
+        if new && began_without_log {
+            tracing::warn!(node = %ctx.node_id, seqs = ?&strange[..strange.len().min(8)], "audit: earlier records of this node have come after it began its log again without them. Peers may \
+                read two histories: say that both are its own (docs/operations/audit.md, *Two branches*), and give it [persistence]");
+        } else if new {
             tracing::error!(node = %ctx.node_id, seqs = ?&strange[..strange.len().min(8)], "audit: records signed with THIS NODE'S CURRENT KEY are in its log that it did not seal: somebody \
                 else has the key. Rotate it, and call the old one stolen (docs/operations/cert-rotation.md)");
         }
@@ -977,8 +1004,8 @@ async fn look_and_write(ctx: &Arc<TaskCtx>, stop: &tokio::sync::watch::Receiver<
             tracing::info!(left = nodes.len() - i, "audit: the node stops; the streams that are left are looked at after the next start");
             return Ok(());
         }
-        let at = Arc::clone(ctx);
-        tokio::task::spawn_blocking(move || look_at(&at, &node, &rows)).await?;
+        let (at, turn) = (Arc::clone(ctx), history.turn().await);
+        tokio::task::spawn_blocking(move || { let _turn = turn; look_at(&at, &node, &rows) }).await?;
         history.write().await;
     }
     let here: HashSet<NodeId> = nodes.into_iter().collect();

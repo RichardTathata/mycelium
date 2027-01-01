@@ -1156,7 +1156,7 @@ mod tests {
         assert_eq!((j.files[0].kind, j.files[0].records), (SourceKind::Journal, 1));
         // One that 2.x wrote is named as one, and not read as a trace with nothing in it.
         std::fs::write(dir.join("old.log"), [&(body.len() as u32).to_le_bytes()[..], body.as_bytes()].concat()).unwrap();
-        assert!(Corpus::load(&[dir.join("old.log")]).is_err_and(|e| e.to_string().contains("a release before 3.0 wrote it")));
+        assert!(Corpus::load(&[dir.join("old.log")]).is_err_and(|e| e.to_string().contains("a release before 3.0 or a later release wrote it")));
         std::fs::write(dir.join("empty"), b"").unwrap();
         let e = Corpus::load(&[dir.join("empty")]).unwrap();
         assert_eq!((e.files[0].kind, e.files[0].records), (SourceKind::Trace, 0));

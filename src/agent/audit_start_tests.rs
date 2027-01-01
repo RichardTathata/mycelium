@@ -20,7 +20,7 @@ fn waiting(a: &crate::GossipAgent) -> (Option<usize>, u64) {
 async fn a_restart_with_no_memory_goes_on_with_its_log() {
     let (dir, port) = fresh("no-memory");
     let peer_port = crate::test_util::alloc_port();
-    let peer = joined(&dir, peer_port, false, port).await;
+    let peer = joined(&dir, peer_port, true, port).await;
     let a = joined(&dir, port, false, peer_port).await;
     let id = a.node_id().clone();
     for i in 0..4 {
@@ -66,14 +66,17 @@ async fn the_wait_is_bounded_and_loses_nothing_uncounted() {
     let before = waiting(&a);
     a.shutdown().await;
     let after = waiting(&a);
-    // The time passes with nobody there: it goes on from what it has.
+    // At a node's first start a peer that has none of its log does not end the wait: only the time does, and then it goes on from what it has.
+    let (dir5, port5) = fresh("bound-empty");
+    let empty = started(&dir5, port5, false).await;
     let (dir2, port2) = fresh("bound-time");
-    let b = joined(&dir2, port2, false, nobody).await;
+    let b = joined(&dir2, port2, false, port5).await;
     let from = std::time::Instant::now();
     seal(&b, "waits");
     until("it stops waiting", || waiting(&b).0.is_none()).await;
-    let (took, sealed) = (from.elapsed(), b.audit_stream(b.node_id()).len());
+    let (took, sealed, without) = (from.elapsed(), b.audit_stream(b.node_id()).len(), b.task_ctx.audit_chain.lock().unwrap().began_without_log);
     b.shutdown().await;
+    empty.shutdown().await;
     let (dir3, port3) = fresh("bound-alone");
     let alone = started(&dir3, port3, false).await;
     let at_once = alone.audit(AuditAction::Write, "p", "x", AuditOutcome::Success, None).unwrap();
@@ -82,14 +85,89 @@ async fn the_wait_is_bounded_and_loses_nothing_uncounted() {
     let kept = joined(&dir4, port4, true, nobody).await;
     let kept_at_once = kept.audit(AuditAction::Write, "p", "x", AuditOutcome::Success, None).unwrap();
     kept.shutdown().await;
-    for d in [dir, dir2, dir3, dir4] {
+    for d in [dir, dir2, dir3, dir4, dir5] {
         let _ = std::fs::remove_dir_all(d);
     }
     assert!(one_more.is_err_and(|e| e.to_string().contains("as many records as may wait")));
     assert_eq!((before, after), ((Some(MAX_WAITING), 1), (None, 1 + MAX_WAITING as u64)));
     assert!(took >= Duration::from_millis(WAIT_MS - 1_000), "{took:?}");
-    assert_eq!(sealed, 1);
+    assert_eq!((sealed, without), (1, true));
     assert!(at_once.content_hash().is_some() && kept_at_once.content_hash().is_some());
+}
+
+/// **A peer that has none of the log does not end the asking.** The node dials one that has just started and is empty; the one that has its log connects by itself. The
+/// node goes on with its log, and nobody reads a break. What a member planted far above is not taken for a record, and a peer that is fetching its own log says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_peer_does_not_end_the_asking() {
+    let (dir, port) = fresh("empty-first");
+    let (pp, (dir2, qp)) = (crate::test_util::alloc_port(), fresh("empty-peer"));
+    let peer = joined(&dir, pp, true, port).await;
+    let a = joined(&dir, port, false, pp).await;
+    let id = a.node_id().clone();
+    until("its first start is over", || waiting(&a).0.is_none()).await;
+    for i in 0..4 {
+        seal(&a, &format!("t/{i}"));
+    }
+    until("the peer has the log", || peer.audit_stream(&id).len() == 4).await;
+    a.shutdown().await;
+    drop(a);
+    assert!(peer.kv().set(crate::audit_key(&id, 4_000_000_000), b"planted".to_vec()));
+    let mut cfg = config(&dir2, qp, false);
+    cfg.tls.as_mut().unwrap().auto_cert_dir = dir.join("certs");
+    let empty = crate::GossipAgent::new(NodeId::new("127.0.0.1", qp).unwrap(), cfg);
+    empty.start().await.unwrap();
+    let a = joined(&dir, port, false, qp).await;
+    until("it is connected to the empty one", || a.task_ctx.peers.pin().get(empty.node_id()).is_some()).await;
+    let ask = async |of: &crate::GossipAgent| crate::agent::rpc::rpc_call_ctx(&a.task_ctx, of.node_id().clone(), RPC_KIND.into(), bytes::Bytes::from_static(b"?"), Duration::from_secs(5)).await.unwrap();
+    let none = ask(&empty).await;
+    seal(&a, "after");
+    until("nothing waits", || waiting(&a).0.is_none()).await;
+    let number = ask(&peer).await;
+    peer.task_ctx.audit_chain.lock().unwrap().waiting = Some(Vec::new());
+    let later = ask(&peer).await;
+    peer.task_ctx.audit_chain.lock().unwrap().waiting = None;
+    until("the peer has the newest", || read_as(&peer, &id).iter().any(|(t, _)| t == "after")).await;
+    let (read, without) = (read_as(&peer, &id), a.task_ctx.audit_chain.lock().unwrap().began_without_log);
+    for n in [&a, &peer, &empty] {
+        n.shutdown().await;
+    }
+    for d in [dir, dir2] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert_eq!(&none[..], b"none", "setup: the empty one answers");
+    assert_eq!((&number[..], &later[..]), (&4u64.to_le_bytes()[..], LATER), "the highest record it signed, and not what was planted");
+    assert_eq!(read.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["t/0", "t/1", "t/2", "t/3", "after"]);
+    assert!(!without && read.iter().all(|(_, b)| *b == "current_key"), "{read:?}");
+}
+
+/// **Its own earlier records, come late, are not written over, and are no thief's.** A node that began without its log finds them above its head. Where it began with its
+/// log they are somebody else's work with its key, and it says so.
+#[tokio::test]
+async fn earlier_records_that_come_late_are_kept_and_called_no_theft() {
+    for (without, says, not) in [(true, "earlier records of this node have come", "somebody"), (false, "somebody", "earlier records of this node have come")] {
+        let (dir, port) = fresh("late");
+        let a = started(&dir, port, false).await;
+        let id = a.node_id().clone();
+        let began = std::mem::replace(&mut a.task_ctx.audit_chain.lock().unwrap().began_without_log, without);
+        let (k, fleet) = (a.task_ctx.tls.get().unwrap().signing_key(), a.fleet_id().unwrap());
+        let mut prev = [0; 32];
+        for seq in 0..3 {
+            let r = AuditRecord { node_id: id.clone(), seq, hlc: at(T + seq), principal: "p".into(), action: AuditAction::Write, target: format!("early/{seq}"), outcome: AuditOutcome::Success, detail: None, prev_hash: prev };
+            prev = r.content_hash();
+            assert!(a.kv().set(crate::audit_key(&id, seq), SignedAuditRecord::sign(r, fleet, &k).unwrap().encode()));
+        }
+        let log = crate::test_util::Warnings::capture();
+        crate::agent::audit_history::look(&a.task_ctx);
+        let said = log.take().join("\n");
+        drop(log);
+        seal(&a, "new");
+        let targets: Vec<String> = a.audit_stream(&id).into_iter().map(|r| r.record.target).collect();
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(began, "a node with neither [persistence] nor a peer begins without its log");
+        assert!(said.contains(says) && !said.contains(not), "began without its log: {without}; it says: {said}");
+        assert_eq!(targets, ["early/0", "early/1", "early/2", "new"]);
+    }
 }
 
 /// A record that explains the points `of`, on top of `r`.

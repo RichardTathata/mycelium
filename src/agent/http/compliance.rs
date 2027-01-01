@@ -33,11 +33,12 @@ pub(super) async fn gw_audit(
 ) -> Response {
     // Reading a stream costs its length in signatures: off the runtime.
     let tc = Arc::clone(&ctx.agent_ctx);
-    tokio::task::spawn_blocking(move || audit_answer(&tc, &q)).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    let on = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || audit_answer(&tc, &q, &on)).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[cfg(feature = "compliance")]
-fn audit_answer(tc: &TaskCtx, q: &AuditQuery) -> Response {
+fn audit_answer(tc: &TaskCtx, q: &AuditQuery, on: &tokio::runtime::Handle) -> Response {
     let asked: Vec<(crate::node_id::NodeId, super::audit::StreamRows)> = match q.node.as_deref() {
         Some(s) => match s.parse() {
             Ok(n) => {
@@ -55,7 +56,9 @@ fn audit_answer(tc: &TaskCtx, q: &AuditQuery) -> Response {
 
     let mut streams = Vec::with_capacity(asked.len());
     for (node, rows) in asked {
+        let turn = on.block_on(tc.audit_history.turn());
         let read = super::audit::judge_rows(tc, &node, &rows);
+        drop(turn);
         let verify = read.verify();
         let (judged, seg) = (read.judged, read.seg);
         let records = &judged.records;

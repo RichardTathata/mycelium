@@ -2639,6 +2639,9 @@ async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
 async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-history", false, proofs_by_default, proofs_by_default).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
+    // No peer knows C's log, so its first record waits the whole time.
+    #[cfg(feature = "compliance")]
+    poll_until(|| c.task_ctx.audit_chain.lock().unwrap().waiting.is_none(), 30_000).await;
     #[cfg(feature = "compliance")]
     let h0 = c.audit(crate::AuditAction::Invoke, "p", "t0", crate::AuditOutcome::Success, None).unwrap().content_hash().unwrap();
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;

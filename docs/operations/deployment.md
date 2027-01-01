@@ -330,6 +330,11 @@ So whether a fleet can be upgraded a node at a time depends on the two releases:
 If its hosts install artifacts, each publisher and reviewer also makes a new key and signs again, before the first host starts
 ([upgrade note](../guide/deprecations.md#282-a-catalogue-line-is-signed-by-a-key-pair-and-expires-and-an-acceptance-names-its-fleets-300)).
 
+**Never start 2.x on a directory that 3.0 has used.** It empties the node's journals and runs on: what was revoked, which grants were used, the evidence, and
+what the node remembers of the audit logs. A 2.x node takes each of them for one torn record and cuts the file to nothing; all it says is a `warn`, `journal: truncated a torn tail …`. Before the first start of 3.0,
+[back up](#backup--restore) the persistence directory, the certificate directory and every journal kept elsewhere. To go back to 2.x, stop the node and put that
+backup in place of the directories; do not start it on the ones 3.0 has written.
+
 **If a node of another version is still running**, both sides refuse it and neither stores or passes on anything of the
 other's. With `[tls]` the handshake fails first, since the CA is another. Without, the connection is closed at its first
 frame, and the failure detector's datagrams are dropped. This node counts each in `GET /stats` `wire_version_refused`, with

@@ -58,10 +58,15 @@
 //! reports; the power-loss property itself needs a filesystem fault adapter the journal does not go
 //! through, and is not shown.
 //!
-//! What the scan cannot see is corruption *inside* a complete frame: there is no checksum on disk,
-//! so a frame of the right length and the wrong bytes reaches the consumer, which refuses it by name
-//! when it decodes. A journal written by a version before this repair, with an acknowledged record
-//! already behind a torn frame, is in that class.
+//! # What the checksums show, and what not
+//!
+//! Each frame has checksums of its header and of its record (the layout is at `HEADER`), so a byte that was changed is refused by its place: a header
+//! at the open, a record by whoever reads it, and the last one at the open too. **A frame that is missing from the middle, or is there twice, is not
+//! noticed**: no frame names the one before it. What has to show that carries it in its records, as the audit log does with its links. Nor is a changed
+//! file told from a failing disk: the checksums have no key, and whoever can write the file can write them.
+//!
+//! **A 2.x node empties a journal of 3.0 when it starts on it**: it reads the marker as a length the file does not have, takes the whole file for a torn tail
+//! and cuts it to nothing. Nothing written here can prevent that (`docs/operations/deployment.md`, *Rolling upgrades*).
 //!
 //! # Five-part statement
 //!
@@ -1208,7 +1213,7 @@ fn torn_tail_or_damage(f: &mut (impl std::io::Read + std::io::Seek), path: &Path
 
 fn damaged(path: &Path, seq: u64, offset: u64) -> std::io::Error {
     let why = format!(
-        "{}: record {seq}, at byte {offset}, is not what was written: the file was changed or the disk is failing, or a release before 3.0 wrote it. \
+        "{}: record {seq}, at byte {offset}, is not what was written: the file was changed or the disk is failing, or a release before 3.0 or a later release wrote it. \
          The records before it are good. Nothing was changed; keep the file, and put a good copy in its place or move it away",
         path.display()
     );
@@ -1815,7 +1820,7 @@ mod torn_tail_tests {
         // As 2.x wrote it: a length and the record.
         std::fs::write(&path, [&5u32.to_le_bytes()[..], b"first", &6u32.to_le_bytes(), b"second"].concat()).unwrap();
         let old = Journal::open(&path, "test/journal").map(|_| ()).expect_err("opened a journal of 2.x").to_string();
-        assert!(old.contains("a release before 3.0 wrote it"), "{old}");
+        assert!(old.contains("a release before 3.0 or a later release wrote it"), "{old}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -80,6 +80,9 @@ pub(crate) struct AuditChainState {
     pub(crate) runs_overflow: u64,
     /// What waits for this node's log to come from its peers ([`audit_start`](super::audit_start)); `None` when nothing has to.
     pub(crate) waiting: Option<Vec<super::audit_start::Event>>,
+    /// This node began its log without having found an earlier one: with nowhere to look, or after the whole wait. Records of its own that it did not seal
+    /// since are then its earlier ones, come late, and no thief's.
+    pub(crate) began_without_log: bool,
     /// How many records that waited are in no log: refused past the bound, or there at a stop. `GET /stats` `audit_waiting_dropped`.
     pub(crate) waiting_dropped: u64,
     /// The highest seq this node's head journal holds (`[persistence]` with a sink): read at recovery, raised by the
@@ -147,7 +150,7 @@ impl AuditChainState {
         Self {
             next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
             unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0, journaled_high: None,
-            waiting: None, waiting_dropped: 0,
+            waiting: None, began_without_log: false, waiting_dropped: 0,
             linked_across_gap: 0, head_journal_failed: false,
             head_journal_unacked_streak: 0, head_journal_stalled: false,
         }
@@ -1215,9 +1218,16 @@ fn signed_checkpoints(stored: &[SignedAuditCheckpoint], keys: &Signers) -> Vec<A
     cps
 }
 
-/// The highest seq held here of `node`'s stream, whatever is at it.
-pub(crate) fn highest_seq(ctx: &TaskCtx, node: &NodeId) -> Option<u64> {
-    crate::store::scan_kv_prefix(&ctx.kv_state, &audit_stream_prefix(node)).iter().filter_map(|(key, _)| parse_audit_seq(key, node)).max()
+/// The highest seq held here of `node`'s stream at which there is a record a key of it signed. What any member can plant above is passed over, up to
+/// [`MAX_PLANTED`] of it.
+pub(crate) fn highest_signed(ctx: &TaskCtx, node: &NodeId) -> Option<u64> {
+    const MAX_PLANTED: usize = 256;
+    let rows = crate::store::scan_kv_prefix(&ctx.kv_state, &audit_stream_prefix(node));
+    if rows.is_empty() {
+        return None;
+    }
+    let keys = super::audit_history::signers(ctx, node);
+    rows.iter().rev().take(MAX_PLANTED).find_map(|row| records_in(std::slice::from_ref(row), node).0.pop().filter(|r| keys.of_record(r).is_some())).map(|r| r.record.seq)
 }
 
 /// Parse the `seq` out of an audit record key `sys/audit/{node}/{seq:016x}`.
@@ -1453,7 +1463,8 @@ pub(crate) fn judge_rows(ctx: &TaskCtx, node: &NodeId, rows: &StreamRows) -> Str
     let keys = super::audit_history::signers_by(ctx, node, &rows.certificates);
     let ((records, malformed), checkpoints) = (rows.read(node), rows.read_checkpoints(node));
     let from = anchor(&checkpoints, &keys, &records);
-    let judged = super::audit_history::judge(ctx, node, records, &checkpoints, &keys);
+    let mut judged = super::audit_history::judge(ctx, node, records, &checkpoints, &keys);
+    ctx.audit_history.keep_checked(node, &keys, &mut judged);
     let mut seg = AuditSegments::default();
     if let Some((seq, prev)) = from.filter(|_| !keys.is_empty() || !judged.records.is_empty()) {
         let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
@@ -1567,6 +1578,8 @@ pub(crate) struct RecoveredHead {
     pub(crate) journal_ahead: Option<u64>,
     /// The head journal's highest seq, if it holds one.
     pub(crate) journaled_high: Option<u64>,
+    /// The highest seq the head journal alone holds: what the sink was offered. What the node wrote down that it sealed says nothing of that.
+    pub(crate) offered_high: Option<u64>,
 }
 
 /// Sorted seqs as inclusive runs, merged into `runs` (bounded by [`MAX_KEPT_RUNS`]); returns how many were left out.
@@ -1664,7 +1677,8 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     // The head journal (`[persistence]` only): what this node offered to the sink, whatever the store kept. `start()`
     // refuses an unreadable journal before this runs, so an error here is read as no journal.
     // What it wrote down of its log at the last look is known in the same way.
-    let journaled = journaled_head(ctx).ok().flatten().into_iter().chain(sealed).max_by_key(|(seq, _)| *seq);
+    let offered = journaled_head(ctx).ok().flatten();
+    let journaled = offered.into_iter().chain(sealed).max_by_key(|(seq, _)| *seq);
     let (anchor_seq, anchor_prev) = match own_anchor(ctx, node, &keys, &records) {
         Some(a) => a,
         // No record and no checkpoint — but the journal holds a head, or genesis's slot is held (#995: a seal
@@ -1724,6 +1738,7 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         linked_across_gap: seg.linked_across_gap.len(),
         journal_ahead,
         journaled_high: journaled_seq,
+        offered_high: offered.map(|(seq, _)| seq),
     })
 }
 
@@ -1747,7 +1762,7 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
         guard.linked_across_gap = head.linked_across_gap as u64;
     }
     // Sealed while the journal was down, or still queued when the node stopped: the chain has them, and no sink was offered them.
-    if let Some(from) = head.journaled_high.map(|j| j.saturating_add(1)).filter(|from| *from < head.next_seq && ctx.audit_sink.get().is_some()) {
+    if let Some(from) = head.offered_high.map(|j| j.saturating_add(1)).filter(|from| *from < head.next_seq && ctx.audit_sink.get().is_some()) {
         tracing::warn!(node = %ctx.node_id, from, to = head.next_seq - 1,
             "audit export: this node's chain goes past its head journal, so the records from `from` to `to` were not offered to the sink: \
              re-export them from sys/audit/");

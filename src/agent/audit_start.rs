@@ -3,8 +3,12 @@
 //!
 //! A node without `[persistence]` begins with an empty store. If it sealed at once it would begin its audit log again at 0, over the log its peers hold, and
 //! every reader that remembers the old one would read two histories for ever. So it asks its peers how far its log goes with them, and until its own store
-//! has that, **what it is asked to record waits**: at most [`MAX_WAITING`] records and [`WAIT_MS`]. Nothing is lost without being counted: a record past
-//! the bound is refused to its caller, and what waits when the node stops is counted and said.
+//! has that, **what it is asked to record waits**: at most [`MAX_WAITING`] records and [`WAIT_MS`]. A record past the bound is refused to its caller, and what
+//! waits when the node stops is counted and said. A crash in the wait loses what waits, and nothing counts it.
+//!
+//! **Only a log ends the asking, never its absence.** A peer that has none of it may have started a moment ago itself, and the one that has it may be the next
+//! to connect. So *none* counts once the whole time has passed, whoever said it: the price is that a node that never ran before seals its first record
+//! after [`WAIT_MS`]. A peer that is fetching its own log says so, and is asked again.
 
 use super::audit::{AuditAction, AuditOutcome, AuditRecord};
 use super::TaskCtx;
@@ -18,8 +22,14 @@ pub(crate) const RPC_KIND: &str = "sys.audit-head.v1";
 pub(crate) const MAX_WAITING: usize = 1_024;
 /// The longest they wait, ms.
 pub(crate) const WAIT_MS: u64 = 10_000;
-/// How many peers are asked.
-const ASKED: usize = 3;
+/// The most peers that are asked.
+const ASKED: usize = 16;
+/// A peer that had no number is asked again after this long.
+const AGAIN_MS: u64 = 1_000;
+/// How long the answers of others are waited for once one has given a number.
+const OTHERS_MS: u64 = 500;
+/// The answer of a peer that is fetching its own log.
+const LATER: &[u8] = b"later";
 
 /// What became of an event that was given to the audit log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +72,7 @@ pub(crate) fn begin(ctx: &TaskCtx) -> bool {
         return false;
     }
     if let Some(why) = no_memory(&ctx.config, &ctx.node_id) {
+        chain.began_without_log = true;
         drop(chain);
         tracing::warn!(node = %ctx.node_id, "audit: {why}");
         return false;
@@ -119,10 +130,8 @@ fn give_up(ctx: &TaskCtx) {
 /// Ask peers how far this node's log goes, wait until the store has that, and let what waits into the log.
 pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::Receiver<bool>) {
     let arrives = async {
-        let upto = asked(&ctx).await;
-        while let Some(seq) = upto
-            && ctx.kv_state.store.pin().get(super::audit::audit_key(&ctx.node_id, seq).as_str()).is_none()
-        {
+        let key = super::audit::audit_key(&ctx.node_id, asked(&ctx).await);
+        while ctx.kv_state.store.pin().get(key.as_str()).is_none() {
             mycelium_core::sim_seam::sleep_ms("audit.start.arrives", 20).await;
         }
     };
@@ -131,7 +140,8 @@ pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::R
         _ = stop_rx.wait_for(|v| *v) => true,
         () = arrives => false,
         () = mycelium_core::sim_seam::sleep_ms("audit.start.wait", WAIT_MS) => {
-            tracing::warn!(node = %ctx.node_id, "audit: this node's log did not come from its peers in {} s; it goes on from what it has", WAIT_MS / 1_000);
+            ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).began_without_log = true;
+            tracing::warn!(node = %ctx.node_id, "audit: no peer sent a log of this node in {} s; it goes on from what it has. At a node's first start that is as it should be", WAIT_MS / 1_000);
             false
         }
     };
@@ -144,37 +154,57 @@ pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::R
     }
 }
 
-/// The highest seq any of the first peers holds of this node's stream; `None` when all that answer hold nothing. Waits for a peer.
-async fn asked(ctx: &Arc<TaskCtx>) -> Option<u64> {
+/// The highest seq any peer holds of this node's stream. **It asks until one names a number**: every peer there is, those that connect meanwhile too, and again
+/// whoever had none.
+async fn asked(ctx: &Arc<TaskCtx>) -> u64 {
+    let mut asking = tokio::task::JoinSet::new();
+    // When each may be asked again; `u64::MAX` while it is asked.
+    let mut next: std::collections::HashMap<NodeId, u64> = std::collections::HashMap::new();
+    let (mut most, mut until) = (None::<u64>, u64::MAX);
     loop {
-        let peers: Vec<NodeId> = ctx.peers.pin().keys().filter(|p| **p != ctx.node_id).take(ASKED).cloned().collect();
-        let mut answers = tokio::task::JoinSet::new();
-        for peer in peers {
-            let ctx = Arc::clone(ctx);
-            answers.spawn(async move { super::rpc::rpc_call_ctx(&ctx, peer, RPC_KIND.into(), bytes::Bytes::from_static(b"?"), std::time::Duration::from_secs(2)).await.ok() });
-        }
-        let (mut any, mut most) = (false, None);
-        while let Some(answer) = answers.join_next().await {
-            if let Some(b) = answer.ok().flatten() {
-                any = true;
-                most = most.max(b.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes));
+        let now = mycelium_core::sim_seam::mono_now_ns();
+        if most.is_none() {
+            let peers: Vec<NodeId> = ctx.peers.pin().keys().filter(|p| **p != ctx.node_id).cloned().collect();
+            for peer in peers {
+                if next.get(&peer).map_or(next.len() < ASKED, |at| *at <= now) {
+                    next.insert(peer.clone(), u64::MAX);
+                    let ctx = Arc::clone(ctx);
+                    asking.spawn(async move {
+                        let answer = super::rpc::rpc_call_ctx(&ctx, peer.clone(), RPC_KIND.into(), bytes::Bytes::from_static(b"?"), std::time::Duration::from_secs(2)).await;
+                        (peer, answer.ok())
+                    });
+                }
             }
         }
-        if any {
-            return most;
+        while let Some(answered) = asking.try_join_next() {
+            let Ok((peer, answer)) = answered else { continue };
+            match answer.as_deref().and_then(|b| <[u8; 8]>::try_from(b).ok()).map(u64::from_le_bytes) {
+                Some(seq) => {
+                    most = most.max(Some(seq));
+                    until = until.min(now.saturating_add(OTHERS_MS * 1_000_000));
+                }
+                None => drop(next.insert(peer, now.saturating_add(AGAIN_MS * 1_000_000))),
+            }
+        }
+        if let Some(seq) = most.filter(|_| now >= until || asking.is_empty()) {
+            return seq;
         }
         mycelium_core::sim_seam::sleep_ms("audit.start.peers", 50).await;
     }
 }
 
-/// Answer nodes that ask how far their own stream goes here: eight bytes, or none of it.
+/// Answer nodes that ask how far their own stream goes here: eight bytes; or that there is none of it here, or that this node does not know yet.
 pub(crate) fn serve(agent: &crate::GossipAgent) {
     let mut rx = agent.service().rpc_rx(RPC_KIND);
     let ctx = Arc::clone(&agent.service().ctx);
     tokio::spawn(async move {
         while let Some(request) = rx.recv().await {
-            let highest = super::audit::highest_seq(&ctx, request.sender());
-            let answer = highest.map_or_else(|| b"none".to_vec(), |seq| seq.to_le_bytes().to_vec());
+            let fetching = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).waiting.is_some();
+            let answer = match super::audit::highest_signed(&ctx, request.sender()) {
+                _ if fetching => LATER.to_vec(),
+                Some(seq) => seq.to_le_bytes().to_vec(),
+                None => b"none".to_vec(),
+            };
             super::rpc::rpc_respond_ctx(&ctx, &request, answer);
         }
     });

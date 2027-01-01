@@ -608,7 +608,7 @@ async fn a_restart_takes_on_nothing_a_replaced_key_signed() {
         for persisted in [true, false] {
             let (dir, port) = fresh("replaced");
             let peer_port = crate::test_util::alloc_port();
-            let peer = joined(&dir, peer_port, false, port).await;
+            let peer = joined(&dir, peer_port, true, port).await;
             let a = joined(&dir, port, persisted, peer_port).await;
             until("nothing waits", || a.task_ctx.audit_chain.lock().unwrap().waiting.is_none()).await;
             let id = a.node_id().clone();
@@ -854,6 +854,65 @@ async fn a_look_judges_what_has_changed_alone() {
     assert_eq!(read, (Ok(5), 5, 5, 0));
     assert_eq!(grown, [(1, true), (0, true), (0, false)]);
     assert!(replaced.1, "a record that was replaced is looked at");
+}
+
+/// **The key is the one of the moment the seq is taken.** A seal waits for the chain while the node's key is changed under it: its record is under the new key, for it
+/// stands above whatever the old one signed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_that_waited_through_a_change_of_keys_signs_with_the_new_one() {
+    let (dir, port) = fresh("key-in-lock");
+    let a = Arc::new(started(&dir, port, false).await);
+    let (id, tls) = (a.node_id().clone(), a.task_ctx.tls.get().unwrap());
+    let old = tls.verifying_key_bytes();
+    let material = tls.rotation_after(a.task_ctx.config.tls.as_ref().unwrap(), &id, 0).unwrap();
+    let sealing = {
+        let held = a.task_ctx.audit_chain.lock().unwrap();
+        let (b, (tx, begun)) = (Arc::clone(&a), std::sync::mpsc::channel());
+        let sealing = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            seal(&b, "waited");
+        });
+        begun.recv().unwrap();
+        // Time to come to the lock, where a seal that had read its key already would stand with the old one.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tls.activate(material).unwrap();
+        drop(held);
+        sealing
+    };
+    sealing.join().unwrap();
+    let (new, record) = (tls.verifying_key_bytes(), a.audit_stream(&id).pop().unwrap());
+    let by = super::signers(&a.task_ctx, &id).of_record(&record).map(|s| s.key);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(new != old && by == Some(new), "signed by {:?}, the new key is {:?}", by.map(|k| k[0]), new[0]);
+}
+
+/// A reading for the gateway before the first look leaves what it checked, and the look checks none of it again; one stream is read at a time.
+#[tokio::test]
+async fn what_a_caller_had_checked_is_not_checked_again() {
+    let (dir, port) = fresh("read-first");
+    let a = started(&dir, port, false).await;
+    for i in 0..5 {
+        seal(&a, &format!("t/{i}"));
+    }
+    let id = a.node_id().clone();
+    CHECKED.set(0);
+    let mut checked = vec![];
+    for _ in 0..2 {
+        assert!(a.audit_verify(&id).is_ok());
+        checked.push(CHECKED.replace(0));
+    }
+    look(&a.task_ctx);
+    checked.push(CHECKED.replace(0));
+    let judged = a.task_ctx.audit_history.lock().chains.contains_key(&id);
+    let turn = a.task_ctx.audit_history.turn().await;
+    let second = tokio::time::timeout(std::time::Duration::from_millis(50), a.task_ctx.audit_history.turn()).await;
+    drop(turn);
+    let third = a.task_ctx.audit_history.turn().await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((checked, judged), (vec![5, 0, 0], true));
+    assert!(second.is_err() && third.is_some());
 }
 
 /// **All streams taken at once are each as it reads alone**: its records, its checkpoints and its certificates, of an older key too.
