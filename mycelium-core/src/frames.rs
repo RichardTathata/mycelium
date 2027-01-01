@@ -12,7 +12,7 @@ use std::io;
 /// |---|---|
 /// | 8 | the [`Kind`]'s marker |
 /// | 4 | the record's length |
-/// | 4 | how many bytes of its **group** stand before this frame (31 bits), and in the top bit whether the record is laid out in hex ([`IN_HEX`]) |
+/// | 4 | how many bytes of its **group** stand before this frame (31 bits), and in the top bit whether the record is laid out in hex (`IN_HEX`) |
 /// | 4 | the start of the SHA-256 of those eight |
 /// | 8 | the start of the SHA-256 of the record |
 ///
