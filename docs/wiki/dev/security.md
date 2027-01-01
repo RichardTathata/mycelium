@@ -168,9 +168,9 @@ sections of this page describe signatures a later change converts. The rules a c
 - **An *origin* record states its fleet, and a reader inside a fleet does not believe it:** it compares the statement with its own
   id before it verifies (`SignedField::verified_in`). `sig::verify` alone would accept any fleet the record names.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
-- **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity`. Add the test to any new function that
-  signs bytes it is handed. **The one exception is `tls::sign_bytes`**, which most records signed today go through: its
-  callers build the message and hold the key. The signature-sites check lists each of its callers.
+- **Nothing signs bytes it is handed** (3.0, §309). What is not in the envelope, a KV write, an identity proof and a DPoP proof, is made by
+  `mycelium_core::unenveloped`, one function for each, from typed fields, with the tag put there by the function. A new function that took a message would
+  bring back what `sign_with_identity` was. The signature-sites check lists each caller of these and of `tls::sign_bytes` under them.
 - **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
   (`sim_seam::input_bytes`).
 - **A new domain** is a line of `registry!` and a line of `tests/fixtures/sig-v3/generate.py`'s own table; the test
@@ -189,8 +189,7 @@ Now: an identity proof signs `mycelium.identity/proof/1 ‖ u32 len ‖ history`
 (`helpers::identity_proof_message`). A consensus message is signed in the envelope (`sig::domain::CONSENSUS_MESSAGE`,
 `ConsensusEngine::sign_payload`), so it is bound to the fleet and the key as well; its verifier takes the signer's trusted keys as
 `CoreCtx::trusted_public_keys`, each read once and kept (`sig::KeyCache`). What is kept is a key read, never an answer per
-node: who a key speaks for is asked again for every message (`a_kept_key_follows_what_is_trusted_now`). `GossipAgent::sign_with_identity` signs what it is given, so its doc states the contract:
-the caller owns the message's domain. Tests:
+node: who a key speaks for is asked again for every message (`a_kept_key_follows_what_is_trusted_now`). Tests:
 `a_signed_consensus_answer_is_not_an_identity_proof`, `an_acceptor_answers_only_a_request_signed_as_a_consensus_message_of_its_fleet`,
 `a_bare_identity_proof_is_refused_now_the_window_is_closed`. Row F also tags **KV `SignedData`**
 (`mycelium.kv/update/1`, `framing::kv_signing_message`; no other form is read), so only role claims, audit records and revocation events are still untagged

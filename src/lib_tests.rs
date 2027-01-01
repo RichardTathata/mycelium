@@ -1916,7 +1916,7 @@ fn test_tls_identity(tag: &str, node: &NodeId) -> (Arc<crate::tls::NodeTls>, std
 /// wants the signature to be over.
 #[cfg(feature = "tls")]
 fn signed_data_over(update: GossipUpdate, signer: u64, sk: &ed25519_dalek::SigningKey, message: &[u8]) -> WireMessage {
-    let sig = crate::tls::sign_bytes(sk, message);
+    let sig = mycelium_core::sig::forge::raw(&mycelium_core::sig::SecretKey::ed25519(sk), message);
     let lo: [u8; 32] = sig[..32].try_into().unwrap();
     let hi: [u8; 32] = sig[32..].try_into().unwrap();
     WireMessage::SignedData { update, signer, signature: (lo, hi) }
@@ -12349,9 +12349,8 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// WS-F M16-A prerequisite: the public node-identity signing surface (`sign_with_identity` +
-/// `identity_public_key`) lets a public-API consumer self-certify a document under the node
-/// identity and a fetcher verify it.
+/// An application signs a document of its own under the node's identity (`sign_app`), and whoever fetches it checks it against the key
+/// the node publishes (`identity_public_key`) and the fleet's id.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn test_wsf_public_identity_signing_round_trips() {
@@ -12372,13 +12371,18 @@ async fn test_wsf_public_identity_signing_round_trips() {
     a.start().await.unwrap();
 
     let doc = b"a document's bytes";
-    let sig = a.sign_with_identity(doc).expect("tls node signs");
+    let sig = a.sign_app("document", doc).expect("tls node signs");
     let pk = a.identity_public_key().expect("tls node has a public key");
+    let verifies = |doc: &[u8]| {
+        use crate::sig::{verify_app, AppName, PublicKey, Suite};
+        let keys = [PublicKey::from_bytes(Suite::Ed25519, &pk).unwrap()];
+        verify_app(a.fleet_id().unwrap(), &AppName::new("document").unwrap(), &keys, doc, &sig).is_ok()
+    };
 
     // A fetcher verifies the self-signed document against the published key.
-    assert!(crate::tls::verify_bytes(&pk, doc, &sig), "self-signed document verifies");
+    assert!(verifies(doc), "self-signed document verifies");
     // Tampered document → verification fails.
-    assert!(!crate::tls::verify_bytes(&pk, b"tampered", &sig), "tampered document rejected");
+    assert!(!verifies(b"tampered"), "tampered document rejected");
     // The published key matches the gossiped identity (sys/identity/{self}).
     let id_key = format!("sys/identity/{}", a.node_id());
     let mut idb = None;
@@ -12393,11 +12397,11 @@ async fn test_wsf_public_identity_signing_round_trips() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// The two signing doors of a node beside each other: what `sign_app` makes verifies as that application's record and
-/// nothing else, and `sign_with_identity` refuses to sign the bytes of the signing envelope, of any version.
+/// What `sign_app` makes verifies as that application's record and nothing else, also where the application hands over the whole signed bytes
+/// of a record of the library's.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_envelopes_bytes() {
+async fn an_application_signs_under_its_own_name_alone() {
     use crate::sig::{self, domain, forge, AppName, FleetId, PublicKey, Refusal, Suite};
     use crate::SignAppError;
 
@@ -12440,20 +12444,11 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
         assert_eq!(a.sign_app(bad, b"x"), Err(SignAppError::Name), "{bad:?}");
     }
 
-    // A whole role claim in the new form, naming this node's key, handed to the function that signs what it is given.
+    // A whole role claim in the new form, naming this node's key, handed over as an application's payload.
     let any = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[3; 32]));
     let message = forge::Forged { suite: 1, domain: "identity/role", scope_kind: 1, scope_id: *fleet.as_bytes(), key_id: Some(*keys[0].id().as_bytes()), payload: b"admin" }.signed_bytes(&any);
-    let mut hint = [0; 8];
-    hint.copy_from_slice(&keys[0].id().as_bytes()[..8]);
-    if let Some(raw) = a.sign_with_identity(&message) {
-        let accepted = sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"admin", &forge::carry(Suite::Ed25519, hint, &raw));
-        panic!("signed; and read as a role claim: {accepted:?}");
-    }
-    assert_eq!(a.sign_with_identity(b"mycelium/sig/v4\0"), None, "a later version's bytes too");
-    assert_eq!(a.sign_with_identity(b"mycelium/sig/"), None);
-    for allowed in [&b"mycelium/sig"[..], b"a document", b"", b" mycelium/sig/v3"] {
-        assert!(a.sign_with_identity(allowed).is_some(), "{allowed:?}");
-    }
+    let as_data = a.sign_app("orders", &message).unwrap();
+    assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"admin", &as_data), Err(Refusal::Signature));
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
@@ -17350,7 +17345,7 @@ async fn an_acceptor_answers_only_a_request_signed_as_a_consensus_message_of_its
 
     type Sign<'a> = Box<dyn Fn(&[u8]) -> sig::Signature + 'a>;
     let hint: [u8; 8] = key.public().id().as_bytes()[..8].try_into().unwrap();
-    let by_hand = |msg: &[u8]| forge::carry(Suite::Ed25519, hint, &crate::tls::sign_bytes(&raw_key, msg));
+    let by_hand = |msg: &[u8]| forge::carry(Suite::Ed25519, hint, &forge::raw(&key, msg));
     let cases: [(&str, Sign); 5] = [
         ("bare", Box::new(|b| by_hand(b))),
         ("2.x's tag", Box::new(|b| by_hand(&[b"mycelium.consensus/msg/1".as_slice(), &(b.len() as u32).to_le_bytes(), b].concat()))),

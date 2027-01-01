@@ -56,7 +56,7 @@ PROVISIONAL = '--cfg mycelium_unstable_provisional_oids'
 Sites = Counter  # (path, what) -> count
 
 # A Rust project outside the workspace and `templates/` is not linted, so it may not hold any of these words.
-UNLINTED_WORDS = re.compile(r'ed25519|aws[_-]lc[_-]rs|\bring\s*(?:::|=)|jsonwebtoken|\bp256\b|\bsign_bytes\b|\bverify_bytes\b|\bsign_with_identity\b')
+UNLINTED_WORDS = re.compile(r'ed25519|aws[_-]lc[_-]rs|\bring\s*(?:::|=)|jsonwebtoken|\bp256\b|\bsign_bytes\b|\bverify_bytes\b')
 
 
 def tracked(root: Path, *patterns: str) -> list[str]:

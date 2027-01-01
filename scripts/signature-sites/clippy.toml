@@ -103,5 +103,9 @@ disallowed-methods = [
     "mycelium_core::tls::verify_bytes",
     { path = "mycelium_core::sig::forge::raw", allow-invalid = true },  # tests' own: behind `test-support`
     { path = "mycelium_core::sig::forge::Forged::sign", allow-invalid = true },
-    "mycelium::GossipAgent::sign_with_identity",
+    # The three records that are not in the envelope: no new one, and nobody else's
+    "mycelium_core::unenveloped::sign_kv_update",
+    "mycelium_core::unenveloped::sign_identity_history",
+    "mycelium_core::unenveloped::identity_history_is_by",
+    "mycelium_core::unenveloped::sign_dpop_proof",
 ]

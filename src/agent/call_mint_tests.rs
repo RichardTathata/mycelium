@@ -614,7 +614,7 @@ async fn a_window_and_a_use_record_of_another_fleet_are_not_this_nodes() {
     let window = |fleet| window_record(&key, fleet, &n.gateway(), &term, ends);
     let read = |bytes: &[u8]| call_issuer::verified_window(ctx, &win, bytes).is_some();
     let mut old: serde_json::Value = serde_json::from_slice(&window(here)).unwrap();
-    old["sig"] = base64::engine::general_purpose::STANDARD.encode(mycelium_core::tls::sign_bytes(&key, b"any")).into();
+    old["sig"] = base64::engine::general_purpose::STANDARD.encode(sig::forge::raw(&sig::SecretKey::ed25519(&key), b"any")).into();
     let of_another_gateway = window_record(&key, here, "node:127.0.0.1:1", &term, ends);
     let windows = [read(&window(here)), read(&window(elsewhere)), read(&serde_json::to_vec(&old).unwrap()), read(&of_another_gateway)];
     super::state_machine::write_owned_kv(ctx, &win, window(elsewhere));
