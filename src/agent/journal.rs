@@ -129,7 +129,7 @@ pub enum JournalError {
     /// The acknowledgement never arrived. The record's fate is genuinely unknown: it may be on
     /// disk. Never reported as a failure, which would claim knowledge nobody has.
     DeliveryUnknown,
-    /// The journal's writer task is gone.
+    /// The journal's writer task is gone, or the node that opened the journal has shut down and given its file back.
     Closed,
 }
 
@@ -141,7 +141,7 @@ impl std::fmt::Display for JournalError {
             JournalError::DeliveryUnknown => {
                 write!(f, "the journal did not acknowledge in time; the record's fate is unknown")
             }
-            JournalError::Closed => write!(f, "the journal's writer is gone"),
+            JournalError::Closed => write!(f, "the journal is closed: its writer is gone, or its node was shut down"),
         }
     }
 }
@@ -226,7 +226,7 @@ impl HeldBy {
 }
 
 /// A share in a journal's ownership ([`Journal::lock`]).
-type Owned = Arc<OwnershipLock>;
+pub(crate) type Owned = Arc<OwnershipLock>;
 
 /// The writer's answer to one append: its sequence number, or why it is not on disk.
 type Appending = Result<(u64, LocalDurability), String>;
@@ -318,7 +318,9 @@ pub struct Journal {
     /// The exclusive OS lock on `<path>.lock`, held for this handle's lifetime **and by every message its writer has not
     /// finished with**: a write still at the disk when the handle goes keeps the file owned until it is done, so no
     /// second owner scans and truncates under it. `None` only for the test-only handles that own no file.
-    lock:   Option<Owned>,
+    /// Lock-order row 104: a leaf, held for a clone or a take. Empty once [`close`](Self::close) gave the file back: no message is
+    /// handed to the writer without a share in it.
+    lock:   Option<std::sync::Mutex<Option<Owned>>>,
     /// The appends that waited long for their acknowledgement, and those that stopped waiting (#1160).
     waits:  WaitLog,
     /// How long an append waits for its acknowledgement, in milliseconds ([`ACK_TIMEOUT`] unless set).
@@ -488,7 +490,7 @@ impl Journal {
         });
 
         let truncated_at_open = (recovered.valid_end < recovered.file_len).then(|| Cut { at: recovered.valid_end, bytes: recovered.file_len - recovered.valid_end, records: recovered.records });
-        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk, which, not_the_disk: Default::default(), truncated_at_open, cut_told: Default::default() }))
+        Ok(Arc::new(Self { tx, stream, path, lock: Some(std::sync::Mutex::new(Some(Arc::new(lock)))), waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk, which, not_the_disk: Default::default(), truncated_at_open, cut_told: Default::default() }))
     }
 
     /// Where the journal lives.
@@ -528,6 +530,7 @@ impl Journal {
     }
 
     fn hand_over(&self, bytes: Vec<u8>, room: bool) -> Result<([u8; 32], AppendAck), JournalError> {
+        let owner = self.share()?;
         let content_hash: [u8; 32] = Sha256::digest(&bytes).into();
         let (ack_tx, ack_rx) = oneshot::channel();
 
@@ -539,7 +542,7 @@ impl Journal {
         match mycelium_core::sim_seam::chan_try_send_within(
             self.stream,
             &self.tx,
-            Msg::Append { bytes, ack: ack_tx, owner: self.lock.clone() },
+            Msg::Append { bytes, ack: ack_tx, owner },
             room,
         ) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
@@ -571,8 +574,9 @@ impl Journal {
     /// journal (`grant_spent`, identity-and-lifecycle I7-S), both folded as sets.
     #[cfg_attr(not(feature = "tls"), allow(dead_code))] // both callers, the identity ledger and the decision memory, are under `tls`
     pub(crate) async fn rewrite(&self, keep: KeepRecord) -> Result<RewriteOutcome, JournalError> {
+        let owner = self.share()?;
         let (ack_tx, mut ack_rx) = oneshot::channel();
-        match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx, owner: self.lock.clone() }) {
+        match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx, owner }) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
@@ -653,7 +657,24 @@ impl Journal {
 
     /// Whether a message handed to the writer is not finished with: the file stays owned until it is.
     pub(crate) fn writing(&self) -> bool {
-        self.lock.as_ref().is_some_and(|l| Arc::strong_count(l) > 1)
+        self.lock.as_ref().is_some_and(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|l| Arc::strong_count(l) > 1))
+    }
+
+    /// A message's share in the ownership; `None` for a test's journal that owns no file. Taken before the message is handed over, so
+    /// a [`close`](Self::close) at the same moment either refuses the message or waits for it.
+    fn share(&self) -> Result<Option<Owned>, JournalError> {
+        match &self.lock {
+            None => Ok(None),
+            Some(lock) => lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().map(Some).ok_or(JournalError::Closed),
+        }
+    }
+
+    /// **Give the file back, whoever still has this handle:** every later append is refused as [`Closed`](JournalError::Closed), and
+    /// what was handed over before is still written and answered. The file is free once the share that this returns is the last one and
+    /// is dropped. Wait for that with the share in hand: a count that has come to nothing says so before the lock is let go.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn close(&self) -> Option<Owned> {
+        self.lock.as_ref().and_then(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take())
     }
 }
 

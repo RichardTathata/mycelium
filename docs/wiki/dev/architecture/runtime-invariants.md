@@ -1288,7 +1288,8 @@ in it**, so that a start can tell the last group, which a power loss can leave w
 (`torn_tail_or_damage`): the first is cut, the second refused. The search for a later group takes for a frame only what begins with the marker, which
 `frame_in_group` lets stand nowhere else, whoever chose the record. How large a group was is not recorded for a replay, because it
 decides neither a number nor an answer. And **each message carries a share of the ownership lock**, let go before its answer: a write still at the
-disk when the handle goes keeps the file owned, and a caller that has its answer and drops the handle finds it free. **One journal is compacted** (2026-11-17, I2's PR 2b-1): the identity
+disk when the handle goes keeps the file owned, and a caller that has its answer and drops the handle finds it free. A shutdown closes every
+journal the node opened itself (`Journal::close` where a handle can be kept), and leaves one the application attached. **One journal is compacted** (2026-11-17, I2's PR 2b-1): the identity
 journal, whose consumer folds it as a set. `Journal::rewrite` writes the records its caller keeps to
 `<journal>.compact`, syncs that file, renames it over the journal and syncs the directory — bytes durable before
 the name, the rename made durable — with the choice made **inside the writer**, so it sees every acknowledged append
