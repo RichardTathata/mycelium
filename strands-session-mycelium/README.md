@@ -33,6 +33,9 @@ with GHSA-qx49-fqc8-xw99 and four other advisories; 1.65.0 allows `mcp<2.4`, and
 Because 1.65.0's range still admits a vulnerable `mcp`, the package also requires `mcp>=2.2.0`, so an
 install upgrades an older one it finds.
 
+On your own machine the node needs nothing more. Beyond it, and in a container, a node starts only with a certificate and an address of
+its own ([where the node runs](../mycelium-py/README.md#where-the-node-runs)).
+
 ## Reaching the gateway
 
 `MyceliumSessionManager(session_id, *, agent=None, host="127.0.0.1", port=7946, token=None,
