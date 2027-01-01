@@ -34,8 +34,15 @@ curl -X POST http://node:8080/gateway/govern/membership \
   -d '{"group":"rush-pool","min":2,"max":3}'
 ```
 
-- The intent gossips to every node and **evaporates** after its TTL — re-POST to
-  keep it in force; stop and the group reverts to emergent (un-bounded) membership.
+- The intent gossips to every node and **evaporates five minutes after it was last
+  published**. Nothing renews it by itself: POST the same body again, every minute or
+  two, through any gateway (`govern:write`), from a scheduled job that does not stand
+  or fall with one operator. In code, call `publish_membership_intent` again.
+- **Once the band has evaporated, every node that matches the group's filter joins it,
+  with no upper bound.** The group's definition does not evaporate, so the group goes on
+  as an emergent one, and the governors do nothing. Where more members than `max` would
+  do harm, alert on the renewal job, not only on the count. Publishing the band again
+  brings the group back into it.
 - Nodes **self-elect** probabilistically (idle nodes join first; busy nodes shed
   first), so the count converges without a thundering herd and without a
   coordinator picking who.
@@ -134,6 +141,7 @@ deny-by-default) and audited (WS2). Issue a token with those scopes — see
 There is no autoscaler process to run or keep alive. The intent is a row in the
 gossip KV store; the governors are loops on the nodes themselves. Kill the
 operator, the management API, even most of the cluster — the survivors keep
-reconciling toward the last intent until it evaporates. The litmus: *if
+reconciling toward the last intent until it evaporates, five minutes after it was last
+published; from then on the group has no upper bound. The litmus: *if
 management vanishes, does the cluster keep working?* — demonstrated by killing the
 operator in the `elastic_intent` demo.
