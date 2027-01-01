@@ -13831,7 +13831,8 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 - **A log is bound to its space, not to its fleet.** A folder that is copied to another fleet's node, under the same space, is opened there: a space is often made
   before its node knows its fleet. The node logs its fleet when the store starts (`it runs in this fleet`).
 - A primary that starts again takes in what its mirrors hold before it opens. A configured primary that finds another serving mirrors that one.
-- An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused.
+- An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused. Where another worker holds the
+  item at that moment both did the work: the first finish counts, and the second is answered `NotFound` (HTTP 404).
 - After a change of the primary a lane is in the order of the items' first `put`.
 - An item too large for a message is refused also where the space has no mirror.
 - `{ns}.primary`, `{ns}.secondary` and `{ns}.candidate` are no longer advertised. Each store advertises `tuple/{ns}.{life}.store`, with its `state`. To find the

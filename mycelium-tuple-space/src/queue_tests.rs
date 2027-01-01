@@ -198,6 +198,12 @@ async fn a_lease_that_ends_queues_the_item_again() {
     tokio::time::sleep(SOON).await;
     assert_eq!(s.queues.lapse(&s.store), [b]);
     assert_eq!(waits.await.unwrap().ok().unwrap().0, b);
+
+    // two had it: the first to finish counts, and the other is told so
+    s.ack(b);
+    for second in [s.queues.ack(&s.store, b).err(), s.on("s", "t", b, None).err()] {
+        assert!(matches!(second, Some(Miss::Error(TupleError::NotFound))));
+    }
 }
 
 #[tokio::test]

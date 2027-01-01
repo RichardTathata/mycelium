@@ -767,7 +767,8 @@ impl TupleSpace {
     /// it in both stages or in neither. It keeps its id, one hop up; that is returned. Preferred over
     /// separate `put` + `ack` for every mid-pipeline transition.
     ///
-    /// Also taken from a worker whose time was up, as long as nobody else has finished the item.
+    /// Also taken from a worker whose time was up, as long as nobody else has finished the item. If another holds it at that moment both did
+    /// the work: the first finish counts, and the second gets [`NotFound`](TupleError::NotFound).
     pub async fn complete(
         &self,
         id: ItemRef,
