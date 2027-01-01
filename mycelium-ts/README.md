@@ -368,9 +368,8 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 `mailbox/`, … — is refused: `set`, `delete`, `setWithMinAcks` and `consistentSet` throw
 `ProtectedKeyError`, whose message names the route that writes it ([Errors](#errors)).
 
-**Reads are application keys only as well (0.2.10; the gateway's kv:read decision,
-[deprecations §99](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)).** `get`, `consistentGet` and `scanPrefix` throw it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
-`GET /gateway/grants/pending` for grants. Before 0.2.10 these verbs returned an owned key's value.
+**Reads are application keys only as well ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** `get`, `consistentGet` and `scanPrefix` throw it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
+`GET /gateway/grants/pending` for grants.
 
 #### `setWithMinAcks(key, value, minAcks, options?) → Promise<number>`
 
@@ -490,9 +489,7 @@ res.localDurability;  // "on_disk" · "not_configured": that node promises nothi
 ```
 
 `consistentSet` and `crossGroupPropose` resolve to a `CommitResult`. The commit is cluster-wide either
-way: `localDurability` is the *gateway node's* disk, the same receipt the Rust API reports. The `persisted` field is
-gone ([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)): TypeScript names each use of it, and in plain
-JavaScript a leftover `res.persisted` reads `undefined`, so search for it.
+way: `localDurability` is the *gateway node's* disk, the same receipt the Rust API reports.
 
 Of two concurrent writes of different values to one key, at most one succeeds; the other throws
 `SupersededError` (409 `superseded`, 0.2.4 — a plain `Error` before) or times out (504, a `TimeoutError`),
@@ -500,12 +497,11 @@ and a timeout does not mean its value lost — read the key (substrate ≥ 2.30.
 `distributedLock` and `electLeader` throw `SupersededError` the same way; a 409 `topology_unsatisfied` stays
 a plain `Error`.
 
-**`crossGroupPropose` proposes on application slots only (0.2.10; the gateway's `deprecations.md` §102).** A
+**`crossGroupPropose` proposes on application slots only ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),
 `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/` —
 throws `ProtectedSlotError` ([Errors](#errors)) before anything is proposed; its message names the route to use
-(`distributedLock`, `electLeader` and `consistentSet` for the last three). Against an older gateway the proposal
-was made.
+(`distributedLock`, `electLeader` and `consistentSet` for the last three).
 
 #### `distributedLock(name, options?) → Promise<LockGuard>`
 
@@ -568,12 +564,11 @@ Tombstones all entries with `hlc < beforeHlc`. `beforeHlc` is sent as an exact J
 A stream under `cn/`, `wiki/` or `reason/` belongs to a component (the commitment net, a wiki,
 `mycelium-reason`): `append` and `compactLog` throw `ProtectedStreamError` for it ([Errors](#errors)).
 
-**Reads are application streams only as well (0.2.10; the gateway's `deprecations.md` §101).** The gateway no
-longer reads a component's stream through the log routes: `scanLog`, `subscribeLog` and `subscribeLogGroup` throw
+**Reads are application streams only as well ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** The gateway does
+not read a component's stream through the log routes: `scanLog`, `subscribeLog` and `subscribeLogGroup` throw
 `ProtectedStreamError`, the two subscriptions before yielding anything. A trace is read through
 `GET /gateway/reason/trace/{run_id}` (`llm:read`); a commitment's records and a wiki's proposals are read in
-process, by the application that embeds the component. Against an older gateway these verbs returned an owned
-stream's entries.
+process, by the application that embeds the component.
 
 #### `subscribeLog(stream, options?) → AsyncGenerator<LogEntry>`
 
@@ -676,8 +671,8 @@ A service with a client certificate (`mycelium tls issue --client <name> --issue
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`. **A signer signs for one
 fleet**: `ClientSigner.fromClientFile(key, text)` reads the principal and the fleet's id from the `client-<issuer>-<name>.json` that
 `tls issue` writes beside the key, and `new ClientSigner(key, principal, fleetId)` takes them as they are. Never ask a gateway for
-the id: it could name another fleet. Against a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused
-`request_malformed` ([upgrade note](../docs/guide/deprecations.md)).
+the id: it could name another fleet. What is signed for no fleet is refused
+`request_malformed`.
 `new McpClient(url, { signer }).callTool(name, args)` sends a `tools/call` to `/mcp` with `params._meta.cs`/`cn`;
 `new A2aClient(url, { signer })` signs every `send` and `stream`. A tool that needs a grant is called under one the
 service holds:
@@ -875,7 +870,7 @@ is such an error (`400` or `413`), and the node's text names the limit.
 
 | Error | Gateway answer | Thrown by | Fields |
 |---|---|---|---|
-| `ProtectedKindError` | `403 protected_kind` — `mcp.invoke`, `skill.invoke`, `llm.invoke` (and operator-listed kinds) on a raw mesh route; from the next mycelium MINOR (after v2.40.1) also the substrate's own kinds (`consensus.*`, `sys.*`) at every door that takes a kind, the reply kinds `rpc.result` / `bulk.result` when sent, and a hosted capability's `cap.invoke/…` ([deprecations §103](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)) — `onSignal` and `mailbox` throw it from 0.2.10 (they threw a generic SSE failure); also `invoke.bulk`, and a hosted capability's `cap.invoke/…` on the send verbs and `mailbox` (call a component as a tool through `/mcp`). Stub-tested, not in the live suite | `rpcCall`, `scatterGather`, `emit`, `deliverEvent`, `emitSharded`, `emitReliable`, `rpcServe`, `onSignal`, `mailbox` | `kind` |
+| `ProtectedKindError` | `403 protected_kind` — `mcp.invoke`, `skill.invoke`, `llm.invoke` (and operator-listed kinds) on a raw mesh route; also the substrate's own kinds (`consensus.*`, `sys.*`) at every door that takes a kind, the reply kinds `rpc.result` / `bulk.result` when sent, and a hosted capability's `cap.invoke/…` ([what a scope admits](../docs/operations/rbac.md#2-scope-vocabulary-gateway-acls)); also `invoke.bulk`, and a hosted capability's `cap.invoke/…` on the send verbs and `mailbox` (call a component as a tool through `/mcp`). Stub-tested, not in the live suite | `rpcCall`, `scatterGather`, `emit`, `deliverEvent`, `emitSharded`, `emitReliable`, `rpcServe`, `onSignal`, `mailbox` | `kind` |
 | `ProtectedKeyError` (0.2.2; reads since 0.2.10) | `403 protected_key` — a key in a namespace the substrate or a companion owns | `set`, `delete`, `setWithMinAcks`, `consistentSet`; `get`, `consistentGet`, `scanPrefix`, `keys` (a prefix inside a hidden namespace) | `key`, `status` |
 | `ProtectedStreamError` (0.2.2; reads since 0.2.10) | `403 protected_stream` — a log stream under `cn/`, `wiki/`, `reason/` | `append`, `compactLog`; `scanLog`, `subscribeLog`, `subscribeLogGroup` (thrown before any entry) | `stream`, `status` |
 | `ProtectedSlotError` (0.2.10) | `403 protected_slot` — a consensus slot in a family a component or one of the substrate's own verbs proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`) | `crossGroupPropose` (thrown before anything is proposed) | `slot`, `status` |

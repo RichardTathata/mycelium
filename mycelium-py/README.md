@@ -248,9 +248,8 @@ A service with a client certificate (`mycelium tls issue --client <name> --issue
 `POST /gateway/identity/client-cert`) signs every call with its key: give the clients its `ClientSigner`
 (`pip install 'mycelium-py[sign]'`). **A signer signs for one fleet**: `from_client_file` reads the principal and the fleet's id from the
 `client-<issuer>-<name>.json` that `tls issue` writes beside the key, and `ClientSigner(key, principal, fleet_id)` takes them as
-they are. Never ask a gateway for the id: it could name another fleet. Against
-a 3.0 gateway use 1.0 or later: what an earlier one signs names no fleet and is refused `request_malformed`
-([upgrade note](../docs/guide/deprecations.md)). `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
+they are. Never ask a gateway for the id: it could name another fleet. What is
+signed for no fleet is refused `request_malformed`. `McpClient(url, signer=…).call_tool(name, arguments)` sends a `tools/call` to
 `/mcp` with `params._meta.cs`/`cn`; `A2aClient(url, signer=…)` signs every `send` and `stream`. A tool that needs a
 grant is called under one the service holds:
 
@@ -317,14 +316,14 @@ raises `httpx.HTTPStatusError` — a companion's kind (`blackboard.*`, `tuple.*`
 on the signal streams from mycelium v2.39.0 (`mycelium-py` 0.2.14) — and a protected kind raises `ProtectedKindError`. Earlier
 versions surfaced any `403` there as httpx-sse's content-type `SSEError`. `mailbox` checks the same way from 0.2.16.
 
-From the next mycelium MINOR (after v2.40.1) the gateway also answers `403 protected_kind` — `ProtectedKindError` here —
+The gateway also answers `403 protected_kind` — `ProtectedKindError` here —
 for **the substrate's own kinds** at every door that takes a kind (`on_signal`, `mailbox`, `rpc_serve`, `emit`,
 `rpc_call`, `deliver_event`, …): `consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`,
 `sys.explain`, `sys.replica-sync.v1`, `invoke.bulk` and anything starting `consensus.` or `sys.`; for the reply
 kinds `rpc.result` and `bulk.result` when sent (answer a served request with `rpc_respond`); and, on `on_signal`,
 `mailbox` and the send verbs, for a hosted capability's `cap.invoke/…` (call a component as a tool through
 `McpClient`). Name your own kinds outside those prefixes. These cases are stub-tested here, not in the live suite
-([deprecations §103](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)).
+([what a scope admits](../docs/operations/rbac.md#2-scope-vocabulary-gateway-acls)).
 
 ### The causal fields (0.2.13)
 
@@ -468,9 +467,8 @@ A key in a namespace the substrate or a companion owns — `sys/`, `grp/`, `cap/
 `mailbox/`, … — is refused: `set`, `delete`, `set_with_min_acks` and `consistent_set` raise
 `ProtectedKeyError`, whose message names the route that writes it ([Errors](#errors)).
 
-**Reads are application keys only as well (0.2.16; the gateway's kv:read decision,
-[deprecations §99](https://github.com/RichardTathata/mycelium/blob/main/docs/guide/deprecations.md)).** `get`, `consistent_get` and `scan_prefix` raise it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
-`GET /gateway/grants/pending` for grants. Before 0.2.16 these verbs returned an owned key's value.
+**Reads are application keys only as well ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** `get`, `consistent_get` and `scan_prefix` raise it too, and `keys` for a prefix inside a namespace whose names the gateway hides (`grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`, `sys/client-cert/`, `mandate/`, `rights/`, `sched/`, `call/`); `keys` otherwise lists names without those, and without a component's log streams' (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`; a prefix inside one raises it too). The message names the route that reads the namespace — `GET /gateway/audit` for the audit trail,
+`GET /gateway/grants/pending` for grants.
 
 #### `set_with_min_acks(key, value, min_acks, *, timeout_secs=5.0) → int`
 
@@ -620,15 +618,13 @@ res.local_durability   # "on_disk" · "not_configured": that node promises nothi
 `consistent_set` and `cross_group_propose` return a `CommitResult`. The commit is cluster-wide either
 way: `local_durability` is the *gateway node's* disk, the same receipt the Rust API reports. The result has no
 truth value — `if res:` raises `TypeError` — because "committed", "on disk" and "nothing was promised" are three
-questions. The `persisted` field is gone
-([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)).
+questions.
 
-**`cross_group_propose` proposes on application slots only (0.2.16; the gateway's `deprecations.md` §102).** A
+**`cross_group_propose` proposes on application slots only ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),
 `clog/` (a consumer group's claim), `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/` —
 raises `ProtectedSlotError` ([Errors](#errors)) before anything is proposed; its message names the route to use
-(`distributed_lock`, `elect_leader` and `consistent_set` for the last three). Against an older gateway the
-proposal was made.
+(`distributed_lock`, `elect_leader` and `consistent_set` for the last three).
 
 #### `distributed_lock(name, *, ttl_secs=30) → LockGuard`
 
@@ -689,12 +685,11 @@ hlc = agent.append("events", b"order-placed")
 
 Range scan over a log stream. Returns `LogEntry(hlc, value)` objects sorted by HLC.
 
-**Application streams only (0.2.16; the gateway's `deprecations.md` §101).** A stream under `cn/`, `wiki/` or
-`reason/` belongs to a component, and the gateway no longer reads it through the log routes: `scan_log`,
+**Application streams only ([the gateway's rules](../docs/features/http-gateway.md#what-it-guarantees-and-what-it-does-not)).** A stream under `cn/`, `wiki/` or
+`reason/` belongs to a component, and the gateway does not read it through the log routes: `scan_log`,
 `subscribe_log` and `subscribe_log_group` raise `ProtectedStreamError` ([Errors](#errors)), the two subscriptions
 before yielding anything. Read a trace with `ReasonClient.trace(run_id)`; a commitment's records and a wiki's
-proposals are read in process, by the application that embeds the component. Against an older gateway these verbs
-returned an owned stream's entries.
+proposals are read in process, by the application that embeds the component.
 
 ```python
 entries = agent.scan_log("events")                   # full log
