@@ -164,7 +164,7 @@ async fn main() {
     let counts = explain_json(&trace, None, Some("seeds/calendar"))["counts"].clone();
     assert!(counts["unattributable"].as_u64().unwrap() > 0, "how many copies there are is what others have told it");
     // ANCHOR_END: told
-    let said = text.lines().find(|l| l.contains("provenance_rejected")).unwrap();
+    let said = text.lines().find(|l| l.contains("prov.presence_floor → refusal provenance_rejected")).unwrap();
     println!("3. in words:{}", said.trim_start_matches(' ').split_once(" · ").map(|(_, s)| format!(" {s}")).unwrap());
 
     // ── 4. Mend the unit file ──
