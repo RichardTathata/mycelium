@@ -1,0 +1,43 @@
+{
+  "schema": "mycelium.authority/1",
+  "command": "sign-again",
+  "authority": "${NEXT}",
+  "records": [
+    {
+      "says": "capability_policy",
+      "capability": "grid/forecast",
+      "required_roles": [
+        "forecaster"
+      ],
+      "reason": "agreed",
+      "issued_at_ms": "<ms>",
+      "authority": "${NEXT}",
+      "can_be_undone": true,
+      "file": "${OUT}/again/001-policy.txt"
+    },
+    {
+      "says": "member_removed",
+      "node": "10.0.0.8:7000",
+      "keys": [
+        "${KEY}"
+      ],
+      "reason": "its disk was sold",
+      "issued_at_ms": "<ms>",
+      "authority": "${NEXT}",
+      "can_be_undone": false,
+      "file": "${OUT}/again/002-removal.txt"
+    },
+    {
+      "says": "member_removed",
+      "node": "10.0.0.9:7000",
+      "keys": [
+        "${KEY}"
+      ],
+      "reason": "its disk was sold",
+      "issued_at_ms": "<ms>",
+      "authority": "${NEXT}",
+      "can_be_undone": false,
+      "file": "${OUT}/again/003-removal.txt"
+    }
+  ]
+}

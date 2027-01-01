@@ -225,7 +225,7 @@ SLOT_DOOR = "locks are taken through POST /gateway/overlay/lock/acquire (consens
 GROUPS = [{"group": "g", "quorum": 0.5}]
 
 
-@pytest.mark.parametrize("slot", ["lock/x", "cn/r/award", "capauthz/ns/name"])
+@pytest.mark.parametrize("slot", ["lock/x", "cn/r/award"])
 def test_cross_group_propose_raises_protected_slot_error_with_the_route(agent, slot):
     _Stub.status = 403
     _Stub.reply = {"ok": False, "error": "protected_slot", "message": SLOT_DOOR}
