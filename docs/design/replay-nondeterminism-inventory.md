@@ -590,7 +590,10 @@ diverge by name; on a node by `a_recorded_answer_to_a_cancel_replays` and `a_rec
 **A loop that must stop at a bound** (`within`): a log group's consumer (`clog/term`, `clog/lease`, `clog/renew`) queues nothing once its lease
 has ended, though an entry is ready. In a replay the other side is polled until the bound's place has come, so its recorded waits and
 readings replay; every wait of that loop is recorded for this (`clog/idle`, `clog/converge`, `clog/stand-by`). Pinned by
-`a_loop_within_its_bounds_stops_at_the_first_and_replays` and `recorded_log_group_consumers_replay`.
+`a_loop_within_its_bounds_stops_at_the_first_and_replays` and `a_recorded_log_group_consumer_replays`. **Two consumers at one recorded
+node** still diverge now and then: the one polls every 100 ms while the other proposes, and a proposal's messages between the tasks of a
+node make readings that no replay holds back to their place behind a timer. The first wait of the caller-context marker, until a peer is
+there, is recorded since this too (`caller-context-marker-grace`).
 
 **Limits.** `n` is the order in which one site's bounds were made: two of one site made in the other order in the replay take each
 other's outcomes, **and nothing says so**. A replay that takes a bound's running out does not poll the other side, so a `Deadline` or a

@@ -1488,11 +1488,14 @@ impl GossipAgent {
                 // The task set is drained at shutdown: a node that stops before any peer connects
                 // must not hold shutdown for the grace period (tuple-space
                 // `shutdown_with_parked_take_waiter_is_prompt` caught exactly that).
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                while ctx.peers.pin().is_empty() && tokio::time::Instant::now() < deadline {
-                    tokio::select! {
+                // Steps of a recorded grid, as the tally heartbeat's: what follows reads the clock, so where the wait ends has a place in a
+                // recording.
+                let mut grace = mycelium_core::sim_seam::sleep_grid_ms("caller-context-marker-grace", 200);
+                for _ in 0..25 {
+                    if !ctx.peers.pin().is_empty() { break; }
+                    tokio::select! { biased;
                         _ = srx.wait_for(|v| *v) => return,
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        _ = grace.step() => {}
                     }
                 }
                 if *srx.borrow() { return; }
