@@ -473,8 +473,13 @@ handler returns. No built-in protected kind's consumer depends on arrival order 
 `skill.invoke`, `llm.invoke` each answer per request); an operator-listed kind that does should not be put under an
 exact fleet limit.
 
+*Trying again.* The two refusals ask for different waits. `Deny` says that every seat is held: wait for the window, or what is left of it.
+`Indeterminate` with *no quorum decided seat …* may mean only that other calls claimed at the same moment. Wait a **random** time, up to
+2 s before the second try, and up to twice as long before each one after it. Calls that were refused together and try again at once
+meet again. If it lasts, the electorate has no quorum, and waiting does not help.
+
 *A seat admits once a window.* A seat's lease is fixed when the claim is proposed, and the call is admitted after the
-round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 19 225 ms. That covers
+round. So the lease is the window **plus a margin, the longest a claim is allowed to take**: 21 225 ms. That covers
 four ballots that each wait out both 2 s phases, 2 s of standing back for other calls that claim the same seat, the
 convergence poll, and a 2 s allowance for the claim's local work.
 That allowance is not a timeout; nothing stops local work that runs past it. A seat whose remaining lease is less than
