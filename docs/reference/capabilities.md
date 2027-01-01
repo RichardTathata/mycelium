@@ -95,8 +95,8 @@ example shows it on its own.
 |---|---|---|
 | <a id="ga1"></a>Deciding on an action: permit, deny, or not established | [Authorising actions (the action evaluator)](../features/action-authorisation.md) | [`procurement_authority`](../examples/procurement-authority.md), [`two_doors`](../examples/two-doors.md) |
 | <a id="ga2"></a>Rules and mandates from the declaration | [Authority from the declaration](../features/declared-authority.md) | — |
-| <a id="ga3"></a>Checking again where the work runs | [Provider enforcement](../features/provider-enforcement.md) | [`authority_drain`](../../examples/README.md#the-capability-matrix) |
-| <a id="ga4"></a>Mandates, and authority that ends | [Mandates and authority drain](../features/mandates.md) | [`authority_drain`](../../examples/README.md#the-capability-matrix), [`curator_handover`](../examples/curator-handover.md) |
+| <a id="ga3"></a>Checking again where the work runs | [Provider enforcement](../features/provider-enforcement.md) | [`authority_drain`](../examples/authority-drain.md) |
+| <a id="ga4"></a>Mandates, and authority that ends | [Mandates and authority drain](../features/mandates.md) | [`authority_drain`](../examples/authority-drain.md), [`curator_handover`](../examples/curator-handover.md) |
 | <a id="ga5"></a>Only those with a known history are eligible | — | [`strict_eligibility`](../examples/strict-eligibility.md) |
 | <a id="ga6"></a>Grants: a person approves, and silence refuses | [Grants](../features/grants.md) | — |
 | <a id="ga7"></a>The evidence journal | [Evidence journal](../features/evidence-journal.md) | [`procurement_authority`](../examples/procurement-authority.md) |
@@ -110,7 +110,7 @@ example shows it on its own.
 | <a id="ga15"></a>Saying what an action changes outside, and how to find out | [The side-effect contract](../features/side-effects.md) | [`counting_destination`](../../examples/README.md#the-capability-matrix) |
 | <a id="ga16"></a>Repeating only what failed | [Selective recovery](../features/selective-recovery.md) | — |
 | <a id="ga17"></a>Turning work away before the queue is too long | — | [`admission`](../../examples/README.md#the-capability-matrix), [`redistribution`](../../examples/README.md#the-capability-matrix) |
-| <a id="ga18"></a>Cancelling a call that is running | — | [`authority_drain`](../../examples/README.md#the-capability-matrix) |
+| <a id="ga18"></a>Cancelling a call that is running | — | [`authority_drain`](../examples/authority-drain.md) |
 | <a id="ga19"></a>Limits on an agent's turns and tools | — | [`llm_agent`](../../examples/README.md#the-capability-matrix) |
 
 ## 7. Secure

@@ -47,6 +47,7 @@ nav:
       - Grow · Compare the fleet with its files: docs/examples/bike-depots.md
       - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
       - Govern · One kitchen, two doors: docs/examples/two-doors.md
+      - Govern · A right ends while work runs: docs/examples/authority-drain.md
       - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
       - Govern · Hand over a job: docs/examples/curator-handover.md
       - Govern · Which limits hold: docs/examples/guardrail-fleet.md

@@ -41,6 +41,7 @@
 "docs/examples/diagnostics.md" = { state = "refreshed", fate = "new" }
 "docs/examples/elastic-intent.md" = { state = "refreshed", fate = "new" }
 "docs/examples/eve-weather.md" = { state = "refreshed", fate = "new" }
+"docs/examples/authority-drain.md" = { state = "refreshed", fate = "new" }
 "docs/examples/fridge-board.md" = { state = "refreshed", fate = "new" }
 "docs/examples/two-doors.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
