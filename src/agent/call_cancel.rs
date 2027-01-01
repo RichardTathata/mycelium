@@ -329,7 +329,8 @@ impl CancelClass {
 pub enum CancelRefusal {
     /// This node has no TLS identity to sign the revocation with.
     NoIdentity,
-    /// This gateway holds no call of that term, in memory or as a verified window record of its own.
+    /// This gateway holds no call of that term in memory, and found no record of its own of one in the KV, where it reads the newest 256 at the
+    /// call's revocation keys.
     UnknownTerm,
     /// The revoking checkpoint is not on disk. **It was still forwarded** (§9 O10, the maintainer's decision of
     /// 2026-11-20, reversing the rule that it *"stands in this process only, and is not forwarded"*): the provider the
@@ -349,24 +350,31 @@ pub enum CancelRefusal {
         /// Why the disk refused the revoking checkpoint.
         error: String,
     },
-    /// The cancel is made and was forwarded, on disk where this node has one, and the gossip KV does not hold it as this gateway wrote it: another member keeps writing
-    /// over it, or the store has no room. This gateway writes it again while the call's window stands; a provider that the forward
-    /// does not reach hears of it then.
-    NotStanding,
+    /// The cancel is made, on disk where this node has one, and the gossip KV does not hold it as this gateway wrote it: another member keeps writing
+    /// over it, or the store has no room. This gateway writes it again while the call's window stands.
+    NotStanding {
+        /// It was sent to the call's provider. `false`: this gateway does not know which that is, after a restart without its journal, and the provider
+        /// hears of the cancel only once it stands in the KV.
+        forwarded: bool,
+    },
 }
 
 impl std::fmt::Display for CancelRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoIdentity => f.write_str("this gateway has no TLS identity to sign a cancel with"),
-            Self::UnknownTerm => f.write_str("this gateway issued no call of that term"),
+            Self::UnknownTerm => f.write_str("this gateway holds no call of that term, and found no record of its own of one"),
             Self::NotDurable(e) => write!(f, "the cancel could not be recorded on disk: it is held in memory only, here and at the provider it was forwarded to: {e}"),
             Self::NotDurableForwarded { class, error } => write!(
                 f,
                 "the cancel could not be recorded on disk: it is held in memory only, here and at the provider it was forwarded to, which answered {}: {error}",
                 class.label()
             ),
-            Self::NotStanding => f.write_str("the cancel is made and was forwarded to the call's provider, but the gossip store does not hold it as this node wrote it: another member keeps writing over it, or the store has no room; it is written again while the call's window stands"),
+            Self::NotStanding { forwarded } => write!(
+                f,
+                "the cancel is made and {}; the gossip store does not hold it as this node wrote it: another member keeps writing over it, or the store has no room; it is written again while the call's window stands",
+                if *forwarded { "was forwarded to the call's provider" } else { "was not forwarded, for this gateway does not know the call's provider, which has not heard of it" }
+            ),
         }
     }
 }
@@ -380,7 +388,7 @@ impl From<super::call_issuer::RevokeRefusal> for CancelRefusal {
             R::NoIdentity => Self::NoIdentity,
             R::UnknownTerm => Self::UnknownTerm,
             R::NotDurable(e) => Self::NotDurable(e),
-            R::NotStanding => Self::NotStanding,
+            R::NotStanding { forwarded } => Self::NotStanding { forwarded },
         }
     }
 }

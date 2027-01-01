@@ -390,18 +390,30 @@ async fn write_once(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), my
     written.map(|_| ())
 }
 
-/// Where the newest checkpoint of `term` in the KV stands, at whichever key, that this gateway signed under its present key. For a call this process
-/// does not hold whole: it reads every key of the call.
+/// How many records at the revocation keys of one call are verified, the newest first, to find an earlier cancel of this gateway's: whoever writes
+/// more than that under the call hides it, and holds no worker for long.
+const READ_AT_MOST: usize = 256;
+
+/// The newest checkpoint of `term` in the KV that this gateway signed under its present key, and what tells the key it stands at. **For a call this process does
+/// not hold**, whose tag it therefore does not know: the call's checkpoint, and the [`READ_AT_MOST`] newest records at its revocation keys.
 fn newest_checkpoint(ctx: &TaskCtx, term: &str) -> Option<(RevocationCheckpoint, Option<CallTag>)> {
-    let (fleet, members) = (super::fleet_of(ctx)?, record_keys(ctx));
-    let of_call = format!("{CALL_KEY_PREFIX}{}/{term}/", grant_holder_segment(&node_principal(&ctx.node_id)));
-    crate::store::scan_kv_prefix(&ctx.kv_state, &of_call)
+    let over_first = call_checkpoint_key(&node_principal(&ctx.node_id), term);
+    let of_call = format!("{}revoked-", over_first.strip_suffix("checkpoint")?);
+    let mut own: Vec<(u64, CallTag, Arc<str>)> = crate::store::scan_kv_prefix(&ctx.kv_state, &of_call)
         .into_iter()
-        .filter_map(|(key, bytes)| {
-            let tag = key.rsplit_once("/revoked-").and_then(|(_, tag)| CallTag::from_hex(tag));
-            holds_call_checkpoints(&key).then(|| verified_checkpoint(fleet, &key, &bytes, &members))?.map(|c| (c, tag))
-        })
-        .max_by_key(|(c, tag)| (c.seq, tag.is_some()))
+        .filter_map(|(key, _)| Some((super::grant_revocations::entry(ctx, &key)?.0, CallTag::from_hex(key.strip_prefix(of_call.as_str())?)?, key)))
+        .collect();
+    own.sort_unstable_by_key(|(stamp, ..)| std::cmp::Reverse(*stamp));
+    if own.len() > READ_AT_MOST {
+        tracing::warn!(term, records = own.len(), read = READ_AT_MOST, "more records stand at a call's revocation keys than are read: a cancel of this gateway's among the others is not seen");
+    }
+    let at_own = own.into_iter().take(READ_AT_MOST).filter_map(|(_, tag, key)| Some((signed_at(ctx, &key)?, Some(tag))));
+    signed_at(ctx, &over_first).map(|c| (c, None)).into_iter().chain(at_own).max_by_key(|(c, tag)| (c.seq, tag.is_some()))
+}
+
+/// The checkpoint at `key`, one of a call's, if this gateway signed it under its present key.
+fn signed_at(ctx: &TaskCtx, key: &str) -> Option<RevocationCheckpoint> {
+    verified_checkpoint(super::fleet_of(ctx)?, key, &mycelium_core::ops::kv_get(ctx, key)?, &record_keys(ctx))
 }
 
 /// The key of the revocation of `term`, where this process holds the call and what tells the key.
@@ -480,14 +492,15 @@ pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), mycelium
 pub(crate) enum RevokeRefusal {
     /// This node has no TLS identity to sign with.
     NoIdentity,
-    /// This gateway holds no call of that term, in memory or as a verified window record of its own.
+    /// This gateway holds no call of that term in memory, and found no record of its own of one in the KV.
     UnknownTerm,
     /// The revoking checkpoint is not on disk. It is signed and stands in this process — offered to its own
     /// authority, and forwarded to the provider where a cancel door sent it (§9 O10) — but no restart keeps it.
     NotDurable(String),
     /// It is made, on disk where this node has one, and the KV does not hold it as this gateway wrote it (#1225): another member keeps writing
-    /// over it, or the store has no room. The gateway writes it again while the call's window stands.
-    NotStanding,
+    /// over it, or the store has no room. The gateway writes it again while the call's window stands. `forwarded`: whether this process knows the
+    /// provider, and so has sent it there.
+    NotStanding { forwarded: bool },
 }
 
 /// **Cancel the call of `term`** (I4): its next checkpoint, its term revoked, offered to this node's own authority
@@ -607,7 +620,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
 /// the KV (`Err(NotStanding)` otherwise), however often it is asked. `Err(NotDurable)`: not on disk — it stands in memory, here and wherever it was forwarded.
 pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Result<bool, RevokeRefusal> {
     let bytes = Bytes::from(serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?);
-    let stands = |written| if write_cancel(ctx, &pending.term, &bytes) { Ok(written) } else { Err(RevokeRefusal::NotStanding) };
+    let stands = |written| if write_cancel(ctx, &pending.term, &bytes) { Ok(written) } else { Err(RevokeRefusal::NotStanding { forwarded: pending.target.is_some() }) };
     if pending.on_disk {
         return stands(false);
     }
@@ -760,7 +773,9 @@ async fn forward_again(ctx: &Arc<TaskCtx>, term: &str, asking: &Arc<tokio::sync:
 /// present key alone, and only if its sequence is higher; else the gateway would go on from the first, and write it over the cancel when
 /// a member touches the key.
 async fn take_newer(ctx: &TaskCtx, term: &str) {
-    let Some((c, _)) = newest_checkpoint(ctx, term) else { return };
+    // The call is held, and with it both its keys: two reads, however many records stand under `call/`.
+    let at = [Some(call_checkpoint_key(&node_principal(&ctx.node_id), term)), revocation_key(ctx, term)];
+    let Some(c) = at.iter().flatten().filter_map(|key| signed_at(ctx, key)).max_by_key(|c| c.seq) else { return };
     let revoked = c.revoked.iter().any(|t| t.as_str() == term);
     let until_ms = {
         let issued = ctx.call_issuer.issued.pin();

@@ -13550,7 +13550,7 @@ count as absent, and the call ran. Only who has seen the mandate knows the key: 
 |---|---|
 | a cancel at `call/{gateway}/{term}/checkpoint` | there and at `call/{gateway}/{term}/revoked-{tag}`, the tag a hash of the signature on the call's mandate; anything at the second refuses a call that has not begun |
 | `data.cause` of a refused `call:` mandate, and the label of `mycelium_provider_call_mandate_refusals_total`: nine names | `barred` beside them: the call may have been cancelled, and did not run, whatever its rule |
-| `cancel_call` answered with a receipt where the KV did not take the cancel, and without `[persistence]` that it was not on disk | `CancelRefusal::NotStanding`, each time it is asked; A2A `-32603` |
+| `cancel_call` answered with a receipt where the KV did not take the cancel, and without `[persistence]` that it was not on disk | `CancelRefusal::NotStanding { forwarded }`, each time it is asked; A2A `-32603` |
 | `ExecutionAuthority::assess_call(…, read_local: FnOnce(&str) -> Option<Bytes>)` | `Fn(&str) -> Option<Option<Bytes>>`, called for both keys: `None` where nothing was ever written, `Some(None)` for a deletion |
 | `call_checkpoints_reasserted` counts calls | it counts records, two for a cancel |
 | a restarted gateway forwarded a cancel only when asked | it forwards what it cancelled before, at once after each restart; for a call that had finished the answer is `Forgotten` |

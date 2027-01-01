@@ -141,7 +141,7 @@ async fn a_cancel_without_room(persist: bool) {
     n.a.shutdown().await;
     cleared(&[&n.dir]);
     assert_eq!((first, signed, barred), (Ok(true), Some(2), Some(true)));
-    assert_eq!((second, barred_too), (Err(RevokeRefusal::NotStanding), true), "persist {persist}");
+    assert_eq!((second, barred_too), (Err(RevokeRefusal::NotStanding { forwarded: true }), true), "persist {persist}");
     assert!(whole, "both are written when there is room");
     assert_eq!((collected, left), (6, 0));
 }
@@ -168,11 +168,53 @@ async fn a_cancel_asked_again_says_again_what_does_not_stand() {
         n.a.shutdown().await;
         cleared(&[&n.dir]);
         if both {
-            assert_eq!(answers, [Err(RevokeRefusal::NotStanding), Err(RevokeRefusal::NotStanding)], "persist {persist}");
+            assert_eq!(answers, [Err(RevokeRefusal::NotStanding { forwarded: true }), Err(RevokeRefusal::NotStanding { forwarded: true })], "persist {persist}");
         } else {
             assert_eq!((answers, at_own), ([Ok(true), Ok(false)], Some(2)), "persist {persist}");
         }
     }
+}
+
+/// **A gateway back without its journal reads no more than a bound of what stands at a call's revocation keys**, and its answer says what it did: it finds its own
+/// earlier cancel among the newest, and behind more forged ones it does not; held out of both keys it says that nothing was forwarded. Seen failing first:
+/// every record was verified, and the text said that the provider had been told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_without_its_journal_reads_a_bounded_number_and_says_what_it_did() {
+    let n = node(Opts { mint: true, tools: true, ..Opts::default() }).await;
+    let (_framed, term) = n.framed(&n.a.node_id().clone(), "quick").await;
+    let (at, window) = (call_checkpoint_key(&n.gateway(), &term), call_issuer::call_window_key(&n.gateway(), &term));
+    let own = call_issuer::revocation_key(n.ctx(), &term).unwrap();
+    call_issuer::revoke_call(n.ctx(), &term).await.unwrap();
+    let cancel = n.kv(&own).unwrap();
+    let forged = Bytes::from(String::from_utf8_lossy(&cancel).replacen("\"seq\":2", "\"seq\":3", 1));
+    assert_ne!(forged, cancel);
+    // As after a restart; its own loop writes nothing for a call it does not hold.
+    call_issuer::test_forget_issued(n.ctx(), &term);
+    for key in [&at, &window] {
+        member_writes(&n, key, None, 1_000);
+    }
+    let forge = |from: u32, to: u32| for i in from..to {
+        let key = call_revocation_key(&n.gateway(), &term, &CallTag::from_hex(&format!("{i:032x}")).unwrap());
+        member_writes(&n, &key, Some(&forged), 1_000);
+    };
+    forge(0, 200);
+    let found = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
+    call_issuer::test_forget_issued(n.ctx(), &term);
+    forge(200, 300);
+    let hidden = call_issuer::begin_revoke(n.ctx(), &term).map(|p| p.repeat);
+    // The checkpoint alone is known, and then held.
+    member_writes(&n, &at, Some(&cancel), 2_000);
+    let member = NodeId::new("127.0.0.1", 1).unwrap();
+    let pending = call_issuer::begin_revoke(n.ctx(), &term).unwrap();
+    crate::store::apply_and_notify(&n.ctx().kv_state, &crate::framing::make_gossip_update_stamped(&member, 5, Arc::from(at.as_str()), Bytes::from_static(b"~"), false, u64::MAX));
+    let held = call_issuer::finish_revoke(n.ctx(), &pending).await;
+    n.a.shutdown().await;
+    cleared(&[&n.dir]);
+    assert_eq!(found, Ok(true), "its own, among 200 newer ones");
+    assert_eq!(hidden, Err(RevokeRefusal::UnknownTerm), "behind 300");
+    assert_eq!(held, Err(RevokeRefusal::NotStanding { forwarded: false }));
+    let said = super::call_cancel::CancelRefusal::from(held.unwrap_err()).to_string();
+    assert!(said.contains("was not forwarded"), "{said}");
 }
 
 /// **Nobody bars a call by its id**, which is the gateway's next clock tick and can be guessed: what tells the key is in the mandate alone, not in

@@ -121,8 +121,9 @@ work.
     or forwarded again: a member can hide a cancel that has not reached the provider, and the call runs to the end of its window.
   - The `tag` is a hash of the signature on the call's mandate. No record says it, so nobody can write there for a call to come. The gateway and the
     provider know it, and a node that relays the call: that one can end the call, if its write reaches the provider before the call does.
-  - Without its journal a restarted gateway does not know the tag: it writes the cancel over the checkpoint alone, or also at the second key where an
-    earlier cancel of its own stands there.
+  - Without its journal a restarted gateway does not know the tag: it writes the cancel over the checkpoint alone, or also at the second key where it finds
+    an earlier cancel of its own, among the 256 newest records there. A member that copied that cancel to another tag has the copy taken for the
+    real one, and the gateway keeps that key instead. Nor does it know the provider, and `NotStanding` says that nothing was forwarded.
   - After a restart the cancels made before go out at once, 64 waiting for an answer at a time. For a call that had finished the answer
     is `Forgotten`: a repeated cancel cannot tell a finished call from a stopped one.
   Tests: [`src/agent/call_journal_tests.rs`](../../src/agent/call_journal_tests.rs).
