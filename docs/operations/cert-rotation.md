@@ -478,7 +478,8 @@ deletes it in a way that cannot be undone, a node that knows writes a copy besid
 A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
 usually a second or so, it would still speak with the removed one.
 
-So run with `[persistence]`, and hand the file to a new node's gateway if you doubt it.
+So run with `[persistence]`, keep the files, and carry each one to every node you add, at its own gateway (`mycelium authority carry <file>
+--gateway <its url>`), before anything relies on it.
 
 **The authority's own key**
 

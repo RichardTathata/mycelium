@@ -610,6 +610,8 @@ A node applies a policy once it has read it from the shared store: the **first**
 long as gossip takes and a few hundredths of a second more. At the node you carry it to it is in force when the command returns.
 
 **What a member can do** is delete the policy from the shared store. Nodes that have read it keep to it. A node that joins is open until a
-node that knows has written the policy back: up to a minute, and longer while he deletes every copy before the newcomer has read it.
+node that knows has written the policy back, up to a minute. **For as long as the member goes on deleting, a newcomer may stay open.** So carry
+each policy to every node you add, at its own gateway (`mycelium authority carry <file> --gateway <its url>`), before anything relies on it, and
+keep the files. With `[persistence]` the node then has it over its restarts as well. And [remove the member](cert-rotation.md#removing-a-member).
 
 The guarantee `cap.provider_policy` is `enforced` at a node that lists an authority, `not_configured` at one that lists none.
