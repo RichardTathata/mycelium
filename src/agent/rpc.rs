@@ -726,11 +726,11 @@ pub(crate) async fn rpc_call_ctx(
 }
 
 /// The node's own envelope around `payload` for `target`, as [`rpc_call_ctx`] wraps it: signed once here, so a caller
-/// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload where the node promises no
-/// envelopes.
+/// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload only on a mesh without
+/// `[tls]`, where the node promises no envelopes.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
 pub(crate) fn frame_own(ctx: &TaskCtx, target: &NodeId, kind: &str, payload: Bytes) -> Bytes {
-    if super::gateway_caller::promises_envelopes(&ctx.config) {
+    if super::gateway_caller::promises_envelopes(&ctx.config) || super::gateway_caller::shows_who_calls(ctx) {
         super::gateway_caller::frame_self(ctx, target, kind, payload)
     } else {
         payload

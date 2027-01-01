@@ -296,6 +296,18 @@ async fn a_client_cannot_call_as_its_gateway() {
     assert!(ran.is_empty(), "AS THE GATEWAY: {ran:?}");
 }
 
+/// **A cancel that a node without an HTTP port passes on is signed**, as it goes in two copies and by any road. Seen failing first: it went as bare bytes, which a provider refuses.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_is_signed_at_a_node_without_an_http_port() {
+    let (nodes, _) = fleet(2, over(tls_dir("cancel"))).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let framed = crate::agent::rpc::frame_own(&a.task_ctx, b.node_id(), WHO, Bytes::from_static(b"stop"));
+    let signed = framed.starts_with(&OWN_ACT[..5]) && framed[5..7] != [0, 0];
+    for n in &nodes { n.shutdown().await; }
+    assert!(a.config.http_port.is_none() && signed, "{framed:?}");
+}
+
 /// **The numbers that answer a call, take a signal's place or name a handle cannot be worked out**: none comes from `fastrand`, whose next number follows from the ones before.
 /// With its state set back before each draw, every kind gives another number all the same. Seen failing for each that drew there.
 #[test]
