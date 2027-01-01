@@ -81,6 +81,8 @@ enum Entry {
     },
     /// The checkpoint `seq` of `term`, which revokes it.
     Revoked { term: String, seq: u64, at_ms: u64, until_ms: u64 },
+    /// Calls were dropped from this file by this time; the newest is kept, for the start (`grant_journals::readings`).
+    Dropped { at_ms: u64 },
 }
 
 /// One call as the file held it at the start.
@@ -153,6 +155,7 @@ fn read(path: &Path, now_ms: u64, past: u64) -> std::io::Result<Read> {
                     call.revoked = Some((seq, at_ms));
                 }
             }
+            Some(Entry::Dropped { .. }) => {}
             None => undecoded += 1,
         }
     }
@@ -313,6 +316,12 @@ impl CallJournal {
         if self.entries.load(Ordering::Relaxed) < TRIM_FLOOR.max(4 * held as u64) {
             return;
         }
+        // On disk before anything goes, as in `SpentDecisions::compact`.
+        if let Err(e) = Self::in_time(&open, self.append(&open, &Entry::Dropped { at_ms: now_ms })).await {
+            self.trims_failed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(error = %e, "the journal of issued calls was not trimmed: it did not take the time by which calls would be dropped");
+            return;
+        }
         let live = move |until_ms: u64| now_ms <= until_ms.saturating_add(past);
         let kept = Arc::new(AtomicU64::new(0));
         let keep: KeepRecord = {
@@ -321,6 +330,7 @@ impl CallJournal {
                 let keep = match decode::<Entry>(bytes) {
                     Some(Entry::Salt { .. }) => true,
                     Some(Entry::Issued { until_ms, .. } | Entry::Revoked { until_ms, .. }) => live(until_ms),
+                    Some(Entry::Dropped { at_ms }) => at_ms >= now_ms,
                     None => false,
                 };
                 kept.fetch_add(u64::from(keep), Ordering::Relaxed);

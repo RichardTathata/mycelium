@@ -945,6 +945,11 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
                 let path = super::grant_journals::uses_path(&pcfg.base_path, &self.node_id);
+                // First how late it was when this node went down, as its journals say: a clock set back since brings nothing back that had
+                // ended by then, and what they hold is read by that.
+                let (base, node) = (&pcfg.base_path, &self.node_id);
+                let journals = [path.clone(), super::grant_journals::decisions_path(base, node), super::call_journal::path(base, node)];
+                self.task_ctx.hlc.decides().was(journals.iter().flat_map(|journal| super::grant_journals::readings(journal)));
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.moment().forget_ms) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",

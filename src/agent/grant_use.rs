@@ -580,6 +580,44 @@ mod format_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A grant that was used stays used, whatever the clock said for a while**: it was a day ahead, a use was recorded and the memory pruned then, and
+    /// the clock came back; while the node ran, and with a restart before it came back or after. Seen failing with the memory pruned by the time that
+    /// decides ends, and with a start that takes the newest time alone.
+    #[tokio::test]
+    async fn a_used_grant_stays_used_after_the_clock_was_a_day_ahead() {
+        use mycelium_core::decision_clock::DecisionClock;
+        const T: u64 = 1_800_000_000_000;
+        const DAY: u64 = 86_400_000;
+        for restart in ["none", "while it was ahead", "after it came back"] {
+            let dir = std::env::temp_dir().join(format!("grant-use-leap-{}", crate::test_util::alloc_port()));
+            let path = dir.join("grants").join("uses.journal");
+            let started = |at: u64| {
+                let (clock, ledger) = (DecisionClock::new(at), super::GrantUseLedger::default());
+                clock.was(crate::agent::grant_journals::readings(&path));
+                ledger.open_journal(&path, clock.at(at).forget_ms).unwrap();
+                (clock, ledger)
+            };
+            let (mut clock, mut ledger) = started(T);
+            ledger.record_use("used", "u1", clock.at(T), T + 3_600_000).await.unwrap();
+            ledger.prune_at.store(0, super::Ordering::Relaxed);
+            ledger.record_use("in the leap", "u2", clock.at(T + DAY), T + DAY + 60_000).await.unwrap();
+            if restart == "while it was ahead" {
+                drop(ledger.close_journal());
+                (clock, ledger) = started(T + DAY + 1_000);
+            }
+            if restart == "after it came back" {
+                drop(ledger.close_journal());
+                (clock, ledger) = started(T + 2_000);
+            }
+            ledger.prune_at.store(0, super::Ordering::Relaxed);
+            ledger.record_use("later", "u3", clock.at(T + 3_000), T + 60_000).await.unwrap();
+            let (held, now) = (ledger.own("used").map(|u| u.use_id), clock.at(T + 3_000));
+            drop(ledger.close_journal());
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!((held.as_deref(), now.ended_ms, clock.set_back()), (Some("u1"), T + 3_000, 1), "restart: {restart}");
+        }
+    }
+
     /// **What a use and a release sign is what the vectors state**, made without this code. The states are the record's own
     /// JSON without its signature, so its fields' names are pinned with it.
     #[test]

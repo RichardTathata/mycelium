@@ -2501,3 +2501,47 @@ async fn what_a_node_issues_is_dated_by_its_clock_as_it_is() {
     f.down().await;
     assert!(from <= after && until == from + 6_000, "from {from}, until {until}, issued before {after}");
 }
+
+/// The wall clock of this test's thread, moved; back to what it was when this goes.
+struct Clock;
+impl Clock {
+    fn moved(ms: i64) -> Self {
+        mycelium_core::sim_seam::step_wall_clock_for_test(ms);
+        Self
+    }
+}
+impl Drop for Clock {
+    fn drop(&mut self) {
+        mycelium_core::sim_seam::step_wall_clock_for_test(0);
+    }
+}
+
+/// **A clock set back brings back nothing that had ended**: while the node runs, and over a restart as late as its journals say it was. **A node that
+/// keeps no journal does not know it after a restart**, which the page on clocks states. The node and this test are on one thread, and share its clock.
+#[tokio::test]
+async fn a_clock_set_back_brings_back_no_grant_that_had_ended() {
+    for persist in [true, false] {
+        let (cert_dir, port) = (std::env::temp_dir().join(format!("clock-back-{}", alloc_port())), alloc_port());
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+        let opts = Opts { cert_dir: Some(cert_dir.clone()), gossip_port: Some(port), persist, ..Opts::default() };
+        let (n, ..) = node_with(alloc_port(), opts.clone()).await;
+        let t = mycelium_core::sim_seam::wall_now_ms();
+        let of = PrincipalId::new("operator:acme").unwrap();
+        let m = crate::mandate::Mandate { holder: of.clone(), established_by: of, purpose: "a test".into(), scope: "grant:r1".into(), operations: vec![], epoch: 1, term: crate::mandate::TermId::new("r1").unwrap(), valid_from_ms: t - 1_000, valid_until_ms: t + 600_000 };
+        let counts = |n: &GossipAgent| m.is_current(n.task_ctx.hlc.moment());
+        let mut seen = vec![counts(&n)];
+        let _clock = Clock::moved(1_200_000);
+        seen.push(counts(&n));
+        // Something is written after it ended, so that the journal knows.
+        n.task_ctx.grant_uses.record_use("grant/a/r2/used/provider", "u", n.task_ctx.hlc.moment(), t + 1_300_000).await.unwrap();
+        let _clock = Clock::moved(0);
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let (n, ..) = node_with(alloc_port(), opts).await;
+        seen.push(counts(&n));
+        GrantedAcross::stopped(n).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(seen, [true, false, false, !persist], "persist {persist}: at first, when it has ended, after the clock went back, after a restart");
+    }
+}

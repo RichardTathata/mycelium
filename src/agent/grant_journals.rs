@@ -50,7 +50,23 @@ pub(crate) fn decisions_path(base: &Path, node: &NodeId) -> PathBuf {
 }
 
 /// The kinds of entry the two grant journals hold (`e`). A journal with another one is a later version's, as one with another `v` is.
-const KINDS: [&str; 6] = ["used", "released", "ended", "issued", "answered", "withdrawn"];
+const KINDS: [&str; 7] = ["used", "released", "ended", "issued", "answered", "withdrawn", "dropped"];
+
+/// **The times the journal at `path` says this node has read**, for the clock it decides by ([`DecisionClock::was`]): when each entry was written, and
+/// by which time it dropped those that had ended. None for a file that is not there or cannot be read, which whoever opens it says.
+///
+/// [`DecisionClock::was`]: mycelium_core::decision_clock::DecisionClock::was
+pub(crate) fn readings(path: &Path) -> Vec<u64> {
+    let entries = if path.exists() { super::journal::read_journal(path).unwrap_or_default() } else { Vec::new() };
+    entries
+        .iter()
+        .filter_map(|bytes| {
+            let entry: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            // A remembered ending says until when it counts, which is a grant's longest life after it was seen.
+            entry["at_ms"].as_u64().or_else(|| (entry["e"] == "ended").then(|| entry["until_ms"].as_u64())??.checked_sub(crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000))
+        })
+        .collect()
+}
 
 /// What wrote an entry that is not of this form.
 #[derive(Clone, Copy, PartialEq, Eq)]

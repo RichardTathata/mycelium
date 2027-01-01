@@ -129,6 +129,9 @@ enum Entry {
     Answered { key: String, answer: Answer, until_ms: u64, at_ms: u64 },
     /// The answer `answer` at `key` was not written to the KV after all: forgotten, so a retry can be made.
     Withdrawn { key: String, answer: Answer, at_ms: u64 },
+    /// Answers whose bound was at or before `at_ms` were dropped from this file. The newest of these is kept: it is how a start knows that they had
+    /// ended, should the clock have been set back meanwhile.
+    Dropped { at_ms: u64 },
 }
 
 /// Why the memory refused a decision; each a counter on `GET /stats` (`grant_decision_memory`) and a label of
@@ -375,12 +378,15 @@ impl SpentDecisions {
     pub(crate) fn open_journal(&self, path: &std::path::Path, now_ms: u64) -> std::io::Result<()> {
         let existed = path.exists();
         let existing = if existed { super::journal::read_journal(path)? } else { Vec::new() };
-        let had_entries = !existing.is_empty();
+        let mut had_entries = false;
         let mut undecoded = 0;
         {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             for bytes in existing {
-                match super::grant_journals::decode::<Entry>(&bytes) {
+                let entry = super::grant_journals::decode::<Entry>(&bytes);
+                had_entries |= !matches!(entry, Some(Entry::Dropped { .. }));
+                match entry {
+                    Some(Entry::Dropped { .. }) => {}
                     Some(Entry::Issued { key, grant, until_ms, at_ms }) => merge(&mut held, key, Answer::Issued, until_ms.min(at_ms.saturating_add(self.hold_cap_ms())), at_ms, Some(Arc::from(grant))),
                     Some(Entry::Answered { key, answer, until_ms, at_ms }) if answer != Answer::Issued => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms())), at_ms, None),
                     Some(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
@@ -596,11 +602,18 @@ impl SpentDecisions {
     /// (`DeliveryUnknown`) leaves the rewrite's fate unknown: it may have finished, or failed either side of the rename.
     async fn compact(&self, now_ms: u64) {
         let Some(j) = self.journal.load_full() else { return };
+        // On disk before anything goes: a crash in between leaves one line more than is needed.
+        if let Err(e) = self.append(&Entry::Dropped { at_ms: now_ms }).await {
+            self.compactions_failed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(error = %e, "grant-decision journal: not compacted, for it did not take the time by which answers would be dropped");
+            return;
+        }
         let cap = self.hold_cap_ms();
         let keep: KeepRecord = Box::new(move |bytes: &[u8]| match super::grant_journals::decode::<Entry>(bytes) {
             Some(Entry::Answered { until_ms, .. } | Entry::Issued { until_ms, .. }) => until_ms > now_ms,
             // A withdrawal is kept while an answer it undoes may be: it is no larger than the answer it names.
             Some(Entry::Withdrawn { at_ms, .. }) => at_ms.saturating_add(2 * cap) > now_ms,
+            Some(Entry::Dropped { at_ms }) => at_ms >= now_ms,
             // An entry that does not decode is kept: it raises the fence at every start until it is understood.
             None => true,
         });
@@ -677,6 +690,63 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("i7s-spent-{tag}-{}", crate::test_util::alloc_port()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// **What the journal dropped has ended, also for a start whose clock was set back since.** And a moment by a clock that is a day ahead drops
+    /// nothing, and its entry does not hide the right ones from the start. Seen failing with the memory pruned by the time that decides ends, and
+    /// with a start that takes the newest time however far ahead. That the line is there when no entry is: the next test.
+    #[tokio::test]
+    async fn what_the_journal_dropped_does_not_come_back_with_an_earlier_clock() {
+        use mycelium_core::decision_clock::DecisionClock;
+        const T: u64 = 1_800_000_000_000;
+        let (dir, answers) = (scratch("dropped"), PRUNE_FLOOR - 1);
+        let path = dir.join("grants").join("decisions.journal");
+        let clock = DecisionClock::new(T);
+        let m = SpentDecisions::default();
+        m.open_journal(&path, T).unwrap();
+        for i in 0..answers {
+            m.record(&format!("grant/a/r{i}"), Answer::Revoked, T + 60_000, clock.at(T)).await.unwrap();
+        }
+        m.record("grant/a/a-day-ahead", Answer::Refused, T + 2 * 86_400_000, clock.at(T + 86_400_000)).await.unwrap();
+        let kept = m.len() as u64;
+        // An hour on, they have ended and go, with as many more.
+        let later = T + 3_600_000;
+        for i in 0..2 * answers {
+            m.record(&format!("grant/a/s{i}"), Answer::Refused, later + 60_000, clock.at(later)).await.unwrap();
+        }
+        m.close_journal();
+        let first_gone = m.held("grant/a/r0", T).is_none();
+        let says = super::super::grant_journals::readings(&path);
+        let again = DecisionClock::new(T + 1);
+        again.was(says);
+        let (now, reopened) = (again.at(T + 1), SpentDecisions::default());
+        reopened.open_journal(&path, now.forget_ms).unwrap();
+        reopened.close_journal();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, answers + 1, "a moment a day ahead dropped answers");
+        assert!(first_gone, "the premise: they were dropped an hour later");
+        assert_eq!((now.ended_ms, now.wall_ms), (later, T + 1), "the grants whose revocations were dropped count as ended");
+    }
+
+    /// The line alone is enough: a file from which everything went still says by when, and is not taken for a memory of answers. Seen failing without
+    /// the line.
+    #[tokio::test]
+    async fn an_emptied_journal_says_by_when_and_remembers_nothing() {
+        let dir = scratch("emptied");
+        let path = dir.join("grants").join("decisions.journal");
+        let m = SpentDecisions::default();
+        m.open_journal(&path, 1_000).unwrap();
+        m.record("grant/a/r1", Answer::Refused, 2_000, 1_000).await.unwrap();
+        m.compact(5_000).await;
+        m.compact(6_000).await;
+        m.close_journal();
+        let (says, lines) = (super::super::grant_journals::readings(&path), super::super::journal::read_journal(&path).unwrap().len());
+        let reopened = SpentDecisions::default();
+        reopened.open_journal(&path, 6_000).unwrap();
+        let remembers = reopened.remembers();
+        reopened.close_journal();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((says, lines, remembers), (vec![6_000], 1, false));
     }
 
     /// **Records still to be taken back count towards the prune and go by it**, as answers do: a disk that fails every write
