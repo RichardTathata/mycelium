@@ -225,7 +225,7 @@ difference of two sets:
 ```rust title="examples/bike_depots.rs"
 until("the office no longer sees it", || !seen(&office).contains(&first)).await;
 let missing: Vec<String> = names.difference(&seen(&office)).cloned().collect();
-assert_eq!(missing, [first.clone()], "declared, and not there");
+assert_eq!(missing, std::slice::from_ref(&first), "declared, and not there");
 ```
 
 ### ⑤ Change a file

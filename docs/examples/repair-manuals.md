@@ -271,7 +271,8 @@ A visitor does not need the address of the shelf. It asks who offers the manuals
 <!-- snippet: mycelium-wasm-host/examples/repair_manuals.rs#ask -->
 ```rust title="mycelium-wasm-host/examples/repair_manuals.rs"
 let (who, _) = visitor.capabilities().resolve(&manuals).remove(0);
-let ask = visitor.service().rpc_call(who, "repair.search", b"chain".to_vec(), Duration::from_secs(10));
+let service = visitor.service();
+let ask = service.rpc_call(who, "repair.search", b"chain".to_vec(), Duration::from_secs(10));
 let found = ask.await.expect("an answer");
 assert_eq!(found.as_ref(), b"bicycle chain: remove, clean, oil, refit");
 ```
