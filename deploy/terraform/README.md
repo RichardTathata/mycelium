@@ -80,5 +80,5 @@ Deliberately out of scope (add per your org's standards): a remote Terraform **s
 (local state by default — fine for a throwaway cluster, not for a team), **private cluster**
 networking / restricted API endpoint, TLS/DNS/Ingress for external gateway access (the
 Mycelium gateway is cluster-internal — see [`deploy/kubernetes/README.md`](../kubernetes/README.md)),
-and IAM least-privilege beyond the modules' defaults. [`production-readiness.md`](../../docs/operations/production-readiness.md)
+and IAM least-privilege beyond the modules' defaults. [before go-live](../../docs/operate/before-go-live.md)
 is the gate.

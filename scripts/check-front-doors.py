@@ -28,12 +28,12 @@ ROUTES = [
     ('Build a fleet', ['docs/guide/README.md', 'docs/guide/tutorials/README.md',
                        'README.md#build-a-fleet--five-steps']),
     ('Run a fleet', ['docs/operations/README.md#operator-journey',
-                     'docs/operations/production-readiness.md', 'docs/operate/watching-the-fleet.md']),
+                     'docs/operate/before-go-live.md', 'docs/operate/watching-the-fleet.md']),
     ('See it work', ['examples/README.md#what-do-you-want-to-see']),
     ('Check the evidence', ['docs/operations/what-is-proven.md']),
 ]
 SEE_COUNT = 4
-JOURNEY_NEEDS = ['production-readiness.md', 'watching-the-fleet.md']
+JOURNEY_NEEDS = ['before-go-live.md', 'watching-the-fleet.md']
 
 LINK = re.compile(r'\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^\s)]+)\)')
 ITEM = re.compile(r'^- \*\*([^*]+)\*\* (?:→|—) ')

@@ -136,7 +136,7 @@ setting — the full list, by `field`:
 ## Go deeper
 
 - Runbook: [get a node and start it](../operate/get-and-start-a-node.md#ask-before-you-start) and the
-  [production-readiness checklist](../operations/production-readiness.md), whose node-level items `doctor` answers.
+  [checklist before go-live](../operate/before-go-live.md), whose node-level items `doctor` answers.
 - Reference: [the configuration reference](../reference/configuration.md) (the fields and their sources) and the
   [guarantee catalogue](../reference/guarantee-catalogue.md).
 - No guide chapter and no design record; the plan row is the record.

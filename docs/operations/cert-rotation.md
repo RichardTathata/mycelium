@@ -435,7 +435,7 @@ such marker it is a **lost certificate** — the key may have issued every node'
 back from any node and never delete the key. A node starting over a lone key refuses, naming the state, rather than
 minting a new CA over the fleet's. For a federation partner, `mycelium tls pin
 <cert.pem>` prints the hex SPKI SHA-256 of a gateway's certificate — the value the partner's client pins
-([federation § Encrypting the link](federation.md#encrypting-the-link-tls-pinning)).
+([federation § Encrypting the link](../features/federation.md#encrypting-the-link-tls-pinning)).
 
 ### Succeeding the fleet CA (identity and lifecycle I2) — what this release has, and what it does not yet
 

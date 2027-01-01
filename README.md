@@ -10,7 +10,7 @@ For teams running fleets of AI agents: generic nodes find and install the capabi
 
 <!-- router:start -->
 - **Build a fleet** → the [developer guide](docs/guide/README.md) and its [tutorials](docs/guide/tutorials/README.md), starting with the [five steps below](#build-a-fleet--five-steps); with no toolchain, [the first hour](docs/develop/first-hour.md) — the [published node](docs/features/published-node.md), a [scaffold in your language](docs/features/init.md), a refused call and a [readiness report](docs/features/doctor.md), a grant and a lost acknowledgement recovered.
-- **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [production-readiness checklist](docs/operations/production-readiness.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
+- **Run a fleet** → the [operator journey](docs/operations/README.md#operator-journey): deploy, then the [checklist before go-live](docs/operate/before-go-live.md), then [watching the fleet](docs/operate/watching-the-fleet.md).
 - **See it work** → [four examples](examples/README.md#what-do-you-want-to-see): the mesh ([`conway`](docs/develop/sharing-state.md#examples-that-show-this)) · self-provisioning ([`provisioning_viz`](examples/coop/README.md#browser-showcases)) · governed action ([`procurement_authority`](examples/coop/README.md#13--procurement_authority--the-governed-autonomy-flagship)) · operational insight ([`diagnostics`](examples/coop/README.md#12--diagnostics)).
 - **Check the evidence** → [`what-is-proven.md`](docs/operations/what-is-proven.md): what CI proves on every merge, what is demonstrated with its bound stated, and what is not yet shown.
 <!-- router:end -->
@@ -189,7 +189,7 @@ reference (API surface, observability, design notes) — one home per fact.
 | **Scoped mandates** | Is the caller still the one who was appointed? An installed epoch is terminal for work authorised under an earlier one, checked inside the resource's own atomic boundary | [ch. 21](docs/guide/21-mandates.md) |
 | **Adaptive stability** | Deciding when *not* to act on an uncertain view, and budgets backed by durably accounted rights rather than soft state that evaporates | [keep the fleet from overreacting](docs/operate/stability-and-control.md) |
 | **Knowledge** | Keeping disagreement instead of resolving it: claims, observations and *judgements with authors* — where a self-assessment does not count as evidence | [meaning and knowledge](docs/develop/meaning-and-knowledge.md) |
-| **Federated domains** | Two independently admitted meshes exchanging *explicitly exported services* — and never joining their transports | [ch. 17](docs/guide/17-federation.md) · [runbook](docs/operations/federation.md) |
+| **Federated domains** | Two independently admitted meshes exchanging *explicitly exported services* — and never joining their transports | [ch. 17](docs/guide/17-federation.md) · [runbook](docs/operate/federation-in-operation.md) |
 | **Companions** | `mycelium-tuple-space` (pull pipeline by lane *position*) · `mycelium-blackboard` (claims by *content* predicate) · `mycelium-commitment` (the contract net — negotiate, then award) · `mycelium-reason` (fleet inference routing with local reservations + failover, an **OpenAI-compatible endpoint on every node**, fleet-reasoning traces, model-following resume) · `mycelium-effects`, `mycelium-sim`, `mycelium-wiki` | crate docs ([tuple-space](mycelium-tuple-space/) · [blackboard](mycelium-blackboard/) · [commitment](mycelium-commitment/) · [reason](mycelium-reason/)) · [SDKs and frameworks](docs/develop/sdks-and-frameworks.md) · [ch. 24](docs/guide/24-commitments.md) |
 
 ## Security
@@ -203,7 +203,7 @@ a `GossipConfig::default()` node gossips in plaintext and trusts every peer, ser
 on loopback if `http_port` is set (off loopback it refuses to start without a credential, unless
 `gateway_allow_unauthenticated` says otherwise), allows all egress and runs under no profile; `profile =
 "secure-single-domain"` makes `start()` refuse unless the enforced posture holds on the node
-([production readiness](docs/operations/production-readiness.md)).
+([before go-live](docs/operate/before-go-live.md)).
 
 ## Operating it
 

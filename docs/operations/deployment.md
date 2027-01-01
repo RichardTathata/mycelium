@@ -89,7 +89,7 @@ recovery: [who is in the fleet, and who talks to whom](../operate/membership-and
 This snippet sets up the **development posture**: the fleet CA's private key sits in `auto_cert_dir` on every node,
 so one compromised host can mint a certificate for every node, and the node warns at start unless it runs
 `profile = "dev"`. For production, issue node certificates on a separate CA host (`mycelium tls issue`) and give
-each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [production readiness](production-readiness.md)).
+each node `[tls] cert_pem` + `key_pem` ([cert-rotation](cert-rotation.md), [before go-live](../operate/before-go-live.md)).
 
 ```rust
 let mut tls = TlsConfig::default(); // `#[non_exhaustive]`: default() plus assignment
@@ -159,7 +159,7 @@ The manifests in [`deploy/kubernetes/`](../../deploy/kubernetes/) give you the S
 headless Service, probes and scrape annotations — **and stop there**: they mount no volume,
 gossip without TLS, and leave the gateway unauthenticated, so they are the demonstration
 profile, not this section's persistent one. Start from them and add the two requirements
-above plus [production-readiness.md](production-readiness.md)'s gates; and see
+above plus [before go-live](../operate/before-go-live.md)'s gates; and see
 [`deploy/terraform/`](../../deploy/terraform/) to provision the EKS/GKE cluster they run on. **AWS/GCP/bare metal:** an instance/ECS-task
 per node with a stable address (Elastic IP / internal DNS) + a durable disk (EBS /
 PD) for `auto_cert_dir` + WAL; a sample systemd unit is just `ExecStart=mycelium`

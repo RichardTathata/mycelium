@@ -26,7 +26,7 @@ something, and not only see it run.
 
 - **Use it** to get to know the published program, or a machine you will run it on.
 - **Not** as a pattern for production: one node, a password in a file, no certificates of your own. See
-  [before you go live](../operations/production-readiness.md).
+  [before you go live](../operate/before-go-live.md).
 - **If you write Rust,** start with [installation](../guide/installation.md).
 
 ## How

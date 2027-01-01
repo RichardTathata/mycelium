@@ -11,7 +11,7 @@ what it cannot yet, is [what-is-proven.md](what-is-proven.md).
 ## Operator journey
 
 1. Choose your [integration mode](../guide/installation.md) and follow [deployment](deployment.md).
-2. Complete the [production readiness checklist](production-readiness.md), including trust and persistence.
+2. Complete [the checklist before go-live](../operate/before-go-live.md), including trust and persistence.
 3. [Observe the fleet](../operate/watching-the-fleet.md) and establish a baseline before changing it.
 4. [Diagnose faults](../operate/diagnosing.md), then use the [recovery procedure](deployment.md#backup--restore).
 5. Compare your acceptance results with [what is proven](what-is-proven.md); hand over using the [engagement kit](engagement-kit.md).
@@ -24,14 +24,14 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 ## Start here
 
 - **Deploying?** → [deployment.md](deployment.md), then run the
-  [production-readiness.md](production-readiness.md) go-live checklist (the north star).
+  [before go-live](../operate/before-go-live.md), the checklist (the north star).
 - **Watching a live cluster?** → [watching the fleet](../operate/watching-the-fleet.md) (endpoints, `/stats`,
   scraping) + [metrics.md](metrics.md) (every emitted metric, what to alert on).
 - **Something's wrong?** → [diagnosing](../operate/diagnosing.md) — localize / explain / diagnose a
   coordinator-free fleet.
 - **Need to prove what happened?** → [audit.md](audit.md) — the tamper-evident trail,
   revocation transparency proofs, and proving a guardrail stopped an agent.
-- **Proving what this node enforces?** → [production-readiness.md § 2](production-readiness.md) — the
+- **Proving what this node enforces?** → [ask the node](../operate/before-go-live.md#ask-the-node) — the
   startup report (`GET /gateway/guarantees`), the `secure-single-domain` profile that refuses to start
   on an unmet guarantee, the generated [guarantee catalogue](../reference/guarantee-catalogue.md) and
   [rule catalogue](../reference/rule-catalogue.md), and `mycelium explain` over a decision trace
@@ -40,7 +40,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | Doc | What it covers |
 |---|---|
 | [what-is-proven.md](what-is-proven.md) | **the dated line** — proven in CI on every merge · demonstrated with the bound stated · not yet shown and what would show it; refreshed at every release |
-| [production-readiness.md](production-readiness.md) | **the go-live checklist** — one pre-flight tying the topic docs below into a single sweep (security · persistence · sizing · observability · supply chain · companions) |
+| [before go-live](../operate/before-go-live.md) | **the go-live checklist** — one pre-flight tying the topic docs below into a single sweep (security · persistence · sizing · observability · supply chain · companions) |
 | [customer-pilot.md](customer-pilot.md) | **first customer-led project** — scoping, de-risking, and treating the pilot as the external validation the internal audit loop can't self-supply |
 | [pilot-kit/](pilot-kit/README.md) | **the pilot kit** — the pilot's first day as a walk CI runs: the two-domain scaffold, `doctor` on every node, the fault classes against its declaration, and a report built from their output alone, one section per exercised guarantee |
 | [engagement-kit.md](engagement-kit.md) | **the consultancy kit** — one bounded customer integration end to end: qualification, pre-site and integration workbooks, the pinned pack, the acceptance script, handover, closeout; three roles named; its own acceptance test |
@@ -60,7 +60,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | [sso.md](sso.md) | generic-OIDC SSO at the gateway |
 | [gateway-tls.md](gateway-tls.md) | native HTTPS for the gateway (so tokens aren't cleartext) |
 | [confined-fleet.md](confined-fleet.md) | **running untrusted agents as a confined fleet** (Boundary H7) — separate pods, the NetworkPolicy, the node settings, the reader policy, the confinement report and its `unmet()` list; the manifests in `deploy/confined-fleet/` |
-| [federation.md](federation.md) | **connecting two independently admitted meshes** (v3 item 2) — the invariant that federation never joins the transports, standing a partner up, overlapping key rotation, revoking *both* halves, and why some federated answers are `DeliveryUnknown` rather than failures |
+| [federation.md](../operate/federation-in-operation.md) | **connecting two independently admitted meshes** (v3 item 2) — the invariant that federation never joins the transports, standing a partner up, overlapping key rotation, revoking *both* halves, and why some federated answers are `DeliveryUnknown` rather than failures |
 | [shared-responsibility-matrix.md](shared-responsibility-matrix.md) | SOC 2 control map — what Mycelium provides vs. what you own (adopter/auditor evidence) |
 | [data-erasure.md](data-erasure.md) | GDPR right-to-erasure via crypto-shredding (`SubjectKeyRegistry`) |
 | [audit.md](audit.md) | the tamper-evident, hash-chained audit trail |
@@ -68,5 +68,5 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | [crown-jewel.md](crown-jewel.md) | data-at-rest cipher hook + egress allowlist + threat model |
 
 Start with [deployment.md](deployment.md), then [watching the fleet](../operate/watching-the-fleet.md). Before a
-production go-live, run the [production-readiness.md](production-readiness.md) checklist; for a first
+production go-live, run [the checklist before go-live](../operate/before-go-live.md); for a first
 customer engagement, add [customer-pilot.md](customer-pilot.md).

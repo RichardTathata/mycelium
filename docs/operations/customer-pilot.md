@@ -1,6 +1,6 @@
 # First Customer Pilot — readiness & de-risking checklist
 
-↑ [Operations](README.md) · pairs with [production-readiness.md](production-readiness.md)
+↑ [Operations](README.md) · pairs with [before go-live](../operate/before-go-live.md)
 
 > **A fleet that grows the capabilities it lacks, under rules it can show it kept.**
 >
@@ -70,7 +70,7 @@ counterparty runs it on their own hosts and signs the report.
 
 ## 2 · Production gates (inherited)
 
-- ☐ **Complete [production-readiness.md](production-readiness.md) for the deployment** — TLS, gateway
+- ☐ **Complete [before go-live](../operate/before-go-live.md) for the deployment** — TLS, gateway
   auth, persistence + restart rehearsal, sizing profile, metrics/alerts, `cargo audit`. The pilot does
   not get to skip these because it is "just a pilot." `doctor` answers most of them by guarantee id on each of the
   counterparty's nodes, and the [matrix's doctor-line table](shared-responsibility-matrix.md#from-a-doctor-line-to-its-row)

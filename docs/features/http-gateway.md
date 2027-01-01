@@ -199,7 +199,7 @@ lone surrogate) is refused before any request. `scatter_gather` / `scatterGather
 - **Guide:** [09, security](../guide/09-security.md) and [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md)
   for the SDK clients.
 - **Runbook:** [rbac](../operations/rbac.md) (build, the scope vocabulary, verification, failure modes) and
-  [production readiness](../operations/production-readiness.md).
+  [before go-live](../operate/before-go-live.md).
 - **Design:** no design record; [`plans/post-360-hardening.md`](../plans/post-360-hardening.md) row P1 is the record
   of the refusal of an exposed open gateway.
 - **Code:** [`src/agent/http/`](../../src/agent/http/mod.rs), one file per route family; `gateway_auth` and

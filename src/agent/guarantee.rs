@@ -877,7 +877,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("gw.exposed_closed", 1, "gateway", Node,
           "a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a route handed to the gateway is gated unless declared public (`gw.extra_routes_auth`)",
           "`gateway_auth_token`, or (`compliance`) a token table or `[oidc]`, on any non-loopback `http_addr`; `gateway_allow_unauthenticated` unset",
-          &["GossipAgent::start", "guarantee::gateway_exposure"], "docs/operations/production-readiness.md",
+          &["GossipAgent::start", "guarantee::gateway_exposure"], "docs/operate/before-go-live.md",
           // Loopback is a role fact only where a gateway can run: a gateway-free build reads
           // `not_in_build`, like every other gateway guarantee (R8).
           |c| gateway_role(c).or_else(|| (cfg!(feature = "gateway") && gateway_exposure(&c.config) == GatewayExposure::Loopback)
@@ -1120,7 +1120,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("a2a.admission", 1, "authority", Node,
           "`/a2a` is not anonymous skill dispatch",
           "`a2a`; an evaluator that denies anonymous principals — a bearer does not gate this route",
-          &["http::a2a_optional_auth", "a2a preflight"], "docs/operations/production-readiness.md",
+          &["http::a2a_optional_auth", "a2a preflight"], "docs/operate/before-go-live.md",
           |c| {
               #[cfg(feature = "a2a")]
               { if c.a2a_served() { None } else { Some("`/a2a` is not mounted (`gateway_a2a` unset and `with_a2a` not called)") } }
@@ -1286,7 +1286,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.pinned", 1, "federation", Node,
           "every federation client dials its partner only over TLS terminated by a key the trust bundle pins (an `http://` endpoint is then refused, never called in the clear)",
           "a TLS pin (`PartnerTrust::tls_spki_sha256`) in the partner entry every client is built from",
-          &["federation::client::FederationClient::call_as (insecure_endpoint)", "federation::pinning::PinnedServerVerifier"], "docs/operations/federation.md",
+          &["federation::client::FederationClient::call_as (insecure_endpoint)", "federation::pinning::PinnedServerVerifier"], "docs/operate/federation-in-operation.md",
           fed_client_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1301,7 +1301,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.body_bound", 2, "federation", Node,
           "the edge refuses a federated call whose credential does not bind the request body, so a payload rewritten between domains does not verify",
           "an attached `FederationEdge`: every edge requires the binding, and nothing turns it off",
-          &["federation::call::verify_federated_call", "federation::edge::FederationEdge::authorize"], "docs/operations/federation.md",
+          &["federation::call::verify_federated_call", "federation::edge::FederationEdge::authorize"], "docs/operate/federation-in-operation.md",
           fed_edge_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1314,7 +1314,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.partner_slots", 1, "federation", Node,
           "the edge carries at most a fixed number of calls from one partner at once, refusing the next rather than queuing it — per gateway, so N gateways admit N times the cap",
           "`CallPolicy::max_in_flight_per_partner > 0` on the attached `FederationEdge`",
-          &["federation::edge::FederationEdge::admit"], "docs/operations/federation.md",
+          &["federation::edge::FederationEdge::admit"], "docs/operate/federation-in-operation.md",
           fed_edge_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1327,7 +1327,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.caller_named", 1, "federation", Node,
           "on a gateway with federation clients, a credential is required, so a call made through `/gateway/federation/*` names an authenticated local caller rather than `anonymous` — the check `gw.not_open` makes, restated for the federation routes so the family says it; that the route mints under the resolved caller and never the node is by construction (`call_as`), not checked here",
           "a gateway credential model (`gateway_auth_token`, or with `compliance` a token table or `[oidc]`) — the same predicate as `gw.not_open`; on an open gateway every call names `anonymous`",
-          &["agent::http::federation_routes (call_as with the resolved principal)"], "docs/operations/federation.md",
+          &["agent::http::federation_routes (call_as with the resolved principal)"], "docs/operate/federation-in-operation.md",
           |c| fed_client_role(c).or_else(|| gateway_role(c).map(|_| "no `http_port`: no `/gateway/federation/*` route mints a credential here")),
           in_gateway_build(|c| if gateway_credential_model(&c.config) { Resolution::Enforced } else {
               Resolution::NotConfigured { missing: "a gateway credential model (open: every outbound federated call names `anonymous`)" }
@@ -1336,7 +1336,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.catalogue_signed", 2, "federation", Node,
           "a catalogue is relied on only once it verifies under the partner's key, and the edge signs the catalogue it serves, so neither side acts on an export list a third party wrote",
           "an attached `FederationEdge` or `FederationClient`: neither can be built without its key, and nothing turns the check off",
-          &["federation::edge::CatalogReply::verify", "federation::edge::FederationEdge::catalog_for"], "docs/operations/federation.md",
+          &["federation::edge::CatalogReply::verify", "federation::edge::FederationEdge::catalog_for"], "docs/operate/federation-in-operation.md",
           fed_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1351,7 +1351,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.partner_egress", 1, "federation", Node,
           "every partner endpoint a federation client dials is permitted by a non-empty egress allow-list the client is held to — by its exact host or by a `.suffix` entry, which admits every host under it, so a suffix entry covers more than the partner",
           "`egress.allow_hosts` permitting each partner endpoint's host (the node's list reaches a client built without one), or `FederationClient::with_egress`; name the partner's host exactly to confine calls to it",
-          &["federation::client::FederationClient::call_as (egress_permits)", "config::EgressPolicy::permits_url"], "docs/operations/federation.md",
+          &["federation::client::FederationClient::call_as (egress_permits)", "config::EgressPolicy::permits_url"], "docs/operate/federation-in-operation.md",
           fed_client_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1449,7 +1449,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.partner_posture", 1, "federation", Ext,
           "the partner domain runs its side of the edge as this one does: pinned, body-bound, metered, signing its catalogue",
           "the partner's own report — its `GET /gateway/guarantees` under `secure-multi-domain`, exchanged out of band",
-          &[], "docs/operations/federation.md",
+          &[], "docs/operate/federation-in-operation.md",
           fed_role,
           external("the partner's guarantee report; nothing this node checks makes the partner honest")),
         g("fed.non_merger", 1, "federation", Ext,
@@ -1462,7 +1462,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         g("fed.clock_agreement", 2, "federation", Ext,
           "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set",
           "time-sync on both sides of the edge",
-          &[], "docs/operations/federation.md",
+          &[], "docs/operate/federation-in-operation.md",
           fed_role,
           external("both domains' time-sync monitoring; a credential's window is wall-clock across the edge (`federation::edge` module doc)")),
     ]

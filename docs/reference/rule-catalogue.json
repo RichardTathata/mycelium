@@ -42,7 +42,7 @@
       "may_inhibit": [],
       "depends_on": [],
       "symbol": "http::a2a_optional_auth",
-      "docs": "docs/operations/production-readiness.md",
+      "docs": "docs/operate/before-go-live.md",
       "tests": [
         "a2a_is_anonymous_dispatch_whatever_bearer_is_configured"
       ],

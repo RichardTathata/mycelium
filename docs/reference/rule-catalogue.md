@@ -53,7 +53,7 @@ An absent credential is anonymous and a present bearer's scopes are dropped: a b
   - Refusal: `credential_invalid`
 - **Effects:** a principal whose scopes are dropped; the AE preflight decides the rest
 - **May trigger:** [`ae.preflight`](#aepreflight)
-- **Code:** `http::a2a_optional_auth` · **Docs:** docs/operations/production-readiness.md · **Tests:** `a2a_is_anonymous_dispatch_whatever_bearer_is_configured`
+- **Code:** `http::a2a_optional_auth` · **Docs:** docs/operate/before-go-live.md · **Tests:** `a2a_is_anonymous_dispatch_whatever_bearer_is_configured`
 
 ## `ae.exposure`
 

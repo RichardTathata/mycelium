@@ -2249,7 +2249,7 @@ the resource counts; a `@<node>` suffix on either side is not matched — the re
 `profile = "secure-multi-domain"` is new: `start()` refuses a node unless the twenty guarantees `secure-single-domain`
 rev 5 requires hold and the seven federation facts too — `fed.domain_enforced` (`domain_profile = "enforced"`), and
 on a node with an edge or clients `fed.pinned`, `fed.body_bound`, `fed.partner_slots`, `fed.caller_named`,
-`fed.catalogue_signed`, `fed.partner_egress` ([federation § Starting under `secure-multi-domain`](../operations/federation.md#starting-under-secure-multi-domain)).
+`fed.catalogue_signed`, `fed.partner_egress` ([federation § Starting under `secure-multi-domain`](../features/multi-domain-profile.md#what-each-guarantee-asks-for)).
 `secure-single-domain` is **unchanged** (rev 5), and no node changes behaviour unless it selects the new profile.
 
 **What a reader of the report sees change.** Every node's report gains ten entries in the `federation` subsystem —
@@ -2326,7 +2326,7 @@ pin, refusing a CA certificate and a file that carries a private key. `mycelium:
 A gateway's `/a2a` now serves each federated credential **once**: the same signed bytes presented again are refused
 `-32003` (`Replayed`), and while a partner's window is full a credential expiring no later than the oldest one it had
 to forget is refused `-32004` (`ReplayUndecidable`). Before, the edge kept no record and served a captured credential
-as often as it was sent inside its lifetime ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
+as often as it was sent inside its lifetime ([federation § A credential is one call](../features/federation.md#a-credential-is-one-call-replays)).
 `FederationClient` now mints each credential with a strictly later `issued_at_ms` than its last, and puts a random
 JSON-RPC `id` in each call's body (it was `1`). **Any answer spends a credential:** one `/a2a` refused before its
 dispatch, presented again, is refused `-32003` `AlreadyAnswered` (counted apart from replays,
@@ -12575,10 +12575,10 @@ domain without a signing key needs one.
 **What you do.**
 
 1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
-   provides may never have made one: it served unsigned catalogues. Make it ([one command](../operations/federation.md#standing-a-partner-up)),
+   provides may never have made one: it served unsigned catalogues. Make it ([one command](../features/federation.md#standing-a-partner-up)),
    and send the public half over a channel other than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
 2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
-   ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
+   ([runbook](../features/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
    node signs.
 3. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
    refused now.

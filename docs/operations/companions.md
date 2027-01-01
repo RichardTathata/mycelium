@@ -5,7 +5,7 @@
 > and the [FAQ](../guide/faq.md). This runbook is about *running one in production*.
 
 Every companion builds only on Mycelium's public API, but each has an operational surface the
-core-cluster runbooks don't cover. [Production-readiness §7](production-readiness.md#7--the-companions-you-actually-use)
+core-cluster runbooks don't cover. [The checklist before go-live](../operate/before-go-live.md)
 is the go-live gate; this is the detail behind it.
 
 **Four have a stateful serving role** — `mycelium-tuple-space`, `mycelium-blackboard`,
@@ -424,7 +424,7 @@ an absent section.
   **each node's public key** from you, with the node's id, by a way it trusts: a copy that names your node and your fleet's id, signed by somebody
   else's key, verifies too. Tell those readers when a node changes its key, and at once when one is stolen: they do not see your
   revocations. The fleet id (`mycelium tls show`) is no proof.
-- **The federation runbook** is [federation.md](federation.md); this crate is only the *public
+- **The federation runbook** is [federation.md](../operate/federation-in-operation.md); this crate is only the *public
   discovery* half of chapter 17.
 
 ### mycelium-commitment — the contract net
@@ -583,7 +583,7 @@ act with a cost, not a flag left set. The redaction rules and the witness check 
 
 ## See also
 
-- [production-readiness §7](production-readiness.md#7--the-companions-you-actually-use) — the go-live checklist.
+- [before go-live](../operate/before-go-live.md) — the checklist.
 - Design & rationale (maintainer-facing): [`dev/companions/`](../wiki/dev/companions/companions.md) —
   [wiki curator/failover](../wiki/dev/companions/wiki.md#curator-election--failover-the-recallable-role-not-the-coordinator-trap),
   [tuple-space](../wiki/dev/companions/tuple-space.md), [blackboard](../wiki/dev/companions/blackboard.md).

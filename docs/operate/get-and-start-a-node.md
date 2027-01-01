@@ -169,4 +169,4 @@ volumes, no certificates and an open gateway, so add those before you depend on 
 - [Configuration](../reference/configuration.md): every setting, its default, and what happens with a bad value.
 - [Doctor](../features/doctor.md) and [the published node](../features/published-node.md).
 - [Keep state on disk](../operations/deployment.md#persistence-modes), and
-  [the readiness checklist](../operations/production-readiness.md) before you go live.
+  [the readiness checklist](before-go-live.md) before you go live.
