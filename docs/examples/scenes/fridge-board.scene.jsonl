@@ -1,4 +1,4 @@
-{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Three fridges, one list","descr":"Three fridges each hold the whole list. A change spreads, the later of two changes wins, an old offer is left out by its reader, a photo that is too large is refused, a fridge that was off catches up, and one that loses power is missed.","patterns":["P1","P2","P3","P7"],"anchors":["src/rules.rs","mycelium-core/src/error.rs","examples/fridge_board.rs"],"example":"fridge_board","duration_ms":21600,"components":[{"id":"church","kind":"node","label":"church","layer":"I","x":0.5,"y":0.18,"x2":0.5,"y2":0.12},{"id":"library","kind":"node","label":"library","layer":"I","x":0.18,"y":0.76,"x2":0.22,"y2":0.78},{"id":"station","kind":"node","label":"station","layer":"I","x":0.82,"y":0.76,"x2":0.78,"y2":0.78}],"edges":[{"id":"church-library","from":"church","to":"library"},{"id":"church-station","from":"church","to":"station"},{"id":"library-station","from":"library","to":"station"}],"steps":[{"n":1,"label":"find","t":0,"at":"church","alt":"The library and the station were told of the church only. It tells each of the other."},{"n":2,"label":"spread","t":2100,"at":"church","alt":"The church writes that it holds five loaves. The others hear of it, and each keeps its own copy."},{"n":3,"label":"later wins","t":4950,"at":"library","alt":"The library changes the bread to four, and then the church to three. All of them keep the later change."},{"n":4,"label":"grow old","t":9750,"at":"library","alt":"The library offers soup until a certain time. The entry stays when the time is over. Whoever reads it leaves it out."},{"n":5,"label":"too large","t":11850,"at":"church","alt":"A photo over the limit is refused at the church, and nothing of it is kept or sent."},{"n":6,"label":"off and on","t":13950,"at":"station","alt":"The station is switched off. When it is back it has its old list from its disk, and hears from the others what it missed."},{"n":7,"label":"power cut","t":18350,"at":"station","alt":"The station loses power without a word. The others suspect it, then count it as gone, and still have the whole list."}]}
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Three fridges, one list","descr":"Three fridges each hold the whole list. A change spreads, the later of two changes wins, an old offer is left out by its reader, a photo that is too large is refused, a fridge that was off catches up, and one that loses power is missed.","patterns":["P1","P2","P3","P7"],"anchors":["src/rules.rs","mycelium-core/src/error.rs","examples/fridge_board.rs"],"example":"fridge_board","duration_ms":22050,"components":[{"id":"church","kind":"node","label":"church","layer":"I","x":0.5,"y":0.18,"x2":0.5,"y2":0.12},{"id":"library","kind":"node","label":"library","layer":"I","x":0.18,"y":0.76,"x2":0.22,"y2":0.78},{"id":"station","kind":"node","label":"station","layer":"I","x":0.82,"y":0.76,"x2":0.78,"y2":0.78}],"edges":[{"id":"church-library","from":"church","to":"library"},{"id":"church-station","from":"church","to":"station"},{"id":"library-station","from":"library","to":"station"}],"steps":[{"n":1,"label":"find","t":0,"at":"church","alt":"The library and the station were told of the church only. It tells each of the other."},{"n":2,"label":"spread","t":2100,"at":"church","alt":"The church writes that it holds five loaves. The others hear of it, and each keeps its own copy."},{"n":3,"label":"later wins","t":4950,"at":"library","alt":"The library changes the bread to four, and then the church to three. All of them keep the later change."},{"n":4,"label":"grow old","t":9750,"at":"library","alt":"The library offers soup until a certain time. The entry stays when the time is over. Whoever reads it leaves it out."},{"n":5,"label":"too large","t":11850,"at":"church","alt":"A photo over the limit is refused at the church, and nothing of it is kept or sent."},{"n":6,"label":"off and on","t":14400,"at":"station","alt":"The station is switched off. When it is back it has its old list from its disk, and hears from the others what it missed."},{"n":7,"label":"power cut","t":18800,"at":"station","alt":"The station loses power without a word. The others suspect it, then count it as gone, and still have the whole list."}]}
 {"t":0,"seq":1,"ev":"step","n":1}
 {"t":150,"seq":2,"ev":"msg","kind":"gossip","from":"church","to":"library"}
 {"t":150,"seq":3,"ev":"msg","kind":"gossip","from":"church","to":"station"}
@@ -23,16 +23,18 @@
 {"t":9750,"seq":22,"ev":"step","n":4}
 {"t":9900,"seq":23,"ev":"msg","kind":"gossip","from":"library","to":"church","label":"soup, until six"}
 {"t":11850,"seq":24,"ev":"step","n":5}
-{"t":12000,"seq":25,"ev":"msg","kind":"kv_write","from":"church","to":"church","outcome":"refused","reason":"FrameTooLarge"}
-{"t":13950,"seq":26,"ev":"step","n":6}
-{"t":14100,"seq":27,"ev":"state","on":"station","set":{"dead":true}}
-{"t":14600,"seq":28,"ev":"msg","kind":"kv_write","from":"library","to":"library"}
-{"t":15350,"seq":29,"ev":"state","on":"library","set":{"value":"milk"}}
-{"t":16000,"seq":30,"ev":"state","on":"station","set":{"dead":false,"value":"3"}}
-{"t":16400,"seq":31,"ev":"msg","kind":"anti_entropy","from":"library","to":"station"}
-{"t":17150,"seq":32,"ev":"state","on":"station","set":{"value":"milk"}}
-{"t":18350,"seq":33,"ev":"step","n":7}
-{"t":18500,"seq":34,"ev":"state","on":"station","set":{"suspect":true}}
-{"t":18700,"seq":35,"ev":"msg","kind":"gossip","from":"church","to":"station","outcome":"timeout"}
-{"t":18900,"seq":36,"ev":"msg","kind":"gossip","from":"library","to":"station","outcome":"timeout"}
-{"t":20400,"seq":37,"ev":"state","on":"station","set":{"suspect":false,"dead":true}}
+{"t":12000,"seq":25,"ev":"state","on":"church","set":{"held":true}}
+{"t":12200,"seq":26,"ev":"note","text":"too large: nothing is written"}
+{"t":13200,"seq":27,"ev":"state","on":"church","set":{"held":false}}
+{"t":14400,"seq":28,"ev":"step","n":6}
+{"t":14550,"seq":29,"ev":"state","on":"station","set":{"dead":true}}
+{"t":15050,"seq":30,"ev":"msg","kind":"kv_write","from":"library","to":"library"}
+{"t":15800,"seq":31,"ev":"state","on":"library","set":{"value":"milk"}}
+{"t":16450,"seq":32,"ev":"state","on":"station","set":{"dead":false,"value":"3"}}
+{"t":16850,"seq":33,"ev":"msg","kind":"anti_entropy","from":"library","to":"station"}
+{"t":17600,"seq":34,"ev":"state","on":"station","set":{"value":"milk"}}
+{"t":18800,"seq":35,"ev":"step","n":7}
+{"t":18950,"seq":36,"ev":"state","on":"station","set":{"suspect":true}}
+{"t":19150,"seq":37,"ev":"msg","kind":"gossip","from":"church","to":"station","outcome":"timeout"}
+{"t":19350,"seq":38,"ev":"msg","kind":"gossip","from":"library","to":"station","outcome":"timeout"}
+{"t":20850,"seq":39,"ev":"state","on":"station","set":{"suspect":false,"dead":true}}

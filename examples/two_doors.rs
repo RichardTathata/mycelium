@@ -58,6 +58,10 @@ impl ActionEvaluator for Orders {
 }
 // ANCHOR_END: rule
 
+/// What a door answers when the rule says no, and when it cannot say.
+const DENIED: i64 = -32030;
+const NOT_DECIDED: i64 = -32031;
+
 /// What a door answered, in one line.
 fn said(answer: &Value) -> String {
     match answer.get("error") {
@@ -149,21 +153,21 @@ async fn main() {
     assert_eq!(no_token.status(), 401);
     println!("MCP  nobody {{\"portions\":30}} -> HTTP 401, before the rule is asked");
     for (who, order, want) in [
-        ("dana", json!({"portions": 30}), true),
-        ("dana", json!({"portions": 300}), false),
-        ("dana", json!({"for": "the harvest supper"}), false),
-        ("eli", json!({"portions": 30}), false),
+        ("dana", json!({"portions": 30}), None),
+        ("dana", json!({"portions": 300}), Some(DENIED)),
+        ("dana", json!({"for": "the harvest supper"}), Some(NOT_DECIDED)),
+        ("eli", json!({"portions": 30}), Some(DENIED)),
     ] {
         let answer: Value = post("/mcp", Some(who), over_mcp(order.clone())).await.json().await.unwrap();
-        assert_eq!(answer.get("error").is_none(), want, "{answer}");
+        assert_eq!(answer["error"]["code"].as_i64(), want, "{answer}");
         println!("MCP  {who} {order} -> {}", said(&answer));
     }
 
     // ── the door for everybody ──────────────────────────────────────────────
-    for (who, order, want) in [(None, "30 portions", false), (Some("dana"), "300 portions", false), (Some("dana"), "30 portions", true)] {
+    for (who, order, want) in [(None, "30 portions", Some(DENIED)), (Some("dana"), "300 portions", Some(DENIED)), (Some("dana"), "30 portions", None)] {
         let answer: Value = post("/a2a", who, over_a2a(order)).await.json().await.unwrap();
-        assert_eq!(answer.get("error").is_none(), want, "{answer}");
-        if want {
+        assert_eq!(answer["error"]["code"].as_i64(), want, "{answer}");
+        if want.is_none() {
             assert!(answer.to_string().contains(&format!("ordered for {DANA}")), "the cook was told who asked: {answer}");
         }
         println!("A2A  {} \"{order}\" -> {}", who.unwrap_or("nobody"), said(&answer));

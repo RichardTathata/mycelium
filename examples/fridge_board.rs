@@ -115,10 +115,10 @@ async fn main() {
     power.spawn(async move { station.shutdown().await }).await.unwrap();
     let _ = library.kv().set("fridge/library/milk", Bytes::from_static(b"2 bottles"));
     let station = start_station(&power).await.unwrap();
-    let from_its_disk = read(&station, "fridge/church/bread");
+    let at_once = read(&station, "fridge/church/bread"); // before a neighbour is waited for
     // ANCHOR_END: restart
-    assert_eq!(from_its_disk.as_deref(), Some("3 loaves"));
-    println!("back again the station starts with the bread it had: {}", from_its_disk.unwrap());
+    assert_eq!(at_once.as_deref(), Some("3 loaves"));
+    println!("back again the station has the bread as soon as it starts: {}", at_once.unwrap());
     wait_until("the station caught up", 60, || read(&station, "fridge/library/milk").is_some()).await;
     println!("caught up  and hears of the milk, written while it was off: {}", read(&station, "fridge/library/milk").unwrap());
 
