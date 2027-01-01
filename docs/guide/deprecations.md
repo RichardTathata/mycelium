@@ -13812,11 +13812,14 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 3. Move each 2.x log file aside, with its `.lock`. `wal_path` is now **a folder**, made at the start; the path may stay the same once the file is gone.
 4. Start the 3.0 nodes, and the clients with the 3.0 packages. For the first start set `start_empty`, or the primary may wait up to 20 s for a store that
    holds something.
+5. **A capability policy on `tuple/{ns}.primary` says nothing in 3.0.** Set it again on `tuple/{ns}.store`, in the signed form if it was signed. Until then each store
+   logs a warning with the policy's name (`OldPolicy`), and every node may serve.
 
 **What changes in code:**
 
 - **An id is an `ItemRef`**, in text and JSON the string `{32 hexadecimal digits}.{hop}`; before, it was a number. `complete` returns the same id one hop
-  further, and not a new one. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with the new form in the error.
+  further, and not a new one. Python gets `str`, TypeScript `string`. A client that sends a number gets `400` with the new form in the error. Any id of another form is a
+  `400` too; before, it was a `422`.
 - **Gone from `TupleConfig`:** `mirror_payload_limit` (every item is replicated), `heartbeat_interval`, `replay_chunk_size`, `replay_chunk_bytes`. **New:**
   `start_empty`, `accept_incomplete`.
 - **Gone from `TupleSpace`:** `mirror_sync_failures`, `sync_oversized_items`, `mirror_refused_ids`, `rivals`. `status()` says how the store stands, with
@@ -13834,7 +13837,8 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 - An ack or a `complete` after the worker's time was up is taken, if nobody else has finished the item; before, it was refused. Where another worker holds the
   item at that moment both did the work: the first finish counts, and the second is answered `NotFound` (HTTP 404). An item that no worker has had is refused as before, unless it came from the log or
   from another node, which cannot say whether somebody had it.
-- After a change of the primary a lane is in the order of the items' first `put`.
+- After a change of the primary a lane is in the order of the items' first `put`. What a worker had at a clean stop is queued again when its lease ends.
+- `wal_path` is a folder of the store's own: one that holds other files and no log is refused, and nothing in it is changed.
 - An item too large for a message is refused also where the space has no mirror.
 - `{ns}.primary`, `{ns}.secondary` and `{ns}.candidate` are no longer advertised. Each store advertises `tuple/{ns}.{life}.store`, with its `state`. To find the
   one that serves: `mycelium::item_ledger::driver::who_serves(&agent, "tuple", ns)`.
@@ -13847,7 +13851,7 @@ either: 3.0 refuses it by name and leaves it as it is, also where all its work i
 | — | `mycelium_tuple_may_lack_items_total`: it served though it may lack something |
 | overview `sync.failures`, `sync.oversized` | gone |
 | overview `rivals.now`, `rivals.detected` | as before, and back at 0 once the two are one |
-| — | overview `store`: `stand`, `held`, `waiting_for`, `lost_at`, `results_dropped` |
+| — | overview `store`: `stand`, `held`, `waiting_for`, `lost_at`, `results_dropped`, `needs` while it waits for a whole store, and `may_not_serve` where a policy does not admit the node |
 
 **Will the compiler tell me?** **Yes** for the types, the settings and the methods, in Rust and TypeScript. **No** for Python, for a stored number, for a
 tool that reads `{ns}.primary` or the metrics, nor for work left in a 2.x queue.

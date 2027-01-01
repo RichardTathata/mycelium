@@ -90,6 +90,7 @@ mod rpc;
 mod http;
 
 use bytes::Bytes;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -466,13 +467,12 @@ impl TupleSpace {
             reached: parking_lot::Mutex::new(None),
             tasks: parking_lot::Mutex::new(Vec::new()),
         });
-        ts.withdraw_published(); // an earlier life's, which may have served where this one is a client
+        let mut tasks = vec![tokio::spawn(tell(Arc::downgrade(&ts)))];
         if let Some(local) = local {
-            let mut tasks = rpc::spawn_handlers(&ts);
+            tasks.extend(rpc::spawn_handlers(&ts));
             tasks.push(tokio::spawn(lapses(Arc::downgrade(&ts), local)));
-            tasks.push(tokio::spawn(tell(Arc::downgrade(&ts))));
-            *ts.tasks.lock() = tasks;
         }
+        *ts.tasks.lock() = tasks;
         ts.register_door_kinds();
         Ok(ts)
     }
@@ -920,12 +920,16 @@ impl TupleSpace {
             let _ = task.await; // it writes nothing more
         }
         drop(self.local.write().take());
-        self.withdraw_published();
+        self.withdraw_published(&HashSet::new());
     }
 
-    fn withdraw_published(&self) {
+    /// What this node has published and does not say any more: also an earlier life's, which may have served where this one is a client, and
+    /// which the peers give back for as long as they have it.
+    fn withdraw_published(&self, said: &HashSet<String>) {
         for (key, _) in self.agent.kv().scan_prefix(&self.published("")) {
-            let _ = self.agent.kv().delete(key);
+            if !said.contains(&*key) {
+                let _ = self.agent.kv().delete(key);
+            }
         }
     }
 
@@ -933,11 +937,13 @@ impl TupleSpace {
         format!("sys/tuple/{}/{}/{what}", self.agent.node_id(), self.cfg.namespace)
     }
 
-    /// Publish this node's view under `sys/tuple/{node}/{ns}/…`, and the pressure pheromone of a primary.
-    async fn publish(&self, local: &Local, pressed: &mut std::collections::HashSet<Arc<str>>) {
+    /// Publish this node's view under `sys/tuple/{node}/{ns}/…`, and the pressure pheromone of a primary. The keys that stand.
+    async fn publish(&self, local: &Local, pressed: &mut HashSet<Arc<str>>) -> HashSet<String> {
         let kv = self.agent.kv();
-        let put = |what: &str, value: String| {
+        let mut said = HashSet::new();
+        let mut put = |what: &str, value: String| {
             let _ = kv.set(self.published(what), Bytes::from(value));
+            said.insert(self.published(what));
         };
         let serves = local.doors() == Doors::Open;
         put("role", if serves { "primary" } else { "secondary" }.into());
@@ -947,11 +953,17 @@ impl TupleSpace {
             put("held", status.held.to_string());
             put("waiting_for", status.waiting_for.len().to_string());
             put("lost_at", status.lost_at.len().to_string());
+            if status.needs_a_whole_store {
+                put("needs", format!("a whole store to fill from, or accept_incomplete = {}", status.incomplete.as_deref().unwrap_or_default()));
+            }
             // once there was something to say
             if status.rivals.detected > 0 {
                 put("rivals/now", status.rivals.rivals.to_string());
                 put("rivals/detected", status.rivals.detected.to_string());
             }
+        }
+        if !mycelium::item_ledger::driver::may_serve(&self.agent, "tuple", &self.cfg.namespace) {
+            put("may_not_serve", "policy".into());
         }
         put("results_dropped", local.queues.results_dropped().to_string());
         let high = self.cfg.high_watermark;
@@ -966,10 +978,12 @@ impl TupleSpace {
             if serves && s.depth >= high {
                 put(&key, format!("{{\"depth\":{},\"written_at_ms\":{}}}", s.depth, now_ms()));
                 pressed.insert(s.stage);
-            } else if (!serves || f64::from(s.depth) < f64::from(high) * 0.7) && pressed.remove(&s.stage) {
-                let _ = kv.delete(self.published(&key));
+            } else if !serves || f64::from(s.depth) < f64::from(high) * 0.7 {
+                pressed.remove(&s.stage);
             }
         }
+        said.extend(pressed.iter().map(|stage| self.published(&format!("pressure/{stage}"))));
+        said
     }
 }
 
@@ -1000,13 +1014,15 @@ async fn tell(space: std::sync::Weak<TupleSpace>) {
     let Some(every) = space.upgrade().map(|ts| ts.cadence()) else { return };
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut pressed = std::collections::HashSet::new();
+    let mut pressed = HashSet::new();
     loop {
         tick.tick().await;
         let Some(ts) = space.upgrade() else { return };
-        if let Some(local) = ts.local() {
-            ts.publish(&local, &mut pressed).await;
-        }
+        let said = match ts.local() {
+            Some(local) => ts.publish(&local, &mut pressed).await,
+            None => HashSet::new(),
+        };
+        ts.withdraw_published(&said);
     }
 }
 

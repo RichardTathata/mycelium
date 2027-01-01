@@ -29,6 +29,11 @@ impl LeaseTable {
         was.is_some_and(|end| self.by_end.remove(&(end, at)))
     }
 
+    /// Somebody has the item, or had it until a moment ago: a lease that is over stands until [`ended`](Self::ended) takes it out.
+    pub fn has(&self, at: ItemRef) -> bool {
+        self.until.contains_key(&at)
+    }
+
     pub fn runs(&self, at: ItemRef, now_ms: u64) -> bool {
         self.until.get(&at).is_some_and(|end| *end > now_ms)
     }

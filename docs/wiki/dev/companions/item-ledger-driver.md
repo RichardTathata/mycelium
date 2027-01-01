@@ -25,7 +25,11 @@ itself: the doors, a lease from another store, a new term.
 - **An advertisement that cannot be read hides its node**, and is logged once. A node is not taken for something it did not say.
 - **A mirror and its primary keep a direct link**, both ways. A message that is relayed may come after its time.
 - **A stop is not a death.** It shuts the doors, waits for the writes under way, sends the mirrors what they lack and the leases, asks
-  one of them to serve, and withdraws, all in 2 s at most. See [item-ledger-roles](item-ledger-roles.md).
+  one of them to serve, and withdraws, all in 2 s at most. See [item-ledger-roles](item-ledger-roles.md). **The machine's role goes on
+  meanwhile, so the driver itself tells the companion that the doors are shut:** a take that is parked there would wait for its whole time.
+  After the withdrawal the node answers for 250 ms more, for the requests that were on their way.
+- **Who may serve is judged by a name that stays**, `{name}.store`: an advertised name has the store's life in it, and no policy can name
+  that. `who_serves` and the driver's look ask the same function as `resolve` does. A node always sees its own store.
 - **A node that starts asks at once for the others' state.** With the failure detector on, a node asks nobody before its first health
   tick, and that waits for up to half the health interval, 5 s, so that a fleet which starts together does not storm one seed. The
   first hearing is over after 2 s. A primary that came back with an older log heard nobody in most starts, and opened with work that

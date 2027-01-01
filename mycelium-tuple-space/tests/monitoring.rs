@@ -145,9 +145,14 @@ async fn what_an_earlier_life_published_is_gone() {
         cfg.role = role;
         cfg.cap_refresh = Duration::from_millis(200);
         let ts = TupleSpace::new(Arc::clone(&agent), cfg).await.expect("ts");
-        for what in &left[1..] {
-            assert!(agent.kv().get(&format!("{base}{what}")).is_none(), "{role:?}: {what}");
+        let stale = || left[1..].iter().filter(|what| agent.kv().get(&format!("{base}{what}")).is_some()).count();
+        for _ in 0..200 {
+            if stale() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        assert_eq!(stale(), 0, "{role:?}");
         if role == TupleRole::Primary {
             for _ in 0..100 {
                 if published() > 0 {

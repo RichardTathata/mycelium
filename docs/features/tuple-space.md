@@ -27,7 +27,8 @@ This feature is turned on in code, from the `mycelium-tuple-space` crate; its `g
 `/gateway/tuple/*` routes, mounted with `with_http_routes`, and `metrics` its series.
 
 - [`TupleSpace::new`](../../mycelium-tuple-space/src/lib.rs) with a `TupleConfig`: the namespace, the role (primary,
-  secondary or auto), and `persist` with a `wal_path` for durability: **a folder of its own**, which is closed to other users.
+  secondary or auto), and `persist` with a `wal_path` for durability: **a folder of its own**, which is closed to other users. One
+  that holds other files and no log is refused, and nothing in it is touched.
   `start_empty` for the first start of a new space among nodes that may be slow to answer.
 - [`put`](../../mycelium-tuple-space/src/lib.rs), [`take`](../../mycelium-tuple-space/src/lib.rs),
   [`complete`](../../mycelium-tuple-space/src/lib.rs) and [`ack`](../../mycelium-tuple-space/src/lib.rs); keyed:
@@ -66,16 +67,20 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   `mycelium_tuple_conflicts_total`). Where a result must not be lost, make it durable at its [destination](destination-commit.md) before `complete`.
 - **A change of the primary takes about 13 s after a death, and well under a second after a stop**, with `cap_refresh` at 3 s; on a busy machine up to some
   20 s. Calls wait for the next primary: a change for ten `cap_refresh`, a `take` for its own timeout. A call
-  that was under way at the one that died ends in `Timeout`: whether it was done is not known, as before.
+  that was under way at the one that died ends in `Timeout`: whether it was done is not known, as before. Three `Auto` nodes that start together take 13 to 14 s to
+  begin, and `start_empty` does not shorten that. After a stop, what a worker had then and did not finish is queued again when its lease ends.
 - **If two workers had one item, the first finish counts.** A worker whose time was up can still finish its item, also while another has it: both
   did the work, and the second to finish is told `NotFound` (HTTP 404) and has changed nothing. An item that no worker has had is refused the same way, to whoever put it. Only after
   a restart or a change of the primary the node cannot know that, and takes the finish.
 - **The first start of a space among other nodes waits for them**: an empty primary that was given peers, or that a peer has found, first looks
-  for a store that holds something, for up to 20 s at the defaults where nobody answers. `start_empty` is for a space that you know to be new.
+  for a store that holds something, for up to 20 s at the defaults where nobody is found, and some 25 s where a peer is there and never answers. `start_empty` is for a space that you know to be new.
 - **An item that no message could carry is refused** wherever it is put (`TupleError::ItemTooLarge`, with the limit, about 10.4 MB less
   the stage and key; HTTP 413). A stage or key over 65 535 bytes is refused too (`TupleError::NameTooLong`; HTTP 400).
 - **An id is the string `{32 hexadecimal digits}.{hop}`**, in every language. It is not given out twice: each opening of a store draws a new
   term from the clock and 48 random bits. A number, as Mycelium 2.x gave, is refused with a 400 that says so.
+- **Who may serve** is the capability policy on `tuple/{ns}.store` (`set_capability_authz`, in a build with `compliance`): a node without the role is not asked and not followed by others. It
+  can still serve the callers on itself; it logs a warning, and its overview says `store.may_not_serve`.
+- **A primary whose log did not take a finish hands nothing out** for 5 s, and nothing at all while the log refuses every change: the work would be done for nothing.
 - **A log of Mycelium 2.x is refused by name** and left as it is ([upgrade](../guide/deprecations.md#301-the-tuple-space-stands-on-the-item-ledger-300-1176-1181)).
 - **One store of a space on a node, and one process on a folder.** A second is refused at its start.
 - **Evidence:** the ledger row

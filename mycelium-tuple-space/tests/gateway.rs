@@ -149,9 +149,8 @@ async fn gateway_roundtrip_and_api_tuple() {
     assert_eq!(resp.status().as_u16(), 400);
 
     // /gateway/tuple/overview aggregates the metrics keys (give the writer one cadence), a second primary's counters
-    // (issue #1176) among them.
-    let rivals = format!("sys/tuple/{}/gw/rivals/now", agent.node_id());
-    let _ = agent.kv().set(rivals, bytes::Bytes::from_static(b"1"));
+    // (issue #1176) among them: another node's, since this one withdraws what it does not say.
+    let _ = agent.kv().set("sys/tuple/elsewhere:1/gw/rivals/now", bytes::Bytes::from_static(b"1"));
     let mut nodes_seen = 0;
     for _ in 0..50 {
         let resp: serde_json::Value = http
@@ -164,16 +163,17 @@ async fn gateway_roundtrip_and_api_tuple() {
             .expect("api tuple json");
         let nodes = resp["nodes"].as_array().cloned().unwrap_or_default();
         nodes_seen = nodes.len();
-        if nodes_seen == 1
-            && nodes[0]["role"] == "primary"
-            && nodes[0]["stages"].as_array().is_some_and(|s| s.len() == 2)
+        let of = |elsewhere: bool| nodes.iter().find(|n| (n["node_id"] == "elsewhere:1") == elsewhere).cloned().unwrap_or_default();
+        if nodes_seen == 2
+            && of(false)["role"] == "primary"
+            && of(false)["stages"].as_array().is_some_and(|s| s.len() == 2)
         {
-            assert_eq!(nodes[0]["rivals"], serde_json::json!({ "now": 1 }));
+            assert_eq!(of(true)["rivals"], serde_json::json!({ "now": 1 }));
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(nodes_seen, 1, "/gateway/tuple/overview never aggregated the metrics keys");
+    assert_eq!(nodes_seen, 2, "/gateway/tuple/overview never aggregated the metrics keys");
 
     ts.shutdown().await;
     agent.shutdown().await;

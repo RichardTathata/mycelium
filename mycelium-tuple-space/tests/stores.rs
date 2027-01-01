@@ -359,6 +359,42 @@ async fn callers_ride_out_a_change_of_primary() {
     }
 }
 
+/// A worker that waits at a primary which is stopped is told so, and waits at the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_take_that_waits_moves_on_when_the_primary_stops() {
+    let ns = "parked";
+    let (p, m) = pair(ns, TupleRole::Primary, None).await;
+    let client = Node::start(mycelium::test_util::alloc_port(), m.port, cfg(ns, TupleRole::Client, None)).await;
+    let (ts, begun) = (Arc::clone(&client.ts), Instant::now());
+    let waits = client.rt.spawn(async move { ts.take("s", Duration::from_secs(20)).await });
+    let parked = || p.ts.local_depth(Some("s")).is_some_and(|d| d.iter().any(|s| s.waiters == 1));
+    assert!(eventually(Duration::from_secs(10), parked).await);
+    p.stop().await;
+    let at = m.ts.put("s", Bytes::from_static(b"x")).await.unwrap();
+    assert_eq!(waits.await.unwrap().unwrap().0, at);
+    assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
+}
+
+/// A node whose store has stopped still answers for a moment, since some of its callers have not heard of it yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_has_stopped_answers_a_request_that_was_on_its_way() {
+    let ns = "late";
+    let (p, m) = pair(ns, TupleRole::Primary, None).await;
+    let client = Node::start(mycelium::test_util::alloc_port(), p.port, cfg(ns, TupleRole::Client, None)).await;
+    client.ts.put("s", Bytes::from_static(b"x")).await.unwrap(); // the way there is open
+    let said = |node: &Node| !client.agent.kv().scan_prefix(&format!("cap/{}/tuple/late.", node.agent.node_id())).is_empty();
+    assert!(eventually(Duration::from_secs(10), || said(&p) && said(&m)).await);
+    let (at, ts) = (p.agent.node_id().clone(), Arc::clone(&p.ts));
+    let stops = p.rt.spawn(async move { ts.shutdown().await });
+    while said(&p) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let agent = Arc::clone(&client.agent);
+    let answer = client.rt.spawn(async move { agent.service().rpc_call(at, "tuple.late.depth", Bytes::from_static(&[0, 0]), Duration::from_secs(2)).await });
+    assert!(answer.await.unwrap().is_ok(), "the last node that the client knew of says nothing");
+    stops.await.unwrap();
+}
+
 // ── Two primaries become one (#1176) ─────────────────────────────────────────
 
 /// Two stores of one earlier life, each served alone for a while: no item is lost when they meet, what one of them finished stays finished,
@@ -434,6 +470,97 @@ async fn a_mirror_of_two_primaries_has_the_work_of_both() {
     assert!(eventually(Duration::from_secs(40), || c.ts.is_primary() || other.ts.is_primary()).await, "a mirror takes over");
     let serves = if c.ts.is_primary() { &c } else { &other };
     assert_eq!(drain(serves).await, live);
+}
+
+/// Two serve apart, and a worker at the one that gives way has an item that was put at the other. Its finish goes to that other, which never handed
+/// the item out itself and knows of it only by the lease that came along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_of_the_one_that_gave_way_finishes_what_it_has() {
+    for round in 0..8 {
+        let ns = &format!("heir-{round}");
+        let (pa, pb) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+        let a = Node::start(pa, pa, cfg(ns, TupleRole::Primary, None)).await;
+        let b = Node::start(pb, pb, cfg(ns, TupleRole::Primary, None)).await;
+        assert!(eventually(Duration::from_secs(40), || a.ts.is_primary() && b.ts.is_primary()).await);
+        for n in [&a, &b] {
+            n.ts.put("rest", Bytes::new()).await.unwrap(); // neither store is empty
+        }
+        let take = |n: &Node, stage: &'static str| {
+            let ts = Arc::clone(&n.ts);
+            n.rt.spawn(async move { ts.take(stage, Duration::from_secs(40)).await.map(|t| (t.0, ts.is_primary())) })
+        };
+        let (at_a, at_b) = (take(&a, "put-at-b"), take(&b, "put-at-a"));
+        a.ts.put("put-at-a", Bytes::new()).await.unwrap();
+        b.ts.put("put-at-b", Bytes::new()).await.unwrap();
+        a.agent.connect_peer(NodeId::new("127.0.0.1", pb).unwrap());
+        b.agent.connect_peer(NodeId::new("127.0.0.1", pa).unwrap());
+        let got = [(&a, at_a.await.unwrap()), (&b, at_b.await.unwrap())];
+        assert!(eventually(Duration::from_secs(60), || a.ts.is_primary() != b.ts.is_primary()).await);
+        let served = got.into_iter().filter_map(|(n, t)| t.ok().map(|(at, served)| (n, at, served)));
+        let gave_way: Vec<_> = served.filter(|(n, _, served)| *served && !n.ts.is_primary()).collect();
+        for (n, at, _) in &gave_way {
+            n.ts.ack(*at).await.unwrap();
+        }
+        if !gave_way.is_empty() {
+            return;
+        }
+    }
+    panic!("in no round had the one that gave way handed out an item of the other");
+}
+
+/// A node that was killed as the primary is back as a client, its space made before the node was started, as where the gateway has the
+/// space's routes. What the earlier life published comes back from the peers, and is withdrawn all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_killed_primary_published_goes_when_it_is_back_as_a_client() {
+    let ns = "ghost";
+    let peer = mycelium::test_util::alloc_port();
+    let peer = Node::start(peer, peer, cfg(ns, TupleRole::Client, None)).await;
+    let mut first = cfg(ns, TupleRole::Primary, None);
+    first.start_empty = true;
+    let p = Node::start(mycelium::test_util::alloc_port(), peer.port, first).await;
+    let (port, left) = (p.port, format!("sys/tuple/{}/{ns}/", p.agent.node_id()));
+    let seen = |at: &Node| at.agent.kv().scan_prefix(&left).len();
+    assert!(eventually(Duration::from_secs(20), || p.ts.is_primary() && seen(&peer) > 0).await);
+    p.crash();
+    let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
+    let boot = peer.port;
+    let _back = rt.spawn(async move {
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.bootstrap_peers = vec![NodeId::new("127.0.0.1", boot).unwrap()];
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        let ts = TupleSpace::new(Arc::clone(&agent), cfg(ns, TupleRole::Client, None)).await.unwrap();
+        for _ in 0..100 {
+            if agent.start().await.is_ok() {
+                return (agent, ts);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await; // the port is still held
+        }
+        panic!("the node did not start again");
+    }).await.unwrap();
+    assert!(eventually(Duration::from_secs(20), || seen(&peer) == 0).await, "{} keys still say what it was", seen(&peer));
+}
+
+/// A folder with other people's files is not taken for a new log: they keep their modes, and nothing is made there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_holds_something_else_is_refused_untouched() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = temp_wal("shared");
+    let deep = dir.join("sub/deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let file = deep.join("report.txt");
+    std::fs::write(&file, b"theirs").unwrap();
+    let all = [dir.clone(), dir.join("sub"), deep, file];
+    let modes = || all.iter().map(|p| std::fs::metadata(p).unwrap().permissions().mode() & 0o777).collect::<Vec<_>>();
+    for p in &all {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let was = modes();
+    let said = refused(cfg("shared", TupleRole::Primary, Some(&dir))).await;
+    assert!(said.contains("holds other files"), "{said}");
+    assert_eq!((modes(), std::fs::read_dir(&dir).unwrap().count()), (was, 1));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ── What is refused at the start ─────────────────────────────────────────────

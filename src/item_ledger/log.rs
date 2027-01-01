@@ -138,6 +138,8 @@ pub enum LogError {
     From2x { path: PathBuf, of: &'static str },
     /// Something else is there.
     NotALog { path: PathBuf },
+    /// The folder has no log and is not empty: `found` is in it.
+    HoldsOthers { path: PathBuf, found: String },
     /// Written by a later version.
     Newer { path: PathBuf, format: u16 },
     OtherFleet { path: PathBuf, theirs: Option<[u8; 32]>, ours: Option<[u8; 32]> },
@@ -168,6 +170,7 @@ impl std::fmt::Display for LogError {
                 path.display()
             ),
             LogError::NotALog { path } => write!(f, "{} is not an item log; it was not changed", path.display()),
+            LogError::HoldsOthers { path, found } => write!(f, "{} holds other files and no item log ({found}); nothing was changed. Give the store a folder of its own", path.display()),
             LogError::Newer { path, format } => write!(f, "{} has format {format}, and this version reads {FORMAT}; it was not changed", path.display()),
             LogError::OtherFleet { path, theirs, ours } => {
                 write!(f, "{} was written in {}, and this node is in {}; it was not changed", path.display(), fleet(theirs), fleet(ours))?;
@@ -680,6 +683,11 @@ const KEPT: &str = "damaged-";
 /// Damage whose file somebody has taken away.
 const UNNAMED: &str = "damaged-unnamed";
 
+/// A name that a log gives to what it makes.
+fn is_ours(name: &str) -> bool {
+    number_of(name).is_some() || numbered(name, KEPT).is_some() || [UNFINISHED, UNNAMED, "log.lock"].contains(&name)
+}
+
 impl Log {
     /// Open the log of `config`, or begin one, and read what it holds.
     pub fn open<B: Stored>(config: &LogConfig) -> Result<Opened<B>, LogError> {
@@ -694,14 +702,25 @@ impl Log {
                 _ => LogError::NotALog { path: dir.clone() },
             });
         }
+        // nothing is touched in a folder that is somebody else's; the root of a volume has a folder of the file system
+        let held: Vec<String> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+            Err(_) => Vec::new(), // not there yet, or making it says what is wrong
+        };
+        let other = held.iter().find(|n| !is_ours(n) && *n != "lost+found");
+        if let Some(found) = other
+            && !held.iter().any(|n| number_of(n).is_some() || n.starts_with(KEPT))
+        {
+            return Err(LogError::HoldsOthers { path: dir.clone(), found: found.clone() });
+        }
         crate::owner_only::create_own_dir(dir).map_err(io("making"))?;
         crate::create_dir_all_synced(dir).map_err(io("making"))?;
         let only = crate::OwnershipLock::acquire(&dir.join("log")).map_err(|error| match error.kind() {
             io::ErrorKind::WouldBlock => LogError::InUse { path: dir.clone() },
             _ => LogError::Io { doing: "locking", path: dir.clone(), error },
         })?;
-        // also what an operator made, or a copy brought here
-        crate::owner_only::close_all(dir);
+        // also what an operator made, or a copy brought here; and of a folder that holds more, the log's files alone
+        if held.iter().all(|n| is_ours(n)) { crate::owner_only::close_all(dir) } else { crate::owner_only::close_files(dir, is_ours) }
         let disk = RealDisk { dir: dir.clone(), stream: format!("item-log/{}", config.store) };
         Log::open_on(Arc::new(disk), config, Some(only))
     }
@@ -854,14 +873,14 @@ impl Log {
         if let Some((_, cut)) = cut {
             tracing::warn!(log = %config.dir.display(), bytes = cut.bytes, records = cut.records, "item log: a crash left something behind the last synced record that is not whole; every whole record was taken");
         }
-        if damaged {
-            tracing::error!(log = %config.dir.display(), ?kept, live = ledger.live_len(), "item log: damaged before its last synced record; every whole record was taken, the file is kept, and the history is incomplete");
-        }
         let lost_with = (history == History::Incomplete).then(|| {
             let now = kept.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
             let newest = names.iter().cloned().chain(now).filter(|n| numbered(n, KEPT).is_some()).max();
             newest.unwrap_or_else(|| UNNAMED.into())
         });
+        if damaged {
+            tracing::error!(log = %config.dir.display(), ?kept, live = ledger.live_len(), accept_incomplete = lost_with.as_deref().unwrap_or_default(), "item log: damaged before its last synced record; every whole record was taken, the file is kept, and the history is incomplete. The store serves once a whole one has filled it; where there is none, set `accept_incomplete` to the name given here, and what was lost is accepted");
+        }
         Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept, lost_with })
     }
 

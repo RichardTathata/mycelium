@@ -121,6 +121,8 @@ struct Inner {
     stages: BTreeMap<Arc<str>, Stage>,
     places: HashMap<ItemId, Place>,
     open: bool,
+    /// The store would not hand out, and somebody waits: its log took no change. Tried again with the next [`lapse`](Queues::lapse).
+    refused: bool,
     next_wait: u64,
 }
 
@@ -253,10 +255,11 @@ impl Queues {
                 match offer {
                     Ok(Offer::Drop) => passed.push(*t),
                     Ok(_) => {}
-                    Err(_) => shut = true, // the doors are about to say so
+                    Err(_) => shut = true, // the doors are about to say so, or the log takes no change now
                 }
                 offer.unwrap_or(Offer::Keep)
             });
+            inner.refused |= shut;
             for t in passed {
                 self.look_again(inner, store, t);
             }
@@ -352,20 +355,21 @@ impl Queues {
     }
 
     pub fn complete(&self, store: &Store<Item>, at: ItemRef, next: Item) -> Result<ItemRef, Miss> {
-        self.was_handed_out(at)?;
+        self.was_handed_out(store, at)?;
         let placed = store.advance(at, next.clone()).inspect_err(|_| self.not_finished(store, at))?;
         self.placed(store, Some(at), &placed, &next);
         Ok(placed.at)
     }
 
-    /// An item that nobody has had here is nobody's to finish: its id is known to whoever put it, and to the worker of the stage before.
-    fn was_handed_out(&self, at: ItemRef) -> Result<(), Miss> {
+    /// An item that nobody has had is nobody's to finish: its id is known to whoever put it, and to the worker of the stage before. Another
+    /// store may have handed it out while both served: when that one gave way its leases came here.
+    fn was_handed_out(&self, store: &Store<Item>, at: ItemRef) -> Result<(), Miss> {
         let inner = self.inner.lock();
-        if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop && !p.had) { Err(TupleError::NotFound.into()) } else { Ok(()) }
+        if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop && !p.had) && !store.is_out(at) { Err(TupleError::NotFound.into()) } else { Ok(()) }
     }
 
     pub fn ack(&self, store: &Store<Item>, at: ItemRef) -> Result<(), Miss> {
-        self.was_handed_out(at)?;
+        self.was_handed_out(store, at)?;
         store.finish(at).inspect_err(|_| self.not_finished(store, at))?;
         let mut inner = self.inner.lock();
         if inner.places.get(&at.id).is_some_and(|p| p.hop == at.hop) {
@@ -412,7 +416,16 @@ impl Queues {
         let mut inner = self.inner.lock();
         let lapsed = store.lapsed();
         for ticket in &lapsed {
+            if let Some(place) = inner.places.get_mut(&ticket.at.id).filter(|p| p.hop == ticket.at.hop) {
+                place.had = true; // also where another store had handed it out
+            }
             if let Some(row) = inner.back(*ticket, false) {
+                self.serve(&mut inner, store, &row, None);
+            }
+        }
+        if std::mem::take(&mut inner.refused) {
+            let waited: Vec<RowName> = inner.stages.iter().flat_map(|(stage, s)| s.rows.iter().filter(|(_, r)| !r.waiters.is_empty()).map(|(key, _)| (Arc::clone(stage), key.clone()))).collect();
+            for row in waited {
                 self.serve(&mut inner, store, &row, None);
             }
         }

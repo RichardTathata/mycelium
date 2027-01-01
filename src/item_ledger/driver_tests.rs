@@ -1002,3 +1002,24 @@ fn a_second_driver_of_one_store_is_refused() {
     let again = a.runtime.as_ref().unwrap().block_on(async move { StoreDriver::start_with(agent, config, shop, || Store::open("a", None)).await });
     assert!(again.is_ok(), "{:?}", again.err());
 }
+
+/// A policy on `{name}.store` says who may serve. A store of a node without the role is asked by nobody and followed by nobody.
+#[cfg(feature = "compliance")]
+#[test]
+fn a_policy_on_the_stores_name_says_who_may_serve() {
+    let (a, b) = pair(Start::new(Part::Auto, &[]), |a| Start::new(Part::Auto, &[a]));
+    let asked = |n: &One| who_serves(&n.agent, "shop", "orders");
+    wait("the mirror's node knows whom to ask", || asked(&b) == Some(a.id.clone()));
+    assert!(b.agent.set_capability_authz("shop", "orders.store", vec!["operator".into()]));
+    wait("one that may not serve is not asked", || asked(&b).is_none());
+    wait("nor followed", || b.stand() == Stand::Serving);
+    assert!(!may_serve(&b.agent, "shop", "orders"));
+    wait("each says so of itself", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&Warning::MayNotServe)));
+    assert!(b.agent.set_capability_authz("shop", "orders.store", vec![]));
+    wait("one again", || (a.stand() == Stand::Serving) != (b.stand() == Stand::Serving) && asked(&a).is_some() && asked(&a) == asked(&b));
+    // one of 2.x, on a name that nobody advertises now
+    assert!(b.agent.set_capability_authz("shop", "orders.primary", vec!["operator".into()]));
+    let old = Warning::OldPolicy { on: "orders.primary".into() };
+    wait("it is named", || [&a, &b].iter().all(|n| n.shop.warned.lock().unwrap().contains(&old)));
+    assert!(asked(&b).is_some(), "and decides nothing");
+}

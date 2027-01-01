@@ -549,6 +549,22 @@ fn a_full_disk_is_said_until_there_is_room() {
     assert_eq!(known(&open(&disk.after_a_kill()).0), known(&store), "what was tried left nothing behind");
 }
 
+/// A store whose log did not take a finish hands nothing out for a while, and one whose log refuses, nothing at all: it would be work for nothing.
+#[test]
+fn what_could_not_be_finished_is_not_handed_out() {
+    let disk = Mem::new();
+    let (store, _) = open(&disk);
+    let tickets: Vec<Ticket> = (0..3).map(|i| store.put(text(&format!("{i}"))).unwrap().ticket.unwrap()).collect();
+    disk.full(Some(1_000));
+    assert!(store.put(Text("x".repeat(2_000))).is_err());
+    assert_eq!(store.lease(&tickets[0], 1_000).unwrap(), Offer::Take, "a large item does not fit, and a finish does");
+    disk.full(Some(0));
+    assert!(store.finish(tickets[0].at).is_err() && store.lease(&tickets[1], 1_000).is_err());
+    let (store, _) = open(&disk.after_a_kill());
+    store.log().unwrap();
+    assert_eq!(store.lease(&tickets[1], 1_000).unwrap(), Offer::Take);
+}
+
 /// The power goes while the room is tried. What was tried is behind the last record, and nothing of it is taken for one.
 #[test]
 fn what_was_tried_for_room_is_no_damage() {

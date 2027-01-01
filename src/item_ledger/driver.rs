@@ -11,7 +11,8 @@
 //! - The end of this task, however it comes, shuts the doors: a store that nobody drives does not serve.
 //! - A write that was under way when the doors shut is reported when it is done, whatever the role is by then.
 //! - [`StoreDriver::stop`] shuts the doors, waits for the writes under way, sends the mirrors what they do not have yet, all of
-//!   that for [`STOP_MS`] at most, and withdraws the advertisement.
+//!   that for [`STOP_MS`] at most, and withdraws the advertisement. The companion is told of the shut doors first, so that no caller waits at a
+//!   store that stops; and the node goes on answering for [`STILL_MS`], since callers that have not heard of it yet still ask here.
 //!
 //! # What it does not
 //!
@@ -24,7 +25,7 @@ use super::role::advert;
 use super::role::{Advert, Claim, Doors, Effect, Input, LAPSE_LOOKS, Machine, Part, Reply, RoleConfig, Sight, Status, Warning, choose};
 use super::store::{Stepped, now_ms};
 use super::{Conflict, ItemId, Limits, LogConfig, LogError, Opening, Store, Stored, Ticket, wire};
-use crate::agent::capability_ops::entries_of;
+use crate::agent::capability_ops::{entries_of, has_policy, who_may_provide};
 use crate::agent::rpc::RpcRequest;
 use crate::capability::{CapEntry, Capability, capability_name_problem};
 use crate::framing::MAX_FRAME_BYTES;
@@ -40,6 +41,8 @@ use tokio::task::JoinHandle;
 
 /// How long a store that stops goes on sending what its mirrors lack.
 pub const STOP_MS: u64 = 2_000;
+/// How long a store that has stopped still tells its callers to ask another: what was on its way when the advertisement was withdrawn.
+const STILL_MS: u64 = 250;
 /// After another node is heard, its other entries get this long to arrive before the view is read.
 const HEARD_MS: u64 = 100;
 /// A node that starts asks its peers for their state again after this long.
@@ -73,7 +76,7 @@ async fn ask_who_is_there(agent: Arc<GossipAgent>, mut shutdown: watch::Receiver
 }
 
 /// The node that serves the store `name` of `namespace`, as far as this node sees: for a caller that holds no store of it. By
-/// advertisements that are fresh by the clocks of both, as every capability is resolved.
+/// advertisements that are fresh by the clocks of both, as every capability is resolved, and of nodes that the [policy](policy_name) admits.
 pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<NodeId> {
     let fresh = |node: &NodeId, cap: &Capability| agent.capabilities().resolve(&crate::CapFilter::new(namespace, &*cap.name)).iter().any(|(n, _)| n == node);
     let serving: Vec<(NodeId, Claim)> = entries_of(&agent.task_ctx.kv_state, namespace, |n| advert::is_of(name, n))
@@ -81,7 +84,18 @@ pub fn who_serves(agent: &GossipAgent, namespace: &str, name: &str) -> Option<No
         .filter_map(|(node, _, cap, _)| cap.filter(|c| advert::serves(c) && fresh(&node, c)).map(|c| (node, c)))
         .filter_map(|(node, cap)| Claim::from_capability(name, &cap).map(|c| (node, c)))
         .collect();
+    let serving = who_may_provide(&agent.task_ctx, namespace, &policy_name(name), true, serving, |s| &s.0);
     choose(&ring_of(namespace, name), serving.iter().map(|(n, c)| (n, c))).cloned()
+}
+
+/// The name whose policy (`set_capability_authz`) says who may serve: `{name}.store`. What a store advertises has its life in the name.
+fn policy_name(name: &str) -> String {
+    format!("{name}{}", advert::SUFFIX)
+}
+
+/// Whether the policy of `{namespace}/{name}.store` admits this node. If not, no other node asks or follows its store.
+pub fn may_serve(agent: &GossipAgent, namespace: &str, name: &str) -> bool {
+    !who_may_provide(&agent.task_ctx, namespace, &policy_name(name), false, vec![agent.node_id()], |n| n).is_empty()
 }
 
 /// What the stores of one name are ranked by, where nothing else tells them apart.
@@ -282,6 +296,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             claim: Claim::opening(false),
             sight: Sight::new(node, look_ms),
             unread: HashSet::new(),
+            policies: Vec::new(),
             old: HashMap::new(),
             _only: only,
             linked: HashSet::new(),
@@ -289,6 +304,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             next_token: 0,
             events: events.clone(),
             doors: doors_are,
+            leaves: false,
             #[cfg(test)]
             deaf: false,
             store: Shutting(Arc::clone(&store)),
@@ -339,6 +355,7 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
         self.store.stop();
         let _ = self.stop.send(true);
         let tasks = std::mem::take(&mut *self.tasks.lock());
+        let first = !tasks.is_empty();
         for task in tasks {
             let _ = task.await;
         }
@@ -349,6 +366,9 @@ impl<B: Stored + Send + Sync + 'static> StoreDriver<B> {
             }
         })
         .await;
+        if first {
+            sim_seam::sleep_ms("item-store/stopped", STILL_MS).await;
+        }
     }
 }
 
@@ -466,6 +486,8 @@ struct Task<B: Stored> {
     sight: Sight,
     /// Nodes whose advertisement could not be read: each logged once.
     unread: HashSet<NodeId>,
+    /// What was said of the policies: each once, until it is so no longer.
+    policies: Vec<Warning>,
     companion: Arc<dyn Companion<B>>,
     says: Says,
     message: Arc<str>,
@@ -479,6 +501,8 @@ struct Task<B: Stored> {
     next_token: u64,
     events: mpsc::UnboundedSender<Event<B>>,
     doors: watch::Sender<Doors>,
+    /// The store stops: to its callers the doors are shut, whatever the role says.
+    leaves: bool,
     #[cfg(test)]
     deaf: bool,
 }
@@ -538,7 +562,10 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             let wait = due.map_or(u64::MAX, |at| at.saturating_sub(now_ms()));
             tokio::select! { biased;
                 _ = is_set(&mut node_stops) => break,
-                _ = is_set(&mut stopping), if leave_by.is_none() => leave_by = Some(now_ms() + STOP_MS),
+                _ = is_set(&mut stopping), if leave_by.is_none() => {
+                    leave_by = Some(now_ms() + STOP_MS);
+                    self.shut();
+                }
                 _ = looks.tick() => self.look(&heard).await,
                 _ = sim_seam::sleep_ms(&once, wait), if due.is_some() => {
                     if leave_by.is_none() {
@@ -561,11 +588,24 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
             }
         }
         self.unlink(&[]);
-        let Task { says, store, .. } = self;
-        store.0.stop();
+        self.store.0.stop();
+        self.shut();
+        let Task { says, .. } = self;
         if let Some((_, key)) = says.key {
             key.withdraw().await;
         }
+    }
+
+    /// Nobody waits at a store that stops. The machine does not say so: its role goes on until the mirrors have what they need.
+    fn shut(&mut self) {
+        if !std::mem::replace(&mut self.leaves, true) {
+            self.tell(Doors::Shut { why: self.claim.stand, ask_instead: None });
+        }
+    }
+
+    fn tell(&self, doors: Doors) {
+        self.companion.doors(&self.store.0, &doors);
+        self.doors.send_replace(doors);
     }
 
     async fn give(&mut self, input: Input<B>) {
@@ -591,6 +631,27 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
         }
     }
 
+    /// The advertisements of nodes that may serve this store, and this node's own in any case.
+    fn admitted(&mut self, adverts: Vec<Advert>) -> Vec<Advert> {
+        let (ctx, me, name) = (&self.agent.task_ctx, self.agent.node_id(), policy_name(&self.name));
+        let (own, others): (Vec<Advert>, Vec<Advert>) = adverts.into_iter().partition(|a| a.node == *me);
+        let mut admitted = who_may_provide(ctx, &self.namespace, &name, false, others, |a| &a.node);
+        admitted.extend(own);
+        let mut so = Vec::new();
+        if has_policy(ctx, &self.namespace, &name) {
+            so.extend((!may_serve(&self.agent, &self.namespace, &self.name)).then_some(Warning::MayNotServe));
+        } else {
+            let old = ["primary", "secondary", "candidate"].map(|role| format!("{}.{role}", self.name));
+            so.extend(old.into_iter().filter(|n| has_policy(ctx, &self.namespace, n)).map(|on| Warning::OldPolicy { on }));
+        }
+        for warning in so.iter().filter(|w| !self.policies.contains(w)) {
+            tracing::warn!(store = %self.message, policy = %format!("{}/{name}", self.namespace), ?warning, "item store: a policy on who may serve");
+            self.companion.warned(warning);
+        }
+        self.policies = so;
+        admitted
+    }
+
     async fn look(&mut self, heard: &watch::Receiver<u64>) {
         let mut adverts = Vec::new();
         let entries = entries_of(&self.agent.task_ctx.kv_state, &self.namespace, |n| advert::is_of(&self.name, n));
@@ -605,6 +666,7 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
                 }
             }
         }
+        let adverts = self.admitted(adverts);
         // A mirror and its primary, both ways: an answer goes over a link of its own.
         let me = self.agent.node_id();
         let near = |a: &Advert| a.node != *me && (a.claim.follows.as_ref() == Some(me) || self.claim.follows.as_ref() == Some(&a.node));
@@ -679,10 +741,8 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
                     }
                 }
                 Effect::Advertise => self.says.claim(&self.claim),
-                Effect::Doors(doors) => {
-                    self.companion.doors(&self.store.0, &doors);
-                    self.doors.send_replace(doors);
-                }
+                Effect::Doors(Doors::Open) if self.leaves => {}
+                Effect::Doors(doors) => self.tell(doors),
                 Effect::Warn(warning) => {
                     tracing::warn!(store = %self.message, ?warning, "item store");
                     self.companion.warned(&warning);
@@ -714,7 +774,12 @@ impl<B: Stored + Send + Sync + 'static> Task<B> {
         });
     }
 
+    /// A node that may not serve this store is not asked either: a mirror would stay with such a primary for as long as that one answers.
     fn send(&self, call: u64, to: NodeId, request: Result<Vec<u8>, super::TooLong>, wait_ms: u64) {
+        if who_may_provide(&self.agent.task_ctx, &self.namespace, &policy_name(&self.name), false, vec![&to], |n| n).is_empty() {
+            let _ = self.events.send(Event::Reply { call, reply: None });
+            return;
+        }
         let (events, service, message) = (self.events.clone(), self.agent.service(), Arc::clone(&self.message));
         let bytes = match request {
             Ok(bytes) if bytes.len() <= LARGEST_MESSAGE => bytes,

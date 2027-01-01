@@ -5,4 +5,8 @@
   was away for its whole lease. With a takeover of 30 s the nodes had met by then. A node that was not heard from is now asked something harmless first.
 - **A companion is often made before its node is started.** The driver would have looked at an empty view, found itself alone, and opened a link without the
   node's certificate. It waits for the node.
+- **A clean stop was worse for an idle worker than a crash test shows.** The tests stopped a primary with callers that came back, and none with one that was parked. A
+  rolling restart under work found it in 3 of 5 runs, and only a log of every request at both ends said where it was lost.
+- **"Nobody had it here" is not "nobody had it".** Another store may have handed the item out while both served; the lease that came along says so.
+- **A folder that is given is not a folder that is ours.** Closing it to others has to begin with what the log itself made.
 - **What the log is bound to has to be known whenever it is opened.** The fleet is not, before the start.

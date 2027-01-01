@@ -128,6 +128,8 @@ struct Inner<B> {
     failed: u32,
     pass_over: u32,
     leases: LeaseTable,
+    /// Nothing is handed out until then.
+    rests_until_ms: u64,
     driven: Option<Driven>,
 }
 
@@ -224,6 +226,9 @@ impl<B: Stored> Inner<B> {
     }
 }
 
+/// How long nothing is handed out after a finish that the log did not take.
+const REST_MS: u64 = 5_000;
+
 /// This node's clock that only goes forward.
 pub(super) fn now_ms() -> u64 {
     sim_seam::mono_now_ns() / 1_000_000
@@ -245,7 +250,7 @@ impl<B: Stored> Store<B> {
 
     fn over(node: &str, ledger: Ledger<B>, log: Option<Log>, opening: Opening) -> (Store<B>, Opening) {
         let ids = IdSource::open(node, ledger.newest_term());
-        (Store { node: node.into(), inner: Mutex::new(Inner { ledger, ids, marked: HashSet::new(), failed: 0, pass_over: 0, leases: LeaseTable::default(), driven: None }), log }, opening)
+        (Store { node: node.into(), inner: Mutex::new(Inner { ledger, ids, marked: HashSet::new(), failed: 0, pass_over: 0, leases: LeaseTable::default(), rests_until_ms: 0, driven: None }), log }, opening)
     }
 
     /// Look at what is held, without waiting for a file. **`look` runs under the store's lock:** it must not call the store or
@@ -333,12 +338,28 @@ impl<B: Stored> Store<B> {
         machine.status(&Here { ledger: &inner.ledger, ids: &inner.ids, leases: &leases, log_accepts, incomplete, now_ms, wall_ms })
     }
 
+    /// Work that could not be finished is not handed out: the log refuses, or it did not take a finish a moment ago. Only for that moment, since
+    /// what is finished makes room.
+    fn hands_out(&self, inner: &Inner<B>, now_ms: u64) -> Result<(), StoreError> {
+        inner.open_to_callers()?;
+        let refuses = self.log.as_ref().is_some_and(|log| log.refusing().is_some());
+        if refuses || now_ms < inner.rests_until_ms { Err(StoreError::Shut { why: Stand::Serving, ask_instead: None }) } else { Ok(()) }
+    }
+
+    /// A finish was not written: see [`hands_out`](Self::hands_out).
+    fn rest(&self, e: &StoreError) {
+        if matches!(e, StoreError::Log(_)) {
+            self.inner.lock().rests_until_ms = now_ms().saturating_add(REST_MS);
+        }
+    }
+
     /// Hand out the item of `ticket` for `for_ms`: with [`Offer::Take`] the caller has it, and nobody else until it is
-    /// finished, [given back](Self::give_back) or the time is up. Refused where the store does not serve.
+    /// finished, [given back](Self::give_back) or the time is up. Refused where the store does not serve, **and while its log takes no
+    /// finish**: the work would be done for nothing.
     pub fn lease(&self, ticket: &Ticket, for_ms: u64) -> Result<Offer, StoreError> {
         let now_ms = now_ms();
         let mut inner = self.inner.lock();
-        inner.open_to_callers()?;
+        self.hands_out(&inner, now_ms)?;
         let offer = inner.offer(ticket, inner.leases.runs(ticket.at, now_ms));
         if offer == Offer::Take {
             inner.leases.hold(ticket.at, now_ms.saturating_add(for_ms));
@@ -350,6 +371,12 @@ impl<B: Stored> Store<B> {
     pub fn give_back(&self, at: ItemRef) -> Option<Ticket> {
         let mut inner = self.inner.lock();
         if inner.leases.release(at) { inner.ticket_at(at) } else { None }
+    }
+
+    /// Somebody has the item, or had it until a moment ago and [`lapsed`](Self::lapsed) has not said so yet: here, or at another store that
+    /// gave way to this one.
+    pub fn is_out(&self, at: ItemRef) -> bool {
+        self.inner.lock().leases.has(at)
     }
 
     /// The items whose lease has run out since the last call and that are still to be done: to queue again.
@@ -416,7 +443,7 @@ impl<B: Stored> Store<B> {
         fits(&body)?;
         let next = at.next().ok_or(StoreError::NotFound)?;
         let _mark = self.mark(at)?;
-        self.place(next, body)
+        self.place(next, body).inspect_err(|e| self.rest(e))
     }
 
     fn place(&self, at: ItemRef, body: B) -> Result<Placed, StoreError> {
@@ -427,7 +454,7 @@ impl<B: Stored> Store<B> {
     /// The item at `at` is done.
     pub fn finish(&self, at: ItemRef) -> Result<(), StoreError> {
         let _mark = self.mark(at)?;
-        self.commit(vec![Change::Done(super::Run::one(at))], true)?;
+        self.commit(vec![Change::Done(super::Run::one(at))], true).inspect_err(|e| self.rest(e))?;
         Ok(())
     }
 
