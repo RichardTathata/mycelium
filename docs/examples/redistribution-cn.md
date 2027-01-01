@@ -4,7 +4,7 @@ scene: docs/examples/scenes/redistribution-cn.scene.jsonl
 chapter: 4
 spine: 4
 themes: [develop, operate, audit]
-features: [contract-net]
+capabilities: [AG7]
 patterns: [P21]
 ci: "✓"
 ---

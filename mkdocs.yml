@@ -51,6 +51,7 @@ nav:
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md
+      - Twenty-three things a fleet does: docs/examples/patterns.md
       - Food-Rescue Co-op: examples/coop/README.md
       - Interactive chat: examples/chat/README.md
       - Community skills: examples/community/README.md
@@ -182,6 +183,7 @@ nav:
       - Research guide: docs/publications/research-guide.md
       - Papers and decks: docs/publications/README.md
   - Reference:
+      - Every capability: docs/reference/capabilities.md
       - Glossary: docs/guide/00-concepts.md
       - Configuration: docs/reference/configuration.md
       - Unit files: docs/reference/unit-file.md

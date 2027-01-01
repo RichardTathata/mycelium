@@ -6,7 +6,7 @@ Usage:
   check-no-history.py [--base REF] [--include-untracked]
       Diff mode (the default): read only the lines added or edited since the merge base of HEAD with REF (default
       origin/main), committed, staged or unstaged, and fail on any strict finding. Text a change did not touch cannot
-      fail it; an edited line is read whole, so the history already on it fails until it is removed. A file renamed into a reader page from outside the scope (or from a page held to less) counts whole; a
+      fail it; an edited line is read whole, so the history already on it fails until it is removed. A file renamed into a reader page from outside the scope counts whole; a
       rename within the scope does not. Untracked files are read only with --include-untracked.
   check-no-history.py --all [-v]
       Full mode: count the findings per file over every tracked reader page, and list each allowance with its reason.
@@ -19,7 +19,7 @@ review, §9; a "table row" is not plan vocabulary), a letter row ("row S") or a 
 `(unreleased; …)`, `2.45.0 adds …`; a two-part number with no `v` is a quantity unless "since", "as of", "until" or
 a version word is near it); a ledger ref (a bare 2-3 digit `§240`, or a § in a link to the ledger; a decimal section
 or another document's section is not one); a repository link, or a code-span path, into docs/plans/ or the wiki's
-history (an external URL never is). On docs/features/ every rule only reports (`REPORT_ONLY_PREFIXES`).
+history (an external URL never is).
 Reported, never failing: history words (used to, previously, formerly, renamed, no longer, before the fix,
 superseded, review found), which present-tense alias facts also use.
 
@@ -76,10 +76,6 @@ SCOPE_PREFIXES = ('docs/guide/', 'docs/operations/', 'docs/features/', 'docs/ref
 SCOPE_FILES = {'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'AGENTS.md', 'templates/README.md',
                'docs/publications/research-guide.md'}
 COMPANION_READMES = {'langgraph-checkpoint-mycelium', 'strands-session-mycelium'}  # plus every mycelium-*/
-# TODO(D10, the feature-page contract PR): docs/features/_template.md still asks a page to name plan rows, so on the
-# feature pages every rule is reported, none fails. The contract PR rewrites the template (a limit links a
-# what-is-proven anchor) and removes this line.
-REPORT_ONLY_PREFIXES = ('docs/features/',)
 
 
 def kind(path: str) -> str | None:
@@ -106,10 +102,6 @@ def kind(path: str) -> str | None:
             or (len(parts) == 2 and (parts[0].startswith('mycelium-') or parts[0] in COMPANION_READMES))):
         return 'md'
     return None
-
-
-def report_only(path: str) -> bool:
-    return path.startswith(REPORT_ONLY_PREFIXES)
 
 
 # --- the patterns --------------------------------------------------------------------------------------------------
@@ -376,7 +368,7 @@ def added_lines(root: Path, base: str, untracked: bool) -> dict[str, set[int]]:
             i += 2
         if status[0] == 'D' or not kind(new) or not (root / new).is_file():
             continue
-        held_less = not kind(old) or (report_only(old) and not report_only(new))
+        held_less = not kind(old)
         if status[0] == 'A' or (status[0] in 'RC' and held_less):
             added[new] = set(range(1, line_count(root, new) + 1))
             continue
@@ -418,7 +410,7 @@ def diff_mode(root: Path, base_ref: str, untracked: bool) -> int:
                 allowances.append(f'allowance: {path}:{n}: {allowed[n]}')
             for rule, match in found.get(n, []):
                 entry = f'{path}:{n}: [{rule}] {match!r} in: {source[n - 1].strip()[:160]}'
-                (strict if rule in STRICT and not report_only(path) else notes).append(entry)
+                (strict if rule in STRICT else notes).append(entry)
     for entry in strict:
         print(entry)
     for entry in notes:
@@ -437,7 +429,7 @@ def diff_mode(root: Path, base_ref: str, untracked: bool) -> int:
 
 
 def all_mode(root: Path, verbose: bool) -> int:
-    totals, files, strict_total, held_total, reported_total = Counter(), 0, 0, 0, 0
+    totals, files, strict_total, reported_total = Counter(), 0, 0, 0
     allowances = []
     for path in sorted(p for p in git(root, 'ls-files').split('\n') if p and kind(p)):
         if not (root / path).is_file():
@@ -448,14 +440,10 @@ def all_mode(root: Path, verbose: bool) -> int:
         counts = Counter(rule for entries in found.values() for rule, _ in entries)
         totals.update(counts)
         strict, reported = sum(counts[r] for r in STRICT), sum(counts[r] for r in REPORTED)
-        held = 0
-        if report_only(path):
-            held, strict = strict, 0
         strict_total += strict
-        held_total += held
         reported_total += reported
-        if strict or held or reported:
-            print(f'{path}: {strict} strict, {held} held report-only, {reported} reported')
+        if strict or reported:
+            print(f'{path}: {strict} strict, {reported} reported')
             if verbose:
                 for n, entries in sorted(found.items()):
                     for rule, match in entries:
@@ -463,9 +451,8 @@ def all_mode(root: Path, verbose: bool) -> int:
     for entry in allowances:
         print(entry)
     by_rule = ', '.join(f'{r} {totals[r]}' for r in STRICT + REPORTED)
-    print(f'total: {strict_total} strict, {held_total} held report-only (docs/features/, until the feature-page '
-          f'contract changes), {reported_total} reported, over {files} reader files; {len(allowances)} allowance(s); '
-          f'matches by rule: {by_rule}')
+    print(f'total: {strict_total} strict, {reported_total} reported, over {files} reader files; '
+          f'{len(allowances)} allowance(s); matches by rule: {by_rule}')
     return 0
 
 

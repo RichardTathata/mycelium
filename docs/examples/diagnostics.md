@@ -3,7 +3,7 @@ source: examples/coop/src/bin/diagnostics.rs
 scene: docs/examples/scenes/diagnostics.scene.jsonl
 chapter: 8
 themes: [operate]
-features: [governed-membership, ops-console]
+capabilities: [OP3]
 patterns: [P1, P13]
 ci: "✓"
 ---

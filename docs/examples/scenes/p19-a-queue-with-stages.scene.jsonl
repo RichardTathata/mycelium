@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Work moves through stages, and nobody hands it out","descr":"Crates go into a first stage. Free workers take one each, do the work, and put it into the next stage in one move.","patterns":["P19"],"anchors":["mycelium-tuple-space/src/lib.rs"],"example":"pattern","duration_ms":9400,"components":[{"id":"d","kind":"node","label":"dock","layer":"companion","x":0.1,"y":0.5,"x2":0.5,"y2":0.1},{"id":"q","kind":"store","label":"queue","layer":"companion","x":0.38,"y":0.5,"x2":0.35,"y2":0.42,"decorations":[{"deco":"bins","stages":["intake","sorted"],"counts":[0,0]}]},{"id":"w1","kind":"node","label":"sorter 1","layer":"companion","x":0.84,"y":0.22,"x2":0.2,"y2":0.78},{"id":"w2","kind":"node","label":"sorter 2","layer":"companion","x":0.84,"y":0.78,"x2":0.78,"y2":0.78}],"edges":[{"id":"d-q","from":"d","to":"q"},{"id":"q-w1","from":"q","to":"w1"},{"id":"q-w2","from":"q","to":"w2"}],"steps":[{"n":1,"label":"put","t":0,"at":"d","alt":"The dock puts a crate into the first stage. It does not choose who sorts it."},{"n":2,"label":"take","t":2100,"at":"q","alt":"Both sorters ask at once. One gets the crate. The other gets nothing and waits."},{"n":3,"label":"next stage","t":4300,"at":"w1","alt":"The sorter finishes. The crate leaves the first stage and enters the second in one write, so it can neither be lost nor doubled between them."},{"n":4,"label":"done","t":6400,"at":"w2","alt":"The crate is taken from the last stage and confirmed. It is gone from the queue."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"deposit","from":"d","to":"q"}
+{"t":900,"seq":3,"ev":"state","on":"q","deco":"bins","set":{"counts":[1,0]}}
+{"t":2100,"seq":4,"ev":"step","n":2}
+{"t":2250,"seq":5,"ev":"state","on":"q","deco":"bins","set":{"counts":[0,0]}}
+{"t":2250,"seq":6,"ev":"msg","kind":"withdraw","from":"q","to":"w1"}
+{"t":2350,"seq":7,"ev":"msg","kind":"withdraw","from":"q","to":"w2","outcome":"empty"}
+{"t":3000,"seq":8,"ev":"state","on":"w1","set":{"held":true}}
+{"t":4300,"seq":9,"ev":"step","n":3}
+{"t":4450,"seq":10,"ev":"state","on":"w1","set":{"held":false}}
+{"t":4450,"seq":11,"ev":"msg","kind":"deposit","from":"w1","to":"q"}
+{"t":5200,"seq":12,"ev":"state","on":"q","deco":"bins","set":{"counts":[0,1]}}
+{"t":6400,"seq":13,"ev":"step","n":4}
+{"t":6550,"seq":14,"ev":"state","on":"q","deco":"bins","set":{"counts":[0,0]}}
+{"t":6550,"seq":15,"ev":"msg","kind":"withdraw","from":"q","to":"w2"}
+{"t":7300,"seq":16,"ev":"state","on":"w2","set":{"held":true}}
+{"t":7450,"seq":17,"ev":"msg","kind":"receipt","from":"w2","to":"q","layer":"companion"}

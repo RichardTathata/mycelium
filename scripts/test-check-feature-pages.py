@@ -28,6 +28,7 @@ CASES = ['baseline', 'example-baseline',
          'unknown-registry-key', 'unknown-top-level-key', 'list-key-not-a-list', 'name-not-a-string',
          'watch-not-a-list', 'id-not-a-string', 'reason-not-a-string',
          'feature-without-page', 'todo-page', 'todo-page-with-planned', 'planned-key',
+         'plans-not-a-list', 'plan-absent', 'plan-anchor-absent', 'plan-row-absent',
          # (b) pages and the registry
          'page-not-in-registry', 'registry-page-missing', 'two-features-one-page', 'subdirectory',
          # (c) sections
@@ -342,6 +343,14 @@ fails('unknown top-level key `planted`', {REG: [('# The feature registry', 'plan
 case('list-key-not-a-list')
 fails('feature "Published node": `links` must be a list of strings',
       {REG: [('name = "Published node"\npage = "published-node.md"\n', 'name = "Published node"\npage = "published-node.md"\nlinks = "concept:planted"\n')]})
+case('plans-not-a-list')
+fails('`plans` must be a list of strings', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = "docs/plans/adopter-surface.md X2"')]})
+case('plan-absent')
+fails('which is no plan', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/planted.md"]')]})
+case('plan-anchor-absent')
+fails('docs/plans/adopter-surface.md has no anchor `planted`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md#planted"]')]})
+case('plan-row-absent')
+fails('docs/plans/adopter-surface.md has no row `X99`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md X99"]')]})
 case('name-not-a-string')
 fails('`name` must be a string',
       {REG: [('name = "Published node"\n', 'name = 1\n')]})

@@ -4,7 +4,7 @@ members: [examples/coordination_viz.rs]
 scene: docs/examples/scenes/coordinator-by-accretion.scene.jsonl
 chapter: 4
 themes: [develop, operate]
-features: [consensus-electorates, tuple-space]
+capabilities: [AG6]
 patterns: [P9]
 ci: "✓"
 ---

@@ -3,7 +3,7 @@ source: examples/coop/src/bin/elastic_intent.rs
 scene: docs/examples/scenes/elastic-intent.scene.jsonl
 chapter: 3
 themes: [develop, operate]
-features: [intents, governed-membership]
+capabilities: [SG2, SG4, GC2]
 patterns: [P3, P4, P11]
 ci: "✓"
 ---

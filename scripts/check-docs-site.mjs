@@ -29,8 +29,8 @@ const SITE = resolve(siteArg);
 const SELF_TEST = flags.includes('--self-test');
 const SHOTS = flags.includes('--shots') ? resolve(flags[flags.indexOf('--shots') + 1]) : null;
 const ALL = readdirSync(SITE, { recursive: true }).map(String).filter((f) => /(^|\/)index\.html$/.test(f)).map((f) => f.slice(0, -'index.html'.length)).sort();
-const LOOKED_AT = ['', 'start-here/', 'journey/', 'examples/redistribution-cn/', 'examples/first-stem-fleet/', 'examples/microgrid/',
-  'examples/reading-the-diagrams/', 'develop/', 'operate/', 'secure/', 'audit/', 'develop/sharing-state/', 'reference/configuration/', 'repo/examples/'];
+const LOOKED_AT = ['', 'start-here/', 'journey/', ...ALL.filter((p) => p.startsWith('examples/')), 'develop/', 'operate/', 'secure/', 'audit/',
+  'develop/sharing-state/', 'reference/configuration/', 'repo/examples/'];
 const WIDTHS = [360, 768, 1280];
 const PLAYER_PAGE = 'examples/first-stem-fleet/';   // the scene player (an SVG stage)
 const CANVAS_PAGE = 'examples/microgrid/';         // the recorded-trace player (a canvas)

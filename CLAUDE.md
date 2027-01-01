@@ -64,6 +64,8 @@ the evidence).
    answered in the PR.
 5. **A feature's page changes with the feature.** A PR that adds or changes a feature adds or updates its page
    under `docs/features/` and its entry in `docs/features/registry.toml`, and the independent reviewer checks both.
+   A limit on the page is a present-tense **Limitation** that links its `what-is-proven.md` row; the plan rows that
+   bear on the feature go in the entry's `plans` key, never on the page.
    Exceptions, stated in the PR: a change that leaves the page true (the PR says why); an entry at `page = "todo"`
    that predates F3's close (`docs/plans/feature-pages.md`) needs only its entry — after F3, a new feature lands with
    its page. `scripts/check-feature-pages.py` (in `make check`) sees only its seven id sources (glossary, guarantee

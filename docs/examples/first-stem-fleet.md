@@ -5,7 +5,7 @@ recorded_from: mycelium-wasm-host/examples/first_stem_fleet.rs
 chapter: 1
 spine: 1
 themes: [develop, operate, secure]
-features: [stem, demand-provisioning, presence-bands, signed-catalogue]
+capabilities: [GC3, GC4, GC5, GC7]
 patterns: [P12, P13]
 ci: "✓"
 ---

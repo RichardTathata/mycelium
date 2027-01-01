@@ -4,7 +4,7 @@ members: [examples/invoke_skill.rs]
 scene: docs/examples/scenes/community.scene.jsonl
 chapter: 5
 themes: [develop]
-features: [skills, a2a]
+capabilities: [GC20]
 patterns: [P11]
 ci: "✓"
 ---

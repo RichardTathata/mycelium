@@ -4,7 +4,7 @@ members: [examples/coop/src/bin/stigmergy_viz.rs]
 scene: docs/examples/scenes/stigmergy.scene.jsonl
 chapter: 3
 themes: [develop, operate]
-features: [opacity, capability-discovery]
+capabilities: [SG3]
 patterns: [P6, P11]
 ci: "✓"
 ---

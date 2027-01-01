@@ -1,0 +1,18 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A node joins, and another is missed","descr":"A new node shows its certificate to one member and is soon known to all. A node that stops answering is first suspected, then held for dead. A removed one is turned away.","patterns":["P7"],"anchors":["src/rules.rs"],"example":"pattern","duration_ms":11920,"components":[{"id":"a","kind":"node","label":"node 1","layer":"I","x":0.3,"y":0.25,"x2":0.25,"y2":0.3,"decorations":[{"deco":"cert","admitted":true}]},{"id":"b","kind":"node","label":"node 2","layer":"I","x":0.62,"y":0.25,"x2":0.75,"y2":0.3,"decorations":[{"deco":"cert","admitted":true}]},{"id":"c","kind":"node","label":"node 3","layer":"I","x":0.46,"y":0.78,"x2":0.5,"y2":0.6,"decorations":[{"deco":"cert","admitted":true}]},{"id":"n","kind":"node","label":"newcomer","layer":"I","x":0.1,"y":0.68,"x2":0.18,"y2":0.85,"decorations":[{"deco":"cert","admitted":false}],"hidden":true}],"edges":[{"id":"a-b","from":"a","to":"b"},{"id":"b-c","from":"b","to":"c"},{"id":"a-c","from":"a","to":"c"},{"id":"n-a","from":"n","to":"a"}],"steps":[{"n":1,"label":"join","t":0,"at":"n","alt":"A newcomer knows one address. It shows a certificate that the fleet's own authority signed."},{"n":2,"label":"known to all","t":2400,"at":"b","alt":"Node 1 tells the others where the newcomer is. Nobody keeps a list of members."},{"n":3,"label":"suspected","t":4620,"at":"c","alt":"Node 3 does not answer. It is suspected, drawn dashed, and others ask it too before anybody decides."},{"n":4,"label":"dead","t":7220,"at":"c","alt":"Still no answer: node 3 is held for dead. When it comes back it says so itself."},{"n":5,"label":"removed","t":9520,"at":"a","alt":"An operator removes the newcomer. What it still sends is turned away at the door."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"add","on":"n"}
+{"t":450,"seq":3,"ev":"msg","kind":"gossip","from":"n","to":"a"}
+{"t":1200,"seq":4,"ev":"state","on":"n","deco":"cert","set":{"admitted":true}}
+{"t":2400,"seq":5,"ev":"step","n":2}
+{"t":2550,"seq":6,"ev":"msg","kind":"gossip","from":"a","to":"b"}
+{"t":2670,"seq":7,"ev":"msg","kind":"gossip","from":"a","to":"c"}
+{"t":4620,"seq":8,"ev":"step","n":3}
+{"t":4770,"seq":9,"ev":"state","on":"c","set":{"suspect":true}}
+{"t":4970,"seq":10,"ev":"msg","kind":"gossip","from":"a","to":"c","outcome":"timeout"}
+{"t":5270,"seq":11,"ev":"msg","kind":"gossip","from":"b","to":"c","outcome":"timeout"}
+{"t":7220,"seq":12,"ev":"step","n":4}
+{"t":7370,"seq":13,"ev":"state","on":"c","set":{"suspect":false,"dead":true}}
+{"t":7570,"seq":14,"ev":"msg","kind":"gossip","from":"a","to":"b"}
+{"t":9520,"seq":15,"ev":"step","n":5}
+{"t":9670,"seq":16,"ev":"state","on":"n","deco":"cert","set":{"revoked":true}}
+{"t":9970,"seq":17,"ev":"msg","kind":"gossip","from":"n","to":"a","outcome":"refused","rule":"kv.propagation","reason":"sender_removed"}

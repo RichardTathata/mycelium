@@ -1,0 +1,16 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Leave to act is taken back while work runs","descr":"An agent works under a mandate. The mandate is taken back, the news spreads, and the next call is refused at each provider.","patterns":["P15"],"anchors":["src/rules.rs","src/lib.rs"],"example":"pattern","duration_ms":11920,"components":[{"id":"i","kind":"operator","label":"supervisor","layer":"gateway","x":0.1,"y":0.25,"x2":0.2,"y2":0.1},{"id":"cl","kind":"client","label":"agent","layer":"gateway","x":0.1,"y":0.75,"x2":0.72,"y2":0.1,"decorations":[{"deco":"mandate","scope":"restock","window_ms":14000,"revoked":false}]},{"id":"gw","kind":"gateway","label":"gateway","layer":"gateway","x":0.48,"y":0.5,"x2":0.5,"y2":0.42},{"id":"p1","kind":"node","label":"pantry 1","layer":"IV","x":0.84,"y":0.22,"x2":0.22,"y2":0.76},{"id":"p2","kind":"node","label":"pantry 2","layer":"IV","x":0.84,"y":0.78,"x2":0.78,"y2":0.76}],"edges":[{"id":"i-gw","from":"i","to":"gw"},{"id":"cl-gw","from":"cl","to":"gw"},{"id":"gw-p1","from":"gw","to":"p1"},{"id":"gw-p2","from":"gw","to":"p2"}],"steps":[{"n":1,"label":"at work","t":0,"at":"p1","alt":"The agent works under a mandate: what it may do, and until when. A call is running."},{"n":2,"label":"take it back","t":2950,"at":"i","alt":"The supervisor takes the mandate back. The gateway writes that down, signed."},{"n":3,"label":"the news spreads","t":5100,"at":"p2","alt":"The record travels to every provider like any other entry. Each checks the signature for itself."},{"n":4,"label":"wound up","t":7320,"at":"p1","alt":"The running call is asked to stop, and answers whether it did."},{"n":5,"label":"no more","t":9820,"at":"gw","alt":"The next call under that mandate is refused, at the gateway and at any provider."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"call","from":"cl","to":"gw"}
+{"t":1000,"seq":3,"ev":"msg","kind":"call","from":"gw","to":"p1"}
+{"t":1750,"seq":4,"ev":"state","on":"p1","set":{"held":true}}
+{"t":2950,"seq":5,"ev":"step","n":2}
+{"t":3100,"seq":6,"ev":"msg","kind":"command","from":"i","to":"gw","label":"revoke"}
+{"t":3900,"seq":7,"ev":"state","on":"cl","deco":"mandate","set":{"revoked":true}}
+{"t":5100,"seq":8,"ev":"step","n":3}
+{"t":5250,"seq":9,"ev":"msg","kind":"gossip","from":"gw","to":"p1","label":"call/{gateway}/{term}/checkpoint"}
+{"t":5370,"seq":10,"ev":"msg","kind":"gossip","from":"gw","to":"p2","label":"call/{gateway}/{term}/checkpoint"}
+{"t":7320,"seq":11,"ev":"step","n":4}
+{"t":7770,"seq":12,"ev":"state","on":"p1","set":{"held":false}}
+{"t":7870,"seq":13,"ev":"msg","kind":"receipt","from":"p1","to":"gw"}
+{"t":9820,"seq":14,"ev":"step","n":5}
+{"t":9970,"seq":15,"ev":"msg","kind":"call","from":"cl","to":"gw","outcome":"refused","rule":"ae.preflight","reason":"mandate_revoked"}

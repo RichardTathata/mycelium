@@ -1,0 +1,14 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"An entry that fades when nobody renews it","descr":"A node declares something for a limited time and renews it while it lives. When the node stops, the entry fades, and a reader acts on its absence.","patterns":["P3"],"anchors":["src/rules.rs"],"example":"pattern","duration_ms":8650,"components":[{"id":"o","kind":"node","label":"volunteer","layer":"I","x":0.15,"y":0.5},{"id":"e","kind":"store","label":"on duty","layer":"I","x":0.5,"y":0.5},{"id":"r","kind":"node","label":"kitchen","layer":"I","x":0.85,"y":0.5}],"edges":[{"id":"o-e","from":"o","to":"e"},{"id":"e-r","from":"e","to":"r"}],"steps":[{"n":1,"label":"declare","t":0,"at":"e","alt":"A volunteer writes \"on duty\", good for a few seconds. The arc is the time that is left."},{"n":2,"label":"renew","t":2100,"at":"o","alt":"While the volunteer is there, the entry is written again before it runs out."},{"n":3,"label":"stop","t":4200,"at":"o","alt":"The volunteer leaves without a word. Nobody renews the entry."},{"n":4,"label":"faded","t":6350,"at":"r","alt":"The time runs out. A reader skips the entry as if it were not there (kv.expiry: stale_skipped). Nobody had to delete it."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"kv_write","from":"e","to":"e"}
+{"t":150,"seq":3,"ev":"state","on":"e","set":{"value":"yes","ttl_ms":5000}}
+{"t":2100,"seq":4,"ev":"step","n":2}
+{"t":2250,"seq":5,"ev":"msg","kind":"gossip","from":"o","to":"e"}
+{"t":3000,"seq":6,"ev":"state","on":"e","set":{"ttl_ms":5000}}
+{"t":4200,"seq":7,"ev":"step","n":3}
+{"t":4350,"seq":8,"ev":"state","on":"o","set":{"dead":true}}
+{"t":4350,"seq":9,"ev":"state","on":"e","set":{"ttl_ms":2600}}
+{"t":6350,"seq":10,"ev":"step","n":4}
+{"t":6500,"seq":11,"ev":"state","on":"e","set":{"value":null,"ttl_ms":null}}
+{"t":6700,"seq":12,"ev":"msg","kind":"withdraw","from":"e","to":"r","layer":"I","outcome":"empty"}
+{"t":7450,"seq":13,"ev":"state","on":"r","set":{"held":true}}

@@ -1,0 +1,16 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Two organisations work together and stay apart","descr":"Each organisation runs its own fleet. One looks up what the other offers, and its call is checked at the other's gateway. The fleets never join.","patterns":["P23"],"anchors":["src/rules.rs","mycelium-agentfacts/src/http.rs","mycelium-wasm-host/examples/first_stem_fleet.rs"],"example":"pattern","duration_ms":12250,"components":[{"id":"a","kind":"node","label":"kitchen","layer":"IV","x":0.1,"y":0.35,"x2":0.25,"y2":0.14},{"id":"ga","kind":"gateway","label":"gateway","layer":"gateway","x":0.32,"y":0.35,"x2":0.7,"y2":0.26},{"id":"gb","kind":"gateway","label":"gateway","layer":"gateway","x":0.62,"y":0.35,"x2":0.7,"y2":0.64},{"id":"b","kind":"provider","label":"foodbank","layer":"IV","x":0.84,"y":0.35,"x2":0.25,"y2":0.8},{"id":"x","kind":"client","label":"a friend of the kitchen","layer":"gateway","x":0.45,"y":0.82,"x2":0.3,"y2":0.42,"hidden":true}],"domains":[{"id":"da","label":"the kitchen's fleet","members":["a","ga"]},{"id":"db","label":"the foodbank's fleet","members":["gb","b"]}],"edges":[{"id":"a-ga","from":"a","to":"ga"},{"id":"ga-gb","from":"ga","to":"gb"},{"id":"gb-b","from":"gb","to":"b"}],"steps":[{"n":1,"label":"say it in public","t":0,"at":"gb","alt":"The foodbank's gateway shows what it offers to others, signed. Anybody may read that."},{"n":2,"label":"call across","t":2100,"at":"ga","alt":"The kitchen calls through its own gateway to the foodbank's. The two know each other's keys beforehand."},{"n":3,"label":"checked there","t":5050,"at":"gb","alt":"The foodbank decides by its own rules what this partner may do (ae.preflight: permit), and answers."},{"n":4,"label":"stays apart","t":9850,"at":"x","alt":"No node of one fleet is a member of the other, and trust goes no further: a friend of the kitchen is a stranger here (gateway.auth: authentication_required)."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"withdraw","from":"gb","to":"ga","copy":true,"layer":"gateway"}
+{"t":2100,"seq":3,"ev":"step","n":2}
+{"t":2250,"seq":4,"ev":"msg","kind":"call","from":"a","to":"ga"}
+{"t":3100,"seq":5,"ev":"msg","kind":"call","from":"ga","to":"gb"}
+{"t":5050,"seq":6,"ev":"step","n":3}
+{"t":5200,"seq":7,"ev":"state","on":"gb","set":{"held":true},"rule":"ae.preflight"}
+{"t":5500,"seq":8,"ev":"msg","kind":"call","from":"gb","to":"b","layer":"IV"}
+{"t":6200,"seq":9,"ev":"state","on":"gb","set":{"held":false}}
+{"t":6300,"seq":10,"ev":"msg","kind":"receipt","from":"b","to":"gb"}
+{"t":7100,"seq":11,"ev":"msg","kind":"receipt","from":"gb","to":"ga"}
+{"t":7900,"seq":12,"ev":"msg","kind":"receipt","from":"ga","to":"a"}
+{"t":9850,"seq":13,"ev":"step","n":4}
+{"t":10000,"seq":14,"ev":"add","on":"x"}
+{"t":10300,"seq":15,"ev":"msg","kind":"call","from":"x","to":"gb","outcome":"refused","rule":"gateway.auth","reason":"authentication_required"}

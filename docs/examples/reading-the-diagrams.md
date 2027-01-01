@@ -18,7 +18,8 @@ picture.
 | Pink | Evidence: audit, decisions, replay |
 | Red | A refusal or a failure, and nothing else |
 
-No meaning is carried by colour alone: the shape says it too.
+No meaning is carried by colour alone: the shape says it too. [Twenty-three things a fleet does](patterns.md) puts the
+signs to use.
 
 ## The parts
 
