@@ -260,7 +260,7 @@
 "docs/reference/oid-arcs.md" = { state = "refreshed", fate = "kept" }
 "docs/reference/signatures.md" = { state = "old", fate = "kept" }
 "docs/reference/skillrunner.html" = { state = "old", fate = "kept" }
-"docs/reference/unit-file.md" = { state = "old", fate = "kept" }
+"docs/reference/unit-file.md" = { state = "refreshed", fate = "kept" }
 "docs/releases.md" = { state = "refreshed", fate = "new" }
 "docs/secure/README.md" = { state = "refreshed", fate = "new" }
 "docs/secure/confinement-and-egress.md" = { state = "refreshed", fate = "new" }

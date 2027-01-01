@@ -1,77 +1,61 @@
-# The unit file — reference
+# The unit file
 
-↑ [Docs](../README.md) · workflow: [capability lifecycle](../operate/capability-lifecycle.md) ·
-summary: [let the fleet provide what is missing](../develop/a-fleet-that-grows.md) · code: `src/capability_config.rs`
+A **unit file** says what one part of your fleet offers, what it needs, and what it may do. It is a TOML file, one for each unit. You write only the sections that you need: a file with one `[[capability]]` is complete.
 
-A **unit file** is one TOML file per deployable unit. It says what the unit offers, what it needs,
-the groups it defines, the lanes it touches, the authority it expects, what it can host, and how a
-hosted blob reaches its local runtime. Every section is optional. A file with only `[[capability]]`
-blocks is a valid unit file. "Unit declaration" and "declaration" name the same file
-([glossary](../guide/00-concepts.md#unit-file)).
+- [Declare your fleet](../operate/declaring-a-fleet.md) shows how files like this describe a whole fleet, and how to check them.
+- [A fleet that grows](../develop/a-fleet-that-grows.md) shows the sections for machines that install things.
 
-The loader is `NodeCapabilityConfig::from_toml_str` (or `load_from_file`): it parses the file and
-then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. An unknown key is refused by
-name too, in every section and its nested tables — an `attrs` table excepted, whose keys are attribute names
-(`deprecations.md` §218, §219): a misspelt key is never read as absent, which in `[hosts]` or `[[presence]]` would be a
-missing bound. The same loader
-is used by `mycelium wire-check`, by the stem, and by `POST /gateway/units/declare` — which
-`mycelium declare` posts each `units/*.toml` to (with a lease, heartbeated, only under `--watch`). There is no
-second parser.
+**A name that the file format does not know is refused**, with its name, in every section. So a spelling mistake never makes a limit disappear. Only in `attrs` you choose the names yourself. In TOML, each key has a line of its own.
 
-TOML needs one key per line. `ns = "a"; name = "b"` is not valid TOML.
+Check your files before you use them:
+
+```sh
+mycelium wire-check units --library artifacts
+```
+
+A file that cannot be read gives exit code 2 and the name of the field. [What else the check finds](../operate/capability-lifecycle.md).
 
 ## Who reads which section
 
-| Section | `mycelium wire-check` | Stem (`mycelium-stem --units`) | SDK agent (`POST /gateway/units/declare`) |
+| Section | A stem | An agent in Python or TypeScript, through a gateway | `wire-check` |
 |---|---|---|---|
-| `principal` | carried per unit in the JSON, the join key | validated, not otherwise used | echoed back in the response |
-| `runtime` | the adapter contract's row: `carries` / `not_carried` per unit, `unknown runtime` and `runtime with a stem section` by name | accepted, not read | accepted, not read |
-| `[[capability]]` | an offer | advertised (always-alive: a stem does not run `probe_url`) | advertised |
-| `[[requirement]]` | matched against offers | declared | declared |
-| `[[group]]` | checked for members | defined | defined |
-| `[[lane]]` | name join (`orphan lane`) | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
-| `[[mandate]]`, `[[rule]]` | the authority overlay | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
-| `[hosts]` | who could host an artifact; for a proposed one, only a unit that names `trusted_reviewers` (`unacceptable proposal` otherwise) | runs a provisioner | refused, **422** |
-| `[[presence]]` | `presence unhostable`, `presence bands overlap` | a standing want (needs `[hosts]`) | refused, **422** |
-| `[[activation]]` | not read | run after a blob is placed, confined when it names `[activation.confine]` | refused, **422** |
-| `[[serve]]` | counted as an offer | registers a routable skill (needs feature `llm`) | refused, **422** |
-| `[[schedule]]` | `schedule without holders`, `schedule declared two ways`, `schedule in a stem unit`, `runtime with a schedule` | refused (the work is the embedding application's) | refused, **422** (`schedule section`): run it on `GET /gateway/schedules/run` instead |
+| `principal` | checks its form | gets it back in the answer | uses it as the name of the unit |
+| `runtime` | does not use it | does not use it | says what this kind of agent can do, and what not |
+| `[[capability]]` | offers it, for as long as it runs | offers it | counts it as an offer |
+| `[[requirement]]` | announces the need | announces the need | looks for an offer that fits |
+| `[[group]]` | defines it | defines it | looks for members |
+| `[[lane]]` | only logs it | reported as not enforced | looks for the other side |
+| `[[mandate]]`, `[[rule]]` | only logs them | reported as not enforced | checks each call against them |
+| `[hosts]` | installs | refused, 422 | asks who could install what |
+| `[[presence]]` | keeps the number of providers | refused, 422 | asks if somebody could |
+| `[[activation]]` | runs it after a file was installed | refused, 422 | does not read it |
+| `[[serve]]` | offers the model | refused, 422 | counts it as an offer |
+| `[[schedule]]` | refused | refused, 422 | asks who could run it |
 
-A fourth reader is not a column: **a node with an `[authority]` table** ([declared authority](../features/declared-authority.md)) loads the `[[rule]]`s of the one unit its table names and builds its evaluator from them — that unit's rules only, in the order the file declares them. `mycelium wire-check` reads an edge to a hosted component as that node decides it.
-
-An SDK agent hosts nothing, so the four hosting sections are a stem's. A `[[schedule]]` is not declared with a unit
-at all: it runs while something supplies its work — the application that embeds the node, with
-`GossipAgent::run_schedule`, or an SDK agent, which sends the section on `GET /gateway/schedules/run` and receives its
-runs while the stream is open (adopter-surface Y12; [feature page](../features/recurring-work.md)). The route's guide is
-[use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md). The `mycelium` node binary does not read the unit file; an
-application that embeds the library can run the `[[capability]]` probe loop with
-`run_capability_probes`.
+- **Rules are enforced by a node whose own configuration names the unit**, in [`[authority]`](../features/declared-authority.md). It takes the rules of that one file, in their order.
+- **A schedule runs where its work is:** in a Rust program with `GossipAgent::run_schedule`, or in an agent that holds `GET /gateway/schedules/run` open ([recurring work](../features/recurring-work.md)).
+- The program `mycelium` reads no unit files. `mycelium declare` sends them to a gateway.
 
 ## `principal`
 
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `principal` | string | absent | The issuer-qualified principal this unit presents at a gateway. It is the key that joins a declaration to what the fleet later reports. Not an address. Refused when present and empty. |
+Who the unit is at a gateway, such as `"token:shop/orders"`. It is a text, and may be left out. It links what you declare with what the fleet later reports. It is no address. If it is there, it must not be empty.
 
 ## `runtime`
 
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `runtime` | string | absent | The SDK an agent will load this unit with: `python` (`mycelium-py`), `typescript` (`mycelium-ts`), `strands` (`strands-session-mycelium`) or `langgraph` (`langgraph-checkpoint-mycelium`) — a row of [the adapter contract](adapter-contract.md). Absent, the unit is native: a Rust embedding. `wire-check` prints, per unit, which properties that runtime carries and which it does not, and an unknown value is the finding `unknown runtime`. A declaration of what will run the unit, not an instruction to any node: the gateway's `units/declare` accepts and ignores it. Refused when present and empty (adopter-surface X8). |
+What the agent is written with: `"python"`, `"typescript"`, `"strands"` or `"langgraph"`. Without it, the unit is a Rust program. `wire-check` then says what [this kind of agent](adapter-contract.md) can do and what it cannot. Nodes do nothing with it.
 
 ## `[[capability]]`
 
-One block per capability the unit advertises.
+Something that the unit offers.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `ns` | string | required | Capability namespace, e.g. `"llm"`. One key segment: refused when empty or holding a `/`. |
-| `name` | string | required | Capability name, e.g. `"inference"`. One key segment, as `ns`; the pair `locality`/`self` is refused (the node's own locality entry). |
-| `probe_url` | string | absent | HTTP GET probed for liveness; a 2xx keeps the capability advertised. Absent means always-alive. Honoured by `run_capability_probes`, not by a stem. |
-| `probe_timeout_secs` | integer | `3` | Probe request timeout, in seconds. |
-| `ttl_secs` | integer | `30` | Re-assertion TTL of the advertisement, in seconds: `1`–`3600` (`MAX_TIMER_PERIOD_SECS`), refused by `validate()` otherwise. |
-| `attrs` | table of values | empty | Static attributes. A value is a string, integer, float, boolean, or `{ version = "x.y.z" }`. A bare string stays text. |
-| `schema_id` | string | absent | The schema this capability advertises. A requirement with a `schema_id` matches only the same id. |
+| `ns`, `name` | text | required | The two parts of its name, such as `llm` and `inference`. Neither may have a `/`. `locality`/`self` is taken |
+| `probe_url` | text | none | An address to ask if the service is alive. An answer 2xx keeps the offer up. Without it, it counts as alive. Only Rust programs that call `run_capability_probes` ask. A stem does not |
+| `probe_timeout_secs` | number | `3` | How long to wait for that answer |
+| `ttl_secs` | number | `30` | How often the offer is repeated, 1 to 3600 |
+| `attrs` | table | empty | What a caller can choose by: text, numbers, true or false, or `{ version = "1.2.0" }` |
+| `schema_id` | text | none | The form of what goes in and out. A caller who asks for one gets only that one |
 
 ```toml
 # examples/units/semantic_coordination/agent-b.toml
@@ -86,15 +70,14 @@ schema_id = "acme-render/v1"
 
 ## `[[requirement]]`
 
-What the unit needs: a `CapFilter`, the value `declare_requirement` takes.
+Something that the unit needs.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `ns` | string | required | Namespace to match. Refused when empty or holding a `/`. |
-| `name` | string | required | Name to match. Refused when empty or holding a `/`, and the pair `locality`/`self`. |
-| `schema_id` | string | absent | Exact schema id to match. |
-| `attrs` | table of constraints | empty | Per attribute: a bare value means equals; a table names one operator — `eq`, `ne`, `gt`, `gte`, `lt`, `lte`. Two operators in one table are refused. A constraint never matches an attribute of another type, `ne` included; an integer and a float are different types here. |
-| `ranking` | table | absent | `attribute` (string) and `order` (`"ascending"` or `"descending"`). Any other order is refused. Numbers rank by value, integer and float alike; other types after them; a NaN, then a provider without the attribute, last. |
+| `ns`, `name` | text | required | What it is called |
+| `schema_id` | text | none | Exactly this form |
+| `attrs` | table | empty | What the offer must have. A plain value means *equal to*. Otherwise one of `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, and never two at once. Values of different types never fit, and a whole number and a decimal number are different types |
+| `ranking` | table | none | Which to take first: `attribute`, and `order`, which is `"ascending"` or `"descending"`. An offer without the attribute comes last |
 
 ```toml
 # tests/fixtures/units/coop/worker.toml
@@ -108,28 +91,20 @@ name = "intake"
   order     = "descending"
 ```
 
-**One filter per name on a node** (ER10, R21; [deprecations §137](../guide/deprecations.md)). A node publishes one
-requirement record per capability name (`req/{node}/{ns}/{name}`), which carries one filter. A unit with two
-`[[requirement]]`s of one `ns`/`name` and **different** filters — two schema editions, say — is refused where it would be
-declared on a node: a stem refuses to start, and `POST /gateway/units/declare` answers **422** `requirement declared
-twice`, both naming the pair. The loader and `wire-check` still read it, each filter on its own
-(`examples/units/semantic_coordination/agent-b.toml` is such a file). The same filter twice is one requirement. The
-check is per unit: two units on one node — two declare requests, or a stem's unit and a gateway declare — can still
-give one name two filters, and the record carries the newest declaration's.
+**For each name, a node can need only one thing.** Two requirements with one name and different conditions in a unit are refused at the start of a stem, and by the gateway with 422 `requirement declared twice`. `wire-check` reads such a file all the same.
+If two different units on one node do it, nobody refuses: the one declared last counts.
 
 ## `[[group]]`
 
-A capability group the unit defines: the fields of `CapabilityGroupDef` plus a name. A group under a live
-membership intent is **governed**, and `POST /gateway/units/declare` refuses to redefine it (**403**
-`governed_group`, 2.29.0) — its filter decides whom the governor can elect.
+Nodes that belong together because of what they offer.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | required | Group name. Refused when empty or holding a `/`. |
-| `filter` | table | required | Who may join: the same fields as a `[[requirement]]` (`ns`, `name`, `schema_id`, `attrs`, `ranking`). |
-| `topology_policy` | table | absent | How a group's quorum spreads across locality levels: `prefer_shared_depth` (integer, default `0`), `spread_depth` (integer, absent), `spread_min_distinct` (integer, default `1`), `enforcement` (`"Soft"` or `"Hard"`, default `"Soft"`). Loaded and gossiped with the definition, but **not read by the topology gate**, which reads only the node configuration's `topology_policies`; `prefer_shared_depth` is read nowhere (not built; [feature page](../features/locality.md)). |
-| `provides` | array of tables | empty | Capabilities the group asserts once it has members: `ns`, `name`, `schema_id`, `attrs` (values, as in `[[capability]]`; the same name rules). |
-| `requires` | array of tables | empty | Filters the group needs, each with the `[[requirement]]` fields. |
+| `name` | text | required | Without a `/` |
+| `filter` | table | required | Who is in it. The same fields as a `[[requirement]]` |
+| `provides` | list of tables | empty | What the group offers as soon as it has members: `ns`, `name`, `schema_id`, `attrs` |
+| `requires` | list of tables | empty | What the group needs, as in a `[[requirement]]` |
+| `topology_policy` | table | none | **Has no effect.** How its members should stand in different places: `spread_depth`, `spread_min_distinct` (`1`), `prefer_shared_depth` (`0`), `enforcement` (`"Soft"` or `"Hard"`). What is enforced is `topology_policies` in the [configuration of the node](configuration.md) ([locality](../features/locality.md)) |
 
 ```toml
 # examples/units/elastic_intent/coop-operator.toml
@@ -140,14 +115,16 @@ name = "rush-pool"
   name = "worker"
 ```
 
+If a live [intent](../features/governed-membership.md) decides who is in the group, the gateway refuses to define it anew: 403 `governed_group`.
+
 ## `[[lane]]`
 
-A tuple-space stage, by name and side. Lanes match nothing on content.
+A stage in a [tuple space](../features/tuple-space.md) that the unit puts work into, or takes work from.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | required | Lane name, compared literally. Refused when empty. |
-| `role` | string | required | `"produces"` or `"consumes"`. |
+| `name` | text | required | The stage |
+| `role` | text | required | `"produces"` or `"consumes"` |
 
 ```toml
 # examples/units/llm_council/perish.toml
@@ -158,15 +135,14 @@ role = "consumes"
 
 ## `[[mandate]]`
 
-The authority vocabulary a unit expects to hold. Absence is denial and there is no wildcard.
+What the unit expects to be allowed. What is not named is not allowed.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `holder` | string | required | The principal that holds it. Refused when empty. |
-| `scope` | string | required | The mandate scope. Refused when empty. |
-| `operations` | array of strings | empty | The enumerated operations, in the gateway's `{operation}:{resource}` form. An empty list is refused: it grants nothing. |
-| `established_by` | string | absent | Who established the mandate. A record, not checked. |
-| `purpose` | string | absent | Why it exists. A record, not checked. |
+| `holder` | text | required | Who holds it |
+| `scope` | text | required | Over what |
+| `operations` | list | required | Each one, as `{operation}:{resource}`. There is no sign for "all" |
+| `established_by`, `purpose` | text | none | Who gave it and why. For people to read: nobody checks it |
 
 ```toml
 # tests/fixtures/units/depot-remit/client.toml
@@ -178,34 +154,21 @@ operations = ["skill.invoke:skill:depot/dispatch", "skill.invoke:skill:ledger/ex
 
 ## `[[rule]]`
 
-A reference-evaluator rule, as written. `"*"` means any.
+What is allowed. What no rule allows is refused. **The first rule that fits decides**, so put the narrow ones before the wide ones.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `actor` | string | required | The principal the rule admits, or `"*"`. |
-| `operation` | string | required | The operation, e.g. `"skill.invoke"`, or `"*"`. |
-| `resource` | string | required | The resource, e.g. `"skill:depot/dispatch"`, or `"*"`. A member's direct call of a hosted capability is decided at an enforcing provider as `operation = "tools/call"` on `"tool:<name>"` for a `tool/<name>` component and as `operation = "cap.invoke"` on `"cap:<ns>/<name>"` for any other ([provider enforcement](../features/provider-enforcement.md)); under `[authority]` each bare form is qualified to the node. For that call the actor the provider sees is the calling node, `node:<ip:port>`, so the rule's `actor` is `"*"` (every member: the widest rule) or `"node:<ip>:<port>"`, matched exactly; `wire-check` reports `node-decided edge`, an error, on one that names a unit, and reads such a rule only from a unit that could host the component. |
-| `requires_scopes` | array of strings | empty | Scopes the actor must hold for the rule to apply. |
-| `requires_facts` | array of strings | empty | Facts the rule needs that the reference evaluator cannot establish (e.g. `budget`); such a rule decides *indeterminate*. |
-| `requires_mandate` | string | absent | The scope a live mandate must cover for the rule to apply. |
-| `requires_grant` | boolean | `false` | The rule applies only under a [grant](../guide/00-concepts.md#grant) — a mandate in the `grant:` family a supervisor issues for one call (`Rule::requiring_grant`). One of this and `requires_mandate`, never both (refused at load). **Who holds a grant is the agent's node** (`node:<id>`), so at a door the actor that presents one is the node's principal, not the unit's; `mycelium test --faults grant` reads the first such rule as a selector — its resource names the tool the agent's policy requires a grant for, its actor the agent's unit — and admits it also with the node as actor and the resource at `tool:<name>@<node>`. A rule with it and no rule admitting anyone to `grant.issue` on its resource (`*` for either, a `@<node>` suffix not matched) is `wire-check`'s warning `unissuable grant`. |
-| `requires_values` | table | empty | Argument values the rule tests by name; the reference evaluator compares for equality. |
-| `cancellable` | boolean | `false` | The call this allowance permits must be cancellable (identity-and-lifecycle I4): a provider that enforces runs it only with its gateway's `call:` mandate established and its work registered, and refuses it otherwise (`authority_not_established`, detail `call_mandate_not_established`). Not for an exposure rule. A reader before this key refuses the file; declare it once every node is upgraded and its gateways mint `call:` mandates. `requires_mandate` may not name a `call:` scope: use this key. **The first matching allowance decides**, so a broader allowance listed before this rule makes it inert — the call is permitted as not cancellable, and nothing warns; list the cancellable rule first. |
-| `signed_with` | array of strings | empty | The grades the rule accepts for a **signed grant decision** (identity-and-lifecycle I7; [consent certificates](../features/consent-certificates.md)): the rule applies only to a `grant.issue`, `grant.refuse` or `grant.revoke` decision signed with one of them — `service` (a service's client-certificate key), `os_presence(macos, unbound)`, `tty` or `recording` (a consent certificate's grade). A **set**, not a minimum: the grades are not ordered, and an unsigned decision is none of them. A consent grade is what the operator who issued the certificate was told about where the key lives; no verifier can check it. A grade that does not exist is refused at load, by name. Not for an exposure rule. A reader before this key refuses the file; declare it once every node is upgraded. `mycelium test --faults grant` drives an unsigned decision, so it issues nothing under a rule naming this key. |
-| `exposure` | table | absent | Makes the rule an **exposure rule** (adopter-surface Y5), not an allowance — it admits no edge (`wire-check` reads it so) and governs no unit: it holds work it selects that extends an unresolved closure (its `_meta.parent` or `_meta.correlation` naming an effect whose outcome is not known) while that closure is past a threshold, and carries no `requires_*` field (refused at load). `max_unresolved` (at least 1) — hold once the closure holds this many such effects; `max_oldest_age_ms` (more than 0) — hold once the oldest is older than this; at least one of the two. `scope` — `"enforcement_point"` (the default) or `"fleet_tally"`; `"fleet_consensus"` is not built and refused. An unknown key is refused by name. The [feature page](../features/exposure-policy.md) says what it never holds and how it starts in shadow. |
-
-`actor`, `operation` and `resource` are refused when empty. A key the rule does not have is refused by name, as a
-`[[mandate]]`'s is (§65): a misspelt requirement would otherwise admit without one.
-
-```toml
-# an exposure rule (adopter-surface Y5): hold the planner's tool calls that extend a closure holding three effects
-# with no known outcome, or one older than ten minutes — counted across the fleet's published summaries
-[[rule]]
-actor     = "planner"
-operation = "tools/call"
-resource  = "*"
-exposure  = { max_unresolved = 3, max_oldest_age_ms = 600000, scope = "fleet_tally" }
-```
+| `actor` | text | required | Who, or `"*"` for anybody |
+| `operation` | text | required | What, such as `"skill.invoke"`, or `"*"` |
+| `resource` | text | required | On what, such as `"skill:depot/dispatch"`, or `"*"` |
+| `requires_scopes` | list | empty | Rights that the caller's token must have |
+| `requires_mandate` | text | none | The caller must hold a live [mandate](../features/mandates.md) over this scope |
+| `requires_grant` | true or false | `false` | Somebody must [allow this one call](../features/grants.md). Not together with `requires_mandate` |
+| `requires_values` | table | empty | Arguments of the call that must have exactly these values |
+| `requires_facts` | list | empty | Things that the built-in evaluator cannot know, such as a budget. Then it answers *indeterminate*, and nothing runs |
+| `cancellable` | true or false | `false` | The call must be one that can be cancelled. Where it cannot, the provider refuses it |
+| `signed_with` | list | empty | For a decision on a grant: how it must be signed. See below |
+| `exposure` | table | none | Makes it a rule that holds calls back. See below |
 
 ```toml
 # tests/fixtures/units/depot-remit/gateway.toml
@@ -215,6 +178,11 @@ operation        = "skill.invoke"
 resource         = "skill:depot/dispatch"
 requires_mandate = "depot-remit"
 ```
+
+**A call to an installed component** is decided at the node that has it. There the caller is the node that calls, `"node:<ip>:<port>"`, and not the unit. So `actor` is that name or `"*"`. The operation is `"tools/call"` on `"tool:<name>"` for a component
+`tool/<name>`, and `"cap.invoke"` on `"cap:<ns>/<name>"` for any other. `wire-check` reports `node-decided edge` if the rule names a unit instead ([provider enforcement](../features/provider-enforcement.md)).
+
+**With `requires_grant`**, other rules must say who may give the grant and take it back. Without them, `wire-check` warns: `unissuable grant`. The grant is held by the node of the agent.
 
 ```toml
 # templates/governed-call-py/units/purchaser.toml — a tool that waits for a grant, and who may issue and revoke one
@@ -235,26 +203,54 @@ operation = "grant.revoke"
 resource  = "tool:purchase.approve"
 ```
 
-## `[hosts]`
+**`signed_with`** is for rules on `grant.issue`, `grant.refuse` and `grant.revoke`. It lists the ways of signing that you accept: `service`, `os_presence(macos, unbound)`, `tty`, `recording`. None of them is above another, so name each one you want. A decision
+without a signature then counts for nothing. What `os_presence` and the others say about a person's key is what the operator was told when issuing the certificate, and no node can check it ([consent certificates](../features/consent-certificates.md)).
 
-Present only for a unit that runs a provisioner. These are the provisioner's own settings.
+**`exposure`** allows nothing. It holds a call back when too much that came before it has no known outcome yet ([exposure policy](../features/exposure-policy.md)):
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `kinds` | array of strings | empty | Artifact kinds this host can run: `"wasm-component"`, `"blob"`. Any other is refused. A stem registers a runtime for exactly these kinds and refuses an entry of any other (`prov.eligible`, reason `kind_not_declared`); empty hosts nothing, and the stem warns at start. |
-| `install_budget_bytes` | integer | absent (no budget) | The most this host installs, in bytes. |
-| `headroom` | float | absent (the provisioner's `0.8`) | Fraction of available resources an install may use. Refused outside `(0, 1]`. |
-| `trusted_publishers` | array of strings | empty | The ids of the publishers' keys, `pair:<64 hex>` as `mycelium-artifact keygen` prints them, whose entries this host installs ([keys, fleets and expiry](../operations/artifacts.md#keys-fleets-and-expiry)). **Empty is refused** (`hosts.trusted_publishers`): with no key, any entry any peer gossips installs here with no provenance. To run that way on purpose, set `accept_unsigned = true`. A key in any other form — a placeholder such as `pair:coop-ci`, white space around it, `PAIR:`, a key of 2.x (`ed25519:`) — is refused at load by every reader (wire-check, `test --faults`, `declare`, `units/declare`, the stem), naming the field (its [upgrade note](../guide/deprecations.md#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-2450-1086)); so is one in `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key. |
-| `accept_unsigned` | boolean | `false` | Say on purpose that this host installs entries with no provenance: it lets an empty `trusted_publishers` validate, and the stem warns once at start. Refused beside a non-empty `trusted_publishers` (one or the other names the policy). Never set it on a host that can reach a network any other party can publish into. |
-| `placement_root` | string | absent (a stem uses `artifacts`, relative to its working directory) | Where blobs are placed. A mesh- or store-sourced stem stages its pulls under `stage-<node>` here, its own: two stems may share a placement root, never a stage directory. |
-| `fuel_per_call` | integer | absent | Fuel budget, in wasm instructions, for each call into an entry signed by an agent (a trusted key not in `operator_publishers`). `0` is refused. |
-| `operator_publishers` | array of strings | empty | The operator's own keys, `pair:<64 hex>`. Each must also be in `trusted_publishers`, compared as keys (`pair:AB…` and `pair:ab…` are one); refused otherwise, and refused when `trusted_publishers` is empty. |
-| `operator_fuel_per_call` | integer | absent (unbounded) | Fuel budget for entries signed by an operator key. `0` is refused. |
-| `call_deadline_ms` | integer | absent (the host's `5000`) | Wall-clock bound, in milliseconds, on each call into a hosted component (and on its instantiation), whoever signed it: a call past it is interrupted and recorded as *deadline exceeded*. Unlike fuel it needs no metering and applies to the operator's entries too. `0` is refused. |
-| `memory_limit_bytes` | integer | absent (the wasm host's `268435456`, 256 MiB) | The most linear memory one hosted wasm component instance may hold, in bytes, in total across its memories — the operator's cap. An entry's signed `mem_bytes` only lowers it (the instance gets the lesser; `0`, undeclared, gets the cap), and an entry whose `mem_bytes` is above it is refused at election (`prov.eligible`, reason `memory_cap`). Blob entries are not affected. `0` and anything above `4294967296` (4 GiB) are refused: the cap is a total across an instance's memories, and SR3 decided it stays at most the wasm32 address space. A wasm entry that declares `0` reserves nothing for headroom but may use up to the cap. |
-| `install_deadline_secs` | integer | absent (the provisioner's `3600`) | Bound, in seconds, on each install — pull, verify, placement and activation. An install still running at it fails (`prov.install` records `deadline`), and the capability name it held is free for a later round. `0` is refused. |
-| `trusted_reviewers` | array of strings | empty | Reviewer keys, `pair:<64 hex>` (any other form is refused at load), whose acceptance, given for this node's fleet, promotes a proposed entry from the shadow lane to a real load. Empty means a proposed entry never loads for real here. See [shadow → accept](../guide/00-concepts.md#shadow). |
-| `publisher_namespaces` | table: key → array of strings | empty | What each key in `trusted_publishers` may provide here: `[hosts.publisher_namespaces]`, then `"pair:<64 hex>" = ["text", "tool/echo"]` — a namespace (every name in it) or an `ns/name` (one capability; `tool` is shared by unrelated tools). No wildcard. A line its signer's binding does not cover is refused `namespace_not_bound` at both provisioning passes, the publish route (403) and staging; where two bound keys provide one name, a new install takes the line of the first in `trusted_publishers` and the other is counted `contested` (a node already holding the name from another key's line keeps it until a probe failure, a withdrawal or a restart). **A trusted key it does not name provides nothing**: every line it signs is refused `namespace_not_bound` at the same doors, counted (`mycelium_artifact_publisher_unbound_total{at}`) and named once in a warning at start ([upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)). Bind every key in `trusted_publishers`. `host.install_namespaced` reads *enforced* on every signed host. Refused: a key not in `trusted_publishers` (compared as keys), a key with white space around it, one key bound twice, a key bound to `[]`, and a malformed pattern (an empty segment, a second `/`, white space, `*`, a substrate namespace). Like `trusted_publishers`, it takes effect at start: SIGHUP does not re-read it. |
+| `max_unresolved` | number | none | Hold from this many on |
+| `max_oldest_age_ms` | number | none | Hold when the oldest is older than this. Give one of the two, or both |
+| `scope` | text | `"enforcement_point"` | What is counted: what this gateway has seen, or the whole fleet with `"fleet_tally"` |
+
+```toml
+# an exposure rule: hold the planner's next call when three effects before it have no known outcome, or one has had
+# none for ten minutes, counted over the whole fleet
+[[rule]]
+actor     = "planner"
+operation = "tools/call"
+resource  = "*"
+exposure  = { max_unresolved = 3, max_oldest_age_ms = 600000, scope = "fleet_tally" }
+```
+
+Such a rule has no `requires_…`, no `cancellable` and no `signed_with`.
+
+## `[hosts]`
+
+This machine installs components and files. For what each setting protects, see [install only code that you trust](../secure/installing-code-safely.md).
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `kinds` | list | empty | What it can run: `"wasm-component"`, `"blob"` (a file). With none it installs nothing, and the stem warns |
+| `trusted_publishers` | list | empty | Whose signatures count: the keys, `pair:` and 64 hex digits, as `mycelium-artifact keygen` prints them. **With none, the file is refused** |
+| `publisher_namespaces` | table | empty | What each of these keys may provide: `"pair:…" = ["text", "tool/echo"]`, a namespace or a single name. **A key that is not named here provides nothing** |
+| `accept_unsigned` | true or false | `false` | Install what nobody has signed. Then `trusted_publishers` must be empty. Never do this where others can publish |
+| `trusted_reviewers` | list | empty | Whose word makes a proposed component a real one. With none, [a proposal](../features/shadow-acceptance.md) is never installed for real here |
+| `operator_publishers` | list | empty | Those of the trusted keys that are your own. They are not under `fuel_per_call` |
+| `install_budget_bytes` | number | none | The most it installs, in bytes |
+| `headroom` | number | `0.8` | How much of what the machine has free an install may use, above 0 and up to 1 |
+| `placement_root` | text | `artifacts` | Where files are put. Stems can share it |
+| `memory_limit_bytes` | number | 256 MiB | Memory for one component, up to 4 GiB. A component can ask for less. One that asks for more is not installed. One that says nothing is not counted in `headroom`, and may still use all of this |
+| `call_deadline_ms` | number | `5000` | How long one call into a component may take. Then it is stopped. For all publishers |
+| `fuel_per_call` | number | none | How many instructions one call may use. For all but your own keys |
+| `operator_fuel_per_call` | number | none | The same for your own keys |
+| `install_deadline_secs` | number | `3600` | How long an install may take, from fetching to starting |
+
+No limit of time, memory or instructions can be 0. All of this section is read at the start.
+
+- If two trusted keys may provide the same name, a new install takes the key that stands first in `trusted_publishers`. What is already installed stays.
+- **A component can send signals only under its own name:** one that provides `{ns}/{name}` sends kinds under `comp/{ns}/`, and never one of the protected kinds of calls. What it must not send is dropped, logged, and counted in `mycelium_wasm_host_emits_refused_total`. No field here changes that.
 
 ```toml
 # examples/units/model_deploy/model-host.toml
@@ -266,32 +262,17 @@ trusted_publishers   = ["pair:1a1a43fa0d63270c4b5acfc76d2ccf3ac3aced1724e541ad85
 placement_root       = "/var/lib/mycelium/artifacts"
 ```
 
-That key is the examples' publisher (`examples/units/keys/publisher.pem`), which anyone can sign with. Use your own
-publisher's key.
-
-**What a hosted component may emit.** A WASM component this host installs reaches the mesh only through
-its `mesh.emit` import, and the host confines it (rule `host.emit_admission`): a component providing
-`{ns}/{name}` may emit only kinds under `comp/{ns}/…`, and never a protected RPC kind — `mcp.invoke`,
-`skill.invoke`, `llm.invoke`, or one the node lists in `protected_rpc_kinds` — because an emit from
-inside the node's process would reach that kind's handlers unframed, past the door that checks
-authority. A refused emit is dropped, logged and counted as
-`mycelium_wasm_host_emits_refused_total{reason}` (`protected_kind`, `foreign_kind`, `malformed`). There is
-no unit-file field to grant a component further kinds; that is `HostState::with_emit_kinds` in code.
+The key in this example belongs to our examples, and its private half is public. Use your own.
 
 ## `[[presence]]`
 
-Keep between `min_providers` and `max_providers` live providers of a filter across the fleet,
-independent of demand. A stem refuses `[[presence]]` without `[hosts]`. A band is supervised by each stem
-that declares it in its own unit file, not published to the fleet: a host that does not declare it does
-not fill it. The band is a convergence target, not a cardinality guarantee; "provider floor" and
-"desired floor" elsewhere mean `min_providers`, the presence floor
-([glossary](../guide/00-concepts.md#presence)).
+Always have this many providers, whether somebody asks or not. It needs `[hosts]`.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `ns`, `name`, `schema_id`, `attrs`, `ranking` | as `[[requirement]]` | — | The filter, written inline. |
-| `min_providers` | integer | required | The floor. `0` is refused. |
-| `max_providers` | integer | absent (no ceiling) | The ceiling. Refused when below the floor. Above it, the hosts ranked beyond `max` by the band's rendezvous order withdraw — every host with the same view of the providers agrees which (rule `prov.shed` rev 2). Only providers that will act are ranked: a stem advertises `prov-shed/{ns}:{name}:{hash}` for each band it supervises with a ceiling (retracted only while it provides the band without an install it could withdraw), so a provider that does not (registered in code, a stem without this band) keeps its place — once seen unmarked for two advertise intervals; until then it is presumed to shed — and the rest rank against what is left. Avoid overlapping bands with tight ceilings — an unattributed band and an attribute-restricted one over the same capability can trade a provider back and forth. Runnable: `first_stem_fleet` (`mycelium-wasm-host` example, CI) declares a ceiling the run settles to. |
+| `ns`, `name`, `schema_id`, `attrs`, `ranking` | as in a `[[requirement]]` | | Of what |
+| `min_providers` | number | required | At least so many, from 1 on |
+| `max_providers` | number | none | At most so many |
 
 ```toml
 # examples/units/catalog/late.toml
@@ -301,36 +282,22 @@ name          = "optimize"
 min_providers = 2
 ```
 
+- **Only the stems with this section take care of it.** It is not told to the others. So write it into the file of each that should help.
+- **It is a goal.** For a while there can be too few or too many.
+- **Above `max_providers`, all stems work out in the same way who stops.** Providers that are not stems, or do not have the section, are never asked to stop, so they count first.
+- **Do not let two sections overlap**, such as one for all regions and one for a single region, each with a tight limit. They can pass a provider to and fro. [More on presence](../features/presence-bands.md).
+
 ## `[[schedule]]`
 
-Declared recurring work (adopter-surface Y2): one holder per schedule runs each slot. Every node that runs the
-schedule (`GossipAgent::run_schedule` in the embedding application, or the gateway's run stream for an SDK agent,
-`GET /gateway/schedules/run`) and advertises a capability matching
-`holders` is a candidate, advertising the period and phase it declares; after a warm-up of three lease refreshes,
-the ring `sched/{id}`'s rendezvous winner among the live candidates holds, and its holding, advertised as
-`schedule/{id}.holder`, evaporates when it stops re-asserting it — the lease. A run is given one period to finish,
-and work that overruns it is abandoned and the holding withdrawn. A slot is `(now − phase) / period` from the Unix
-epoch; its run's idempotency key is `sched/{id}/{slot}`, so two holders on two sides of a partition make one
-effect at a destination that deduplicates, when the content depends on the key alone. Each node that ran a slot
-keeps `sched/{id}/last/{node}`; the fleet's last run is the highest under the same period and phase. One id is one
-schedule fleet-wide: candidates declaring another period or phase hold nowhere until they agree. **Changing a running
-schedule's period or phase stops it fleet-wide for the rollout** (every candidate sees a mismatch): roll a change
-under a new id and retire the old one once the new one runs, or stop the schedule everywhere and start it again —
-the first run under the new declaration records the slot it ran, since a node replaces its own `last` entry when no
-reader would count it (another period or phase, or more than 64 slots ahead). A run's key names its slot, not its
-period or phase, so after a phase change a slot number the old phase used is the same key at a destination. A
-recorded run more than 64 slots ahead of a holder's clock is ignored; the per-node `last` entries are kept for good
-and no route clears one. The capability
-namespace `schedule` is reserved for these advertisements. Rules `sched.run` and `sched.missed`
-([rule catalogue](rule-catalogue.md)); the feature page is [recurring work](../features/recurring-work.md).
+Work that comes back at fixed times. One node of several does it each time ([recurring work](../features/recurring-work.md)).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `id` | string | required | One key segment (`[A-Za-z0-9._-]+`), not starting with `.`, holding no `..`, not ending in `.holder`, unique in the file — and the same declaration wherever it appears in the fleet. |
-| `period_secs` | integer | required | `1..=604800` (a week). No cron expression and no calendar. |
-| `phase_secs` | integer | `0` | Where in the period a slot starts; refused unless below `period_secs`. |
-| `on_missed` | `"skip"` · `"run_late"` · `"run_once"` | `"skip"` | What the holder does about slots after the last recorded run and before the one due: run nothing for them; run each, oldest first, under its own key (at most 64, the rest skipped and counted); or run once for the gap, under its newest slot's key. The decision is `sched.missed`, recorded with its reason. A schedule with no recorded run starts at the slot due. |
-| `[schedule.holders]` | a filter, as `[[requirement]]`, without `ranking` | required | The holder band: hosts that run the schedule and advertise a matching capability may hold it. `wire-check` reports `schedule without holders` when no unit that runs it — declares it, with no `runtime`, no `[hosts]` and no `[[serve]]` — declares such a `[[capability]]`, and `schedule declared two ways` when two units declare one id differently. An empty `ns` or `name`, or a `ranking`, is refused. |
+| `id` | text | required | Its name in the whole fleet: letters, digits, `.`, `_` and `-`, not with a `.` first, no `..`, and not ending in `.holder` |
+| `period_secs` | number | required | How often, 1 to 604800, which is a week. There is no calendar |
+| `phase_secs` | number | `0` | How much later than the full period. Less than `period_secs` |
+| `on_missed` | text | `"skip"` | What to do about times at which nobody ran: `"skip"` them, `"run_late"` each of them, at most 64, or `"run_once"` for all |
+| `holders` | table | required | Who may do it: a filter as in a `[[requirement]]`, without `ranking` |
 
 ```toml
 [[schedule]]
@@ -343,33 +310,35 @@ on_missed   = "run_once"
   name = "closer"
 ```
 
+- **Times count from 1970.** `3600` with a phase of `300` is five past each full hour.
+- **Each time has its own id**, `sched/{id}/{number}`. Give it to the place where the work takes effect. If the network is split, two nodes can run the same time, and that id is how the destination notices.
+- **A run has one period to finish.** After that it is given up.
+- **To change the period or the phase, use a new `id`,** and remove the old one when the new one runs. If nodes disagree on them, nobody runs.
+- **`wire-check` reports** `schedule without holders` if no unit that runs it has such a capability, and `schedule declared two ways`.
+
 ## `[[activation]]`
 
-How a placed blob reaches the node's local runtime. After a blob that provides `ns/name` is placed
-and verified, the stem runs `command`, then gates the capability on `probe`. The probe is re-run in
-the background (every 10 s by default); when it fails, the install is withdrawn and the next round
-reinstalls. Activations need `"blob"` in `[hosts].kinds`.
+What to run after a file was installed, such as loading a model. It needs `"blob"` in `[hosts].kinds`. There can be one for each `ns` and `name`.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `ns` | string | required | Namespace of the capability the blob provides. |
-| `name` | string | required | Name of the capability the blob provides. |
-| `command` | array of strings | required | The argv to run. No shell unless you name one. An empty list is refused. |
-| `probe` | array of strings | empty | The argv whose exit 0 means healthy. Empty means *the placed file exists*. The probe has a 30 s timeout. A failing *initial* probe fails the install at stage `activation` — nothing is advertised, the next round retries (2026-10-03). |
-| `timeout_secs` | integer | `300` | How long `command` may run. `0` is refused. |
-| `resolve_artifact_refs` | boolean | `false` | Write `{rendered}`: a copy of the placed file with every `artifact:<64 hex>` reference replaced by that artifact's placed path. A reference not placed yet fails the activation, and the next round retries. |
+| `ns`, `name` | text | required | What the file provides |
+| `command` | list | required | The program and its arguments. There is no shell, unless you name one |
+| `probe` | list | empty | The program that says if it works: exit code 0 is yes. Without one, it is enough that the file is there. It has 30 seconds |
+| `timeout_secs` | number | `300` | How long `command` may take |
+| `resolve_artifact_refs` | true or false | `false` | Make a copy of the file in which each `artifact:<64 hex digits>` is the path where that file was put. If one is not there yet, the next round tries again |
 
-Placeholders, in `command` and `probe`:
+Nothing is offered before the probe says yes. After that it is asked about every ten seconds. When it says no, the file is taken out, and the next round installs it again.
 
-| Placeholder | Expands to |
+In `command` and `probe` you can write:
+
+| | Becomes |
 |---|---|
-| `{path}` | the placed file |
-| `{dir}` | the directory it was placed in (the placement root) |
-| `{artifact}` | its content address, as hex |
-| `{ns}`, `{name}` | the capability it provides |
-| `{rendered}` | the rendered copy; only with `resolve_artifact_refs = true` |
-
-Any other placeholder is refused, and so is `{rendered}` without `resolve_artifact_refs = true`.
+| `{path}` | the file |
+| `{dir}` | the directory that all installed files of this stem are in |
+| `{artifact}` | its checksum |
+| `{ns}`, `{name}` | what it provides |
+| `{rendered}` | the copy that `resolve_artifact_refs` makes |
 
 ```toml
 # examples/units/model_deploy/model-host.toml
@@ -382,122 +351,20 @@ probe        = ["sh", "/repo/examples/units/model_deploy/ollama-probe.sh", "coop
 timeout_secs = 300
 ```
 
-**Security.** An activation command is the operator's, from a file someone reviewed. **By default it is
-unconfined**: the stem runs it, and its probe, with its own privileges — the WASM sandbox covers components,
-not these commands. Name an [`[activation.confine]`](#activationconfine) profile to run both under OS
-confinement instead. Either way, review unit files as code and run the stem as a least-privileged user:
-confinement narrows what a command can reach; it does not make an untrusted command safe to run.
+**Without the next section, the command may do all that the stem may do.** It is your command, from a file that somebody has read. The sandbox is for components, and not for this. In each case, run the stem as a user with few rights.
 
 ### `[activation.confine]`
 
-The OS confinement an activation's `command` and `probe` run under (post-360 row M). With the table, the
-stem runs both under the profile **or refuses the activation by name and runs nothing** — never unconfined.
-An empty table is the strictest profile: the placement directory read-only, no network.
+Limits what the command and its probe can reach. **If this machine cannot do that, nothing runs.** An empty section is the strictest ([what work can reach](../secure/confinement-and-egress.md)).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | string | `"auto"` | `auto` (this platform's own), `seatbelt` (macOS) or `landlock` (Linux). A backend this platform does not have refuses the activation. |
-| `read` | array of strings | empty | Paths the command may read, beyond the system set and the placement directory. |
-| `write` | array of strings | empty | Paths the command may read and write. |
-| `connect` | array of strings | empty | TCP destinations, `localhost:<port>` or `*:<port>`. Empty: no network at all (beyond the egress proxy, below). |
-| `egress` | table | absent | [`[activation.confine.egress]`](#activationconfineegress): hosts reached **by name** through an egress proxy the stem runs for this activation, and the credential bindings it attaches. |
-| `env` | array of strings | empty | Variables passed through from the stem's environment. **A confined command starts with a cleared environment**: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR`, these names (each as the stem has it), and with `egress` the proxy's address — nothing else. A name that is a binding's `value_env`, a variable whose value is a binding's value, `NO_PROXY` and the proxy variables refuse the start. |
-
-A path is absolute, or starts with `{dir}` (the placement root — see below) or `{path}` (the placed file); no
-other placeholder, and no `..` segment. Each must exist when the activation runs, or the activation is
-refused naming it. A `connect` entry naming a hostname or an address is refused at load: neither backend
-can limit a connection to one — name the host in [`egress`](#activationconfineegress), which the stem's
-egress proxy limits by name. An unknown key in the table, in the `[[activation]]` itself, or at the top
-level of the file is refused at load — so neither `[activation.confined]` nor `[activations.confine]` can
-load as *no profile* (`deprecations.md` §49).
-
-What each backend allows, besides the profile's own paths and ports:
-
-| | Seatbelt (macOS) | Landlock + seccomp (Linux) |
-|---|---|---|
-| How | `/usr/bin/sandbox-exec` with a generated profile (`deny default`); paths passed as `-D` parameters | a Landlock ruleset and a seccomp filter on a dedicated thread, inherited by the command |
-| Always readable — exactly these | `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/usr/libexec`, `/usr/share`, `/bin`, `/sbin`, `/System`, `/private/var/select`, `/private/var/db/timezone`, `/private/etc/hosts`, `/private/etc/resolv.conf`, `/private/var/run/resolv.conf`, `/private/etc/passwd`, `/private/etc/group`, `/private/etc/localtime`, `/private/etc/ssl/cert.pem`, `/private/etc/ssl/certs`, `/private/etc/ssl/openssl.cnf`, `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` | `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/usr/lib32`, `/usr/lib64`, `/usr/libx32`, `/usr/libexec`, `/usr/share`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d`, `/etc/hosts`, `/etc/resolv.conf`, `/etc/host.conf`, `/etc/gai.conf`, `/etc/nsswitch.conf`, `/etc/passwd`, `/etc/group`, `/etc/localtime`, `/etc/alternatives`, `/etc/ssl/certs`, `/etc/ssl/openssl.cnf`, `/etc/ca-certificates`, and the same devices (each skipped where absent) |
-| Always writable | `/dev/null` | `/dev/null` |
-| `localhost:<port>` | held | **refused** — Landlock limits a port, not an address; write `*:<port>` |
-| `*:<port>` | that port at any address, and the resolver's socket, so a name resolves | that port at any address; no DNS (UDP is refused), so a name resolves only through `/etc/hosts` |
-| Other sockets | denied (`deny default`), listening included | every socket but an IP stream over TCP refused, and every socket without `connect`; no `listen`, no TCP Fast Open (`MSG_FASTOPEN` on `sendto`/`sendmsg`/`sendmmsg`, the `TCP_FASTOPEN*` options), no `io_uring`; on x86_64 no x32 syscall |
-| Needs | `sandbox-exec` | Landlock ABI 3 (Linux 6.2); ABI 4 (Linux 6.7) with `connect`; x86_64 or aarch64 |
-
-Nothing else in `/etc` (or `/private/etc`), and nothing under `/usr/local`, is readable: the node's own
-key, certificates and configuration stay out of reach unless a path names them.
-
-`{dir}` is the **placement root** — the one directory every blob this stem places lands in, by content
-address — not a directory of the artifact's own. `write = ["{dir}"]` therefore lets the command rewrite
-every other placed artifact; write to a subdirectory you create for it (`{dir}/<name>`) or to a path
-outside. A declared path that is a symlink, or reaches its target through a symlink below the placement
-root or below a write path (which a confined command could have planted), is refused. Each path is
-resolved the first time the activation runs and kept — on Linux held open, so the rules are made from those
-descriptors, not re-resolved by name. Before each run, and each re-probe, the stem checks that every kept
-path still names the same file (device and inode, not a symlink). A path removed and recreated — a cleaned
-scratch directory, a re-placed blob, a directory rotated or a file replaced by an atomic rename — is resolved
-again, with every check above, and the run or re-probe goes ahead under the fresh profile; only a resolution
-that refuses (the path now a symlink, or gone) fails the re-probe, so the install is withdrawn, the refusal
-recorded by name (`prov.probe`'s `confinement_failed`).
-
-Each path is resolved from `/`, one component at a time. A symlink is followed only until the resolution enters the
-placement root or a write path, which are recognised by identity, however the path spells them. From there on every
-component is opened from its parent without following, so a symlink planted inside, at any component and at any
-moment, is refused rather than followed. A `..` there is refused too: name the path directly.
-
-An operator symlink outside every root may still point into one (a shortcut to `out/sub`). Everything past the point
-where it enters the root is held to the same rule.
-
-**Mounts.** On Linux a write path's filesystem may be mounted a second time, for example by a bind mount of a
-directory inside it. The root's interior then shows under a path that never passes the root itself, so a symlink
-there could be one the command wrote. A symlink on a filesystem that holds a write path **and** is mounted more
-than once is therefore not followed: the declared path is refused by name. Name the path through the root, or
-declare it without a symlink. The check reads `/proc/self/mountinfo`. If that cannot be read, or a device does not
-appear there exactly once (btrfs subvolumes can do this), the filesystem is treated as mounted more than once.
-In a container, `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are usually bind mounts from the host's disk.
-A volume on that same disk therefore counts as mounted more than once. Keep rotation links outside the write volume,
-or rotate with `rename(2)` over the old path. macOS has no bind mounts. Not detected, on either platform: a view of a write path through another filesystem (FUSE
-`bindfs`, overlayfs, NFS or SMB loopback). Do not reach a declared path through such a view of a write path.
-
-A path reached through an ancestor symlink that is flipped (`/models/current` → `v2`) resolves to the new target.
-The profile re-resolves to name that target and no longer names the old one.
-The profile names each path's on-disk spelling, so a different case or Unicode normalisation of a path that exists is
-accepted.
-
-A probe whose path changes while it runs, the activation's initial probe included, does not trust its verdict. It
-resolves and runs once more, and a change under both runs is `confinement_changed`. The activation `command` may
-replace its own declared paths; the probe after it re-resolves them.
-
-A rotation that is not atomic (`mv out out.old && mkdir out`), caught between its two steps, finds the path missing.
-It is refused, so the install is withdrawn and reinstalled. Rotate with `rename(2)` over the old path, or flip a
-symlink above it.
-
-Profiles of placed files that are
-gone are forgotten at the next resolution, and a stem keeps at most 1024.
-
-Neither limits reading a path's metadata (`stat`), CPU or memory. The command never inherits the stem's
-environment (`env`, above). A credential binding's `value_file` under the placement root, a `read` or `write`
-path, or the system set refuses the stem's start, for every confined activation: the command could read it; so
-does a `value_file` with a second hard link, and an `env` variable holding a binding's value anywhere in its
-text. These are checked once, at start: a file moved or linked into a readable path afterwards is not seen.
-Two `[[activation]]`s for one `ns/name` are refused at load. On Linux below Landlock ABI 6, signals to
-the stem user's other processes are not limited either. `/opt/homebrew` and `/Applications` are not in the
-macOS set: an Ollama installed as an app needs `read = ["/Applications/Ollama.app"]` and its
-`command` naming `/Applications/Ollama.app/Contents/Resources/ollama` (the `/usr/local/bin` link is not
-readable).
-
-The profile is resolved once, when the activation runs, and its re-probes reuse it (re-resolving a replaced
-path, above); the unit file is read
-at start, so its filesystem and port limits hold until the stem restarts. The network allow-list **by host**
-changes live: it is the egress proxy's (below). Each refusal is recorded as `prov.activation`'s
-`confinement_unavailable` (the platform cannot apply the profile), `confinement_failed` (it could, and this
-run could not — a declared path missing) or `egress_proxy_unavailable` (its egress proxy could not start).
-
-The stem says which applies. At start it logs each activation as confined (and by which backend),
-unconfined, or refused; `Stem::activation_confinement` returns the current reading — refused while this node's
-Seatbelt answer is unsettled, and what applies once it settles (`deprecations.md` §217). `mycelium-stem` attaches the
-assessor behind the core guarantee `stem.activation_confined` before it starts (SR3), so the guarantee report (`GET /gateway/guarantees`)
-reads `enforced` when every activation is confined here, `not_configured` naming *unconfined* or *refused*
-otherwise, and `not_applicable` with no `[[activation]]`.
+| `read` | list | empty | Paths that it may read, besides the system's programs and the installed files |
+| `write` | list | empty | Paths that it may read and write |
+| `connect` | list | empty | Where it may connect to: `localhost:<port>` or `*:<port>`. With none there is no network |
+| `egress` | table | none | Reach hosts by name: [the next section](#activationconfineegress) |
+| `env` | list | empty | Variables of the stem that it may see. Besides these it sees `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ` and `TMPDIR`, and nothing else |
+| `backend` | text | `"auto"` | `"seatbelt"` (macOS) or `"landlock"` (Linux), if you want to insist |
 
 ```toml
 # A model runtime on macOS: read the placed weights, reach the local Ollama server, nothing else.
@@ -512,129 +379,47 @@ probe   = ["/Applications/Ollama.app/Contents/Resources/ollama", "show", "coop-s
   connect = ["localhost:11434"]
 ```
 
+**Paths.** A path is absolute, or begins with `{dir}` or `{path}`. It has no `..`, and it must be there when the command runs.
+
+- `write = ["{dir}"]` lets the command change **every** installed file. Make a directory of its own for it.
+- Links: one that leads into a directory that the command can write, or that lies in one, is refused, since the command could have made it.
+- To replace a file or a directory while the stem runs, rename the new one over the old, in one step. If the stem looks while nothing is there, it takes the install out and does it again.
+- On Linux, a link is also refused on a disk that is mounted in more than one place and that holds a path for writing. In a container that is often so, because `/etc/hosts` and others come from the host's disk. Name the path itself, without a link.
+- Do not reach a path for writing through another file system, such as `bindfs`, `overlayfs` or a network share of the same machine. That is not noticed.
+
+**What each system does:**
+
+| | macOS, Seatbelt | Linux, Landlock with seccomp |
+|---|---|---|
+| Needs | `sandbox-exec` | Linux 6.2, with `connect` 6.7, on x86_64 or aarch64 |
+| Can always read | the system's programs and libraries, and from `/private/etc` the names of hosts and users, the time zone and the public certificates | the same, from `/etc` |
+| Cannot read, unless named | everything else. So also not `/usr/local`, `/opt/homebrew`, `/Applications`, the keys of the node, or its configuration | the same |
+| Can always write | `/dev/null` | `/dev/null` |
+| `localhost:<port>` | only this port on this machine | **refused.** Linux limits the port and not the address. Write `*:<port>` |
+| `*:<port>` | this port everywhere, and looking up names | this port everywhere. Names are found only in `/etc/hosts` |
+| Listening, UDP and others | no | no |
+
+The full lists of paths are in [`activation_sandbox.rs`](../../mycelium-wasm-host/src/activation_sandbox.rs).
+
+**Not limited:** processor time and memory, and seeing that a file exists, how large it is and when it was changed. On Linux before Landlock 6, the command can also send signals to other processes of the same user.
+
+**What you see of it:** the stem logs at its start for each command whether it is confined. The [report of the node](../features/guarantee-report.md) has it as `stem.activation_confined`. A refusal is in the file of decisions under `prov.activation` or `prov.probe`:
+
+| Reason | Means |
+|---|---|
+| `confinement_unavailable` | this machine cannot do it |
+| `confinement_failed` | it can, but not this time: often a path is missing, or is a link that is refused |
+| `confinement_changed` | the paths changed while the probe ran, twice |
+| `egress_proxy_unavailable` | the proxy of the next section did not start |
+
 ### `[activation.confine.egress]`
 
-Hosts an activation reaches **by name**, and the credentials it may use without holding them (post-360 rows
-L and M). With the table, the stem starts an **egress proxy** for this activation when it starts — an HTTP/1.1
-forward proxy on `127.0.0.1`, on a free port, kept for the stem's life — and the activation's profile lets its
-command and probe connect to that one port. The proxy carries the command's traffic only to `hosts`, under the
-node's own egress allow-list, and attaches `credentials` through the node's egress gate.
+The command can reach hosts by their name, and use a secret that it never sees. For that the stem runs a small proxy on this machine, one for each such command.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `hosts` | array of strings | empty | Upstreams, each `https://host[:port]` or `http://host[:port]` — one host name or address, no path, query, userinfo or wildcard; matched exactly (case-insensitive), never as a suffix. Empty: the proxy carries nothing (until the list is set live). An entry the node's `egress.allow_hosts` denies refuses the stem's start. |
-| `credentials` | array of strings | empty | Names of the node's [`[[egress_credentials]]`](../operations/crown-jewel.md#credentials-attached-at-egress-post-360-plan-row-l-2350) bindings this activation's requests may name by placeholder. A name that is not a binding on the node refuses the stem's start; a placeholder naming any other binding is refused at the proxy. |
-
-**What the command must do.** Like every confined command it starts with a **cleared environment**
-(`[activation.confine] env`, above); with an egress table it also gets `HTTP_PROXY`, `HTTPS_PROXY`,
-`ALL_PROXY`, their lower-case forms and `MYCELIUM_EGRESS_PROXY`, each
-`http://mycelium:<token>@127.0.0.1:<port>` — the token, drawn per proxy, is required on every request
-(`Proxy-Authorization`, which clients send from the URL's userinfo), so no other local process can use the
-proxy. Clients that honour the proxy variables (curl, Python's `urllib` and `requests`, Go, most SDKs) need
-nothing else. There are two ways through:
-
-| The command asks for | The proxy | A credential |
-|---|---|---|
-| `http://api.example.com/v1/…` — sent through `HTTP_PROXY` in absolute form (`GET http://api.example.com/v1/… HTTP/1.1`) | matches the host (and the port, when written) to a `hosts` entry and sends the request on over **the entry's scheme** — TLS for an `https://` entry — through the node's egress gate | **attached** — a header carrying `mycelium-credential:<name>` gets the binding's value, only where the binding authorises (its host, port, path prefix, https or loopback); anywhere else the request is refused, 403, and nothing is sent |
-| `https://api.example.com/…` — through `HTTPS_PROXY` as `CONNECT api.example.com:443` | opens a byte tunnel to a listed host and port — **except a granted binding's host**, refused 403: reach that one as `http://`, where the answer is checked | **not attached** — the proxy does not terminate TLS, so it cannot see or change a header inside |
-
-So a command that needs a credential writes its URL with `http://` (the hop to the proxy is loopback; the hop
-that leaves the host is the entry's `https`), and puts the placeholder where the secret would go:
-`Authorization: Bearer mycelium-credential:openai`. The proxy mints no certificate authority and intercepts
-no TLS: a key that could impersonate every host is not worth a header the plain-HTTP hop rewrites without it.
-A redirect comes back to the command, which follows it through the proxy again — each hop meets the list and
-the gate afresh. A refusal is a `403` (`407` without the token, `400` for a request that is not absolute form,
-`503` past the buffering cap, `502` for an encoded answer below) with `x-mycelium-egress: refused` and a body
-naming why — never a credential's value.
-
-**An echo carries nothing back.** Every answer relayed to the command has the granted bindings' values masked —
-in each header and in the body, a value split across chunks included — by the same number of `*`, so
-`Content-Length` stays true; values are masked longest first, so one that prefixes another leaves nothing of
-the longer. With a value to mask the proxy asks the upstream for an unencoded body (`Accept-Encoding:
-identity`) and refuses (`502`) an answer that could carry one encoded — any coding but `identity` in any
-`Content-Encoding` header, or a `Transfer-Encoding` naming anything but `chunked` — since a value inside a
-compressed body could not be found. An answer with no body (to a `HEAD`, or a 1xx, 204 or 304) is relayed whatever
-its `Content-Encoding` says, and repeated `identity` headers are no encoding.
-
-**The list changes live.** `Stem::set_activation_egress_hosts(ns, name, hosts)` replaces an activation's
-`hosts` while the stem runs, and `mycelium-stem` re-reads its unit file on `SIGHUP` and applies each
-activation's `hosts` the same way. A running proxy whose activation the re-read file no longer names with an
-egress table (the table removed, the activation removed or renamed) is narrowed to an **empty** list, logged by
-name. Every entry is checked first, as at start; a bad list is refused and the old one stands. The next request
-meets the new list; the command, its profile and the proxy's port are unchanged, and an open `CONNECT` tunnel is
-not closed. `credentials`, `env` and everything else in the file are read once, at start.
-
-`mycelium-stem` installs its `SIGHUP` handler before the node starts, whatever the unit file names, so a
-`SIGHUP` never terminates it: one that arrives during startup is handled once the stem is up, and a stem with no
-egress table re-reads the file and logs that there is nothing to apply. A table added to an activation that
-started without one is refused by name — its proxy is started only at start, so a new table needs a restart. A
-file that does not load leaves every list standing; a file that loads but names a list one proxy refuses (a host
-the node's `egress.allow_hosts` denies) leaves that proxy's list standing, logged by activation. **Replace the file
-atomically:** write the new file beside it, then `rename(2)` it over the old one (`mv` on one filesystem does
-this), so a reload never reads a partial file. A partial file that still parses but has lost an activation's
-`[activation.confine.egress]` table is read as that table removed: the proxy is narrowed to an empty list and
-refuses everything (fail closed) until the next reload restores it.
-
-**Only this user's processes.** At accept the proxy asks the kernel which user owns the connecting socket and
-closes, before it holds any place, a connection another user's process opened — or one whose owner cannot be read
-(fail closed; a client that has half-closed is still named, and a dual-stack client reaching `127.0.0.1` as
-`::ffff:127.0.0.1`). On Linux it asks `sock_diag` for that one socket by its exact addresses, which the kernel
-answers from its connection hash, so the cost does not grow with the host's TCP table; where a netlink socket
-cannot be opened (a sandbox that forbids it) it reads `/proc/net/tcp` and `tcp6` whole instead, still failing
-closed. On macOS no per-socket query is known: it reads the whole table (`net.inet.tcp.pcblist_n`), so another
-user who opens enough idle sockets anywhere on the host can push that read past its bound — every connection is
-then refused until the table shrinks (fail closed, never open).
-One read of the kernel's table answers every connection accepted before it began, so a flood costs reads per
-batch, not per connection, and the command's connection waits about one read; a read that takes longer than 2 s
-(on macOS, `sysctl` killed after 1.5 s) refuses its batch and the next read begins. While 64 connections wait to
-be named the proxy accepts nothing more: newer connections wait, in arrival order, in the kernel's listen
-backlog, and **no waiting connection is closed to make room**. The stem's proxies share one descriptor budget — a
-quarter of the process's soft `RLIMIT_NOFILE` (at least 32; the limit is read, not raised) — counting accepted
-sockets and the upstream sockets they open; the proxy keeps no idle upstream connection, so every upstream socket
-is counted. Each proxy draws on its **share**, the budget divided among the proxies (never under 8: an egress
-activation that would push the share below 8 is refused at start, `egress_proxy_unavailable`), and a quarter of
-each share is kept for upstream sockets. A proxy at its share, or at 256 accepted sockets, **stops accepting** —
-newer connections wait in the backlog, not closed — and a request that finds no upstream descriptor within 10 s is
-refused `503`. So a flood on one proxy cannot spend another proxy's descriptors or its own command's upstream, and
-no flood can take the stem's descriptor table. Another user on the host can neither use the proxy nor crowd the
-command out of it short of filling the listen backlog faster than reads drain it — which costs the command's
-client a SYN retry, not a refusal. A read of the kernel's table that has not returned is never doubled: while it
-is out, later connections are refused (`peer_uid_unknown`) rather than given a read each.
-
-**Bounded.** Any process of the stem's own user can connect (only the token admits a request), so a connection
-that has not presented the token is closed after 2 s, on its `407`, or — past 16 such connections — to make room for a
-newer one, so idle token-less connections cannot keep the command out. Connections that have presented it count
-against a cap of 64, a `CONNECT` tunnel's for the tunnel's life; an authenticated request past the cap is
-refused `503`. The proxy allows 10 s for a request's headers, closes a tunnel that carries nothing for 5 minutes (2 s once
-the command has closed its side — so a client that half-closes its write side and waits on an upstream silent
-for longer than 2 s is cut off; TLS clients do not half-close),
-and buffers at most 4 request bodies of up to 16 MiB at once (a request without a body takes no such place). A
-process of the stem's own user that opens token-less connections faster than they are closed can still crowd
-the command's connections out — that user is inside the stem's trust boundary already (it can read the stem's
-environment and its value files).
-
-**No silent fallback.** A proxy that cannot start (its address in use, no runtime) refuses its activation by
-name each time it would run — `prov.activation`'s `egress_proxy_unavailable` — and `Stem::activation_confinement`
-reports it refused. A build of the stem without feature `gateway` or `llm` has no egress gate, so a
-`credentials` entry refuses the stem's start.
-
-**What it holds, by backend.** Under Seatbelt the command can connect to `localhost:<proxy port>` and
-nothing else beyond its own `connect` entries, so every other host is reachable only through the proxy, by
-name. Under Landlock, which limits a port and not an address, the command can also open a TCP connection to
-**the proxy's port on any address**: the hostname limit holds for everything the proxy carries, and a host
-elsewhere listening on that port is reachable directly. The core guarantee
-`stem.activation_egress` (SR3: resolved from the assessor `mycelium-stem` attaches before it starts) reads: `enforced` when every activation is confined by a backend that limits
-by address and has no `connect` entry — no `*:<port>` (any address on that port) and
-no `localhost:<port>` (a local service may forward it anywhere; list it in `hosts` as `http://localhost:<port>`
-instead) — and `not_configured` naming which otherwise (an unconfined or refused activation, either kind of
-`connect` entry, Landlock).
-
-**Not built:** limits by path (a binding's `path_prefix` limits where its value goes, not where the command
-goes); host names compared, not the addresses they resolve to (the node allow-list's own limit); a placeholder
-in a URL or a body is not resolved; a credential inside a `CONNECT` tunnel; a value an upstream returns
-transformed (re-encoded, split by its own encoding, hashed) is not recognised — only the value's bytes, and for
-`basic` its base64 credential, are masked; `credentials` and `env` changing live; HTTP/2 between the command and
-the proxy; a proxy for an unconfined activation.
+| `hosts` | list | empty | `https://host[:port]` or `http://host[:port]`, without a path and without `*`. The node's own [`egress`](configuration.md#egress) must allow them too, or the stem does not start |
+| `credentials` | list | empty | Names of [secrets](configuration.md#egress_credentials) that the node has and that this command may use |
 
 ```toml
 # A model card fetch: reach one API by name, with the node's key attached at the proxy.
@@ -658,34 +443,61 @@ command = ["/usr/bin/curl", "-sf", "-o", "/var/lib/mycelium/out/card.json",
   credentials = ["example-api"]       # the node's [[egress_credentials]] name = "example-api", host = "api.example.com"
 ```
 
-This file loads as written (`unit_file_md_egress_example_loads_as_written` reads it from this page); the node
-needs the binding, and the write directory must exist, before the activation runs.
+This file is complete. The node needs the secret `example-api`, and the directory must exist.
+
+**How the command uses it.** It finds the proxy in `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`, as most programs do.
+
+| The command asks for | What happens | A secret? |
+|---|---|---|
+| `http://api.example.com/…` | the proxy sends it on, over `https` if the list says so | **yes:** write `mycelium-credential:<name>` in a header, where the secret would stand |
+| `https://api.example.com/…` | the proxy only passes it through | no: it cannot see inside. A host for which the command has a secret is refused this way |
+
+So **with a secret, write `http://`.** That part of the way stays on this machine.
+
+- The secret goes only to the host and path it is meant for. In what comes back, it is replaced by `*`, also if the host repeats it. A host that answers in compressed form although it was asked not to gets a 502.
+- A redirect goes through the proxy again, and has to be on the list too.
+- A refusal is a 403 with the header `x-mycelium-egress: refused`, and the body says why. 407 means that the token of the proxy is missing, 400 that the request has another form than a proxy takes, and 503 that the proxy is full.
+
+**To change `hosts` without a restart,** replace the file by renaming a new one over it, and send the stem a `SIGHUP`. The next request meets the new list, and a connection that is already open stays. If the new file is wrong, the old list stays. If the
+section is gone from the file, the list is empty, and nothing is let through. `credentials`, `env` and a section that is new need a restart. In a program it is `Stem::set_activation_egress_hosts`.
+
+**Who can use the proxy:** only processes of the same user that have its token.
+
+| Limit | |
+|---|---|
+| requests at once | 64. One more gets a 503 |
+| bodies at once, and the size of each | 4, 16 MiB |
+| to send the headers of a request | 10 s |
+| an open `https` connection with nothing in it | closed after 5 minutes, and after 2 s when the command has finished sending |
+| connections, over all proxies of the stem | a quarter of the open files that the process may have. If a proxy would get fewer than 8, the command is refused |
+
+**What it does not do:**
+
+- **On Linux, the command can also reach other machines on the port of the proxy,** since only the port is limited there. So `stem.activation_egress` is not reported as enforced on Linux. It also is not if the command has a `connect` of its own.
+- Hosts are compared by name. Where the name leads is not checked.
+- A secret in the address or the body is not filled in. One that the host sends back in another form, such as a hash, is not recognised.
+- Another process of the same user can crowd the command out.
+- There is no HTTP/2 between the command and the proxy, and no proxy for a command that is not confined.
+- On macOS, another user who opens very many connections can make the proxy refuse all, until there are fewer. It never lets one through by that.
 
 ## `[[serve]]`
 
-Register the prompt skill `{ns}/{name}` — routable over `llm.invoke`, which an `InferenceRouter`
-resolves — backed by an OpenAI-compatible endpoint, **while** this node hosts the install named by
-`while_live`. When that install is withdrawn, the skill is retracted, so a router fails over to a
-node that still has the model. A stem built without feature `llm` refuses to start when the file
-has a `[[serve]]` section. Call it through `POST /gateway/llm/call` (`llm:invoke`; `PromptSkillClient.call`)
-or the reason router (`/gateway/reason/route`, `/gateway/reason/v1/chat/completions`); it is not on the
-A2A agent card, and `/a2a` `tasks/send` refuses it, naming that route.
+Offer a model that runs beside this stem, for as long as its file is installed here. When the file goes, so does the offer, and a [router](../features/reason-router.md) takes another node. The stem needs the feature `llm`, which the published one has.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `ns` | string | `"llm"` | Namespace of the skill. |
-| `name` | string | required | Name of the skill. |
-| `endpoint` | string | required | The OpenAI-compatible base URL, e.g. `http://localhost:11434/v1`. Refused when empty. |
-| `model` | string | required | The model name at that endpoint. Refused when empty. |
-| `while_live` | table | absent (always) | `ns` and `name` of the install this skill waits for; the skill is served while this node provides that capability. Refused when it names the skill itself: the two share a capability key. Name the install differently, e.g. `storyteller-deploy`. A `schema_id` or `attrs` here is refused: the stem matches the install by `ns` and `name` alone (ER37). |
-| `api_key` | string | `"none"` | The bearer sent to the endpoint, as a literal. One of `api_key` / `api_key_env` / `credential`. |
-| `api_key_env` | string | absent | The **name** of an environment variable holding the bearer, read once at stem start. An unset variable refuses the start, naming the section and the field (not the variable — a key pasted there would be logged; since row L); an empty name is refused by the loader. |
-| `credential` | string | absent | The **name of a credential binding** on the node (`[[egress_credentials]]` in its config — [crown-jewel.md § Credentials attached at egress](../operations/crown-jewel.md)). The stem holds only the binding's placeholder; the node's egress gate attaches the value on a request to the binding's host and nowhere else. A binding the node does not have, or one that does not authorise `endpoint`, refuses the start, naming it; a name outside `[A-Za-z0-9._-]` is refused by the loader. Post-360 plan row L, 2.35.0. |
-| `max_tokens` | integer | `256` | The template's token limit. |
-| `temperature` | float | `0.7` | The template's temperature. |
+| `ns` | text | `"llm"` | With `name`, what the model is called in the fleet |
+| `name` | text | required | |
+| `endpoint` | text | required | Where the model answers, in the form of OpenAI, such as `http://localhost:11434/v1` |
+| `model` | text | required | What it is called there |
+| `while_live` | table | none | `ns` and `name` of the install it depends on. It must have another name than the model itself, such as `storyteller-deploy`. Without it, the model is always offered |
+| `credential` | text | none | The name of a [secret](configuration.md#egress_credentials) of the node. The stem never sees the secret itself |
+| `api_key_env` | text | none | The name of a variable that has the key. If it is not set, the stem does not start |
+| `api_key` | text | `"none"` | The key itself. Only for a file that nobody else gets |
+| `max_tokens` | number | `256` | How long an answer may be |
+| `temperature` | number | `0.7` | |
 
-An unknown key in a `[[serve]]` or in its `while_live` is refused by name (ER37, `deprecations.md` §218), as in an
-`[[activation]]`; so is one in a `[[group.provides]]` and in an artifact description's `[provides]`.
+Use one of `credential`, `api_key_env` and `api_key`.
 
 ```toml
 # examples/units/reheal_deploy/survivor.toml
@@ -700,39 +512,11 @@ ns   = "llm"
 name = "storyteller-deploy"
 ```
 
-**Two sections of one name.** A node serves one prompt skill per `ns/name`. Two `[[serve]]` sections of one name may
-wait for different installs (`while_live`) with the same settings; a stem refuses to start, naming both sections,
-when their `endpoint`, `model`, key, `max_tokens` or `temperature` differ. The loader and `wire-check` accept such a
-file.
+- **Call it** with `POST /gateway/llm/call`, or through the router, under `/gateway/reason/`. It is not offered over A2A.
+- **Two sections with one name** are allowed if they depend on different installs and are the same otherwise. If not, the stem does not start.
 
-**Keys.** A keyed endpoint names its variable — `api_key_env = "OPENAI_API_KEY"` — and the stem reads it
-once at start, so the unit file carries no secret and stays safe to commit
-([capability lifecycle](../operate/capability-lifecycle.md) §1). A host where the variable is unset
-refuses to start naming the section, rather than serving a skill with no key. `api_key` remains the literal form
-for a file that is not committed (a local Ollama needs neither). The key is never logged, traced or reported.
-With `credential = "openai"` the value never reaches the stem's side at all: the node reads it once, from a
-variable or a file its `[[egress_credentials]]` binding names, and attaches it only to a request for the
-bound host — a redirect off that host carries nothing.
+## Components that are tools
 
-## Checking a file
+There is no section for this. A component whose description says `ns = "tool"` is an [MCP tool](../features/mcp-tools.md) at the node that has it, and stops being one when it is taken out.
 
-```sh
-cargo run --features cli --bin mycelium -- wire-check <units-dir> --library <artifacts-dir>
-```
-
-A file that does not load makes the check exit 2 and names the field. The findings, flags and exit
-codes are in [capability lifecycle](../operate/capability-lifecycle.md) §2.
-
-## Tool components
-
-A component whose description provides `ns = "tool"` (kind `wasm-component`) is also an **MCP tool**
-on the node that hosts it: a stem built with `gateway` registers `{name}` under `tools/{name}/{node}`
-in KV and forwards `tools/call` to the component over `mcp.invoke`, and the tool disappears with the
-install. A component that answers kind `describe` with `{"description": …, "inputSchema": …}`
-publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. What
-`tools/{name}/{node}` carries is the `inputSchema` itself, with the `description` as its top-level
-`description` unless the schema states one of its own, which is kept (ER23; a host before ER23 wrote the pair as an envelope, which the gateway's `tools/list`
-unwraps). A completed call's output is the tool's result whatever text it begins with; only a
-component error, a trap or a host failure is an MCP error. There is no
-tool section in the unit file — the artifact description is the declaration (zero-gaps Z4;
-`examples/units/llm_agent/artifacts/tool-*.toml`, `mycelium-wasm-host/tests/fixtures/*-tool-component/`).
+If the component answers the call `describe` with `{"description": …, "inputSchema": …}`, models see that. Otherwise they see a form that takes anything. Only a real failure of the component is an error. Whatever text it gives back is its result.
