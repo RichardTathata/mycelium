@@ -5,12 +5,12 @@
 //! - **Said only of a call that no receiver took** ([`SignalHandlers::deliver`](crate::signal::SignalHandlers::deliver)). A call that waits
 //!   in a queue or has begun is never called busy. A later copy of a refused call is a duplicate to this process, and no other process runs
 //!   it ([`process`](crate::process)).
-//! - **The word names a frame, by the frame's own nonce**, and a call's frame carries its correlation nonce as that ([`call_nonce`]). A
+//! - **The word names a frame, by the frame's own nonce**, and a call's frame carries its correlation nonce as that (`call_nonce`). A
 //!   process takes one frame of a nonce, whoever sends it: either the call's own came first, and another under its nonce is a duplicate that is
 //!   neither run nor refused, or the other was refused first, and then the call's own is the duplicate and never runs. So nobody, not a relay that knows
 //!   the nonce either, can have this node say of a call that runs that it did not. The seen-set remembers a nonce for a minute at the least
 //!   ([`AT_LEAST_MS`](crate::seen::AT_LEAST_MS)), and a caller believes the word for [`BELIEVED_FOR`] after it began.
-//! - **Cheap, or a flood is made worse by its refusals.** The refused calls are gathered for [`GATHER_MS`] and told in one frame for each
+//! - **Cheap, or a flood is made worse by its refusals.** The refused calls are gathered for `GATHER_MS` and told in one frame for each
 //!   caller, signed once. At most [`CALLERS_AT_ONCE`] callers are told at a time, and [`WAITING_MAX`] calls wait to be told; what is past that is
 //!   counted ([`Busy::untold`]) and ends as a timeout.
 //! - **Signed under `[tls]`**, as `call/busy`, by the node that refuses: a caller that believes a made-up `busy` sends a call again that

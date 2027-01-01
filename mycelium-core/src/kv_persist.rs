@@ -573,7 +573,7 @@ impl Drop for HeldKey {
     }
 }
 
-/// The handle's hold on a record that outlives its node ([`HeldKey::kept_by_handle`]).
+/// The handle's hold on a record that outlives its node (`HeldKey::kept_by_handle`).
 #[derive(Debug)]
 pub struct KeptKey(Option<HeldKey>);
 
