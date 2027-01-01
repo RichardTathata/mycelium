@@ -342,3 +342,40 @@ async fn promises_and_the_audit_chain_survive_both_starts() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **Files that hold entries from a clock that ran ahead and cannot be read to their end, and a disk that takes no snapshot.** With `quarantine` what was readable is dated
+/// again as at any start, so a later write wins. And where the first snapshot fails the node does not start, whatever the setting, and says why. Seen failing first: the
+/// entry was gone, and the advice was the setting that it has.
+#[tokio::test]
+async fn entries_from_ahead_in_damaged_files_and_on_a_disk_that_takes_no_snapshot() {
+    let dir = std::env::temp_dir().join(format!("far-damaged-{}", alloc_port()));
+    let mut cfg = config(alloc_port(), &[], Some(dir.clone()));
+    cfg.persistence.as_mut().unwrap().on_unreadable = crate::config::OnUnreadable::Quarantine;
+    let kv = dir.join(format!("127.0.0.1:{}", cfg.bind_port)).join("kv");
+    let n = Node::start(cfg.clone(), 0).await;
+    n.clock(366 * DAY).await;
+    for k in ["k/one", "k/two", "k/three", "k/four"] {
+        n.set(k, "ahead").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    n.killed().await;
+
+    std::fs::create_dir_all(kv.join("snapshot.tmp")).unwrap(); // no file can be written over a directory
+    let refused = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg.clone()).start().await.map(|_| ()).map_err(|e| e.to_string());
+    std::fs::remove_dir(kv.join("snapshot.tmp")).unwrap();
+
+    let log = kv.join("wal.bin");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let at = bytes.windows(5).position(|w| w == b"k/two").unwrap();
+    bytes[at] ^= 1;
+    std::fs::write(&log, bytes).unwrap();
+    let n = Node::start(cfg, 0).await;
+    let read = (n.get("k/one"), n.get("k/three"));
+    n.set("k/one", "later").await;
+    let after = n.get("k/one");
+    n.stopped().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(refused.as_ref().is_err_and(|e| e.contains("dated again") && !e.contains("quarantine")), "{refused:?}");
+    assert_eq!(read, (Some("ahead".into()), None), "up to the damage");
+    assert_eq!(after.as_deref(), Some("later"));
+}
