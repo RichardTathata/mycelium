@@ -32,6 +32,7 @@ const REFUSED: &[(&str, &str)] = &[
 /// Read and without effect in a build that lacks the feature, and why nobody is less safe for it.
 const HARMLESS: &[(&str, &str)] = &[
     ("evidence_ack_timeout_ms", "a wait; no evidence journal in this build"),
+    ("audit_witness_secs", "how often this node notes how far others' audit streams go; set by default, and this build keeps no audit log"),
     ("evidence_refusals_per_minute", "a bound on records that this build does not write"),
     ("topology_policies", "shapes proposals, which this build does not make"),
     ("http_addr", "no gateway listens"),
