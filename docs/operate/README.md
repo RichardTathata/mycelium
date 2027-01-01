@@ -49,6 +49,8 @@ flowchart TB
 |---|---|
 | Every number a node gives, and the alerts | [Metrics](../operations/metrics.md) |
 | Every setting, who reads it, and whether it needs a restart | [Configuration](../reference/configuration.md) |
+| Every key of a unit file | [Unit files](../reference/unit-file.md) |
+| Every capability, and what can go wrong | [The capability map](../capabilities.md), [the threat model](../threat-model.md) |
 | What a node protects | [Ask the node](before-go-live.md#ask-the-node), [every guarantee](../reference/guarantee-catalogue.md), [every rule](../reference/rule-catalogue.md) |
 | Signed components: publish, fetch, install | [Artifacts](../operations/artifacts.md) |
 | Queues, boards, wikis and the other companions | [Companions](../operations/companions.md) |
@@ -56,6 +58,6 @@ flowchart TB
 | Tokens, rights, single sign-on | [Roles and rights](../operations/rbac.md), [single sign-on](../operations/sso.md), [HTTPS at the gateway](../operations/gateway-tls.md) |
 | Agents you do not trust | [A confined fleet](../operations/confined-fleet.md) |
 | Encryption on disk, and where nodes may call | [Crown jewels](../operations/crown-jewel.md) |
-| The signed record, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
+| The signed record, proof that a guardrail stopped an agent, and deleting personal data | [Audit](../operations/audit.md), [erasure](../operations/data-erasure.md) |
 | What you do, and what the library does | [Who is responsible for what](../operations/shared-responsibility-matrix.md) |
 | A first project with a customer | [Scope a pilot](../operations/customer-pilot.md), [the pilot kit](../operations/pilot-kit/README.md) |

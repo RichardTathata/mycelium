@@ -52,7 +52,7 @@ fleet, "no answer" is an ordinary ending, and the code that handles it is the co
 | other `ConsistencyError` | an agreement | no | [each refusal, and what to do](../features/consensus-electorates.md#refused-electorate_unavailable) |
 | `ReceiptError::DeliveryUnknown` | a write with a receipt | **unknown** | repeat it with `retry_with_receipt`, not as a new write |
 | `ReceiptError::Conflict` | a write with a receipt | no | the same id was used for two things: a mistake in your program |
-| `ReceiptError::DurabilityNotEstablished` | a write that must be on disk | not here, and not sent on. **But it may appear after a restart,** if the disk failed late | mend the disk, then write again |
+| `ReceiptError::DurabilityNotEstablished` | a write that must be on disk | not here, and not sent on. **But it may appear after a restart,** if the disk failed or answered late | mend the disk, then write again |
 | `ReceiptError::Rejected`, `StoreFull` | a write with a receipt | no | read the reason; make room |
 | `SchemaError` | publishing a schema | no | mend the file |
 

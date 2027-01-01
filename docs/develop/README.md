@@ -35,7 +35,8 @@ flowchart LR
 
 | You want to | Read | See it |
 |---|---|---|
-| See what is in the library, and what is not | [The library in one picture](one-picture.md) | |
+| Know whether this is for you | [Questions others had](../guide/faq.md), [the philosophy](../philosophy.md) | |
+| See what is in the library, and what is not | [The library in one picture](one-picture.md), [every capability](../capabilities.md) | |
 | Put the library in a program | [Installation](../guide/installation.md), then [get and start a node](../operate/get-and-start-a-node.md) | [A stem fleet](../examples/first-stem-fleet.md) |
 | Share state between nodes | [Share state](sharing-state.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
 | Tell other nodes that something happened | [Events and scopes](events-and-scopes.md) | [Food-Rescue Co-op, `stigmergy`](../../examples/coop/README.md) |
@@ -51,7 +52,7 @@ flowchart LR
 | Let only the right ones act | [Authorising actions](../guide/20-authorising-actions.md), [mandates](../guide/21-mandates.md), [guardrails](../guide/16-guardrails.md) | [`authority_drain`](../../examples/authority_drain.rs) |
 | Work with another organisation | [Federation](../guide/17-federation.md) | [`two-domains`](../../templates/two-domains/README.md) |
 | Play a run again | [Replay and simulation](../guide/19-replay-and-simulation.md) | [`replay_a_bundle`](../../mycelium-sim/examples/replay_a_bundle.rs) |
-| Look up a word, or a question others had | [Words](../guide/00-concepts.md), [questions](../guide/faq.md) | |
+| Look up a word | [Words](../guide/00-concepts.md) | |
 | Keep up with changes | [What goes away, and what replaces it](../guide/deprecations.md) | |
 
 ## Which way to share work
