@@ -60,7 +60,7 @@ hash with every digit.
 ## Go deeper
 
 - **Guide:** [the console's README](../../examples/ops_console/README.md).
-- **Runbook:** [observability § The Ops Console](../operations/observability.md#the-ops-console).
+- **Runbook:** [watching the fleet](../operate/watching-the-fleet.md#look-at-all-nodes-at-once).
 - **Design:** decisions D16 and D28, row Y3 of [`plans/adopter-surface.md`](../plans/adopter-surface.md).
 - **Code:** [`examples/ops_console/`](../../examples/ops_console/README.md) and the gateway's CORS layer,
   [`src/agent/http/cors.rs`](../../src/agent/http/cors.rs).

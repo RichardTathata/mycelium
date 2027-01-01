@@ -173,6 +173,7 @@ async fn operator() {
     let key = SigningKey::from_bytes(&key_from_hex(&env("AUTHORITY_SEED")));
     let fleet = env("FLEET_ID").parse::<FleetId>().expect("FLEET_ID is a fleet's id");
     // Whom the co-op appoints, and to what: configuration, not whoever asks.
+    // ANCHOR: appointment
     let mandate = Mandate {
         holder: PrincipalId::new(format!("token:{ISSUER}/{}", env("APPOINT"))).unwrap(),
         established_by: PrincipalId::new(AUTHORITY).unwrap(),
@@ -184,6 +185,7 @@ async fn operator() {
         valid_from_ms: 0,
         valid_until_ms: wall_ms() + 12 * 3_600_000,
     };
+    // ANCHOR_END: appointment
     let appointment = SignedMandateGrant::sign(mandate, &SecretKey::ed25519(&key), fleet).expect("an Ed25519 key signs");
     let op = Arc::new(Operator { key, fleet, seq: AtomicU64::new(0), latest: Mutex::new(None), appointment });
     op.issue();
@@ -284,6 +286,7 @@ async fn node() {
         let (skill, provider) = provided.split_once('@').expect("PROVIDERS is ns/name@host:port,…");
         let resource = format!("skill:{skill}@{provider}");
         policy = policy.map_action("skill.invoke", resource.clone());
+        // ANCHOR: policy
         if skill == MANDATED_SKILL {
             policy = policy.allow(Rule::new("*", "skill.invoke", resource).requiring_mandate(SCOPE));
         } else {
@@ -291,6 +294,7 @@ async fn node() {
                 policy = policy.allow(Rule::new(format!("token:{ISSUER}/{agent_name}"), "skill.invoke", resource.clone()));
             }
         }
+        // ANCHOR_END: policy
     }
     agent.with_action_evaluator(Arc::new(policy));
     let journal_path = data.join("evidence.log");
@@ -311,7 +315,9 @@ async fn node() {
 
     agent.start().await.expect("start");
     // The node votes: the session store claims every message and record version by consensus.
+    // ANCHOR: voter
     let _voter = agent.consensus().start_consensus_listener(Default::default());
+    // ANCHOR_END: voter
 
     // The operator's checkpoints keep each grant's revocation standing fresh. Only one issued after this node
     // started counts (closure plan C8), so the first accepted one is part of being ready: before it, a mandated call
@@ -341,8 +347,10 @@ async fn node() {
         let mut rx = agent.service().rpc_rx("skill.invoke");
         tokio::spawn(async move {
             while let Some(req) = rx.recv().await {
+                // ANCHOR: serve
                 let reply = answer(&skill, &String::from_utf8_lossy(&req.payload()));
                 agent.service().rpc_respond(&req, reply.into_bytes());
+                // ANCHOR_END: serve
             }
         });
     }

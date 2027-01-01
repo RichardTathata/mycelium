@@ -70,7 +70,7 @@ what it proves, run in CI.
   anti-entropy carries the value. The bound ends the wait, not the write: the log writes a record it holds in its place, so a
   later write to the key still wins after a restart; one that found no room in the log's queue is counted as a dropped append
   and carried by the next snapshot, and until then this node confirms no record to a peer that asks for replica sync. A snapshot
-  holds every write behind it, so a large store needs a longer bound ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)).
+  holds every write behind it, so a large store needs a longer bound ([sizing](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing)).
   A required-sync write is refused having applied nothing, and its record can still come
   back at a restart. Each wait that ran out is counted (`/stats` `local_write_wait_timeouts`,
   `gossip_local_write_wait_timeouts_total{wait}`) and logged, one line a minute for each wait

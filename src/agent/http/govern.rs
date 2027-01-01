@@ -98,7 +98,7 @@ pub(super) async fn gw_govern_snapshot(State(ctx): State<Arc<HttpCtx>>) -> impl 
         })
         .collect();
     // Item 4 §7: the node's control profile and the tripwires an operator watches before stepping
-    // it (`docs/operations/control-profiles.md`). The counters keep their names across the ladder;
+    // it (`docs/operate/stability-and-control.md`). The counters keep their names across the ladder;
     // `profile` says which reading they are.
     let relaxed = std::sync::atomic::Ordering::Relaxed;
     let control = json!({
@@ -155,7 +155,7 @@ pub(super) async fn gw_govern_snapshot(State(ctx): State<Arc<HttpCtx>>) -> impl 
 
 /// `POST /gateway/govern/profile` — step **this node's** control profile along the ADR's ladder
 /// (§7: `legacy` · `observe` · `enforce-local` · `enforce-allocated`; the rollout is
-/// `docs/operations/control-profiles.md`). Body `{"profile": "observe"}`. Per node, like every
+/// `docs/operate/stability-and-control.md`). Body `{"profile": "observe"}`. Per node, like every
 /// govern route, and it takes effect on each governor's next pass. An unknown name is `400` and
 /// changes nothing — never read as `legacy`. Scope `govern:write`.
 pub(super) async fn gw_govern_profile(

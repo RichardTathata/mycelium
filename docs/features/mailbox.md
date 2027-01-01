@@ -37,9 +37,8 @@ This feature is turned on in code: every node has it, through [`service`](../../
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`mailbox_llm`](../../examples/README.md#the-capability-matrix): a request delivered to a provider as a mailbox event and
-answered, run in CI. That a dropped gateway stream loses only what it had handed on is
+[Hand a question to one node, and get the answer back](../examples/mailbox-llm.md) shows it as a moving diagram and walks
+through the code of [`mailbox_llm`](../../examples/README.md#the-capability-matrix), which CI runs on every change. That a dropped gateway stream loses only what it had handed on is
 `a_dropped_mailbox_stream_loses_only_what_it_handed_on`, in
 [`src/agent/http/remainder_tests.rs`](../../src/agent/http/remainder_tests.rs).
 
@@ -61,7 +60,7 @@ answered, run in CI. That a dropped gateway stream loses only what it had handed
 
 ## Go deeper
 
-- **Guide:** [03, signals and boundaries](../guide/03-signals.md), whose example delivers through a mailbox.
+- **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md), whose example delivers through a mailbox.
 - **Runbook:** no runbook of its own; the gateway routes and their scopes (`mesh:read`, `mesh:write`, and a companion's
   family scope for its kinds — each checked only in a build with `compliance`, which the published node has; without it
   any valid bearer reaches the routes) are in [rbac § 2](../operations/rbac.md#2-scope-vocabulary-gateway-acls).

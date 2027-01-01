@@ -27,24 +27,8 @@ prints its HTTP gateway port on startup.
 
 ### `fleet_reasoning`
 
-**Objective.** All three Tier-3 reasoning wedges — ① load-aware routing + failover,
-② replayable traces, ③ model-dependency readiness — in one in-process, three-node mesh. A
-neighbourhood food-redistribution co-op: a coordinator agent reasons about surplus-to-pantry
-matching while two worker nodes serve the model.
-
-**How to run.**
-```bash
-cargo run -p mycelium-reason --example fleet_reasoning --features llm
-```
-Runs to completion and exits 0 (its printed markers are asserted by `ci_smoke.sh`); no
-gateway, no key.
-
-**What it demonstrates.** The coordinator declares a model dependency *before any provider is
-up* (not-ready → wedge ③); workers come up and the dependency resolves; the coordinator routes
-three calls load-aware across the workers while recording a trace (wedges ① + ②); a worker dies
-mid-run and the next call **fails over** to the survivor (wedge ①); the run is then replayed
-and narrated from the coordinator's KV view (wedge ②). Source:
-[`fleet_reasoning.rs`](fleet_reasoning.rs).
+[Ask for a model, and not for a machine](../../docs/examples/fleet-reasoning.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### `reason_node`
 

@@ -60,8 +60,8 @@ III consensus · IV capability/agent) **and** facet — *Level* (Intro/Adv, ★ 
 facet changes (a demo gains a browser UI, the metrics feature, a signed-audit surface). The same grid
 rendered — colour-coded dots + facet chips + a per-layer summary strip, self-contained, opens offline —
 is [`examples-layer-matrix.html`](examples-layer-matrix.html).
-Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
-[ch03](../../guide/03-signals.md) · consensus [ch04](../../guide/04-consensus.md).
+Layer explainers: gossip-KV [share state between nodes](../../develop/sharing-state.md) · signal-mesh
+[send an event to the nodes it concerns](../../develop/events-and-scopes.md) · consensus [agree where only one answer may stand](../../develop/agreeing.md).
 
 - **Starter ladder (zero-LLM, the junior-dev entry point).** `hello_mesh`
   (`examples/hello_mesh.rs`, ~25 lines: two agents on loopback share a KV value by gossip) →

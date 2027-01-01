@@ -13,7 +13,7 @@ the mutation suite is scripts/test-check-front-doors.py.
   4. examples/README.md: the chooser, then the *Learning path* heading and the five steps, then the
      capability matrix.
   5. docs/operations/README.md has its *Operator journey*: the heading and an ordered list that
-     reaches the readiness checklist and observability (the *Run a fleet* route's own targets).
+     reaches the readiness checklist and the page on watching the fleet (the *Run a fleet* route's own targets).
      The operations door is not required to carry the five steps.
 """
 from pathlib import Path
@@ -28,12 +28,12 @@ ROUTES = [
     ('Build a fleet', ['docs/guide/README.md', 'docs/guide/tutorials/README.md',
                        'README.md#build-a-fleet--five-steps']),
     ('Run a fleet', ['docs/operations/README.md#operator-journey',
-                     'docs/operations/production-readiness.md', 'docs/operations/observability.md']),
+                     'docs/operations/production-readiness.md', 'docs/operate/watching-the-fleet.md']),
     ('See it work', ['examples/README.md#what-do-you-want-to-see']),
     ('Check the evidence', ['docs/operations/what-is-proven.md']),
 ]
 SEE_COUNT = 4
-JOURNEY_NEEDS = ['production-readiness.md', 'observability.md']
+JOURNEY_NEEDS = ['production-readiness.md', 'watching-the-fleet.md']
 
 LINK = re.compile(r'\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^\s)]+)\)')
 ITEM = re.compile(r'^- \*\*([^*]+)\*\* (?:→|—) ')

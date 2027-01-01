@@ -82,7 +82,7 @@ curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json
 | 11 | `catalog` | ✅ shipped | the **cluster-wide artifact catalogue** — register a deployable, discover it via gossip, pull bytes over the mesh, provision & invoke (no registry server) |
 | 12 | `diagnostics` | ✅ shipped | **diagnosing an emergent condition** from a node's own local view — an intent-vs-reality mismatch induced on one depot, named by a *different* depot with no collector |
 | 13 | `procurement_authority` ⭐ | ✅ shipped | **what a gateway can promise about an agent's actions, and what it cannot** — six acts: permitted, denied, *authority not established*, an authorised intervention, a bypass the evidence names, a correction that cites what it replaces |
-| 14 | `card_feed` | ✅ shipped | **a fleet reports the card its agent runs** — three copies of the procurement agent, one `agent_card` record each, in one batch signed by the fleet, in both card formats NovusLens reads; NovusLens records every report in a batch it accepts and holds a card it takes until a person accepts or declines it |
+| 14 | `card_feed` | ✅ shipped | **which card an agent runs under**, reported for every running copy and signed by the fleet |
 | M | `model_deploy` | ✅ shipped (manual) | **a real LLM model deployed through the artifact library** — weights (GGUF) **and** their deployment **profile** as two signed artifacts, profile → weights by content address → library → catalogue → resource-checked election → streamed with live percent → resolved + `ollama create` → probe-gated → real tokens under the governed profile. Needs Ollama; not in `ci_smoke` |
 
 ## Browser showcases
@@ -123,51 +123,18 @@ write-up is [guide chapter 14](../../docs/guide/14-patterns-and-pitfalls.md); th
 
 ### 01 — `mailbox_llm`
 
-```bash
-cargo run -p mycelium-coop-examples --bin mailbox_llm
-```
-
-Three depots: `kitchen-router` hosts a `routing/suggest` Prompt Skill (`EchoBackend`, so no model
-or API key is needed); `depot-intake` receives donations and **delivers an event to triage's
-mailbox** asking where to route each; `depot-triage` is the **actor** — it drains its mailbox in
-**HLC-causal order**, consults the router (a genuine cross-node RPC), and delivers the answer back
-to intake's reply mailbox.
-
-**Philosophy beat** ("would Holland approve?"): actor-style messaging — addressed, ordered, durable
-within the gossip TTL window — emerges from Layer I (KV) + HLC ordering. No broker, no actor
-registry, no explicit lifecycle. Addressing is just the target `NodeId` + a `kind` string.
+[Hand a question to one node, and get the answer back](../../docs/examples/mailbox-llm.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 02 — `stigmergy`
 
-```bash
-cargo run -p mycelium-coop-examples --bin stigmergy
-```
-
-Three worker depots advertise `depot/intake` and run an opacity governor over their `work.intake`
-queue; a `depot-dispatch` node decides where intake goes by **reading the pheromone trail the medium
-carries**. When one depot hits a local backlog, its governor writes an `is_opaque` pheromone to
-`sys/load/{depot}/work.intake`; dispatch reads it (`is_node_opaque`) and routes around the busy
-depot. Drain the queue and the pheromone evaporates — the depot rejoins the eligible set on its own.
-
-**Philosophy beat:** load shedding with **no coordinator, no message, no failure detector**. The
-busy node reports only its own saturation; every other node reads the trail and decides locally.
+[Pass over a depot that is full, without asking it](../../docs/examples/stigmergy.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 03 — `elastic_intent`
 
-```bash
-cargo run -p mycelium-coop-examples --bin elastic_intent
-```
-
-An operator declares "keep `rush-pool` in `[2, 3]` depots" by publishing an evaporating
-`MembershipIntent` (soft-state, **not** a command). Five candidate depots run a `MembershipGovernor`
-and **self-elect** so the pool holds a *subset* in the band — no controller picks who. Then: (2) the
-operator goes offline and the band still holds (the intent persists in gossip within its TTL); (3) a
-pool member is killed and the governors self-heal the count back to `MIN`.
-
-**Philosophy beat:** *management = intent + local reconcile*. There is no privileged controller —
-just an evaporating desired-state and nodes that reconcile locally. The litmus *"if management
-vanishes, does the cluster keep working?"* is shown by killing the operator. (Requires the governor
-to own a group under intent — see #56 / the emergent-defers-to-governor fix.)
+[Keep two or three depots on the morning rush](../../docs/examples/elastic-intent.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 04 — `provisioning` ⭐ (the flagship)
 
@@ -318,127 +285,23 @@ synthesizers would each grab fragments of one donation's partial set, which need
 
 ### 11 — `catalog`
 
-```bash
-cargo run -p mycelium-coop-examples --features wasm --bin catalog
-```
-
-The **cluster-wide artifact catalogue**, end to end — the real path that demo 04's node-local
-`InMemorySource` shortcut stands in for, with no build-time embedding and no hardcoded providers.
-CI (plain code, no node) reads the component **from disk at runtime**, stores it in a durable
-**library** (`FsLibrarySource` directory + **signed manifest** — publisher keys never
-touch a node). A `librarian` node takes the role (`spawn_librarian`): serves the library's bytes,
-advertises `artifact/librarian`, and syncs manifest → `installable/` catalogue. An `installer`
-**discovers** the entry via `InstallableCatalog::from_kv` (no registry server — the catalogue
-*is* the gossip store), **verifies provenance**, pulls via `MeshArtifactSource::resolving` (the
-holder is *discovered through the capability ring*), provisions the WASM component, serves
-`route/optimize` — and **re-serves its verified cache** as a peer holder. A `caller` invokes it.
-Then the librarian is killed **and the library directory deleted** — the origin tier is gone —
-and a `late` node joins, still finds the catalogue entry (ordinary KV), and installs **from the
-installer's cache**: same hash, same verify, holders are interchangeable.
-
-**Philosophy beat:** the catalogue is not a server you deploy — it's gossiped KV, so it's as
-available as the cluster. The library is an **origin tier, never a mandatory read path**: content
-addressing makes every holder (librarian or peer cache) equally verifiable, so losing the origin
-pauses nothing that any live holder can serve. Full operator + developer guide:
-[operations/artifacts.md](../../docs/operations/artifacts.md); design record:
-[design/artifact-library.md](../../docs/design/artifact-library.md).
+[Install a tool after the library it came from is gone](../../docs/examples/catalog.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 12 — `diagnostics`
 
-**Purpose.** The operator surface for *Legible Emergence*. The morning-rush coordinator publishes an
-intent — keep `rush-pool` between one and two depots — while four are already serving it. That is a
-benign intent-vs-reality mismatch, the kind an on-call volunteer would otherwise see only as "the
-depot count looks off". Every depot computes a **fleet diagnosis** from the gossiped KV it already
-holds, so we induce the mismatch on `depot-a` and ask `depot-b`, which never saw the operator's
-action, *what's wrong* — and it names the group, the band and the fix from its own local view.
-
-```bash
-cargo run -p mycelium-coop-examples --bin diagnostics
-```
-
-**Expect:** `All assertions passed`, with a line beginning `diagnosed` that names `rush-pool`, the
-`[1, 2]` band and the four registered depots. **Key code:** `agent.fleet_diagnosis()`; the same
-answer over `GET /gateway/diagnose`. **Exercise:** widen the band to `[1, 4]` and rerun — the
-diagnosis should disappear, not soften. **Induced failure:** stop `depot-a` before `depot-b`
-diagnoses; the mismatch is still named, because the intent and the registrations are in the KV,
-not in `depot-a`. **Proves:** diagnosis is *data*, computable anywhere the KV is. **Does not
-prove:** that a diagnosis is acted on — nothing here changes the pool. **Adapt:** replace the
-depot registrations with your service's group registrations; the intent key and the diagnosis
-API are unchanged.
+[Ask any node what is wrong](../../docs/examples/diagnostics.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 13 — `procurement_authority` ⭐ (the governed-autonomy flagship)
 
-**Purpose.** What a gateway can promise about an agent's actions, and what it cannot — on the
-**public seam and the reference evaluator**, so an adopter can run it, read it and build against it
-(the Cedar adapter and the evidence exporter are the private companion's; this runs without them).
-A co-op agent holds an approved purchasing remit with a ceiling. Six things happen:
-
-1. **A purchase within the remit** — permitted; the decision says what it checked.
-2. **An over-limit purchase** — *denied*, no business effect, and note who attests that.
-3. **A purchase nobody wrote a rule about** — **not denied**: *authority not established*, a
-   different fact that must never be reported as drift.
-4. **A steward's intervention** — a different principal, authorised on its own terms.
-5. **A misconfigured route** — denied, and it happened anyway. The evidence says **both**. This is
-   the act worth staying for: permission is not proof of outcome.
-6. **A corrected observation** — the supplier's first report was wrong; the correction cites the
-   record it replaces and the original stays on disk.
-
-Then it runs the **contract fixtures** against the evaluator — what an operator does to a
-replacement evaluator before trusting it.
-
-```bash
-cargo run -p mycelium-coop-examples --bin procurement_authority
-```
-
-**Expect:** `All assertions passed`; act three prints `authority not established`; act five prints
-`denied, and it ran anyway`. **Key code:** the `ActionEvaluator` attach, the `ReferenceEvaluator`
-rules, `AeEvidence` records, the correction. **Exercise:** raise the ceiling and watch act two
-become act one. **Induced failure:** remove the rule for act one; it becomes act three, *not* a
-denial. **Proves:** decision, execution and outcome are distinct records, and a bypass is
-*evidenced*, not prevented, by a route-level preflight. **Does not prove:** enforcement at the
-resource (that is `with_provider_enforcement` and the confined-fleet deployment), or a deployed
-cloud integration or a completed consumer acceptance journey — the fixture consumer here is a stub.
-**Adapt:** swap the co-op's operations for your tool names and the remit for your policy; the
-evaluator seam and the evidence shape are what you keep. **Business translation:** see the table
-under *Reading the co-op as your business* above.
+[Let an agent buy for the kitchen, up to a limit](../../docs/examples/procurement-authority.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### 14 — `card_feed` (a fleet reports the card its agent runs)
 
-**Purpose.** A fleet has no fixed address per agent, and its copies come and go, so a governance
-tool cannot fetch an agent's card from one place. The fleet reports it instead: each running copy
-of the procurement agent sends one `agent_card` record, and the fleet signs the batch with its own
-key. The shape is NovusLens's Agent Evidence contract 1.6 (Novus-i2/lens#425). Run with no
-arguments it is the demo: it builds the report in both card formats NovusLens reads (an A2A card
-with the NovusLens extension, and NovusLens's extended AgentFacts document), checks it, and sends
-nothing.
-
-```bash
-cargo run -p mycelium-coop-examples --bin card_feed
-```
-
-With arguments it is the reporter: `--format a2a|agentfacts`, `--org`, `--source`, `--subject`,
-one `--instance` per running copy (NovusLens counts the copies that report, so name only copies
-that run), `--key` (the source's private key, base64), `--unsigned` to leave the card itself
-unsigned, and `--url <reasoning service> --viewer <operator>` to send the signed batch. The batch
-is always written to a file first (`--out <file>`, or `card-batch-<time>.json`), and a failed send
-names it: `--batch <file> --url … --viewer …` resends it unchanged, which is how to retry. The
-reporter always reports the procurement agent; `--subject` is the placement it runs under. Before NovusLens takes a card, its operator enrols the source for the `agent_card`
-record type and a person turns on *Take cards from this source*. `--url` reaches a development
-install; a customer install takes requests only through the NovusLens UI, so write the batch with
-`--out` and the operator submits it.
-
-**Expect:** `All assertions passed`; one digest across three copies in each format; a different
-digest per format; a card over the 64 KiB record bound (measured as NovusLens measures it, after
-intake sets the receipt time) refused with `upload it`; a copy named twice refused. **Key code:**
-`coop::card_feed` — the canonical form and digest (pinned against NovusLens's own values in its
-doctests), the signed envelope, one record per copy. **Proves:** many copies report one card, under
-one digest, signed by the fleet; a card and its signed copy share a digest. **Does not prove:** that
-a copy behaves as its card says (the card is the fleet's own statement), or that the receiver
-took or accepted it. NovusLens records every report in a batch it accepts, and refuses a whole
-batch when one record fails its checks; a card it takes is held until a person
-accepts or declines it, and a report never changes the card in force.
-**Adapt:** read the copies from your fleet's membership and the card from your agent's
-configuration; the record and batch shape stay.
+[Report which card an agent runs under, from every copy](../../docs/examples/card-feed.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ### M — `model_deploy` (manual — a real LLM through the library)
 

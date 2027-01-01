@@ -153,5 +153,5 @@ the fields.
 - The code: [`src/agent/exposure.rs`](../../src/agent/exposure.rs); the gate's place is `ae_decide` in
   [`src/agent/http/authz.rs`](../../src/agent/http/authz.rs), and the take, claim and emit doors' is
   [`src/agent/door.rs`](../../src/agent/door.rs).
-- The profile ladder's runbook is [`operations/control-profiles.md`](../operations/control-profiles.md); no
+- The profile ladder's runbook is [stability and control](../operate/stability-and-control.md); no
   runbook of its own.

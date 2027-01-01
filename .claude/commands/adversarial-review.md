@@ -45,7 +45,9 @@ it reads the diff and the code. Tell it its final message *is* the report.
    `page = "todo"` and predates the close of `docs/plans/feature-pages.md`'s row F3 (after F3 closes, a new feature
    lands with its page in the same PR). A missing update without a stated exception is a finding, and so is a
    stated exception that does not hold. Read the page against the code: a *What it is*, *Turn it on* or *What it
-   guarantees* the change has made untrue is a finding. `scripts/check-feature-pages.py` covers only ids from its
+   guarantees* the change has made untrue is a finding. So is a *not built* item of a plan row in the entry's `plans`
+   key with no **Limitation** on the page, a Limitation that links nothing, and a plan row the change closes or opens
+   that `plans` does not name. `scripts/check-feature-pages.py` covers only ids from its
    seven sources (`SOURCES` in the script: glossary concepts, guarantee and rule catalogue ids, unit-file keys, Cargo
    features, companion-registered guarantees, workspace crates) and checks only that a page's links, settings and
    tests exist. **A configuration field, an HTTP route or an SDK verb has no id**, so you are the only check: find

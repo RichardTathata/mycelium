@@ -1,0 +1,16 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"A record that shows when it was changed","descr":"Each decision is sealed and linked to the one before it. Whoever changes one later breaks the chain at that place.","patterns":["P17"],"anchors":["src/agent/audit.rs","src/lib.rs"],"example":"pattern","duration_ms":9500,"components":[{"id":"n","kind":"node","label":"node","layer":"audit","x":0.15,"y":0.3,"x2":0.5,"y2":0.1},{"id":"c","kind":"store","label":"its chain","layer":"audit","x":0.48,"y":0.3,"x2":0.3,"y2":0.42,"decorations":[{"deco":"chain","length":2}],"sealed":true},{"id":"v","kind":"client","label":"auditor","layer":"gateway","x":0.48,"y":0.8,"x2":0.5,"y2":0.78}],"edges":[{"id":"n-c","from":"n","to":"c"},{"id":"c-v","from":"c","to":"v"}],"steps":[{"n":1,"label":"decide","t":0,"at":"n","alt":"A node decides something: a call permitted, or refused."},{"n":2,"label":"link","t":2800,"at":"c","alt":"The record is signed and holds the fingerprint of the one before it, at sys/audit/{node}/{seq}."},{"n":3,"label":"check","t":4900,"at":"v","alt":"An auditor takes the chain and checks every link, without asking the node."},{"n":4,"label":"changed later","t":7050,"at":"c","alt":"Somebody changes an old record. The chain breaks there, and the next check shows where. It is noticed, not prevented."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"state","on":"n","set":{"held":true}}
+{"t":750,"seq":3,"ev":"state","on":"n","set":{"held":false}}
+{"t":850,"seq":4,"ev":"msg","kind":"seal","from":"n","to":"c","label":"sys/audit/{node}/{seq}"}
+{"t":1600,"seq":5,"ev":"state","on":"c","deco":"chain","set":{"length":3}}
+{"t":2800,"seq":6,"ev":"step","n":2}
+{"t":2950,"seq":7,"ev":"msg","kind":"seal","from":"n","to":"c","label":"sys/audit/{node}/{seq}"}
+{"t":3700,"seq":8,"ev":"state","on":"c","deco":"chain","set":{"length":4}}
+{"t":4900,"seq":9,"ev":"step","n":3}
+{"t":5050,"seq":10,"ev":"msg","kind":"withdraw","from":"c","to":"v","copy":true,"layer":"audit"}
+{"t":5850,"seq":11,"ev":"state","on":"v","set":{"value":"✓"}}
+{"t":7050,"seq":12,"ev":"step","n":4}
+{"t":7200,"seq":13,"ev":"state","on":"c","deco":"chain","set":{"broken_at":1}}
+{"t":7500,"seq":14,"ev":"msg","kind":"withdraw","from":"c","to":"v","copy":true,"layer":"audit"}
+{"t":8300,"seq":15,"ev":"state","on":"v","set":{"value":"✕"}}

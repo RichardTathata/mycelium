@@ -128,7 +128,7 @@ don't want that dependency.
   advertise load and peers route around it. See [00-concepts.md](00-concepts.md).
 - **Consistency is opt-in.** `kv()` is eventually consistent; reach for
   `consensus()` only where you need quorum agreement and can satisfy its documented trust and durability assumptions (guide
-  [04-consensus.md](04-consensus.md)).
+  [agree where only one answer may stand](../develop/agreeing.md)).
 
 More failure modes: [14-patterns-and-pitfalls.md](14-patterns-and-pitfalls.md) and
 [error-handling.md](error-handling.md).
@@ -157,11 +157,11 @@ directory at its latest state, or not at all**: its promises and acceptances liv
 answer leaves since 2.32.0 — an electorate member must configure `[persistence]`), and a
 member reissued its identity over an empty or older store can contradict them and let two values be
 decided — restore it, or retire it onto the removal ledger (which forecloses the restore); never reissue it
-empty ([04-consensus.md § Discovery is not an electorate](04-consensus.md#discovery-is-not-an-electorate)). The fleet's exclusive
+empty ([agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)). The fleet's exclusive
 default is declared once, at genesis, and moves only by the holder's retirement. Live reconfiguration
 (joint-consensus transitions under a live slot) is a later plan.
 The decision and its reasons: [design/consensus-electorate.md](../design/consensus-electorate.md);
-the how-to: [04-consensus.md § Discovery is not an electorate](04-consensus.md#discovery-is-not-an-electorate).
+the how-to: [agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote).
 
 ---
 

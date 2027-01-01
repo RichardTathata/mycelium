@@ -70,26 +70,32 @@ async fn main() {
     let (worker_a, worker_b, coord) = start_trio().await;
 
     // ── (1) Wedge ③: the coordinator declares its dependency before any provider. ──
+    // ANCHOR: need
     let dep = require_model(&coord, "fable-mini", Duration::from_millis(500));
     match dep.await_ready(Duration::from_millis(400)).await {
         Ok(_) => unreachable!("nothing serves the model yet"),
         Err(e) => println!("coordinator: model not ready ({e})"),
     }
+    // ANCHOR_END: need
 
     // ── (2) Workers A and B bring the model up; the dependency resolves. ──
     let profile = || { let mut profile = ModelProfile::new("fable-mini"); profile.ctx_window = Some(8192); profile.family = Some("fable".into()); profile };
+    // ANCHOR: serve
     let _reg_a = serve_model(&worker_a, profile(), template(), Arc::new(EchoBackend)).await.unwrap();
     let _reg_b = serve_model(&worker_b, profile(), template(), Arc::new(EchoBackend)).await.unwrap();
     let providers = dep.await_ready(Duration::from_secs(30)).await.unwrap();
+    // ANCHOR_END: serve
     println!("coordinator: model ready — fable-mini served by {} provider(s)", providers.len());
 
     // ── (3) Wedges ① + ②: routed calls with a trace. ──
     let trace = TraceRecorder::new(Arc::clone(&coord), "surplus-run-1").expect("one bounded segment");
     trace.resume("fable-mini", 400, &providers);
+    // ANCHOR: router
     let router = InferenceRouter::new(
         Arc::clone(&coord),
         { let mut router_cfg = RouterConfig::default(); router_cfg.call_timeout = Duration::from_secs(3); router_cfg },
     );
+    // ANCHOR_END: router
     let q = ModelQuery::new("fable-mini");
     let inputs = [
         "match 40kg apples from orchard-7 to pantries",
@@ -97,27 +103,33 @@ async fn main() {
         "match 25kg root vegetables from farm-2 to pantries",
     ];
     let mut last_provider = None;
+    // ANCHOR: calls
     for input in inputs {
         let routed = router.call(&q, input, &HashMap::new(), Some(&trace)).await.unwrap();
         println!("coordinator: routed call → {} (attempt {})", routed.provider, routed.attempt);
         last_provider = Some(routed.provider);
     }
+    // ANCHOR_END: calls
 
     // ── (4) Wedge ① failover: kill the last-used worker; the next call survives. ──
     let dead = last_provider.unwrap();
     let dying = if dead == *worker_a.node_id() { &worker_a } else { &worker_b };
     dying.shutdown_with_timeout(Duration::from_secs(5)).await;
+    // ANCHOR: other
     let routed = router
         .call(&q, "match 8 trays of eggs from coop-1 to pantries", &HashMap::new(), Some(&trace))
         .await
         .unwrap();
     assert_ne!(routed.provider, dead, "the dead worker cannot have answered");
+    // ANCHOR_END: other
     println!("coordinator: failover — call routed to {} (attempt {})", routed.provider, routed.attempt);
 
     // ── (5) Wedge ②: replay + narrate the run from the coordinator's KV view. ──
     // 1 resume + (4 route + 4 llm_call successes) minimum; failed attempts add more.
+    // ANCHOR: record
     let events = replay(&coord, "surplus-run-1");
     assert!(events.len() >= 9, "the full run is in the trace (got {})", events.len());
+    // ANCHOR_END: record
     println!("trace replay: {} events", events.len());
     for line in narrate(&events) {
         println!("  {line}");

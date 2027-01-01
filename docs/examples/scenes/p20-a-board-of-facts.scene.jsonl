@@ -1,0 +1,15 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","title":"Many read a fact, and one uses it","descr":"Facts stand on a shared board. Everybody may read them. Using one up is different: exactly one gets it.","patterns":["P20"],"anchors":["mycelium-blackboard/src/lib.rs"],"example":"pattern","duration_ms":8520,"components":[{"id":"s","kind":"node","label":"solar roof","layer":"companion","x":0.1,"y":0.5,"x2":0.5,"y2":0.1},{"id":"b","kind":"store","label":"board","layer":"companion","x":0.38,"y":0.5,"x2":0.35,"y2":0.42,"decorations":[{"deco":"cards","ids":["2 kWh","3 kWh"],"held":[]}]},{"id":"f","kind":"node","label":"forecast","layer":"companion","x":0.84,"y":0.22,"x2":0.2,"y2":0.78},{"id":"c","kind":"node","label":"battery","layer":"companion","x":0.84,"y":0.78,"x2":0.78,"y2":0.78}],"edges":[{"id":"s-b","from":"s","to":"b"},{"id":"b-f","from":"b","to":"f"},{"id":"b-c","from":"b","to":"c"}],"steps":[{"n":1,"label":"post","t":0,"at":"s","alt":"A roof posts how much power it has to spare. Each card is one fact."},{"n":2,"label":"read","t":2100,"at":"f","alt":"The forecast and the battery read all of them. Reading takes nothing away."},{"n":3,"label":"claim","t":4320,"at":"c","alt":"The battery claims one. Now nobody else can have it, and it is marked until the work is done."},{"n":4,"label":"used, or given back","t":6420,"at":"b","alt":"The battery confirms that it has used the power, and the card is gone. Had it given up, the card would be free again."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":150,"seq":2,"ev":"msg","kind":"deposit","from":"s","to":"b"}
+{"t":900,"seq":3,"ev":"state","on":"b","deco":"cards","set":{"ids":["2 kWh","3 kWh","1 kWh"]}}
+{"t":2100,"seq":4,"ev":"step","n":2}
+{"t":2250,"seq":5,"ev":"msg","kind":"withdraw","from":"b","to":"f","copy":true}
+{"t":2370,"seq":6,"ev":"msg","kind":"withdraw","from":"b","to":"c","copy":true}
+{"t":4320,"seq":7,"ev":"step","n":3}
+{"t":4470,"seq":8,"ev":"state","on":"b","deco":"cards","set":{"held":["2 kWh"]}}
+{"t":4470,"seq":9,"ev":"msg","kind":"withdraw","from":"b","to":"c"}
+{"t":5220,"seq":10,"ev":"state","on":"c","set":{"held":true}}
+{"t":6420,"seq":11,"ev":"step","n":4}
+{"t":6570,"seq":12,"ev":"msg","kind":"receipt","from":"c","to":"b","layer":"companion"}
+{"t":7320,"seq":13,"ev":"state","on":"c","set":{"held":false}}
+{"t":7320,"seq":14,"ev":"state","on":"b","deco":"cards","set":{"ids":["3 kWh","1 kWh"],"held":[]}}

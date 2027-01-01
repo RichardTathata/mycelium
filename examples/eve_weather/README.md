@@ -22,41 +22,8 @@ CI runs exactly this in the `eve-fleet` job.
 
 ## The run
 
-[`run_demo.mjs`](run_demo.mjs) prints one line for each step:
-
-1. **`unchanged:`** The three files of [`agent/`](agent/) are compared byte for byte with the example in the README of
-   the installed `eve` package, and nothing else is in the directory.
-   - [`instructions.md`](agent/instructions.md)
-   - [`tools/get_weather.ts`](agent/tools/get_weather.ts), a `defineTool` with a zod schema
-   - [`agent.ts`](agent/agent.ts)
-2. **`loaded:`** `loadEveAgent` checks every entry of the directory against the table below, then imports `agent.ts`
-   and the tool under Node's own type stripping. The tool's schema becomes JSON Schema through the Standard Schema
-   interface zod implements. `serveEveTools` serves the tool as an MCP server.
-3. **`fleet:`** Three nodes start from [`eve_fleet_node`](../eve_fleet_node.rs). Each has a gateway, the action
-   evaluator, an evidence journal and named tokens. The third bridges the loader's server with `connect_mcp_server`,
-   so `get_weather` is served from it. The first reaches it by discovery, as any member reaches a tool another node
-   serves.
-4. **`declared:`** `declareEveAgent` declares the agent's unit through the first node's gateway, and writes its
-   instructions as the prompt skill `weather/instructions` (the text as the system prompt).
-5. **`forecaster get_weather: PERMITTED`** and **`visitor get_weather: REFUSED`**: two calls through the first
-   node's `/mcp`.
-   - The policy, the same on every node, allows `tools/call` on `tool:get_weather@<provider>` to
-     `token:fleet/forecaster` and names no one else.
-   - The forecaster's call reaches Eve's `execute` and answers `Sunny`.
-   - The visitor's call is refused at the gateway: *authority not established*. The tool never runs.
-6. **`explained:`** `mycelium explain --correlation eve-refused` reads the deciding gateway's evidence journal. It
-   prints the record of the refused call: the visitor, the tool and its provider, `indeterminate, execution none`,
-   under policy `rev-eve-weather`. The permitted call's record is there too.
-   - The reference evaluator answers *indeterminate* for a call no allowance covers, rather than *deny*: it never
-     permits a call it has no rule for, and the gateway refuses both.
-7. **`grant:`** The loader's unit for the agent is written to a project with
-   [`grant-rules.toml`](grant-rules.toml) appended, and `mycelium test --faults grant` runs over it. The appended
-   rules make `get_weather` grant-required, with the supervisor as its issuer.
-   - This is X3's fault class, run here: silence refuses, the declared issuer's grant admits one call, and the grant
-     holds across a restart of the agent's node — a graceful one, the exit-snapshot path; the restart that keeps only
-     the WAL is `grant_tests`' (`a_restart_that_keeps_only_the_wal_replays_the_request_the_grant_and_the_door_marker`).
-   - The class drives the agent state machine's own door on the declaration's own in-process fleet. It does not call
-     Eve's `execute`. The grant is on the tool's name, which is the same at every door.
+[Use a tool that was written for something else](../../docs/examples/eve-weather.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
 
 ## The tool under a service's own grant
 

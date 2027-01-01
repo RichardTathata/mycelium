@@ -43,6 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut agents = Vec::new();
     let mut spaces = Vec::new();
     for i in 0..NODES {
+        // ANCHOR: configure
         let mut cfg = GossipConfig::default();
         cfg.bind_port = first_gossip + i;
         cfg.http_port = Some(first_http + i);
@@ -54,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|j| NodeId::new("127.0.0.1", first_gossip + j))
             .collect::<Result<_, _>>()?;
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", first_gossip + i)?, cfg));
+        // ANCHOR_END: configure
         let ts = TupleSpace::new(
             Arc::clone(&agent),
             {

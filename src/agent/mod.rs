@@ -801,7 +801,7 @@ pub struct SystemStats {
     /// **Detection, not prevention**: nothing is refused, rewritten or reordered, and readers still take the top
     /// record. **Evidence of two decisions, not of who lied**: two merged defaults, a 2.32.0 member, CR30's carry gap
     /// with its switch off and a clock lagging past `max_clock_drift_ms` count here too, wherever this node holds both
-    /// records. Both records and their arrivals are kept, bounded, in memory (`docs/operations/diagnostics.md`). A
+    /// records. Both records and their arrivals are kept, bounded, in memory (`docs/operate/diagnosing.md`). A
     /// pending row confirms on the record collector's tick, which runs beside `start_consensus_listener`: a node without
     /// a listener keeps its `above_live` rows pending. `0` without the `consensus` feature.
     pub consensus_split_decisions: u64,

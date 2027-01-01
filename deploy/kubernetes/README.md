@@ -102,11 +102,11 @@ is the gate. Notably:
   (`GOSSIP_GATEWAY_NAMED_TOKENS`) need an image built with `--features compliance`; the demo image
   is not, and refuses to start with the variable set ([rbac](../../docs/operations/rbac.md) §1).
 - **Fixed resource requests.** The `requests`/`limits` are placeholders; size them from
-  [`tuning.md`](../../docs/operations/tuning.md) for your workload.
+  [`tuning.md`](../../docs/operate/tuning-and-scaling.md) for your workload.
 
 ## Validation status
 
 These manifests are **rendered and structurally validated offline** (`kubectl kustomize` → 7
 well-formed resources). They have **not** been applied to a live cluster in CI — apply them to
 kind or a cloud cluster to exercise them end-to-end. If you hit an issue, the node config surface
-is the `GOSSIP_*` table in [`tuning.md`](../../docs/operations/tuning.md) (the demo image's `MYCELIUM_*` vars are documented in `examples/three_node_demo.rs`).
+is the `GOSSIP_*` table in [`tuning.md`](../../docs/operate/tuning-and-scaling.md) (the demo image's `MYCELIUM_*` vars are documented in `examples/three_node_demo.rs`).

@@ -119,24 +119,9 @@ MYCELIUM_TEST_PORT=8101 python examples/langgraph/05_traces.py
 
 ### 6 — `06_deploy_reheal.py` (flagship — manages its own nodes)
 
-A graph's model dependency follows it across node death. The flagship **kills a
-node mid-run**, so it does not use the shared mesh above: it boots and tears down
-its own two-node mesh of `reheal_node`s (disjoint ports) `model_deploy`-style.
-Build the node and run the script:
-
-```bash
-cargo build -p mycelium-reason --features llm,gateway --example reheal_node
-python examples/langgraph/06_deploy_reheal.py
-```
-
-It prints `FLAGSHIP OK` and kills both nodes on every exit path. The shipped
-variant is the **echo-CI** flagship — deterministic, wasmtime-free, proving the
-require_model → mesh blob fetch → `serve_model` bridge → routed resume seam.
-
-**Forthcoming (later PRs):** the rung-6 **Ollama-manual** variant (real GGUF
-weights via `model_deploy`'s `BlobRuntime`, excluded from CI like `model_deploy`),
-and the teaching write-up in guide chapter 15
-(`docs/guide/15-reasoning-and-langgraph.md`).
+[Carry on with a conversation on another machine](../../docs/examples/langgraph.md) shows this run as a moving
+diagram, walks through its code, and says what it does not show.
+It starts and stops its own two nodes.
 
 ## Dev notes
 

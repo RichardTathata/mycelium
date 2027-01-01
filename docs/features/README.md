@@ -34,14 +34,14 @@ Every page has these six sections, in this order, with these headings. Copy
    `scripts/test-coverage-exceptions.txt`. The feature registry records `example: none`, and the gate fails if the
    example index later gains a row for that feature.
 5. **What it guarantees, and what it does not.** The guarantee and rule ids, each linked to where it is
-   catalogued, the plan rows whose *not built* items apply, and the
-   [what-is-proven](../operations/what-is-proven.md) ledger. A guarantee id a companion registers (such as
-   `stem.*`) is not in the guarantee catalogue: link it to where its states are described. Link one entry by its
+   catalogued, and the limits: one item each, in the present tense, beginning **Limitation:** and linked to its row in
+   the [what-is-proven](../operations/what-is-proven.md) ledger or to the page that states it in full. A
+   guarantee id a companion registers (such as `stem.*`) is not in the guarantee catalogue: link it to where its states are described. Link one entry by its
    anchor: a guarantee as `guarantee-catalogue.md#<id>`, a rule by its heading, a ledger row by its `<a id>`, a
-   configuration field as `configuration.md#<field>` (plan P4). The plans' rows have no anchors of their own: link
-   the section and name the row beside the link.
+   configuration field as `configuration.md#<field>`. The page names no plan row, issue, date or release: the plan
+   rows that bear on the feature stand in the registry's `plans` key, which no reader sees.
 6. **Go deeper.** The guide chapter, the operations runbook, the design record and the code. Where a slot has
-   nothing, say so: "no design record; the plan row is the record", or no runbook, naming what covers the ground
+   nothing, say so: "no design record", or no runbook, naming what covers the ground
    instead.
 
 ## Link, do not copy

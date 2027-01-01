@@ -190,7 +190,7 @@ fn check_memory(memory: &AcceptorMemory, notices: &NoticeSets, me: &NodeId, decl
         "consensus: this node is a member of a decided electorate and holds no acceptor record for its genesis — \
          its store is emptier than the fleet's record of it (a restart over an empty or older store, or a reissued \
          identity); every promise and vote it gave before is forgotten until the records are repaired. Restore the \
-         persistence directory at its latest state, or retire the node (guide 04 § Changing an electorate's members; \
+         persistence directory at its latest state, or retire the node (docs/develop/agreeing.md, Fix who may vote; \
          see mycelium::acceptor_memory_empty_for_electorate)");
 }
 

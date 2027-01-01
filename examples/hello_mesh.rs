@@ -28,9 +28,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // `alpha` writes into the gossip KV store. The write is local and instant; it then
     // propagates epidemically to every peer that can reach `alpha`.
-    // `set` returns `false` only if the write exceeds the size cap (~10 MiB); "hello" is fine.
+    // `set` answers `false` when the value is over the size cap (~10 MiB) or the store is at its limit of entries: then
+    // nothing was written. It also does when the queue to the peers was full: then only `alpha` has it until a repair.
     let accepted = alpha.kv().set("greeting", Bytes::from_static(b"hello from alpha"));
-    assert!(accepted, "the write was within the size cap");
+    assert!(accepted, "the write was queued for the peers");
     println!("alpha wrote   greeting = \"hello from alpha\"");
 
     // `beta` learns it by gossip. The store is *eventually* consistent, so a reader waits for

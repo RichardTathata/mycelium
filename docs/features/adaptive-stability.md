@@ -15,7 +15,7 @@ own last change. How much of the contract binds is the node's control profile, a
 - **Use it when** a fleet's loops — pool sizes, timing, load shedding — must not oscillate or act on a stale view, and
   you want to see what a rule would hold before it holds anything (`Observe`).
 - **Not when** you need a hard bound without rights behind it: `EnforceLocal` budgets this node's own actuators, which
-  is not a hard bound ([guide 22 § What this does not establish](../guide/22-stability-and-control.md#what-this-does-not-establish)).
+  is not a hard bound ([keep the fleet from overreacting](../operate/stability-and-control.md#limitations)).
 
 ## Turn it on
 
@@ -57,10 +57,42 @@ changes what a breaker does is `under_legacy_the_breakers_are_not_consulted_and_
 - **Evidence:** the ledger row
   [hysteresis in the control loops is load-bearing](../operations/what-is-proven.md#hysteresis-control-loops-load-bearing).
 
+### The rights ledger
+
+A right is a number of units of a resource that one node holds, in a journal on its own disk that is never gossiped; only a
+signed summary leaves the node. Every state counts against the budget (`Installing`, `Warming`, `Serving`, `Draining`, and
+`Unknown`, which is what the ledger says after a crash in the middle of a change). `may_admit` answers the question and
+writes nothing; `admit` also records.
+
+1. **Persisted before acting.** On `NotDurable` the ledger's view does not change, and the refusal carries the journal's own
+   reason. After `Saturated` nothing was written: try again. After any other reason the change may be on disk all the same, so
+   do not give its units to anybody else. The ledger refuses every further change of rights as `Unsettled`: drop it and
+   `RightsLedger::open` it again, which reads what is there. Then decide.
+2. **Never reclaimed because an owner vanished from discovery.** Going quiet is not releasing.
+3. **A rejected admission is a recorded outcome.** `admit` writes the rejection *before* it refuses,
+   because a rejection nobody recorded is a silence, and a silence is indistinguishable from work
+   nobody asked for.
+
+Open the node-local journal, allocate a right, hand the
+ledger to the actuator —
+```rust
+let mut ledger = RightsLedger::open(data_dir.join("rights.journal"))?;   // src/control/ledger.rs
+ledger.allocate(Right { holder: holder.clone(), resource: "installs".into(), units,
+                        allocated_by, term, state: RightState::Serving, valid_until_ms }).await?;
+provisioner.with_install_rights(ledger, holder, "installs", signing_key);   // mycelium-wasm-host
+```
+The head it publishes at `rights/head/{holder}` is signed for the node's fleet, so the node needs a `[tls]` identity; without one the
+head goes out unsigned, a claim nobody can check, and a warning says so once.
+If `allocate` answers `NotDurable`, do not give those units to anybody else: the change may be on disk. Every further
+change is then `Unsettled` until you drop the ledger and open it again, which reads what is there.
+The journal is **node-local, never gossiped**, and belongs in the backup set beside
+`auto_cert_dir` ([backup and restore](../operations/deployment.md#backup--restore)). An unallocated node under this profile is refused every install —
+visibly, which is the point, and not what you want by surprise.
+
 ## Go deeper
 
-- **Guide:** [22, stability and control](../guide/22-stability-and-control.md).
-- **Runbook:** [control profiles](../operations/control-profiles.md) (the ladder, the rollout, rollback).
+- **Guide:** [keep the fleet from overreacting](../operate/stability-and-control.md).
+- **Runbook:** [control profiles](../operate/stability-and-control.md) (the ladder, the rollout, rollback).
 - **Design:** [`adaptive-stability.md`](../design/adaptive-stability.md).
 - **Code:** [`src/control.rs`](../../src/control.rs) (the contract, the profile), [`src/control/ledger.rs`](../../src/control/ledger.rs),
   [`src/agent/membership_governor.rs`](../../src/agent/membership_governor.rs),

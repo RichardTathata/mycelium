@@ -336,7 +336,7 @@ you.**
 
 A node's identity is its `NodeId`, and `mycelium tls issue` can reissue its certificate off-node — but for
 a member of a **consensus electorate group** (guide [04 § Discovery is not an
-electorate](../guide/04-consensus.md#discovery-is-not-an-electorate)) the identity is not the whole
+electorate](../develop/agreeing.md#fix-who-may-vote)) the identity is not the whole
 member. Its acceptor memory — the ballot it promised, to whom, and the value it accepted, per slot — is
 on its own disk (`sys/consensus-accepted/{node}/{slot}`, fsynced before a promise or vote leaves since
 2.32.0) and is read back once at start by `prewarm_accepted`. **An electorate member must configure
@@ -360,7 +360,7 @@ touching the identity:
   the electorate's members (`ElectorateMismatch`), so tidying the dead member out of the group stops it.
   Migrating the
   group into a successor — declare the successor naming it, retire it, complete — is the third branch
-  ([guide 04 § Discovery is not an electorate](../guide/04-consensus.md#discovery-is-not-an-electorate)),
+  ([agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)),
   while the group still has its majority.
 - **Removal forecloses restore.** The ledger is monotonic — there is no un-removal — and a removed
   `NodeId` is dropped at every connection whatever certificate it presents, so a restore after a removal

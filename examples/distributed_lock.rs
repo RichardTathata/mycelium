@@ -15,7 +15,7 @@
 //! the instant you touch the resource (a pause can outlast your lease). The monotonic token, +
 //! the resource rejecting stale ones, is what makes it actually safe — the discipline every
 //! correct distributed lock needs (Kleppmann). See [module docs](mycelium::LockService) and guide
-//! [chapter 04 · Consensus](../docs/guide/04-consensus.md#the-distributed-lock-service).
+//! [agree where only one answer may stand](../docs/develop/agreeing.md#be-alone-with-something).
 //!
 //! **When NOT to use a lock:** to hand *work items* to workers, use a work queue
 //! (`mycelium-tuple-space`), not one lock — a lock serialises, a queue distributes.

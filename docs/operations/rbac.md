@@ -248,7 +248,7 @@ and its scopes like any other request, so on a gateway with a credential model a
 reads a 401, and the setting decides which pages a browser lets read an answer, not who may obtain one. **On a
 gateway with no credential model it is wider**: that gateway answers anyone who reaches it, the operator's browser
 does, so a listed page's script reads every listed route — which is why `start()` refuses a non-loopback origin
-there ([observability § Cross-origin reads](observability.md#cross-origin-reads-gateway_cors_origins)). What a page
+there ([watching the fleet](../operate/watching-the-fleet.md#look-at-all-nodes-at-once)). What a page
 holding a bearer with each route's scope can read:
 
 | Route | Scope | What it discloses |
@@ -332,7 +332,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **Limits to plan for.** A streamed A2A task waits for a grant at most 120 s, whatever `grant_window` says. Records
   under `grant/` are never reclaimed — watch KV growth. The counters and the pending gauge, with alert readings, are in
   [metrics.md](metrics.md) (`mycelium_grants_*`). `mycelium test --faults grant` drives the declaration's own grant on
-  an in-process fleet before it carries work ([diagnostics](diagnostics.md#before-the-fleet-carries-anything-mycelium-test---faults)).
+  an in-process fleet before it carries work ([fault classes](../features/test-faults.md)).
 
 ## 3. Advertise & verify roles
 

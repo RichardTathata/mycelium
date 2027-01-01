@@ -132,7 +132,7 @@ healthy fleet. Gates: five unit rules + `test_fleet_diagnosis_names_a_real_gover
 **Phase 5 is complete** — the **operator surface**. Diagnostics as *data*: public
 `GossipAgent::fleet_snapshot()` / `fleet_diagnosis()` (`src/agent/introspect.rs`) — the same content as the
 `/gateway/fleet` / `/gateway/diagnose` endpoints, callable with no HTTP/auth (types re-exported from
-`lib.rs`). Two-audience docs: operator — [`operations/diagnostics.md`](../../operations/diagnostics.md)
+`lib.rs`). Two-audience docs: operator — [`operations/diagnostics.md`](../../operate/diagnosing.md)
 (one runbook entry per pathology + Prometheus alert recipes); developer — guide/14 pattern 11.
 Constructive proof + CI gate: the coop `diagnostics` demo (`examples/coop/src/bin/diagnostics.rs`,
 step 12) induces a governed-group conflict on one depot and has **another** diagnose it from its own

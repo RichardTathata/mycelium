@@ -52,12 +52,12 @@ This feature is turned on in code, in a build with `gateway` and `tls`.
 
 ## See it work
 
-The [example index](../../examples/README.md#the-capability-matrix) lists
-[`curator_handover`](../../examples/README.md#the-capability-matrix): a wiki curator's appointment changes while a
-write is in flight, and the single transaction that checks the appointment and moves the content has one outcome.
-CI runs it. [`strict_eligibility`](../../examples/README.md#the-capability-matrix) shows a successor refused on
-unknown history; [`authority_drain`](../../examples/README.md#the-capability-matrix) measures the stop of running
-work.
+[Hand over a job, and refuse the one who had it](../examples/curator-handover.md) shows it as a moving diagram and walks
+through the code of [`curator_handover`](../../examples/README.md#the-capability-matrix): git checks the appointment
+and stores the text in one transaction, or does neither. [Work out who may coordinate next, and say so when you cannot](../examples/strict-eligibility.md)
+does the same for [`strict_eligibility`](../../examples/README.md#the-capability-matrix), where a history with a hole
+never gives a yes. CI runs both on every change.
+[`authority_drain`](../../examples/README.md#the-capability-matrix) measures the stop of running work.
 
 ## What it guarantees, and what it does not
 

@@ -56,7 +56,7 @@ record, not duplicates of those.
 > fuel by publisher and *proposed → shadow lane → reviewer accepts* for agent-authored entries; declared activation and
 > model serving (v2.18.0); the examples' declaration directories, and the artifact-shaped co-op demos run both ways —
 > as code and as stems — in CI (`make test-stem-examples`); and an SDK agent's unit file through
-> `POST /gateway/units/declare` (Q2). The runbook is [`capability-lifecycle.md`](../operations/capability-lifecycle.md).
+> `POST /gateway/units/declare` (Q2). The runbook is [`capability-lifecycle.md`](../operate/capability-lifecycle.md).
 > **Still open:** S4, real-bucket evidence (the GCS path has run against no bucket; no emulator takes the crate's
 > upload); Q4, widening the component world (recorded, not decided); Q5's cross-language golden vectors. It says
 > *would bind*, never *is bound*. **The design-time half of the composition theme** — §13 of the axis plan is the

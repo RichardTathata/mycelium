@@ -33,12 +33,30 @@ nav:
       - Installation: docs/guide/installation.md
   - The journey:
       - Ten chapters: docs/journey/README.md
+      - Signal · Pass over a depot that is full: docs/examples/stigmergy.md
+      - Signal · Hand a question to one node: docs/examples/mailbox-llm.md
+      - Signal · A pool keeps its size: docs/examples/elastic-intent.md
       - Agree · Six pickups, one driver each: docs/examples/redistribution-cn.md
+      - Agree · One node with every job: docs/examples/coordinator-by-accretion.md
       - Grow · A fleet that grows what it lacks: docs/examples/first-stem-fleet.md
+      - Grow · Install after the library is gone: docs/examples/catalog.md
+      - Grow · An agent asks two others for help: docs/examples/community.md
+      - Govern · An agent buys, up to a limit: docs/examples/procurement-authority.md
+      - Govern · Who may coordinate next: docs/examples/strict-eligibility.md
+      - Govern · Hand over a job: docs/examples/curator-handover.md
+      - Govern · Which limits hold: docs/examples/guardrail-fleet.md
+      - Operate · Ask any node what is wrong: docs/examples/diagnostics.md
+      - Operate · Which card an agent runs under: docs/examples/card-feed.md
       - Extend · A microgrid with no dispatcher: docs/examples/microgrid.md
+      - Extend · Ask for a model by name: docs/examples/fleet-reasoning.md
+      - Extend · Answers from a wiki: docs/examples/wiki-chat.md
+      - Extend · A conversation moves: docs/examples/langgraph.md
+      - Extend · Several agents, one plan: docs/examples/strands-fleet.md
+      - Extend · A tool from elsewhere: docs/examples/eve-weather.md
   - Examples:
       - Every example: examples/README.md
       - How to read the diagrams: docs/examples/reading-the-diagrams.md
+      - Twenty-three things a fleet does: docs/examples/patterns.md
       - Food-Rescue Co-op: examples/coop/README.md
       - Interactive chat: examples/chat/README.md
       - Community skills: examples/community/README.md
@@ -62,23 +80,24 @@ nav:
       - Build on the library: docs/develop/README.md
       - The developer guide: docs/guide/README.md
       - Share state:
-          - Gossip KV: docs/guide/01-gossip-kv.md
+          - Share state: docs/develop/sharing-state.md
           - Contracts and receipts: docs/guide/18-contracts-and-receipts.md
-          - Schema lifecycle: docs/guide/12-schema-lifecycle.md
+          - Logs and schemas: docs/develop/logs-and-schemas.md
           - Errors: docs/guide/error-handling.md
       - Signal and call:
-          - Signals: docs/guide/03-signals.md
+          - Events and scopes: docs/develop/events-and-scopes.md
+          - Service calls: docs/develop/service-calls.md
           - Coordinate by meaning: docs/guide/11-semantic-coordination.md
       - Agree and share work:
-          - Consensus: docs/guide/04-consensus.md
+          - Agreement: docs/develop/agreeing.md
           - Pipelines: docs/guide/07-pipelines.md
           - Commitments: docs/guide/24-commitments.md
           - Patterns and pitfalls: docs/guide/14-patterns-and-pitfalls.md
       - Grow capabilities:
-          - Capabilities: docs/guide/02-capabilities.md
+          - A fleet that grows: docs/develop/a-fleet-that-grows.md
           - Tutorials: docs/guide/tutorials/README.md
           - Your first stem fleet: docs/guide/tutorials/01-first-stem-fleet.md
-          - Code to declarations: docs/guide/tutorials/02-code-to-declarations.md
+          - Declaring a fleet: docs/operate/declaring-a-fleet.md
           - The stem host: mycelium-wasm-host/README.md
       - Agents and tools:
           - Skills: docs/guide/05-skills.md
@@ -107,26 +126,24 @@ nav:
       - Run a fleet: docs/operate/README.md
       - The operations runbooks: docs/operations/README.md
       - Bring it up:
+          - How a fleet runs: docs/operate/how-a-fleet-runs.md
+          - Get a node and start it: docs/operate/get-and-start-a-node.md
+          - Membership and topology: docs/operate/membership-and-topology.md
           - Deployment: docs/operations/deployment.md
           - Before go-live: docs/operations/production-readiness.md
           - Kubernetes: deploy/kubernetes/README.md
           - Terraform: deploy/terraform/README.md
-          - Topology: docs/guide/13-cluster-topology.md
           - Artifacts: docs/operations/artifacts.md
           - Companions: docs/operations/companions.md
       - Watch and repair:
-          - Observability: docs/operations/observability.md
+          - Watching the fleet: docs/operate/watching-the-fleet.md
           - Metrics: docs/operations/metrics.md
-          - Diagnostics: docs/operations/diagnostics.md
+          - Diagnosing: docs/operate/diagnosing.md
           - Declared versus observed: docs/guide/tutorials/06-declared-versus-observed.md
       - Keep it steady:
-          - Tuning: docs/operations/tuning.md
-          - Scaling: docs/operations/dynamic-scaling.md
-          - Admission control: docs/operations/admission-control.md
-          - Stability and budgets: docs/guide/22-stability-and-control.md
-          - Control profiles: docs/operations/control-profiles.md
-          - Capability lifecycle: docs/operations/capability-lifecycle.md
-          - Shadow and acceptance: docs/guide/tutorials/03-shadow-and-acceptance.md
+          - Tuning and scaling: docs/operate/tuning-and-scaling.md
+          - Stability and control: docs/operate/stability-and-control.md
+          - Capability lifecycle: docs/operate/capability-lifecycle.md
       - Run a pilot:
           - Scope a pilot: docs/operations/customer-pilot.md
           - Engagement kit: docs/operations/engagement-kit.md
@@ -167,6 +184,7 @@ nav:
       - Research guide: docs/publications/research-guide.md
       - Papers and decks: docs/publications/README.md
   - Reference:
+      - Every capability: docs/reference/capabilities.md
       - Glossary: docs/guide/00-concepts.md
       - Configuration: docs/reference/configuration.md
       - Unit files: docs/reference/unit-file.md

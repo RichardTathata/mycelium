@@ -132,8 +132,10 @@ fn demo() {
     let running = demo_copies(3);
     let mut digests = Vec::new();
     for format in [CardFormat::A2a, CardFormat::AgentFacts] {
+        // ANCHOR: report
         let (card, batch) = card_feed::report(&agent, format, Some(&key), &reporter, &running, &key)
             .expect("the report builds");
+        // ANCHOR_END: report
         check(&card, &batch, &running).expect("the report checks");
         let records = batch["document"]["records"].as_array().expect("records");
         let one: std::collections::BTreeSet<&str> =
@@ -144,18 +146,22 @@ fn demo() {
         println!("      digests    : {} across {} copies", one.len(), records.len());
         println!("      batch      : signed by {}, verifies: {}", reporter.source, card_feed::verifies(&batch));
         println!();
+        // ANCHOR: one-card
         assert_eq!(one.len(), 1, "every copy names the same card");
         assert_eq!(records.len(), running.len(), "one record per copy");
+        // ANCHOR_END: one-card
         digests.push(card.digest);
     }
     assert_ne!(digests[0], digests[1]);
     println!("  The two formats describe the same agent with different digests, so a fleet");
     println!("  sends one format. Mixing them would report two cards for one agent.\n");
 
+    // ANCHOR: unsigned
     let (card, batch) = card_feed::report(&agent, CardFormat::A2a, None, &reporter, &running, &key)
         .expect("an unsigned card still travels in a signed batch");
     check(&card, &batch, &running).expect("the report checks");
     assert_eq!(card.digest, digests[0], "a card and its signed copy share a digest");
+    // ANCHOR_END: unsigned
     println!("  Unsigned, the same card keeps its digest: {}…", &card.digest[..16]);
     println!("  A receiver set to take signed cards only refuses it; the batch stays signed.\n");
 
@@ -163,9 +169,11 @@ fn demo() {
     let many: Vec<String> =
         (0..400).map(|i| format!("tool:supplier_{i:03}_{}@procurement", "x".repeat(150))).collect();
     let big = card_feed::Agent { calls: many, ..agent.clone() };
+    // ANCHOR: too-big
     let refused = card_feed::report(&big, CardFormat::A2a, None, &reporter, &running, &key)
         .expect_err("a card over the record bound is refused");
     assert!(refused.contains("upload it"), "the refusal names the fix: {refused}");
+    // ANCHOR_END: too-big
     println!("  A card over the 64 KiB record bound is refused here, before it is sent:");
     println!("      {refused}\n");
 

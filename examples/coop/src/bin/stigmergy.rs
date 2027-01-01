@@ -49,6 +49,7 @@ async fn spawn_worker(name: &str, zone: &str, ports: (u16, u16), seed: u16, cert
     .await
     .expect("worker depot starts");
 
+    // ANCHOR: worker
     // Hold an (undrained) queue for WORK so flooding it raises the fill ratio.
     let work_rx = depot.agent.mesh().signal_rx_with_capacity(WORK, QUEUE_CAP);
     // The adaptive governor: it writes the is_opaque pheromone once fill crosses threshold.
@@ -56,6 +57,7 @@ async fn spawn_worker(name: &str, zone: &str, ports: (u16, u16), seed: u16, cert
     // Advertise the capability the dispatcher resolves.
     let _advert = depot.agent.capabilities()
         .advertise_capability(Capability::new("depot", "intake"), Duration::from_secs(30));
+    // ANCHOR_END: worker
 
     println!("[{}] up ({zone}) — advertises depot/intake, governing {WORK}", depot.name);
     Worker { depot, _gov, _advert, work_rx }
@@ -63,6 +65,7 @@ async fn spawn_worker(name: &str, zone: &str, ports: (u16, u16), seed: u16, cert
 
 /// Dispatch's view of who can take intake right now: providers of `depot/intake` whose pheromone
 /// is *not* opaque. Pure read of the medium — no agent is asked anything.
+// ANCHOR: eligible
 fn eligible(dispatch: &Arc<GossipAgent>, candidates: &[NodeId]) -> Vec<NodeId> {
     let providers = dispatch.capabilities().resolve(&CapFilter::new("depot", "intake"));
     let provider_ids: Vec<NodeId> = providers.into_iter().map(|(id, _)| id).collect();
@@ -73,6 +76,7 @@ fn eligible(dispatch: &Arc<GossipAgent>, candidates: &[NodeId]) -> Vec<NodeId> {
         .cloned()
         .collect()
 }
+// ANCHOR_END: eligible
 
 /// Poll until `cond` holds (structural, not a fixed sleep), up to `secs`.
 async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
@@ -138,9 +142,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // handler fill) crosses threshold and writes the is_opaque pheromone to sys/load/{camden}/…
     // — a node reporting its own saturation, exactly the stigmergic contract.
     println!("[phase 2] {} hits a local intake backlog …", camden.depot.name);
+    // ANCHOR: backlog
     for _ in 0..QUEUE_CAP {
         let _ = camden.depot.agent.mesh().emit(WORK, SignalScope::Individual(camden_id.clone()), Bytes::new());
     }
+    // ANCHOR_END: backlog
 
     let dispatch_agent2 = Arc::clone(&dispatch.agent);
     let cam = camden_id.clone();
@@ -154,14 +160,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[phase 2] camden is opaque (self-reported via pheromone); eligible now: {} depots → {:?}",
         phase2.len(),
         phase2.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+    // ANCHOR: rerouted
     assert_eq!(phase2.len(), 2, "the busy depot drops out of the eligible set");
     assert!(!phase2.contains(&camden_id), "dispatch routes around camden — without asking it anything");
+    // ANCHOR_END: rerouted
 
     // ── Phase 3 — drain camden's queue → pheromone evaporates to transparent ────
     println!("[phase 3] draining {}'s queue …", camden.depot.name);
+    // ANCHOR: drain
     for _ in 0..QUEUE_CAP {
         let _ = time::timeout(Duration::from_millis(50), camden.work_rx.recv()).await;
     }
+    // ANCHOR_END: drain
 
     let dispatch_agent3 = Arc::clone(&dispatch.agent);
     let cam2 = camden_id.clone();

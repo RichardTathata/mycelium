@@ -375,7 +375,7 @@ impl TuningGovernor {
     /// The intent **replaces** the previous one (ER31, R9-03): a param it does not name, and
     /// a switch it leaves `None`, return to what [`revert_fleet`](Self::revert_fleet) leaves —
     /// unconstrained, the tuner on — so a narrower intent lifts what it no longer names, as
-    /// `docs/operations/tuning.md` says ("a lock/ratchet is just the currently-winning intent,
+    /// `docs/features/intents.md` says ("a lock/ratchet is just the currently-winning intent,
     /// lifted by a newer one"). Until ER31 only the named fields were written, and the old
     /// ones stayed applied while the newer intent was fresh. Two directives for one param: the
     /// last wins, as before.
@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// R9-03: a fleet intent replaces the previous one, so a narrower intent lifts what it no longer names — "a
-    /// lock/ratchet is just the currently-winning intent, lifted by a newer one" (`docs/operations/tuning.md`). A
+    /// lock/ratchet is just the currently-winning intent, lifted by a newer one" (`docs/features/intents.md`). A
     /// locally pinned field is untouched either way. Seen failing first: the inbound floor, the writer ceiling and
     /// ratchet, and the master switch all stayed as the first intent set them.
     #[test]

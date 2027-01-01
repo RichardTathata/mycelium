@@ -28,6 +28,7 @@ CASES = ['baseline', 'example-baseline',
          'unknown-registry-key', 'unknown-top-level-key', 'list-key-not-a-list', 'name-not-a-string',
          'watch-not-a-list', 'id-not-a-string', 'reason-not-a-string',
          'feature-without-page', 'todo-page', 'todo-page-with-planned', 'planned-key',
+         'plans-not-a-list', 'plan-absent', 'plan-anchor-absent', 'plan-row-absent',
          # (b) pages and the registry
          'page-not-in-registry', 'registry-page-missing', 'two-features-one-page', 'subdirectory',
          # (c) sections
@@ -342,6 +343,14 @@ fails('unknown top-level key `planted`', {REG: [('# The feature registry', 'plan
 case('list-key-not-a-list')
 fails('feature "Published node": `links` must be a list of strings',
       {REG: [('name = "Published node"\npage = "published-node.md"\n', 'name = "Published node"\npage = "published-node.md"\nlinks = "concept:planted"\n')]})
+case('plans-not-a-list')
+fails('`plans` must be a list of strings', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = "docs/plans/adopter-surface.md X2"')]})
+case('plan-absent')
+fails('which is no plan', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/planted.md"]')]})
+case('plan-anchor-absent')
+fails('docs/plans/adopter-surface.md has no anchor `planted`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md#planted"]')]})
+case('plan-row-absent')
+fails('docs/plans/adopter-surface.md has no row `X99`', {REG: [('plans = ["docs/plans/adopter-surface.md X2"]', 'plans = ["docs/plans/adopter-surface.md X99"]')]})
 case('name-not-a-string')
 fails('`name` must be a string',
       {REG: [('name = "Published node"\n', 'name = 1\n')]})
@@ -577,12 +586,12 @@ with tempfile.TemporaryDirectory() as logs:
 # (h)
 case('example-for-none-feature')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●',
-                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
+                               '\n| [`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
 case('example-row-tight')
 fails('has a row `fleet_history_limits` for "Fleet-wide history limits"',
-      {'examples/README.md': [('\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●',
-                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ●')]})
+      {'examples/README.md': [('\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●',
+                               '\n|[`fleet_history_limits`](../docs/features/fleet-history-limits.md) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |\n| [`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ●')]})
 case('example-absent-from-index')
 fails('records the example `routing_demo`, which is not a row',
       {REG: [('page = "inference-routing.md"\nexample = "none"', 'page = "inference-routing.md"\nexample = "routing_demo"')]})
@@ -590,8 +599,8 @@ case('example-missing')
 fails('has a page but records no example', {REG: [('page = "inference-routing.md"\nexample = "none"\n', 'page = "inference-routing.md"\n')]})
 case('example-row-without-status')
 edits, pages = with_example(other={'examples/README.md': [
-    ('[`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |',
-     '[`hello_mesh`](../docs/guide/01-gossip-kv.md#the-example) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
+    ('[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | · | · |',
+     '[`hello_mesh`](../docs/develop/sharing-state.md#examples-that-show-this) · [src](hello_mesh.rs) | ● | · | · | · | Intro | CLI | · | · | · | ? | · |')]})
 fails('the row `hello_mesh` has no CI status', edits, pages)
 case('see-without-index-link')
 edits, pages = with_example([('[`hello_mesh`](../../examples/README.md#the-capability-matrix) in the example index.', '`hello_mesh` runs it.')])
