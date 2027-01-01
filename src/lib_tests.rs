@@ -2992,8 +2992,11 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let mut newest = k1;
-    for _ in 0..16 {
+    // Each key's certificate goes out in a frame under the key before it. B drops a frame whose key it does not trust yet, and has it back
+    // only with the next state pull, a minute here: so B trusts each key before the next one comes.
+    for i in 2..18 {
         newest = c.rotate_identity(Duration::from_millis(100)).await.unwrap();
+        assert!(eventually(|| b.task_ctx.trusted_keys(&nc).contains(&newest)).await, "setup: B holds the certificate of C's key {i}");
     }
     let k0_dropped = eventually(|| b.task_ctx.key_standing.get(&nc).is_some_and(|s| {
         s.anchored.as_ref().is_some_and(|a| a.contains(&newest) && !a.contains(&k0))

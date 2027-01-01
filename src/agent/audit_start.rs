@@ -135,11 +135,16 @@ pub(crate) async fn settle(ctx: Arc<TaskCtx>, mut stop_rx: tokio::sync::watch::R
             mycelium_core::sim_seam::sleep_ms("audit.start.arrives", 20).await;
         }
     };
+    #[cfg(not(test))]
+    let wait_ms = WAIT_MS;
+    // A test on a loaded machine may ask for longer, where it is not the time that it tests.
+    #[cfg(test)]
+    let wait_ms = WAIT_MS.max(ctx.audit_history.start_wait_ms.load(std::sync::atomic::Ordering::SeqCst));
     let stopped = tokio::select! {
         biased;
         _ = stop_rx.wait_for(|v| *v) => true,
         () = arrives => false,
-        () = mycelium_core::sim_seam::sleep_ms("audit.start.wait", WAIT_MS) => {
+        () = mycelium_core::sim_seam::sleep_ms("audit.start.wait", wait_ms) => {
             ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).began_without_log = true;
             tracing::warn!(node = %ctx.node_id, "audit: no peer sent a log of this node in {} s; it goes on from what it has. At a node's first start that is as it should be", WAIT_MS / 1_000);
             false
