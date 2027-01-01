@@ -91,10 +91,12 @@ messages about one order go to one driver, who has a cool box, and the other two
 writes down what it hears.
 
 **What was in force.** The nodes talk without certificates, on one machine. The library's own settings are used. The
-pantry waits two seconds for a confirmation.
+pantry waits up to ten seconds for dana's confirmation, and two for eli's.
 
 **What it does not exercise.**
 
+- **Limitation:** a driver who reads the message. "Confirmed" says that the program on dana's node answered, and not that
+  dana has seen it or will drive ([events](../develop/events-and-scopes.md)).
 - **Limitation:** a driver whose node is off when the signal is sent. Nothing is kept for them; use
   [a mailbox](mailbox-llm.md) for that ([events that must not be lost](../develop/events-and-scopes.md#when-it-must-not-be-lost)).
 - **Limitation:** a driver who is not reached directly, so that another node must pass the signal on. Here every node
@@ -183,9 +185,9 @@ tokio::spawn(async move {
 <!-- snippet: examples/ride_share_signals.rs#reliable -->
 ```rust title="examples/ride_share_signals.rs"
 let mut answers = Vec::new();
-for driver in &drivers[..2] {
+for (driver, patience) in drivers[..2].iter().zip([10, 2]) {
     let to = driver.agent.node_id().clone();
-    let answer = pantry.service().emit_reliable(to, CONFIRM, "ten crates of milk, before noon", Duration::from_secs(2)).await;
+    let answer = pantry.service().emit_reliable(to, CONFIRM, "ten crates of milk, before noon", Duration::from_secs(patience)).await;
     println!("[pantry] {}: {}", driver.name, match answer {
         AckResult::Acknowledged => "confirmed",
         _ => "no answer, so nobody knows",

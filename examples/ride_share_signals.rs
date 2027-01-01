@@ -110,9 +110,9 @@ async fn main() -> Result<(), Error> {
     // ── a confirmation ──────────────────────────────────────────────────────────────────────────
     // ANCHOR: reliable
     let mut answers = Vec::new();
-    for driver in &drivers[..2] {
+    for (driver, patience) in drivers[..2].iter().zip([10, 2]) {
         let to = driver.agent.node_id().clone();
-        let answer = pantry.service().emit_reliable(to, CONFIRM, "ten crates of milk, before noon", Duration::from_secs(2)).await;
+        let answer = pantry.service().emit_reliable(to, CONFIRM, "ten crates of milk, before noon", Duration::from_secs(patience)).await;
         println!("[pantry] {}: {}", driver.name, match answer {
             AckResult::Acknowledged => "confirmed",
             _ => "no answer, so nobody knows",

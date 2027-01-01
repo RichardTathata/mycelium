@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use mycelium::decision::{DecisionSink, SinkConfig};
 use mycelium::faults::{self, Class, ClassState};
-use mycelium::span_export::SpanCollector;
+use mycelium::span_export::{RecordSpan, SpanCollector};
 use mycelium::wire_check::CheckOptions;
 use mycelium::{doctor, CapFilter, Capability, GossipAgent, GossipConfig, NodeId, SignalScope};
 
@@ -35,7 +35,9 @@ const CONSOLE: &str = "http://127.0.0.1:8099";
 struct Node {
     name:  String,
     agent: Arc<GossipAgent>,
-    /// What this node decided, for the operator to read.
+    /// What this node decided, for the operator to read,
+    decisions: Arc<DecisionSink>,
+    /// and the same as spans, for a tracing system.
     trace: SpanCollector,
     http:  u16,
     /// What it offers, for as long as these are kept.
@@ -95,14 +97,15 @@ async fn main() -> Result<(), Error> {
     let _ = battery.agent.mesh().emit("grid/charge", SignalScope::Group("batteries".into()), "charge until noon");
     let limit = Instant::now() + Duration::from_secs(20);
     let decision = loop {
-        let found = battery.trace.collect()?.spans.into_iter().find(|s| s.rule == "signal.admission" && s.reason.as_deref() == Some("scope_not_admitted"));
-        if let Some(span) = found {
-            break span;
+        if let Some(record) = battery.decisions.snapshot().into_iter().find(|r| r.target.as_deref() == Some("grid/charge")) {
+            break record;
         }
         assert!(Instant::now() < limit, "the battery's own record says why it did not charge");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    println!("[battery] did not charge: {} said {}", decision.rule, decision.reason.as_deref().unwrap_or("nothing"));
+    assert_eq!((decision.rule.as_str(), decision.reason.as_str()), ("signal.admission", "scope_not_admitted"));
+    assert!(battery.trace.collect()?.spans.contains(&RecordSpan::from_decision(&decision)), "a tracing system would be told the same");
+    println!("[battery] did not charge: {} said {}", decision.rule, decision.reason);
     // ANCHOR_END: why
 
     // ── 4. what does the fleet advise? ──────────────────────────────────────────────────────────
@@ -165,14 +168,14 @@ async fn start_fleet(units: &[mycelium::wire_check::Unit]) -> Result<Vec<Node>, 
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port)?, config));
         let decisions = Arc::new(DecisionSink::new(SinkConfig::default()));
         agent.with_decision_trace(Arc::clone(&decisions));
-        let trace = SpanCollector::new().with_decision_sink(decisions, 1024).map_err(|_| "one collector for each sink")?;
+        let trace = SpanCollector::new().with_decision_sink(Arc::clone(&decisions), 1024).map_err(|_| "one collector for each sink")?;
         // ANCHOR_END: node
         agent.start().await?;
         let offers = unit.config.capabilities.iter().map(|c| {
             agent.capabilities().advertise_capability(Capability::new(c.ns.as_str(), c.name.as_str()), Duration::from_secs(c.ttl_secs))
         });
         let _offers = offers.collect();
-        fleet.push(Node { name: unit.name.clone(), agent, trace, http, _offers });
+        fleet.push(Node { name: unit.name.clone(), agent, decisions, trace, http, _offers });
     }
     until("every node sees the other two, and the kitchen finds both", || {
         let kitchen = &fleet[1].agent;
