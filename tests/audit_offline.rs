@@ -8,13 +8,12 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-fn port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+#[path = "support/ports.rs"]
+mod ports;
 
 async fn node(certs: &Path, first: Option<NodeId>) -> GossipAgent {
     let mut cfg = GossipConfig::default();
-    cfg.bind_port = port();
+    cfg.bind_port = ports::alloc_port();
     cfg.bootstrap_peers = first.into_iter().collect();
     let mut tls = TlsConfig::default();
     tls.auto_cert_dir = certs.to_path_buf();
@@ -71,7 +70,7 @@ async fn an_evidence_file_is_checked_with_the_network_and_the_data_gone() {
 
     let me = env!("CARGO_BIN_EXE_mycelium");
     // The denial is real: a command that needs the network fails for that reason under it.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", ports::alloc_port())).unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let asks = cut_off(&alone, me, &["audit", "note", "--gateway", &url]);
     let checked = cut_off(&alone, me, &["audit", "verify", "log.evidence", "--ca", "ca.pem"]);
