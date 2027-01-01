@@ -149,8 +149,8 @@ arrive in order.
 
 <!-- snippet: examples/coop/src/bin/mailbox_llm.rs#ask -->
 ```rust title="examples/coop/src/bin/mailbox_llm.rs"
-for id in 1..=N_DONATIONS {
-    let donation = Donation::new(id, "borough-market", "12 crates mixed veg", "southwark");
+for (id, items) in (1..).zip(ITEMS) {
+    let donation = Donation::new(id, "borough-market", items, "southwark");
     let queued = intake.agent.service().deliver_event(&triage_id, "triage.ask", donation.to_bytes());
     println!("[{}] → asked triage to route {}  (queued={queued})", intake.name, donation.summary());
 }
