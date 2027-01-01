@@ -1,0 +1,17 @@
+{
+  "schema": "mycelium.authority/1",
+  "command": "carry",
+  "record": {
+    "says": "member_removed",
+    "node": "10.0.0.9:7000",
+    "keys": [
+      "${KEY}"
+    ],
+    "reason": "its disk was sold",
+    "issued_at_ms": "<ms>",
+    "authority": "${BY}",
+    "can_be_undone": false,
+    "in_force": true,
+    "stored": true
+  }
+}

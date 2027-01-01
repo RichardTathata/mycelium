@@ -103,8 +103,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **`Committed` rests on one of two things**: this node counted the votes, or its own acceptor accepted the proposal and a
   gossiped record says that another proposer carried it through. A record carries no votes and is not signed, so a member
   that heard the proposal could have written it. `elect_leader_receipt` answers `Decided` for counted votes only
-  (`Observed` otherwise), and a fleet-history seat and `set_capability_authz_via_consensus` take effect for counted votes
-  only. The locks grant for either; the fencing token at the resource is what makes a lock exclusive.
+  (`Observed` otherwise), and a fleet-history seat takes effect for counted votes only. The locks grant for either; the fencing token at the resource is what makes a lock exclusive.
 - **A leadership says when it ends.** `Leadership::deadline`, and `lease_ends_in_ms` in the elect route's answer, are not
   past the end of the lease that was decided, by the answering node's clock, unless that clock was set back during the call; for a
   client, unless its machine slept since. That lease can be an earlier call's. An election that
