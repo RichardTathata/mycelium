@@ -691,7 +691,7 @@ async fn what_a_node_wrote_while_its_clock_was_ahead_outlasts_its_restart() {
     first.shutdown().await;
     let node = NodeId::new("127.0.0.1", port).unwrap();
     let cfg = config(port, issued(&ca, &own, &node, wall_now_ms() + 365 * DAY), vec![peer], Some(dir.join("data")));
-    let days_ahead = |a: &GossipAgent| (crate::hlc::physical_ms(a.task_ctx.hlc.current()).saturating_sub(wall_now_ms())) / DAY;
+    let days_ahead = |a: &GossipAgent| (crate::hlc::physical_ms(a.task_ctx.hlc.tick()).saturating_sub(wall_now_ms())) / DAY;
     let at = |a: &GossipAgent, k: &str| a.kv().get(k).map(|v| String::from_utf8_lossy(&v).into_owned());
     let set = |a: &GossipAgent, k: &str, v: &str| { let _ = a.kv().set(k.to_string(), v.as_bytes().to_vec()); };
     let offer = |a: &GossipAgent| a.capabilities().advertise_capability(crate::Capability::new("p", "tool"), std::time::Duration::from_secs(1));
