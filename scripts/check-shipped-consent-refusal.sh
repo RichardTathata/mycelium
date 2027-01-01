@@ -30,7 +30,7 @@ work=$(mktemp -d)
 node_pid=""
 cleanup() {
   if [[ -n "$node_pid" ]]; then kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; fi
-  rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/home" "${work:?}/certs"
+  rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/home" "${work:?}/certs" "${work:?}/data"
   rm -f -- "${work:?}/k.pem" "${work:?}/pub.pem" "${work:?}/err" "${work:?}/table.toml" "${work:?}/doctor" \
     "${work:?}/node.toml" "${work:?}/node.log" "${work:?}/answer" "${work:?}/dev.err" "${work:?}/text"
   rmdir -- "$work"
@@ -60,7 +60,7 @@ echo "check-shipped-consent-refusal: issued, exit 0, the grade under $(grep -m1 
 #    one (it names its grade, as `validate()` requires), so the refusal is the build's, not a malformed table's.
 port="${CONSENT_CHECK_PORT:-14461}"  # below 16000 (testing.md § Ports)
 http=$((port + 1))
-printf 'bind_port = %s\nhttp_port = %s\n[[gateway_consent_principals]]\nname = "dev"\nscopes = ["grant:issue"]\nsigned_with = "tty"\n' "$port" "$http" > "$work/table.toml"
+printf 'bind_port = %s\nhttp_port = %s\n[[gateway_consent_principals]]\nname = "dev"\nscopes = ["grant:issue"]\nsigned_with = "tty"\n[persistence]\nbase_path = "%s"\n' "$port" "$http" "$work/data" > "$work/table.toml"
 set +e
 "$bin" doctor "$work/table.toml" > "$work/doctor" 2>&1
 code=$?
