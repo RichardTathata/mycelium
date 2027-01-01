@@ -246,7 +246,7 @@ async fn a_journal_started_anew_holds_what_it_is_given_and_nothing_of_the_old_fi
 }
 
 /// **A compaction replaces only the file its writer writes to** (#1088): another of that name, under the mount point of an unmounted
-/// volume, stays as it is, and the writer goes on with its own. Seen failing first: the other was compacted, and the writer went on in it.
+/// volume, stays as it is. Seen failing first: the other was compacted, and the writer went on in it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_compaction_leaves_another_file_of_that_name_alone() {
@@ -263,11 +263,88 @@ async fn a_compaction_leaves_another_file_of_that_name_alone() {
     std::fs::rename(d.join("under"), &vol).unwrap();
     let old = std::fs::read(&path).unwrap();
     let said = j.rewrite(Box::new(|r: &[u8]| r != b"one")).await;
-    j.append(b"three".to_vec()).await.unwrap();
+    j.append(b"three".to_vec()).await.expect_err("no start reads what is written now");
     let (other, own) = (std::fs::read(&path).unwrap(), read_journal(&away.join("head.journal")).unwrap());
     let _ = std::fs::remove_dir_all(&d);
     assert!(matches!(&said, Ok(RewriteOutcome::Unchanged(why)) if why.contains("another file")), "{said:?}");
     assert_eq!((other == old, own), (true, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]));
+}
+
+/// **A record is on disk only where a start will read it**: once another file has the journal's name, or none has, an append is refused
+/// as after a failed write, and so is every later one. Seen failing first: each was acknowledged, and a start read none.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_append_to_a_file_that_lost_its_name_is_refused() {
+    for case in ["moved away", "a copy in its place", "its directory moved away"] {
+        let d = dir("lost-name");
+        let path = d.join("volume").join("a.journal");
+        let j = Journal::open(&path, "test/journal").unwrap();
+        j.append(b"one".to_vec()).await.unwrap();
+        match case {
+            "moved away" => std::fs::rename(&path, d.join("away")).unwrap(),
+            "a copy in its place" => {
+                std::fs::copy(&path, d.join("copy")).unwrap();
+                std::fs::rename(d.join("copy"), &path).unwrap();
+            }
+            _ => std::fs::rename(d.join("volume"), d.join("away")).unwrap(),
+        }
+        let said = [j.append(b"two".to_vec()).await, j.append(b"three".to_vec()).await];
+        let _ = std::fs::remove_dir_all(&d);
+        for (said, why) in said.into_iter().zip([if case == "a copy in its place" { "another file is there" } else { "is not there" }, "poisoned"]) {
+            assert!(matches!(&said, Err(JournalError::Failed(e)) if e.contains(why)), "{case}: {said:?}");
+        }
+    }
+}
+
+/// **None of the memories that rest on a journal says a record is kept once its file is moved away**: the uses of grants, the answers to
+/// grant requests, and the evidence. Seen failing first: each did, and after a restart the second use of a grant was unknown.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn no_memory_keeps_a_record_in_a_file_moved_away() {
+    use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    use crate::agent::{grant_spent, grant_use::GrantUseLedger};
+    let d = dir("moved-memories");
+    let now = 1_794_700_000_000;
+    let (uses, answers, evidence) = (GrantUseLedger::default(), grant_spent::SpentDecisions::default(), EvidenceJournal::open(d.join("evidence"), EvidenceProfile::Strict).unwrap());
+    uses.open_journal(&d.join("uses"), now).unwrap();
+    answers.open_journal(&d.join("answers"), now).unwrap();
+    let mut said = Vec::new();
+    for n in ["1", "2"] {
+        said.push([
+            uses.record_use(&format!("grant/h/{n}/used/gateway"), n, now, now + 300_000).await.is_ok(),
+            answers.record(&format!("grant/h/{n}"), grant_spent::Answer::Issued, now + 300_000, now).await.is_ok(),
+            evidence.append(n.into()).await.is_ok(),
+        ]);
+        for file in ["uses", "answers", "evidence"] {
+            let _ = std::fs::rename(d.join(file), d.join(format!("{file}.away")));
+        }
+    }
+    let known = uses.own("grant/h/2/used/gateway").is_some();
+    let _ = std::fs::remove_dir_all(&d);
+    assert_eq!((said, known), (vec![[true; 3], [false; 3]], false));
+}
+
+/// **A file system that gives a file another number with another name** stops neither a compaction nor a new start, and the journal goes on
+/// in the file. Seen failing first: no new start ever succeeded.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_file_renumbered_by_its_rename_is_still_the_journals() {
+    let d = dir("renumbered");
+    let path = d.join("a.journal");
+    let renumbers = || Hooks { crash: Some(Arc::new(3.into())), ..Hooks::default() };
+    let j = Journal::open_inner(&path, "test/journal", renumbers()).unwrap();
+    for r in ["one", "two"] {
+        j.append(r.into()).await.unwrap();
+    }
+    assert!(matches!(j.rewrite(Box::new(|r: &[u8]| r != b"one")).await, Ok(RewriteOutcome::Done(_))));
+    j.append(b"three".to_vec()).await.expect("after a compaction");
+    let which = Arc::clone(j.which());
+    drop(j);
+    let j = Journal::open_anew(&path, "test/journal", &[b"kept".to_vec()], renumbers(), &true.into(), &which).expect("a new start");
+    j.append(b"four".to_vec()).await.expect("after a new start");
+    drop(j);
+    assert_eq!(read_journal(&path).unwrap(), [b"kept".to_vec(), b"four".to_vec()]);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// **A compaction that fails after its rename leaves a file the next start anew knows** (#1088): the writer is poisoned, and the file
@@ -687,4 +764,519 @@ fn a_slow_append_tells_the_disk_from_a_process_with_no_thread_for_it() {
         hold.store(0, SeqCst);
     });
     let _ = std::fs::remove_dir_all(&d);
+}
+
+// ── What waits together is synced together ───────────────────────────────────────────────────────
+
+/// What an append task answers.
+type Answering = tokio::task::JoinHandle<Result<Appended, JournalError>>;
+
+/// A journal whose first append is at the disk and held there, with what a group is made of: everything handed over now waits
+/// behind that sync, in the order it was handed over.
+struct Held {
+    j: Arc<Journal>,
+    hold: Arc<HeldSync>,
+    fault: Arc<std::sync::atomic::AtomicBool>,
+    steps: Steps,
+    first: Answering,
+    d: PathBuf,
+}
+
+async fn until(what: &str, holds: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !holds() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+impl Held {
+    async fn new(tag: &str) -> Self {
+        Self::with(tag, Hooks::default()).await
+    }
+
+    async fn with(tag: &str, hooks: Hooks) -> Self {
+        let d = dir(tag);
+        let (trace, steps) = std::sync::mpsc::channel();
+        let (hold, fault) = (Arc::new(HeldSync::new(HELD)), Arc::<std::sync::atomic::AtomicBool>::default());
+        let hooks = Hooks { trace: Some(trace), hold: Some(Arc::clone(&hold)), fault: Some(Arc::clone(&fault)), ..hooks };
+        let j = Journal::open_inner(&d.join("group.journal"), "test/group", hooks).unwrap();
+        let first = tokio::spawn({ let j = Arc::clone(&j); async move { j.append(b"first".to_vec()).await } });
+        until("the first append reaches its sync", || hold.load(std::sync::atomic::Ordering::SeqCst) == REACHED).await;
+        let held = Self { j, hold, fault, steps, first, d };
+        held.syncs();
+        held
+    }
+
+    /// How many messages wait for the writer.
+    fn waiting(&self) -> usize {
+        QUEUE_DEPTH - self.j.tx.capacity()
+    }
+
+    /// Hand over one append; it waits in the queue when this returns.
+    async fn append(&self, bytes: impl Into<Vec<u8>>) -> Answering {
+        let (before, bytes) = (self.waiting(), bytes.into());
+        let task = tokio::spawn({ let j = Arc::clone(&self.j); async move { j.append(bytes).await } });
+        until("the append is handed over", || self.waiting() == before + 1).await;
+        task
+    }
+
+    fn let_go(&self) {
+        self.hold.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The syncs of appends since the last look.
+    fn syncs(&self) -> usize {
+        steps(&self.steps).into_iter().filter(|s| *s == "append.sync").count()
+    }
+
+    /// The records on the file, once its writer is done with it.
+    async fn read_back(self) -> Vec<String> {
+        let path = self.j.path().to_path_buf();
+        until("the writer is done", || !self.j.writing()).await;
+        drop(self.j);
+        // Through an open, which repairs the file as a restart does.
+        let _again = Journal::open(&path, "test/again").expect("reopens");
+        let records = read_journal(&path).unwrap().into_iter().map(|r| String::from_utf8_lossy(&r).into_owned()).collect();
+        let _ = std::fs::remove_dir_all(&self.d);
+        records
+    }
+}
+
+/// **What waits behind a sync shares the next one, and each is answered only after it.** Five appends wait behind one that is at
+/// the disk. None is answered while its own sync is held; one sync serves the five, and each has the number its place gives it.
+///
+/// Seen failing first: five syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn appends_that_wait_together_are_synced_together_and_answered_after_it() {
+    let held = Held::new("group").await;
+    let mut group = Vec::new();
+    for n in 0..5 {
+        group.push(held.append(format!("record {n}")).await);
+    }
+    held.let_go();
+    let mut numbered = Vec::new();
+    for a in group {
+        numbered.push(a.await.unwrap().map(|a| (a.seq, a.durability)));
+    }
+    assert_eq!(numbered, (1..=5).map(|seq| Ok((seq, LocalDurability::OnDisk))).collect::<Vec<_>>());
+    assert_eq!(held.syncs(), 2, "the first append's, and one for the five behind it");
+
+    assert_eq!(held.read_back().await.len(), 6);
+}
+
+/// **A group is answered after its own sync, not after the one before.** With the group's sync held, none of it is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_append_of_a_group_is_answered_before_the_groups_sync() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let held = Held::new("group-held").await;
+    let group = [held.append(b"a".to_vec()).await, held.append(b"b".to_vec()).await, held.append(b"c".to_vec()).await];
+    // One sync goes through and the next is held: the gate is set again while the first append's answer is on its way.
+    held.hold.store(ONE_THROUGH, SeqCst);
+    until("the group reaches its sync", || held.hold.load(SeqCst) == REACHED).await;
+    held.first.await.unwrap().expect("the first append is through");
+    assert!(group.iter().all(|a| !a.is_finished()), "answered before its record was synced");
+    held.hold.store(0, SeqCst);
+    for a in group {
+        assert_eq!(a.await.unwrap().expect("synced").durability, LocalDurability::OnDisk);
+    }
+    let _ = std::fs::remove_dir_all(&held.d);
+}
+
+/// **One failed write fails every append of its group and poisons the journal**, as it did one: none of them is known to be on
+/// disk. The record acknowledged before is there after a restart, and the journal takes appends again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_write_fails_its_whole_group_and_poisons_the_journal() {
+    let held = Held::new("group-fails").await;
+    let group = [held.append(b"a".to_vec()).await, held.append(b"b".to_vec()).await, held.append(b"c".to_vec()).await];
+    held.fault.store(true, std::sync::atomic::Ordering::SeqCst);
+    held.let_go();
+    for a in group {
+        let e = a.await.unwrap().expect_err("a member of the failed group was acknowledged");
+        assert!(matches!(&e, JournalError::Failed(why) if why.contains("injected")), "{e:?}");
+    }
+    let after = held.j.append(b"after".to_vec()).await.expect_err("the journal is poisoned");
+    assert!(after.to_string().contains("poisoned"), "{after}");
+    assert_eq!(held.syncs(), 1, "the first append's alone");
+    assert_eq!(held.read_back().await, ["first"]);
+}
+
+/// **A rewrite ends a group**: it sees the appends handed over before it, already answered for, and none behind it, whose records go
+/// to the new file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_between_two_appends_sees_the_one_before_it_and_not_the_one_behind() {
+    let held = Held::new("group-rewrite").await;
+    let before = [held.append(b"drop".to_vec()).await, held.append(b"keep".to_vec()).await];
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rewrite = tokio::spawn({
+        let (j, seen) = (Arc::clone(&held.j), Arc::clone(&seen));
+        async move { j.rewrite(Box::new(move |r| { seen.lock().unwrap().push(r.to_vec()); r != b"drop" && r != b"behind" })).await }
+    });
+    until("the rewrite is handed over", || held.waiting() == 3).await;
+    let behind = held.append(b"behind".to_vec()).await;
+    held.let_go();
+    for b in before {
+        b.await.unwrap().expect("appended");
+    }
+    assert_eq!(rewrite.await.unwrap(), Ok(RewriteOutcome::Done(Rewritten { kept: 2, dropped: 1 })));
+    assert_eq!(*seen.lock().unwrap(), [b"first".to_vec(), b"drop".to_vec(), b"keep".to_vec()]);
+    assert_eq!(behind.await.unwrap().expect("appended").seq, 2, "numbered behind what was kept");
+    assert_eq!(held.read_back().await, ["first", "keep", "behind"]);
+}
+
+/// **A caller that is gone neither ends its group nor harms the journal**: its record is written with the others', which are
+/// answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caller_that_gave_up_does_not_hold_up_its_group() {
+    let held = Held::new("group-gone").await;
+    let (a, gone, c) = (held.append(b"a".to_vec()).await, held.append(b"gone".to_vec()).await, held.append(b"c".to_vec()).await);
+    gone.abort();
+    assert!(gone.await.is_err_and(|e| e.is_cancelled()));
+    held.let_go();
+    assert_eq!((a.await.unwrap().unwrap().seq, c.await.unwrap().unwrap().seq), (1, 3));
+    held.j.append(b"next".to_vec()).await.expect("the journal is sound");
+    assert_eq!(held.read_back().await, ["first", "a", "gone", "c", "next"]);
+}
+
+/// **A group is bounded**, by its records and by their bytes, so none waits behind an unbounded write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_group_is_bounded_by_number_and_by_bytes() {
+    let held = Held::new("group-bounds").await;
+    let mut waiting = Vec::new();
+    for n in 0..GROUP_RECORDS + 1 {
+        waiting.push(held.append(format!("{n}")).await);
+    }
+    held.let_go();
+    for w in waiting.drain(..) {
+        w.await.unwrap().expect("appended");
+    }
+    assert_eq!(held.syncs(), 3, "the first, a full group, and the one left over");
+    let _ = std::fs::remove_dir_all(&held.d);
+
+    let held = Held::new("group-bytes").await;
+    for _ in 0..4 {
+        waiting.push(held.append(vec![b'x'; GROUP_BYTES / 2]).await);
+    }
+    held.let_go();
+    for w in waiting {
+        w.await.unwrap().expect("appended");
+    }
+    assert_eq!(held.syncs(), 3, "the first, and two groups of two");
+    let _ = std::fs::remove_dir_all(&held.d);
+}
+
+/// **A record too large for a frame is refused alone**: the full group around it is written and answered, numbered as if it had not
+/// been there, and the journal is sound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_record_too_large_is_refused_alone_in_a_full_group() {
+    let held = Held::with("group-large", Hooks { largest: Some(100), ..Hooks::default() }).await;
+    let mut group = Vec::new();
+    for n in 0..GROUP_RECORDS {
+        group.push(held.append(if n == 100 { vec![b'x'; 101] } else { format!("{n}").into_bytes() }).await);
+    }
+    held.let_go();
+    let mut answers = Vec::new();
+    for a in group {
+        answers.push(a.await.unwrap().map(|a| a.seq));
+    }
+    let refused = answers.remove(100).expect_err("a record no frame holds was acknowledged");
+    assert_eq!(refused, JournalError::Failed("record too large".into()));
+    assert_eq!(answers, (1..GROUP_RECORDS as u64).map(Ok).collect::<Vec<_>>());
+    assert_eq!(held.syncs(), 2, "the first append's and the group's");
+    held.j.append(b"next".to_vec()).await.expect("the journal is sound");
+    let kept = held.read_back().await;
+    assert_eq!((kept.len(), kept[100].as_str(), kept[101].as_str()), (GROUP_RECORDS + 1, "99", "101"));
+}
+
+/// **A group is answered in the order it came**, by the writer: each answer finds the next one not given yet. It is shown on
+/// answers nobody waits for by a task, whose wake-up order is the runtime's.
+#[test]
+fn a_group_is_answered_in_the_order_it_came() {
+    let d = dir("group-order");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(d.join("group.journal")).unwrap();
+    let mut writer = Writer {
+        file, path: d.join("group.journal"), seq: 0, poisoned: None, disk: Arc::default(), which: Arc::default(), fault: None, stall: None, trace: None, crash: None, hold: None, sync_takes: None, largest: None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let mut group = Vec::new();
+    for n in 0..20u64 {
+        let (ack, answer) = oneshot::channel::<Appending>();
+        group.push(Msg::Append { bytes: vec![n as u8], ack, owner: None });
+        let tx = tx.clone();
+        // One thread, first in first out: the tasks run in the order their answers woke them.
+        rt.spawn(async move { tx.send((n, answer.await.unwrap().unwrap().0)).unwrap(); });
+    }
+    rt.block_on(async {
+        tokio::task::yield_now().await;
+        writer.take(group);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), (0..20).map(|n| (n, n)).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A journal is not started anew while a group is still written** (#1088): the group holds the file until its write is done, also
+/// when nobody has its handle any more. After that the new journal holds what it is given, and nothing of the group.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_anew_waits_for_the_group_that_is_written() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let held = Held::new("group-anew").await;
+    let group = [held.append(b"a".to_vec()).await, held.append(b"b".to_vec()).await];
+    held.hold.store(ONE_THROUGH, SeqCst);
+    until("the group reaches its sync", || held.hold.load(SeqCst) == REACHED).await;
+    held.first.await.unwrap().expect("the first append is through");
+    for a in &group {
+        a.abort();
+    }
+    let (path, hold, d) = (held.j.path().to_path_buf(), Arc::clone(&held.hold), held.d.clone());
+    for a in group {
+        let _ = a.await;
+    }
+    let which = Arc::clone(held.j.which());
+    drop(held.j);
+    let anew = || Journal::open_anew(&path, "test/anew", &[b"kept".to_vec()], Hooks::default(), &true.into(), &which);
+    assert_eq!(anew().err().map(|e| e.kind()), Some(std::io::ErrorKind::WouldBlock), "started anew under a write");
+    hold.store(0, SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let j = loop {
+        match anew() {
+            Ok(j) => break j,
+            Err(e) => assert!(std::time::Instant::now() < deadline, "never released: {e}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    };
+    assert_eq!(j.append(b"next".to_vec()).await.expect("appended").seq, 1);
+    drop(j);
+    assert_eq!(read_journal(&path).unwrap(), [b"kept".to_vec(), b"next".to_vec()]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **What a group saves, measured**: 300-byte records from 1, 10 and 100 callers, each handing over its next when the last is
+/// answered, with a sync for each record and with groups; on this machine's disk (`TMPDIR` says which), and with a wait of 20 ms in
+/// the place of the sync. Printed: records a second, the wait of one append, and the syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement: cargo test --release --lib what_a_group_saves_is_measured -- --ignored --nocapture"]
+async fn what_a_group_saves_is_measured() {
+    let disks = [("this disk ", None), ("20 ms sync", Some(std::time::Duration::from_millis(20)))];
+    for ((disk, sync_takes), callers) in disks.into_iter().flat_map(|d| [1usize, 10, 100].map(|c| (d, c))) {
+        for alone in [true, false] {
+            let d = dir("measured");
+            let (trace, steps_of) = std::sync::mpsc::channel();
+            let j = Journal::open_inner(&d.join("group.journal"), "test/measured", Hooks { trace: Some(trace), alone, sync_takes, ..Hooks::default() }).unwrap();
+            steps(&steps_of);
+            let each = (if sync_takes.is_some() { 200 } else { 600 }) / callers;
+            let began = std::time::Instant::now();
+            let tasks: Vec<_> = (0..callers).map(|_| {
+                let j = Arc::clone(&j);
+                tokio::spawn(async move {
+                    let mut waits = Vec::with_capacity(each);
+                    for _ in 0..each {
+                        let at = std::time::Instant::now();
+                        j.append(vec![b'x'; 300]).await.expect("appended");
+                        waits.push(at.elapsed().as_secs_f64() * 1_000.0);
+                    }
+                    waits
+                })
+            }).collect();
+            let mut waits = Vec::new();
+            for t in tasks {
+                waits.extend(t.await.unwrap());
+            }
+            let took = began.elapsed().as_secs_f64();
+            waits.sort_by(f64::total_cmp);
+            let at = |p: f64| waits[((waits.len() - 1) as f64 * p) as usize];
+            println!(
+                "{disk}, {callers:>3} callers, {}: {:>6.0} records/s; an append waits {:.2} / {:.2} / {:.2} ms (mean / p50 / p99); {} syncs for {} records",
+                if alone { "a sync each" } else { "in groups  " }, waits.len() as f64 / took, waits.iter().sum::<f64>() / waits.len() as f64, at(0.5), at(0.99),
+                steps(&steps_of).into_iter().filter(|s| *s == "append.sync").count(), waits.len(),
+            );
+            drop(j);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+}
+
+// ── What a crash leaves of a group ──────────────────────────────────────────────────────────────
+
+/// Records laid out as one group.
+fn group_of(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut group = Vec::new();
+    for r in records {
+        let before = group.len() as u32;
+        group.extend(frame_in_group(r, before).unwrap());
+    }
+    group
+}
+
+/// Three groups of four records, 1 500 bytes each, so that a sector can lie within one; where each group and each frame begins.
+fn three_groups(middle: Vec<u8>) -> (Vec<u8>, Vec<usize>, Vec<usize>) {
+    let (mut file, mut groups, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+    for g in 0..3u8 {
+        groups.push(file.len());
+        let records: Vec<Vec<u8>> = (0..4u8).map(|n| if n == 2 { middle.clone() } else { vec![b'a' + 4 * g + n; 1_500] }).collect();
+        let group = group_of(&records);
+        frames.extend(group.windows(MARKER.len()).enumerate().filter(|(_, w)| *w == MARKER).map(|(at, _)| file.len() + at));
+        file.extend(group);
+    }
+    assert_eq!(frames.len(), 12);
+    (file, groups, frames)
+}
+
+/// Whether the journal opens over `file` and reads, and with how many records; a refused one is left as it was.
+fn opened(path: &Path, file: &[u8]) -> Result<u64, String> {
+    std::fs::write(path, file).unwrap();
+    let read = read_journal(path).map(|r| r.len() as u64);
+    match recover(path) {
+        Ok(r) => match read {
+            Ok(read) => {
+                assert_eq!(read, r.records, "the reader says the same");
+                Ok(read)
+            }
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => {
+            assert_eq!(std::fs::read(path).unwrap(), file);
+            Err(e.to_string())
+        }
+    }
+}
+
+/// **A hole in the last group is what a power loss left of it, and is cut away; anywhere else, and anything but zeros, is damage.** A group is answered
+/// after its sync, so of the last one nothing was promised; an earlier one had been synced, or the next would not have begun. The
+/// hole is put at the group's first frame, over a header in its middle, inside one record, and from there to the end; then the
+/// same in the group before; and one changed byte in place of each hole. A record that holds a whole frame of a group of
+/// its own stands behind the hole, and is no later group.
+#[tokio::test]
+async fn a_hole_in_the_last_group_is_cut_and_any_other_damage_refused() {
+    let d = dir("hole");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join("a.journal");
+    let sector = SECTOR as usize;
+    let forged = [vec![b'x'; 700], frame(b"a later group, says whoever wrote this").unwrap(), vec![b'x'; 700]].concat();
+    for middle in [vec![b'm'; 1_500], forged] {
+        let (file, groups, frames) = three_groups(middle);
+        assert_eq!(opened(&path, &file), Ok(12));
+        for g in [2, 1] {
+            let last = g == 2;
+            // Each hole begins where a group does or where a sector does.
+            let inside = (frames[4 * g + 1] + HEADER).next_multiple_of(sector);
+            let holes = [
+                ("the first frame", groups[g]..groups[g].next_multiple_of(sector), 4 * g),
+                ("a header", frames[4 * g + 1] / sector * sector..frames[4 * g + 1].next_multiple_of(sector), 4 * g),
+                ("one record", inside..inside + sector, 4 * g + 1),
+                ("to the end of the group", inside..groups.get(g + 1).copied().unwrap_or(file.len()), 4 * g + 1),
+            ];
+            for (what, hole, kept) in holes {
+                assert!(!hole.is_empty(), "{what}");
+                let mut holed = file.clone();
+                holed[hole.clone()].fill(0);
+                let said = opened(&path, &holed);
+                if last {
+                    assert_eq!(said, Ok(kept as u64), "{what}");
+                } else {
+                    // What no header shows is for whoever reads the record.
+                    let read = read_journal(&path).expect_err(what).to_string();
+                    assert!(read.contains("is not what was written"), "{what}: {read}");
+                }
+                let mut changed = file.clone();
+                changed[hole.start + 3] ^= 0x04;
+                std::fs::write(&path, &changed).unwrap();
+                assert!(read_journal(&path).is_err() && (!last || recover(&path).is_err()), "{what}: a changed byte in group {g}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **What a power loss can leave of one record written alone**: its header and zeros for its body; its first 4 KiB and zeros; half of its header, or
+/// the marker alone, and zeros; zeros, and then the data of its second page. Each is cut, and the record before it stays. With a later
+/// record behind it each is damage, and so is each with a changed byte in place of the zeros.
+#[tokio::test]
+async fn what_a_crash_leaves_of_one_last_record_is_cut() {
+    let d = dir("one-record");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join("a.journal");
+    let before = frame(b"before").unwrap();
+    let (after, at) = (frame(b"after").unwrap(), before.len());
+    for size in [3usize, 700, 9_000] {
+        let record: Vec<u8> = (0..size).map(|n| b'a' + (n % 23) as u8).collect();
+        let whole = [&before[..], &frame(&record).unwrap()].concat();
+        let mut left = vec![("the header, and zeros for the body", at + HEADER..whole.len()), ("half a header", at + HEADER / 2..whole.len()), ("the marker alone", at + MARKER.len()..whole.len()), ("nothing but zeros", at..whole.len())];
+        if size > 8_192 {
+            left.extend([("the first 4 KiB", 4_096..whole.len()), ("the second page's data", at..4_096)]);
+        }
+        for (what, zeros) in left {
+            let what = format!("{what} of {size} bytes");
+            let mut file = whole.clone();
+            file[zeros.clone()].fill(0);
+            assert_eq!(opened(&path, &file), Ok(1), "{what}");
+            assert!(opened(&path, &[&file[..], &after].concat()).is_err(), "{what}, and a later record");
+            let mut changed = whole.clone();
+            changed[zeros.start] ^= 0x04;
+            assert!(opened(&path, &changed).is_err(), "a changed byte in place of: {what}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **After the cut the journal goes on where the last acknowledged record ends**, and nothing past the bound of the search is cut: zeros for longer
+/// than any group is are no write that a crash stopped.
+#[tokio::test]
+async fn a_journal_goes_on_behind_a_cut_and_the_search_is_bounded() {
+    let d = dir("cut");
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join("a.journal");
+    let (mut file, groups, _) = three_groups(vec![b'm'; 1_500]);
+    let (sector, whole) = (groups[2].next_multiple_of(SECTOR as usize), file.len());
+    file[groups[2]..sector].fill(0);
+    std::fs::write(&path, &file).unwrap();
+    let j = Journal::open(&path, "test/journal").unwrap();
+    assert_eq!(j.truncated_at_open, Some(Cut { at: groups[2] as u64, bytes: (whole - groups[2]) as u64, records: 8 }));
+    assert_eq!(j.append(b"next".to_vec()).await.unwrap().seq, 8);
+    drop(j);
+    assert_eq!(read_journal(&path).unwrap().last().unwrap(), b"next");
+    let good = frame(b"one").unwrap();
+    for (zeros, opens) in [(SEARCH as usize - 1, true), (SEARCH as usize + 1, false)] {
+        assert_eq!(opened(&path, &[&good[..], &vec![0; zeros]].concat()).is_ok(), opens, "{zeros} zeros");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **What a start cut off a journal is told in the audit, once**: which journal, where, and how much. Seen failing first: only the log had it.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_start_cut_off_a_journal_is_told_in_the_audit_once() {
+    use crate::agent::call_mint_tests::{node, until, Opts};
+    let port = crate::test_util::alloc_port();
+    let opts = Opts { persist: true, gossip_port: Some(port), ..Opts::default() };
+    let base = crate::agent::call_mint_tests::test_dir(&port.to_string());
+    let _ = std::fs::remove_dir_all(&base);
+    let uses = crate::agent::grant_journals::uses_path(&base.join("persist"), &crate::NodeId::new("127.0.0.1", port).unwrap());
+    let evidence = base.join("evidence.log");
+    let good = frame(br#"{"v":3,"e":"released","key":"k","use":"u","at_ms":1}"#).unwrap();
+    for path in [&uses, &evidence] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, [&good[..], &[0; 700]].concat()).unwrap();
+    }
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let n = node(opts.clone()).await;
+        let cuts = || n.a.audit_stream(n.a.node_id()).iter().filter_map(|r| r.record.target.strip_prefix(crate::JOURNAL_CUT_TARGET).map(|j| (j.to_string(), r.record.detail.clone().unwrap()))).collect::<Vec<_>>();
+        until(|| cuts().len() >= 2, std::time::Duration::from_secs(10)).await;
+        told.push(cuts());
+        n.a.shutdown().await;
+        let old = Arc::downgrade(&n.a.task_ctx);
+        drop(n);
+        assert!(crate::agent::call_mint_tests::released(old).await);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    let mut first = told[0].clone();
+    first.sort();
+    assert_eq!(first.iter().map(|(j, _)| j.as_str()).collect::<Vec<_>>(), ["ae/journal", "grant/uses"]);
+    assert!(first.iter().all(|(_, d)| d.contains(r#""bytes_cut":700"#) && d.contains(r#""records_kept":1"#)), "{first:?}");
+    assert_eq!(told[1].len(), 2, "not again at the next start");
 }

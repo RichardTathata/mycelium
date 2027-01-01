@@ -640,7 +640,7 @@ pub(crate) struct AuditHistory {
 
 /// A history journal opened and read ([`AuditHistory::open`]).
 pub(crate) struct Opened {
-    journal: Arc<super::journal::Journal>,
+    pub(crate) journal: Arc<super::journal::Journal>,
     read: Remembered,
 }
 

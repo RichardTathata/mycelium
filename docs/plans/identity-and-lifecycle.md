@@ -4261,8 +4261,11 @@ Items found while building a row that the row does not own. Each names its home,
       node's own `append_try` writes (`deprecations.md` §207; round 1 of #948's review).
     - **Not built here:** O12; `PEER_WRITE_STALL_DEFAULT_MS`'s re-measurement (its follow-up, above); PR 1's not-built
       item (the fault sweep through the writer).
-- **O12 · The evidence and identity journals sync one record at a time, on a runtime worker** *(open; a row of its
-  own by the maintainer's decision of 2026-11-21, from O11's scoping; **wave 1b**; not built)*. `src/agent/journal.rs`'s
+- **O12 · The evidence and identity journals sync one record at a time, on a runtime worker** *(a row of its
+  own by the maintainer's decision of 2026-11-21, from O11's scoping; **both halves built**: the disk off the runtime's workers
+  (#1160), and one sync for what waits together (2026-12-27, `gather` and `Writer::append_all` in `src/agent/journal.rs`;
+  measured on [what-is-proven](../operations/what-is-proven.md#journal-group-commit)). **Open:** isolating the answer tail, and
+  exit 17's bound)*. As it was found: `src/agent/journal.rs`'s
   writer — the evidence journal, the identity journals (`identity/client-certs`, `identity/revocations`), the
   grant-use ledger, the rights ledger, the effects ledger, `knowledge/durable.rs` and the mandate epochs — writes
   and `fdatasync`s each record before the next, with blocking `std::fs` calls inside `tokio::spawn`, so every sync

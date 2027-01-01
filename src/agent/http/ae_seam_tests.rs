@@ -699,6 +699,8 @@ async fn at_most_three_posts_in_ten_minutes_counted_at_this_gateway() {
     let fourth = tools_call(http_port, "post", serde_json::json!({})).await;
     assert_eq!(fourth["error"]["code"], -32030, "the fourth post in ten minutes is denied: {fourth}");
     assert_eq!(runs.load(Ordering::SeqCst), 3, "the denied post never ran");
+    // A refusal is answered before its record is written.
+    agent.task_ctx.evidence_journal.get().unwrap().refusals_recorded().await;
 
     let journalled: Vec<AeEvidence> = super::super::evidence_journal::read_evidence_journal(&journal_path)
         .unwrap()
@@ -1015,6 +1017,28 @@ async fn a_disk_that_stands_still_holds_no_more_refusals_than_may_wait() {
     let permit = permit.await.unwrap();
     let (recorded, _) = node.down().await;
     assert_eq!((permit.as_str(), recorded, left_out), ("proceeds", (32, 1), asked - 32));
+}
+
+/// **A permit waits for two syncs, however many refusals wait ahead of it**: a disk that takes 100 ms a sync, a journal that waits 500 ms
+/// for it, and a hundred refusals at once. The permit behind them is on disk in time. Seen failing with a sync for each
+/// record: the thirty-two ahead of it took three seconds, and it was refused as `evidence_not_recorded`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permit_behind_waiting_refusals_waits_for_two_syncs() {
+    use super::super::evidence_journal::{EvidenceJournal, EvidenceProfile};
+    use super::authz::ENFORCEMENT_POINT_MCP;
+    let takes = Duration::from_millis(100);
+    let node = SlowDisk::over(500, Default::default(), |path| EvidenceJournal::slow_for_test(path, EvidenceProfile::Strict, takes)).await;
+    let mut refusals = tokio::task::JoinSet::new();
+    (0..100).for_each(|_| drop(refusals.spawn(node.call("tool:denied", ENFORCEMENT_POINT_MCP))));
+    while refusals.join_next().await.is_some() {}
+    let began = std::time::Instant::now();
+    let permit = node.call("tool:allowed", ENFORCEMENT_POINT_MCP).await;
+    let waited = began.elapsed();
+    let left_out = node.left_out();
+    eprintln!("a permit behind {} refusals waited {waited:?} on a disk of {takes:?} a sync", 100 - left_out);
+    node.down().await;
+    assert_eq!(permit, "proceeds", "after {waited:?}");
+    assert!(left_out > 0, "as many refusals waited as may");
 }
 
 /// **Permits that wait do not push out a refusal** (#1213's review): the limit is on the refusals that wait. Two hundred permits wait for

@@ -663,6 +663,12 @@ impl IdentityLedger {
         Ok(())
     }
 
+    /// The journal, while it is open.
+    #[cfg(feature = "compliance")]
+    pub(crate) fn journal(&self) -> Option<Arc<super::journal::Journal>> {
+        self.journal.load_full()
+    }
+
     /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
     /// a caller can wait for an append still holding one to finish (#1069).
     pub(crate) fn close_journal(&self) -> Option<Arc<super::journal::Journal>> {

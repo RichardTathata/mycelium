@@ -66,11 +66,23 @@ gateway call. Reading one record back by its hash is
   the journal (`held_by`, `evidence_waits_not_the_disk`; "disk" is the time inside the write and sync calls). The write and its sync run on a thread of the blocking pool, so a disk
   that does not answer holds no worker of the runtime, and a permit is still never answered before its record is on disk
   (`a_sync_that_waits_leaves_the_worker_free_and_the_append_unanswered`, `src/agent/journal_repair_tests.rs`).
+- **A record counts only in the file a start will read.** Where the journal's file is moved away, or another put in its place, while the node
+  runs, the next append is refused and so is every later one until a restart. So do not rotate it under a running node; read it
+  with `read_evidence_journal_from`.
+- **After a crash the start cuts away what was never finished**, and only that: a frame cut short, or a part of the last write that never reached
+  the disk. No decision had been answered on it. The node says so in its audit log, one record with the target `journal/cut/ae/journal`
+  that names the place and the length. Any other damage refuses the start, by record and place. The one case it cannot tell from a crash:
+  [the disk loses the last write after it was acknowledged](../operations/what-is-proven.md#journal-last-group-zeroed).
+- **Records that wait together share one sync.** The writer takes those already waiting behind the one it has, at most 256 or about
+  1 MiB, and waits for none. A decision is answered after the sync that holds its record, as it is alone. One failed write or sync refuses
+  every decision whose record was in it, and the journal takes no more until it is opened again
+  ([the measurement](../operations/what-is-proven.md#journal-group-commit)).
 - **A flood of refusals does not stop the permits.** At most 32 refusals wait for the disk at a time, at all doors together, a
   provider's included; what else waits is not counted for that. One more is answered as it would be otherwise and is **not
   recorded**: no journal record, no reference in the audit chain, no attempt in the actor's history, under either profile. It is
   counted (`/stats` `evidence_refusals_not_recorded`; `mycelium_evidence_refusals_not_recorded_total{reason}`) and warned of
-  once a minute. So few, because a permit's record is written after those ahead of it, each with a sync of its own, and has to be on disk
+  once a minute. So few, because the permits need the rest of the queue, and because these are what a crash can lose unseen. A permit
+  behind all 32 waits for two syncs at most, the one under way and its own, and they have to be done
   within [`evidence_ack_timeout_ms`](../reference/configuration.md#evidence_ack_timeout_ms).
 - **A presenter's refusals are recorded up to a budget**, 600 in a minute at a gateway, all its doors together
   ([`evidence_refusals_per_minute`](../reference/configuration.md#evidence_refusals_per_minute); `0` for no bound). The presenter
@@ -92,10 +104,8 @@ gateway call. Reading one record back by its hash is
   an actor's refusals counts recorded ones, so for a caller in the shared budget it may never reach even a low threshold.
 - **Refusals can still be hidden on purpose, for a short time.** A presenter within its budget, many of them, or a gateway that sends
   a provider what it will refuse, can keep the 32 places taken for as long as the disk needs to write them, and refusals that come then,
-  another caller's too, leave no record. Whoever is **permitted** often enough can do it as well: his records are written between
-  the refusals', so their places come free more slowly (32 of 100 refusals were recorded beside 600 such callers, 12 beside 1,100,
-  on a disk of 5 ms a sync),
-  and no budget is on permits. The counts say whose were left out, and the journal whose took the places.
+  another caller's too, leave no record. Whoever is **permitted** often enough can do it as well: a place comes free only
+  when the group that holds its record is on disk, and his records fill the groups, and no budget is on permits. The counts say whose were left out, and the journal whose took the places.
 - **A refusal just answered can be missing after a crash**, or after a shutdown that ran out of time: up to 32, whose records had not
   reached the disk. Nothing shows it. A permit is never missing so: its action waits for the record.
 - **While the evidence disk does not answer, a stop takes its full bound** (5 s by default): it waits for the refusals whose records are

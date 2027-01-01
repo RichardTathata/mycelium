@@ -25428,7 +25428,7 @@ async fn mirroring_resumes_after_a_restart_repairs_a_failed_head_journal() {
         b.with_audit_sink(Arc::new(JournalFirstSink(path.clone(), Arc::clone(&seen))));
         let started = b.start().await;
         let sealed = b.audit(AuditAction::Invoke, "p", "after-restart", AuditOutcome::Success, None);
-        poll_until(|| !seen.lock().unwrap().is_empty(), 5_000).await;
+        poll_until(|| seen.lock().unwrap().len() >= 2, 5_000).await;
         let failed_after = b.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
         b.shutdown().await;
         let _ = std::fs::remove_dir_all(&base);
@@ -25436,11 +25436,9 @@ async fn mirroring_resumes_after_a_restart_repairs_a_failed_head_journal() {
         assert!(failed_before, "{pass}: the failed append flagged the journal");
         assert_eq!(offered, vec![0], "{pass}: only the record before the failure was offered");
         let seen = seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 1, "{pass}: {seen:?}");
-        let (seq, held) = seen[0];
-        assert!(held, "{pass}: seq {seq} was in the repaired journal before the sink saw it");
-        assert!(offered.iter().all(|&o| seq > o), "{pass}: seq {seq} is past every seq offered before the restart ({offered:?})");
-        assert_eq!(seq, want, "{pass}: the seal after the restart");
+        assert!(seen.iter().all(|(_, held)| *held), "{pass}: each was in the repaired journal before the sink saw it: {seen:?}");
+        // What the start cut off the journal is told first, and then comes the seal.
+        assert_eq!(seen.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), [want, want + 1], "{pass}: past every seq offered before the restart ({offered:?})");
         assert!(!failed_after, "{pass}: the restarted node mirrors with the flag clear");
     }
 }
@@ -25777,13 +25775,14 @@ async fn records_that_no_journal_took_are_named_at_the_next_start() {
     node.again(false).await;
     let second = named(log.take());
     node.seal(1);
-    node.offered_are(1).await;
+    // Offered: what the start cut off the journal, and the seal.
+    node.offered_are(2).await;
     node.again(false).await;
     let third = named(log.take());
     let offered = node.offered();
     node.down().await;
     assert_eq!((first, second, third), (vec![], vec!["from=0 to=1".to_string()], vec![]));
-    assert_eq!(offered, [2]);
+    assert_eq!(offered, [2, 3]);
 }
 
 /// **#1088: a try that hangs at the disk is the only one**, however far it got: the lock on the journal comes after calls that can

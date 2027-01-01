@@ -258,6 +258,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
   `ops::SLOW_WRITE_WAIT`, `SystemStats` literals; in TypeScript, an object typed `KvReceipt` or `CommitResult`. ***Check:*** a
   `_` arm on `LocalDurability` that means *failed*; every client's timeout, which must be above the two bounds together.
+- **A node's journal says a record is on disk only where a start will read it** (2026-12-27): after each sync it asks whether the file of
+  its name is still the one it writes. Where the file was moved away or replaced while the node ran, the append is refused as after a
+  failed write, and so is every later one until a restart; the audit head journal goes on by itself once its own file is back. Before, a grant's use
+  was recorded in the moved file, and no start knew of it. ***Check:*** nothing that rotates logs may move the files under
+  `<base_path>/<node>/` or the evidence journal while the node runs.
+- **What a start cuts off the end of a journal is in the audit log**: a record with the target `journal/cut/{journal}`, the place and the length,
+  once for each cut. A part of the last write that never reached the disk is cut like a torn end; any other damage refuses the start.
+- **A node's journals sync together what waits together** (2026-12-27): the evidence, grant-use, grant-decision, identity and rights
+  journals, each its own. An append that finds others waiting shares their sync; one that is alone costs what it did. An
+  acknowledgement means what it meant. One failed write or sync now fails every append of its group, at most 256, where it failed one
+  and refused the rest after it.
 - **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,
   for the evidence journal and the other node-local ones. A permit is still not answered before its record is on disk. An
   append that waits over a second is counted and logged (`evidence_slow_appends`, `evidence_append_timeouts`,

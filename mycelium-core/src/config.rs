@@ -1476,8 +1476,8 @@ pub struct GossipConfig {
     /// record's fate is unknown: under `EvidenceProfile::Strict` the action is refused `evidence_not_recorded`, under
     /// `Lenient` it proceeds and says so. The profile decides that; this decides only how slow a disk may be. A caller of
     /// an enforcing provider must wait longer than this, and a gateway's own dispatch waits 30 s, so keep it below that. A
-    /// permit's record is written behind up to 32 refusals', each with a sync of its own: a disk may take about 150 ms a sync at
-    /// `5_000`, and about 15 ms at `500`.
+    /// permit's record waits for the sync under way and for its own, so a disk may take a little under half of this for a sync; more than
+    /// 256 records ahead of it add one sync for each 256.
     /// Applied to the journal when it is attached (`with_evidence_journal`, or `[authority]`); the other node-local
     /// journals keep 5 s. Default `5_000`; `validate()` refuses `0` and anything above [`LOCAL_WAIT_TIMEOUT_CAP_MS`].
     /// Set via `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`.

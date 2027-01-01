@@ -1285,6 +1285,8 @@ impl GossipAgent {
         // overwrote its own genesis record (see `audit::restore_chain_head`).
         // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
+        let of_the_audit = audit_history.as_ref().map(|h| Arc::clone(&h.journal)).into_iter().chain(audit_head_journal.as_ref().and_then(|h| h.journal.clone())).collect();
+        #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
             if let Some(opened) = audit_history {
                 self.task_ctx.audit_history.install(opened);
@@ -1461,6 +1463,11 @@ impl GossipAgent {
                     ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
+        }
+        // Once the sink takes records, for it is to have these too.
+        #[cfg(feature = "compliance")]
+        if self.task_ctx.tls.get().is_some() {
+            super::audit::tell_what_was_cut(&self.task_ctx, of_the_audit);
         }
         // After the drain, so that a sink gets the record this may seal.
         #[cfg(feature = "compliance")]
