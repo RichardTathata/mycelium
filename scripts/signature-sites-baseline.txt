@@ -27,10 +27,9 @@
 1 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_dpop_proof  # a test: another kind is refused
 2 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_identity_history  # tests: another kind is refused
 3 mycelium-core/src/unenveloped.rs mycelium_core::unenveloped::sign_kv_update  # tests: another kind is refused
-3 mycelium-py/src/mycelium/_pool.py .verify  # an HTTP client's TLS setting, not a signature
+6 mycelium-py/src/mycelium/_pool.py .verify  # which CA the SDK's one connection pool trusts: the agent's own clients moved here
 1 mycelium-py/src/mycelium/a2a.py .sign
 1 mycelium-py/src/mycelium/a2a.py .verify  # an HTTP client's TLS setting, not a signature
-8 mycelium-py/src/mycelium/agent.py .verify  # an HTTP client's TLS setting, not a signature
 2 mycelium-py/src/mycelium/client_sig.py .sign
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.serialization
