@@ -878,6 +878,39 @@ mod tests {
         agent.shutdown().await;
     }
 
+    /// The sample component reads its argument by hand, so the shapes a JSON object may have are asked of it here. Called
+    /// without the tool bridge, which would hand over its own spelling of the arguments.
+    #[tokio::test]
+    async fn the_sample_component_reads_its_argument_in_any_spelling() {
+        let agent = live_agent().await;
+        let host = WasmHost::new().expect("engine");
+        let state = HostState::new(agent.node_id().clone(), "tool", agent.kv(), agent.mesh());
+        let mut inst = host.instantiate(include_bytes!("../tests/fixtures/seeds_lookup_component.wasm"), state).expect("the sample runs");
+        let mut ask = |arguments: &str| inst.invoke("call", arguments.as_bytes().to_vec()).expect("no trap");
+        let text = |answer: Result<Vec<u8>, String>| serde_json::from_slice::<String>(&answer.expect("an answer")).expect("a JSON string");
+        let tomato = "tomato: shelf 3, sow indoors from March";
+        for arguments in [
+            r#"{"seed":"tomato"}"#,
+            "{ \"seed\" :\n \" Tomato \" }",
+            r#"{"seed":"\u0074om\u0061to"}"#,
+            r#"{"s\u0065ed":"tomato"}"#,
+            r#"{"note":"say \"seed\": \\","seed":"tomato"}"#,
+            r#"{"note":{"seed":"leek"},"list":["seed","leek"],"n":1,"no":null,"seed":"tomato"}"#,
+        ] {
+            assert_eq!(text(ask(arguments)), tomato, "{arguments}");
+        }
+        for arguments in [r#"{"seed":"to\"ma\\to"}"#, r#"{"seed":"\ud83c\udf45"}"#, r#"{"seed":""}"#, "{\"seed\":\"\u{1F345}\"}"] {
+            assert_eq!(text(ask(arguments)), "no such seed in this library", "{arguments}");
+        }
+        for arguments in ["", "null", "{}", r#"{"seed":5}"#, r#"{"seed":["tomato"]}"#, r#"{"seed":{"seed":"tomato"}}"#, r#"{"seeds":"tomato"}"#,
+            r#"["seed","tomato"]"#, r#""seed""#, r#"{"seed":"tomato"#, r#"{"seed":"\u00"}"#] {
+            assert!(ask(arguments).is_err_and(|e| e.contains("name a seed")), "{arguments}");
+        }
+        let about: serde_json::Value = serde_json::from_slice(&inst.invoke("describe", b"{}".to_vec()).unwrap().unwrap()).expect("JSON");
+        assert_eq!(about["inputSchema"]["required"], serde_json::json!(["seed"]));
+        agent.shutdown().await;
+    }
+
     /// A component's linear memory is bounded by the store's limiter: the echo component's libc
     /// init needs more than 64 KiB, so under that cap its instantiation is refused (the limiter
     /// answers `memory.grow` — and the initial allocation — with no), and under the default cap it

@@ -132,6 +132,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call with `IncompatibleNodeError`: it is never read as *no checkpoint* or as an absent session.
 - **A2A says why a provider did not take a call's own mandate**: `data.cause` (`revoked`, `barred` …) beside `data.reason`, as `/mcp` does.
 - **A2A `tasks/cancel` says by a reason that a cancel does not stand**: `-32603` with `data.reason` `cancel_not_standing`.
+- **Each release publishes `seeds-lookup.wasm`**, the sample component that the first example installs. It is unsigned on
+  purpose: its reader compares it with its line in `SHA256SUMS`, reads its source and the
+  dependencies in its lock file, and signs it with a key of their own. It is attested as the tarballs are. CI builds it
+  from its source on every change, and the release does so again on its tag, and both compare the bytes.
 - **`mycelium dev consent revoke`** (#1167): a person with a consent key ends a grant at the terminal, in the steps of `approve`; what is
   revoked is shown before it is signed. New: `GET /gateway/grants/issued/{request}` (`grant:read`), which serves the grant.
   `dev_consent::serve` takes `Asked::Requests { ttl_secs }` where it took `ttl_secs`.
