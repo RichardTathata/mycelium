@@ -7191,7 +7191,7 @@ async fn a_group_signal_from_another_node_that_is_refused_is_in_the_trace() {
         }
     }).await.expect("the refusal is recorded");
     assert_eq!((recorded.reason.as_str(), recorded.target.as_deref()), ("scope_not_admitted", Some("grid/charge")));
-    assert!(recorded.inputs.iter().any(|i| i.value == "Group(batteries)"), "{recorded:?}");
+    assert_eq!(recorded.inputs.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["Group(batteries)"], "the scope, and no fill: nobody read one");
     crate::rules::assert_catalogued_revisions(&[recorded], &["signal.admission"]);
     a.shutdown().await;
     b.shutdown().await;

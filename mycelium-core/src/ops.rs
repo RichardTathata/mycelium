@@ -40,7 +40,7 @@ fn deliver_locally(
         // `signal.admission`, refusals only (plan I7): the admitted path is the hot path and records
         // nothing; a refusal is rare and is what a reader asks about.
         if let Some(s) = sink {
-            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Refusal, "scope_not_admitted", combined_fill));
+            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Refusal, "scope_not_admitted", Some(combined_fill)));
         }
         return false;
     }
@@ -65,7 +65,7 @@ fn deliver_locally(
     } else {
         signal_handlers.count_drop(&signal.kind, crate::signal::SignalDropDoor::ShedLocal);
         if let Some(s) = sink {
-            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
+            let _ = s.record(admission_record(&signal.kind, format!("{:?}", signal.scope), crate::decision::OutcomeKind::Deferral, "shed_under_load", Some(combined_fill)));
         }
     }
     admit
@@ -147,14 +147,17 @@ pub(crate) fn gossip_evidence(ctx: &CoreCtx, update: crate::framing::GossipUpdat
 
 /// A `signal.admission` record from the values `deliver_locally` already had — the fill it was handed
 /// (sampled by the caller) and the signal's kind and scope; no clock, no draw of its own.
-fn admission_record(kind: &str, scope: String, outcome: crate::decision::OutcomeKind, reason: &str, combined_fill: f32) -> crate::decision::DecisionRecord {
+fn admission_record(kind: &str, scope: String, outcome: crate::decision::OutcomeKind, reason: &str, combined_fill: Option<f32>) -> crate::decision::DecisionRecord {
     use crate::decision::{DecisionRecord, InputSnapshot, Provenance};
-    DecisionRecord::new("signal.admission", 1, "signal", outcome, reason)
+    let rec = DecisionRecord::new("signal.admission", 1, "signal", outcome, reason)
         .target(kind)
         .input(InputSnapshot::new("the signal's scope", scope, Provenance::Supplied))
-        .input(InputSnapshot::new("combined fill (handlers, shards)", format!("{combined_fill:.2}"), Provenance::Sampled))
         .no_parent()
-        .no_effect()
+        .no_effect();
+    match combined_fill {
+        Some(fill) => rec.input(InputSnapshot::new("combined fill (handlers, shards)", format!("{fill:.2}"), Provenance::Sampled)),
+        None => rec,
+    }
 }
 
 /// `signal.admission` for a signal that **arrived** and is not delivered here: it is for a group this node is not in
@@ -183,7 +186,7 @@ pub(crate) fn note_not_delivered(ctx: &CoreCtx, kind: &str, scope: &SignalScope,
     };
     let key = RepeatKey { rule: "signal.admission", reason, target: kind, about };
     let _ = sink.record_repeating(key, crate::sim_seam::mono_now_ns(), || {
-        admission_record(cut(kind), cut(about).to_string(), outcome, reason, shed_at.unwrap_or(0.0))
+        admission_record(cut(kind), cut(about).to_string(), outcome, reason, shed_at)
     });
 }
 

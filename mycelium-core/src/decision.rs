@@ -58,6 +58,8 @@ pub const INPUT_OVERHEAD_BYTES: usize = 32;
 
 /// How long one record stands for the decisions like it ([`DecisionSink::record_repeating`]).
 pub const REPEAT_WINDOW_NS: u64 = 60_000_000_000;
+/// How soon a kind of repeating decision is tried again when the sink could not keep its record.
+const REPEAT_RETRY_NS: u64 = 1_000_000_000;
 /// How many kinds of repeating decision a sink tells apart at once.
 pub const REPEAT_KEYS: usize = 64;
 /// How much of a stranger's text a repeating record keeps of its target, and of what it is about.
@@ -81,22 +83,37 @@ pub struct RepeatKey<'a> {
     pub about: &'a str,
 }
 
-/// A record, and how many decisions like it followed without one of their own ([`DecisionSink::repeats`]).
+/// How many decisions of one kind followed its last record without one of their own ([`DecisionSink::repeats`]).
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Repeats {
-    /// The `seq` of the record that stands for them.
-    pub seq: u64,
+    /// The `seq` of the record that stands for them; `None` where the sink had no room for one.
+    pub seq: Option<u64>,
     pub rule: &'static str,
     pub reason: &'static str,
     pub target: String,
     pub about: String,
     pub followed: u64,
-    #[serde(skip)]
-    until_ns: u64,
 }
 
-impl Repeats {
+/// One kind of repeating decision (lock-order row 104).
+struct RepeatKind {
+    rule: &'static str,
+    reason: &'static str,
+    target: String,
+    about: String,
+    count: Arc<RepeatCount>,
+}
+
+/// Shared with the one who makes the kind's record, who ends it without taking the lock again.
+struct RepeatCount {
+    /// The record's `seq`, 0 while there is none.
+    seq: AtomicU64,
+    followed: AtomicU64,
+    until_ns: AtomicU64,
+}
+
+impl RepeatKind {
     fn is_like(&self, key: &RepeatKey<'_>) -> bool {
         self.rule == key.rule && self.reason == key.reason && self.target == key.target && self.about == key.about
     }
@@ -335,10 +352,13 @@ pub struct SinkStats {
     pub dropped_bytes: u64,
     pub dropped_contended: u64,
     pub dropped_oversized: u64,
-    /// Repeating decisions counted on the record of one like them: not missing, and not in [`DecisionSink::dropped`].
+    /// Repeating decisions counted with one like them ([`DecisionSink::repeats`]). Neither these nor the next two are in
+    /// [`DecisionSink::dropped`]: whoever can cause them would else decide how much the trace seems to lack.
     pub repeated: u64,
     /// Repeating decisions of a kind there was no room to tell apart.
-    pub dropped_repeat_no_room: u64,
+    pub repeat_no_room: u64,
+    /// Repeating decisions that were not counted with their kind, since another thread was counting.
+    pub repeat_contended: u64,
     /// Input values cut to the bound, across all kept records.
     pub inputs_truncated: u64,
     /// Records currently held.
@@ -346,14 +366,9 @@ pub struct SinkStats {
     pub held_bytes: usize,
 }
 
-#[derive(Default)]
 struct Ring {
     records: VecDeque<DecisionRecord>,
     bytes: usize,
-    /// The repeating decisions told apart now, at most [`REPEAT_KEYS`]. Outlives a `drain`, as the count does.
-    repeats: Vec<Repeats>,
-    /// How many of `records` are of repeating decisions.
-    repeating_held: usize,
 }
 
 /// A bounded, nonblocking store of decision records (lock-order row 53). One per node, or one per
@@ -361,6 +376,12 @@ struct Ring {
 pub struct DecisionSink {
     cfg: SinkConfig,
     ring: Mutex<Ring>,
+    /// The kinds of repeating decision told apart now, at most [`REPEAT_KEYS`]; they outlive a `drain`. A lock of its own
+    /// (lock-order row 104): the ring's is taken only where a record is due, or others could make [`record`](Self::record)
+    /// lose decisions by repeating theirs.
+    repeats: Mutex<Vec<RepeatKind>>,
+    /// How many of the ring's records are of repeating decisions, and of those being made.
+    repeating_held: AtomicU64,
     seq: AtomicU64,
     recorded: AtomicU64,
     dropped_full: AtomicU64,
@@ -368,7 +389,8 @@ pub struct DecisionSink {
     dropped_contended: AtomicU64,
     dropped_oversized: AtomicU64,
     repeated: AtomicU64,
-    dropped_repeat_no_room: AtomicU64,
+    repeat_no_room: AtomicU64,
+    repeat_contended: AtomicU64,
     inputs_truncated: AtomicU64,
     /// A copy of every record kept, for one reader per [`TapSlot`] that must never take the ring's lock
     /// (adopter-surface Y4: the span collector's channel, and the gateway's by-hash record index's [`TapRing`]).
@@ -459,8 +481,6 @@ pub struct DropCounts {
     pub bytes: u64,
     pub contended: u64,
     pub oversized: u64,
-    /// Repeating decisions of a kind there was no room to tell apart.
-    pub repeat_no_room: u64,
 }
 
 impl DropCounts {
@@ -471,11 +491,10 @@ impl DropCounts {
             bytes: self.bytes.saturating_sub(earlier.bytes),
             contended: self.contended.saturating_sub(earlier.contended),
             oversized: self.oversized.saturating_sub(earlier.oversized),
-            repeat_no_room: self.repeat_no_room.saturating_sub(earlier.repeat_no_room),
         }
     }
     pub fn total(&self) -> u64 {
-        self.full + self.bytes + self.contended + self.oversized + self.repeat_no_room
+        self.full + self.bytes + self.contended + self.oversized
     }
 }
 
@@ -505,7 +524,9 @@ impl DecisionSink {
     pub fn new(cfg: SinkConfig) -> Self {
         DecisionSink {
             cfg,
-            ring: Mutex::new(Ring::default()),
+            ring: Mutex::new(Ring { records: VecDeque::new(), bytes: 0 }),
+            repeats: Mutex::new(Vec::new()),
+            repeating_held: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             recorded: AtomicU64::new(0),
             dropped_full: AtomicU64::new(0),
@@ -513,7 +534,8 @@ impl DecisionSink {
             dropped_contended: AtomicU64::new(0),
             dropped_oversized: AtomicU64::new(0),
             repeated: AtomicU64::new(0),
-            dropped_repeat_no_room: AtomicU64::new(0),
+            repeat_no_room: AtomicU64::new(0),
+            repeat_contended: AtomicU64::new(0),
             inputs_truncated: AtomicU64::new(0),
             tap: RwLock::new(Taps::default()),
             tap_dropped: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -526,55 +548,97 @@ impl DecisionSink {
     /// decision point hands over what it has and the sink keeps it affordable. Returns the sequence
     /// number the record was kept under, which a later record may cite as its parent.
     pub fn record(&self, rec: DecisionRecord) -> Result<u64, Dropped> {
-        self.keep(rec, None)
+        self.keep(rec).inspect_err(|why| {
+            let counter = match why {
+                Dropped::Full => &self.dropped_full,
+                Dropped::Bytes => &self.dropped_bytes,
+                Dropped::Oversized => &self.dropped_oversized,
+                _ => &self.dropped_contended,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        })
     }
 
     /// [`record`](Self::record), for a decision that others can cause as often as they like: **one record for each
     /// `key` in [`REPEAT_WINDOW_NS`]**, and a count of those that followed it ([`repeats`](Self::repeats)). `build` runs
     /// only where a record is made; the first of a new window says how many the last one stood for.
     ///
-    /// Nobody can fill the trace with them. At most [`REPEAT_KEYS`] are told apart at once, and at most a sixteenth of
-    /// `max_records` are held until the next [`drain`](Self::drain); what finds no room is counted
-    /// (`dropped_repeat_no_room`). `now_ns` is the caller's monotonic clock: this module reads none.
+    /// Nobody can fill the trace with them, or keep other decisions out of it. At most [`REPEAT_KEYS`] kinds are told apart
+    /// at once, and at most a sixteenth of `max_records` are held until the next [`drain`](Self::drain); after that a known
+    /// kind is still counted, and a new one only in `repeat_no_room`. The ring's lock is taken only where a record is due.
+    /// One that the ring could not keep is counted with its kind, and tried again a second later.
+    /// `now_ns` is the caller's monotonic clock: this module reads none.
     pub fn record_repeating(&self, key: RepeatKey<'_>, now_ns: u64, build: impl FnOnce() -> DecisionRecord) -> Result<u64, Dropped> {
-        let key = RepeatKey { target: cut(key.target), about: cut(key.about), ..key };
-        let before = {
-            let Ok(mut ring) = self.ring.try_lock() else {
-                self.dropped_contended.fetch_add(1, Ordering::Relaxed);
-                return Err(Dropped::Contended);
-            };
-            self.repeats_or_no_room(&mut ring, &key, now_ns)?
-        };
+        let (count, before) = self.repeat_due(RepeatKey { target: cut(key.target), about: cut(key.about), ..key }, now_ns)?;
         let mut rec = build();
         if before > 0 {
             rec = rec.input(InputSnapshot::new("decisions like this one that the last record stood for", before.to_string(), Provenance::Local));
         }
-        self.keep(rec, Some((key, now_ns)))
+        match self.keep(rec) {
+            Ok(seq) => {
+                count.seq.store(seq, Ordering::Relaxed);
+                Ok(seq)
+            }
+            Err(why) => {
+                count.followed.fetch_add(before + 1, Ordering::Relaxed);
+                count.until_ns.store(now_ns.saturating_add(REPEAT_RETRY_NS), Ordering::Relaxed);
+                self.repeated.fetch_add(1, Ordering::Relaxed);
+                // A drain in between has set it to 0 already.
+                let _ = self.repeating_held.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                Err(why)
+            }
+        }
     }
 
-    /// `Ok` with what the key's last window counted if a record is due; else the decision is counted here.
-    fn repeats_or_no_room(&self, ring: &mut Ring, key: &RepeatKey<'_>, now_ns: u64) -> Result<u64, Dropped> {
-        if let Some(r) = ring.repeats.iter_mut().find(|r| r.is_like(key) && now_ns < r.until_ns) {
-            r.followed += 1;
-            self.repeated.fetch_add(1, Ordering::Relaxed);
-            return Err(Dropped::Repeated);
+    /// The count of the key's kind, and what its last record stood for, if a record is due; the window is the caller's from
+    /// then on. Else the decision is counted here.
+    fn repeat_due(&self, key: RepeatKey<'_>, now_ns: u64) -> Result<(Arc<RepeatCount>, u64), Dropped> {
+        let Ok(mut kinds) = self.repeats.try_lock() else {
+            self.repeat_contended.fetch_add(1, Ordering::Relaxed);
+            return Err(Dropped::Contended);
+        };
+        let may_keep = self.repeating_held.load(Ordering::Relaxed) < (self.cfg.max_records as u64 / 16).max(1);
+        let ended = |k: &RepeatKind| now_ns >= k.count.until_ns.load(Ordering::Relaxed);
+        let window_end = now_ns.saturating_add(REPEAT_WINDOW_NS);
+        if let Some(k) = kinds.iter().find(|k| k.is_like(&key)) {
+            if !may_keep || !ended(k) {
+                k.count.followed.fetch_add(1, Ordering::Relaxed);
+                self.repeated.fetch_add(1, Ordering::Relaxed);
+                return Err(Dropped::Repeated);
+            }
+            self.repeating_held.fetch_add(1, Ordering::Relaxed);
+            k.count.until_ns.store(window_end, Ordering::Relaxed);
+            return Ok((Arc::clone(&k.count), k.count.followed.swap(0, Ordering::Relaxed)));
         }
-        let known = ring.repeats.iter().find(|r| r.is_like(key)).map(|r| r.followed);
-        let room = known.is_some() || ring.repeats.len() < REPEAT_KEYS || ring.repeats.iter().any(|r| now_ns >= r.until_ns);
-        if !room || ring.repeating_held >= (self.cfg.max_records / 16).max(1) {
-            self.dropped_repeat_no_room.fetch_add(1, Ordering::Relaxed);
+        // A new kind takes a free place, or that of one whose window has ended: its count stays in `repeated` alone.
+        let over = kinds.iter().position(ended);
+        if !may_keep || (kinds.len() >= REPEAT_KEYS && over.is_none()) {
+            self.repeat_no_room.fetch_add(1, Ordering::Relaxed);
             return Err(Dropped::NoRoomToRepeat);
         }
-        Ok(known.unwrap_or(0))
+        if kinds.len() >= REPEAT_KEYS && let Some(i) = over {
+            kinds.swap_remove(i);
+        }
+        self.repeating_held.fetch_add(1, Ordering::Relaxed);
+        let count = Arc::new(RepeatCount { seq: AtomicU64::new(0), followed: AtomicU64::new(0), until_ns: AtomicU64::new(window_end) });
+        kinds.push(RepeatKind {
+            rule: key.rule, reason: key.reason, target: key.target.to_string(), about: key.about.to_string(), count: Arc::clone(&count),
+        });
+        Ok((count, 0))
     }
 
-    /// The records that stand for more than themselves, and for how many: of each key the last one.
+    /// The kinds of repeating decision that have been counted since their last record.
     pub fn repeats(&self) -> Vec<Repeats> {
-        let ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
-        ring.repeats.iter().filter(|r| r.followed > 0).cloned().collect()
+        let kinds = self.repeats.lock().unwrap_or_else(|p| p.into_inner());
+        kinds.iter().map(|k| Repeats {
+            seq: Some(k.count.seq.load(Ordering::Relaxed)).filter(|seq| *seq > 0),
+            rule: k.rule, reason: k.reason, target: k.target.clone(), about: k.about.clone(),
+            followed: k.count.followed.load(Ordering::Relaxed),
+        }).filter(|r| r.followed > 0).collect()
     }
 
-    fn keep(&self, mut rec: DecisionRecord, repeating: Option<(RepeatKey<'_>, u64)>) -> Result<u64, Dropped> {
+    /// Keeps the record, or says why not; the caller counts that.
+    fn keep(&self, mut rec: DecisionRecord) -> Result<u64, Dropped> {
         let mut cut = 0u64;
         for i in &mut rec.inputs {
             if i.value.len() > self.cfg.max_input_bytes {
@@ -601,44 +665,21 @@ impl DecisionSink {
         };
         let mut copies = [collector.as_ref().map(|_| rec.clone()), index.as_ref().map(|_| rec.clone())];
         if size > self.cfg.max_bytes {
-            self.dropped_oversized.fetch_add(1, Ordering::Relaxed);
             return Err(Dropped::Oversized);
         }
         let Ok(mut ring) = self.ring.try_lock() else {
-            self.dropped_contended.fetch_add(1, Ordering::Relaxed);
             return Err(Dropped::Contended);
         };
-        // Asked again under the one lock that keeps it: another thread may have kept one like it since.
-        if let Some((key, now_ns)) = &repeating {
-            self.repeats_or_no_room(&mut ring, key, *now_ns)?;
-        }
         if ring.records.len() >= self.cfg.max_records {
-            self.dropped_full.fetch_add(1, Ordering::Relaxed);
             return Err(Dropped::Full);
         }
         if ring.bytes + size > self.cfg.max_bytes {
-            self.dropped_bytes.fetch_add(1, Ordering::Relaxed);
             return Err(Dropped::Bytes);
         }
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         rec.seq = seq;
         ring.bytes += size;
         ring.records.push_back(rec);
-        if let Some((key, now_ns)) = repeating {
-            ring.repeating_held += 1;
-            // The key's own last entry goes, or else, where there is no room, the one whose window ended first.
-            if let Some(i) = ring.repeats.iter().position(|r| r.is_like(&key)) {
-                ring.repeats.swap_remove(i);
-            } else if ring.repeats.len() >= REPEAT_KEYS
-                && let Some(i) = (0..ring.repeats.len()).min_by_key(|i| ring.repeats[*i].until_ns)
-            {
-                ring.repeats.swap_remove(i);
-            }
-            ring.repeats.push(Repeats {
-                seq, rule: key.rule, reason: key.reason, target: key.target.to_string(), about: key.about.to_string(),
-                followed: 0, until_ns: now_ns.saturating_add(REPEAT_WINDOW_NS),
-            });
-        }
         drop(ring);
         self.recorded.fetch_add(1, Ordering::Relaxed);
         self.inputs_truncated.fetch_add(cut, Ordering::Relaxed);
@@ -671,7 +712,7 @@ impl DecisionSink {
     pub fn drain(&self) -> Vec<DecisionRecord> {
         let mut ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
         ring.bytes = 0;
-        ring.repeating_held = 0;
+        self.repeating_held.store(0, Ordering::Relaxed);
         ring.records.drain(..).collect()
     }
 
@@ -720,7 +761,7 @@ impl DecisionSink {
         let ring = Arc::new(TapRing {
             max_records: max_records.clamp(1, MAX_TAP_CAPACITY),
             max_bytes: max_bytes.max(1),
-            inner: Mutex::new(Ring::default()),
+            inner: Mutex::new(Ring { records: VecDeque::new(), bytes: 0 }),
             evicted: AtomicU64::new(0),
         });
         taps.index = Some(Arc::downgrade(&ring));
@@ -752,7 +793,6 @@ impl DecisionSink {
             bytes: self.dropped_bytes.load(Ordering::Relaxed),
             contended: self.dropped_contended.load(Ordering::Relaxed),
             oversized: self.dropped_oversized.load(Ordering::Relaxed),
-            repeat_no_room: self.dropped_repeat_no_room.load(Ordering::Relaxed),
         }
     }
 
@@ -768,7 +808,8 @@ impl DecisionSink {
             dropped_contended: self.dropped_contended.load(Ordering::Relaxed),
             dropped_oversized: self.dropped_oversized.load(Ordering::Relaxed),
             repeated: self.repeated.load(Ordering::Relaxed),
-            dropped_repeat_no_room: self.dropped_repeat_no_room.load(Ordering::Relaxed),
+            repeat_no_room: self.repeat_no_room.load(Ordering::Relaxed),
+            repeat_contended: self.repeat_contended.load(Ordering::Relaxed),
             inputs_truncated: self.inputs_truncated.load(Ordering::Relaxed),
             held,
             held_bytes,
@@ -787,10 +828,10 @@ impl DecisionSink {
         serde_json::to_string_pretty(&WithRepeats { stats: self.stats(), repeats: self.repeats() }).unwrap_or_else(|_| "{}".into())
     }
 
-    /// Every record dropped, whatever the reason.
+    /// Every record dropped, whatever the reason; repeating decisions are counted on their own ([`SinkStats::repeated`]).
     pub fn dropped(&self) -> u64 {
         let s = self.stats();
-        s.dropped_full + s.dropped_bytes + s.dropped_contended + s.dropped_oversized + s.dropped_repeat_no_room
+        s.dropped_full + s.dropped_bytes + s.dropped_contended + s.dropped_oversized
     }
 
     /// The held records as one JSON record per line, the shape [`DECISION_ATTACHMENT`] carries; the
@@ -1138,7 +1179,7 @@ mod tests {
         let held = s.snapshot();
         assert_eq!(held.iter().map(|r| r.reason.as_str()).collect::<Vec<_>>(), ["older", "first"]);
         let repeats = s.repeats();
-        assert_eq!((repeats.len(), repeats[0].seq, repeats[0].followed), (1, first, 9_999));
+        assert_eq!((repeats.len(), repeats[0].seq, repeats[0].followed), (1, Some(first), 9_999));
         assert_eq!((s.stats().repeated, s.dropped()), (9_999, 0), "counted, and nothing is missing");
         assert!(s.stats_json().contains("\"followed\": 9999"), "{}", s.stats_json());
 
@@ -1153,6 +1194,54 @@ mod tests {
         s.record_repeating(like("work", "Group(x)"), 5 + REPEAT_WINDOW_NS, || rec("another kind")).unwrap();
     }
 
+    /// Repeating decisions must not make the sink lose others: counting one takes no lock that `record` needs, and `record` none
+    /// that counting does.
+    #[test]
+    fn counting_a_repeating_decision_and_keeping_another_share_no_lock() {
+        let s = DecisionSink::default();
+        s.record_repeating(like("task", "Group(x)"), 0, || rec("first")).unwrap();
+        {
+            let _ring = s.ring.lock().unwrap();
+            assert_eq!(s.record_repeating(like("task", "Group(x)"), 1, || unreachable!()), Err(Dropped::Repeated), "counted beside a busy ring");
+            // One that is due and finds the ring busy is counted with its kind, and waits a second.
+            assert_eq!(s.record_repeating(like("work", "Group(x)"), 1, || rec("due")), Err(Dropped::Contended));
+            assert_eq!(s.record_repeating(like("work", "Group(x)"), 2, || unreachable!()), Err(Dropped::Repeated));
+        }
+        {
+            let _repeats = s.repeats.lock().unwrap();
+            s.record(rec("a governor's decision")).expect("kept beside a busy count");
+            assert_eq!(s.record_repeating(like("task", "Group(x)"), 2, || unreachable!()), Err(Dropped::Contended));
+        }
+        assert_eq!((s.stats().repeat_contended, s.dropped()), (1, 0), "no decision is missing");
+        s.record_repeating(like("work", "Group(x)"), 1 + REPEAT_RETRY_NS, || rec("due")).expect("tried again");
+        assert!(s.snapshot().last().unwrap().inputs.iter().any(|i| i.value == "2"), "and it says what it stands for");
+    }
+
+    /// Neither bound ends in silence: a kind that goes on for hours in a trace nobody drains is still counted, and a full trace
+    /// builds no record for each.
+    #[test]
+    fn a_repeating_decision_is_counted_where_no_record_finds_room() {
+        let s = DecisionSink::default();
+        for n in 0..4_000u64 {
+            let _ = s.record_repeating(like("task", "Group(x)"), n * REPEAT_WINDOW_NS / 10, || rec("steady"));
+        }
+        let (stats, repeats) = (s.stats(), s.repeats());
+        assert_eq!((stats.recorded, stats.repeated, stats.repeat_no_room), (256, 4_000 - 256, 0));
+        assert_eq!((repeats[0].seq, repeats[0].followed), (Some(256), 4_000 - 256 * 10 + 9), "on its last record");
+
+        let s = DecisionSink::new(SinkConfig { max_records: 32, ..SinkConfig::default() });
+        while s.record(rec("other")).is_ok() {}
+        let (before, mut built) = (s.dropped(), 0);
+        for n in 0..10_000u64 {
+            let _ = s.record_repeating(like("task", "Group(x)"), n, || { built += 1; rec("x") });
+        }
+        assert_eq!((built, s.dropped()), (1, before), "one try, and the trace does not seem to lack more");
+        assert_eq!((s.repeats()[0].seq, s.repeats()[0].followed), (None, 10_000));
+        s.drain();
+        s.record_repeating(like("task", "Group(x)"), 2 * REPEAT_RETRY_NS, || rec("x")).expect("there is room again");
+        assert!(s.snapshot()[0].inputs.iter().any(|i| i.value == "10000"));
+    }
+
     /// Whoever invents a new kind each time gets a bounded number of records, in one window and over many, and the decisions
     /// that matter still find room.
     #[test]
@@ -1163,7 +1252,7 @@ mod tests {
         for n in 0..10_000u64 {
             kept += u64::from(s.record_repeating(like(&format!("{n}-{long}"), "Group(x)"), n, || rec("new kind")).is_ok());
         }
-        assert_eq!((kept, s.stats().dropped_repeat_no_room), (REPEAT_KEYS as u64, 10_000 - REPEAT_KEYS as u64));
+        assert_eq!((kept, s.stats().repeat_no_room), (REPEAT_KEYS as u64, 10_000 - REPEAT_KEYS as u64));
         for window in 1..200u64 {
             for n in 0..REPEAT_KEYS {
                 let _ = s.record_repeating(like(&format!("{window}-{n}"), "Group(x)"), window * (REPEAT_WINDOW_NS + 10_000), || rec("new kind"));

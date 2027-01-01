@@ -13827,8 +13827,8 @@ The trace of `signal.admission` held only signals that a node sent itself. One t
 nothing, so a node that ignored a peer said nothing about it. Now it is recorded: one record for each kind and scope a minute, and a count of those
 that followed (`DecisionSink::repeats`, and in `stats_json`).
 
-**What you do.** Nothing, unless your code writes out a `SinkStats` or a `DropCounts` field by field: `SinkStats` has `repeated` and
-`dropped_repeat_no_room`, `DropCounts` has `repeat_no_room`.
+**What you do.** Nothing, unless your code writes out a `SinkStats` field by field: it has `repeated`, `repeat_no_room` and `repeat_contended`.
+They are not part of `DecisionSink::dropped`.
 
 **Will the compiler tell me?** Yes, for such a literal.
 
