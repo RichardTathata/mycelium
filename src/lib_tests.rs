@@ -26293,11 +26293,13 @@ async fn the_records_not_offered_are_named_by_range() {
     node.again(false).await;
     let restarted = ranges(log.take());
     node.seal(1);
-    node.offered_are(2).await;
-    let offered = node.offered();
+    node.offered_are(3).await;
+    let offered: Vec<_> = node.got.lock().unwrap().iter().map(|r| (r.record.seq, r.record.target.clone())).collect();
     node.down().await;
     assert_eq!((swapped, restarted), (vec!["from=1 to=4".to_string()], vec!["from=1 to=500".to_string()]));
-    assert_eq!(offered, [0, 501]);
+    // The append that failed left a part of a frame behind, which the start cut off and told: a record of its own, before the next one sealed.
+    let cut = format!("{}audit/head", crate::agent::audit::JOURNAL_CUT_TARGET);
+    assert_eq!(offered, [(0, "t".to_string()), (501, cut), (502, "t".to_string())]);
     assert!(while_down <= 2, "{while_down} warnings for 500 records");
 }
 
