@@ -134,12 +134,7 @@ async fn first_call(from: &Arc<GossipAgent>, to: &Arc<GossipAgent>, given: &Give
         }
         return Ok(took.as_millis());
     };
-    // Late is not lost: a machine that stands still brings a request after the caller's limit.
-    until(Duration::from_secs(150), || ran().is_some()).await;
-    if ran().is_some_and(|after| after > FIRST_CALL / 2) {
-        println!("SLOW {what}: {e:?} after {took:?}; the handler was given it at {:?}; before: {before}; after: {after}", ran());
-        return Ok(took.as_millis());
-    }
+    until(Duration::from_secs(12), || ran().is_some()).await;
     Err(format!("{what}: {e:?} after {took:?}; the handler was given it at {:?}; before: {before}; at the timeout: {after}; at the end: {}", ran(), state()))
 }
 
