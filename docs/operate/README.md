@@ -16,7 +16,7 @@ flowchart TB
 | You want to | Read | See it |
 |---|---|---|
 | Understand what runs, and what does not | [How a fleet runs](how-a-fleet-runs.md) | [`observed_fleet`](../../examples/observed_fleet.rs) |
-| Check a node before it starts | [Get and start a node](get-and-start-a-node.md#ask-before-you-start), [before go-live](../operations/production-readiness.md) | [The first hour](../guide/tutorials/07-the-first-hour.md) |
+| Check a node before it starts | [Get and start a node](get-and-start-a-node.md#ask-before-you-start), [before go-live](../operations/production-readiness.md) | [The first hour](../develop/first-hour.md) |
 | Bring a fleet up | [Get and start a node](get-and-start-a-node.md), [deployment](../operations/deployment.md) |
 | Choose first contacts, and grow | [Membership and topology](membership-and-topology.md) | [`hello_mesh`](../../examples/hello_mesh.rs) |
 | Bring it up in the cloud | [On Kubernetes and in the cloud](get-and-start-a-node.md#on-kubernetes-and-in-the-cloud) | [Kubernetes](../../deploy/kubernetes/README.md), [Terraform](../../deploy/terraform/README.md) |

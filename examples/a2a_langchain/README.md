@@ -71,7 +71,7 @@ The A2A (Agent-to-Agent) protocol lets any framework discover what an agent
 cluster can do via a standard HTTP endpoint, then call skills via a task
 endpoint (`/a2a`). Mycelium implements both sides when built with
 `--features a2a` — the full concept is in the
-[A2A interop guide](../../docs/guide/08-a2a-interop.md), and the mechanism is
+[A2A interop guide](../../docs/develop/tools-and-agents.md), and the mechanism is
 the Axum route table in
 [`src/agent/a2a.rs`](../../src/agent/a2a.rs) (`/.well-known/agent.json` →
 `agent_card_handler`, `/a2a` → the task handler).

@@ -43,7 +43,7 @@ An SDK agent hosts nothing, so the four hosting sections are a stem's. A `[[sche
 at all: it runs while something supplies its work — the application that embeds the node, with
 `GossipAgent::run_schedule`, or an SDK agent, which sends the section on `GET /gateway/schedules/run` and receives its
 runs while the stream is open (adopter-surface Y12; [feature page](../features/recurring-work.md)). The route's guide is
-[guide 10](../guide/10-language-bridges.md). The `mycelium` node binary does not read the unit file; an
+[use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md). The `mycelium` node binary does not read the unit file; an
 application that embeds the library can run the `[[capability]]` probe loop with
 `run_capability_probes`.
 

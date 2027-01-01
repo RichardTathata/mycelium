@@ -131,7 +131,7 @@ don't want that dependency.
   [agree where only one answer may stand](../develop/agreeing.md)).
 
 More failure modes: [14-patterns-and-pitfalls.md](14-patterns-and-pitfalls.md) and
-[error-handling.md](error-handling.md).
+[errors, tests and habits](../develop/building-on-it.md).
 
 ---
 
@@ -172,7 +172,7 @@ the how-to: [agree where only one answer may stand](../develop/agreeing.md#fix-w
 - **Pre-push gate:** `make check` (clippy across the CI feature matrix, ~3 min);
   `make check-full` adds the test suites.
 - **Run a mesh:** README [Run](../../README.md#run) section.
-- **Task recipes** ("how do I do X?"): [cookbook.md](cookbook.md).
+- **Task recipes** ("how do I do X?"): [errors, tests and habits](../develop/building-on-it.md).
 
 ---
 

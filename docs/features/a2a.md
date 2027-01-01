@@ -121,9 +121,18 @@ is a manual run with a real model.
 - **Evidence:** the ledger row
   [an unmodified A2A client reaches a node's skills](../operations/what-is-proven.md#unmodified-a2a-client-reaches-node-s).
 
+### What a message becomes
+
+A message can still name a skill, in `metadata.skillId` (the message's or the request's); without a default,
+one that names none is refused `-32602`. The first part is the skill's input — its text, or its `data`
+re-serialised as compact JSON (keys in sorted order; an integer beyond 64 bits, or a decimal, goes through an `f64`
+and may be rounded — send exact values as text). A mandate's possession proof digests `{"text": <that input>}`, so a holder sending a `data` part
+signs over the re-serialised form. A mandate and an operation id go in the request's `metadata._meta`. Each message is its own task, complete
+when the send returns: a message naming a `taskId` is refused `-32004`.
+
 ## Go deeper
 
-- **Guide:** [08, A2A interop](../guide/08-a2a-interop.md);
+- **Guide:** [give agents tools, and let agents call each other](../develop/tools-and-agents.md);
   [20 § The other door](../guide/20-authorising-actions.md#the-other-door-and-why-it-is-the-one-that-matters).
 - **Runbook:** [production readiness](../operations/production-readiness.md), where `/a2a`'s exposure is stated.
 - **Design:** no design record; row N of the [post-360 plan](../plans/post-360-hardening.md) is the record of the

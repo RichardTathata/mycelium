@@ -19,7 +19,7 @@ tutorial 2's stem comparison needs Docker.
 | [4 · Authority at every boundary](04-authority-boundaries.md) | Does a gateway permit authorise the final effect? | Provider admission, revocation, destination refusal |
 | [5 · Replay a bundle](05-replay-a-decision.md) | What must be recorded for reproduction? | A replay bundle and a controlled divergence (the decision trace and `mycelium explain` are guide 19 § reading what a node decided) |
 | [6 · Declared versus observed](06-declared-versus-observed.md) | Does a live snapshot match the design? | Schema validation, explicit identity mapping, missing providers |
-| [7 · The first hour](07-the-first-hour.md) | How far does a machine with no toolchain get in an hour? | The published node, a Python scaffold, a refused call, a grant across a restart, a lost acknowledgement recovered, `doctor` — the `one-hour` job's own commands, diffed by a test |
+| [the first hour, without a toolchain](../../develop/first-hour.md) | How far does a machine with no toolchain get in an hour? | The published node, a Python scaffold, a refused call, a grant across a restart, a lost acknowledgement recovered, `doctor` — the `one-hour` job's own commands, diffed by a test |
 
 **Keep four distinctions visible.** Bootstrap addresses introduce peers; discovery
 finds providers. A declaration expresses intent; observation reports a node's view.

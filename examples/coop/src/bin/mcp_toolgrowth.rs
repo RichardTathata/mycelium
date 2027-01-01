@@ -122,11 +122,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }).await?;
     // CONTRAST — activation: `ping` was compiled into this binary; registering it just turns
     // existing code on. No new code arrives. (Installation is what happens to the converter.)
+    // ANCHOR: register-tool
     let _ping = host.agent.mcp().register_mcp_tool(
         "ping",
         json!({"name": "ping", "description": "liveness echo (compiled-in)"}),
         |_args| async move { Ok(json!({"pong": true})) },
     );
+    // ANCHOR_END: register-tool
     println!("[tool-host] up — 'ping' ACTIVATED (code was already here); '{TOOL}' not present in any form");
 
     let agent = spawn_depot(DepotOpts {

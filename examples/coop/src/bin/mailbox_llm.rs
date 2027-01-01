@@ -51,6 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router.name, router.gossip_port, router.http_port);
 
     // EchoBackend renders the template and echoes the input — deterministic, CI-safe, no model.
+    // ANCHOR: prompt-skill
     let template = PromptTemplate {
         system: "You are the co-op's food-routing assistant.".into(),
         user_template: "Route this donation to the nearest community kitchen: {{input}}".into(),
@@ -62,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _skill = router.agent.llm()
         .register_prompt_skill("routing", "suggest", template, backend)
         .await?;
+    // ANCHOR_END: prompt-skill
     println!("[{}] registered skill routing/suggest (EchoBackend)", router.name);
 
     // ── depot-triage: the mailbox actor ─────────────────────────────────────────

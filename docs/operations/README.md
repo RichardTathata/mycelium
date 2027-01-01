@@ -4,7 +4,7 @@
 
 Mycelium is an embedded library for agent fleets with no coordinator. Generic nodes install signed capabilities when demand goes unmet and re-heal what they declared when a provider dies. Where you configure an enforcement point, it checks authority before work runs and records what it decided; a recorded run replays.
 These are the DevOps-facing runbooks for deploying and operating such a cluster. The
-developer-side counterpart is the [guide cookbook](../guide/cookbook.md); the
+developer-side counterpart is the [page on errors, tests and habits](../develop/building-on-it.md); the
 vocabulary is in [00 · Concepts](../guide/00-concepts.md); what the project can prove today, and
 what it cannot yet, is [what-is-proven.md](what-is-proven.md).
 

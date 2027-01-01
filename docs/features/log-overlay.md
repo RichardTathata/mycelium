@@ -46,7 +46,7 @@ reasoning log).
   each later batch are in `(hlc, key)` order; an entry that arrives late — a peer's append at the same stamp, or
   one stamped below the last delivered — is delivered when it arrives, so across batches the order is arrival
   order and a stamp can be lower than the one before. `since` is a floor, not a resume token
-  ([language bridges § a dropped stream](../guide/10-language-bridges.md)). The subscription ends when its
+  ([language bridges § a dropped stream](../develop/sdks-and-frameworks.md)). The subscription ends when its
   receiver is dropped, its HTTP client disconnects, or the node shuts down.
 - **A live subscription's memory** is one key suffix per live entry of the stream at or after `since`;
   `compact_log` shrinks it. Nothing caps it.
@@ -72,7 +72,7 @@ reasoning log).
 ## Go deeper
 
 - **Guide:** [agree where only one answer may stand](../develop/agreeing.md) and
-  [10, language bridges](../guide/10-language-bridges.md).
+  [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md).
 - **Design:** no design record; the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md) hold the
   group consumer's contract, and the module doc of
   [`mycelium-core/src/log_cursor.rs`](../../mycelium-core/src/log_cursor.rs) the two cursors.

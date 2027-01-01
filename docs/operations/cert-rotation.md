@@ -162,7 +162,7 @@ call, a grant, a role claim, a published fact or a TLS handshake under it is ref
 |---|---|---|
 | When | whenever a newer key replaces it. The node writes the record itself | when you say so |
 | What it signed before | stays the node's own: its audit records stand, linked by the new key | an audit record stands where a node saw it before that time, or on the node's own word ([audit](audit.md#3-verifying-evidence)); nothing else does |
-| [Knowledge](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) it signed | records dated up to the replacement count; its stream heads count once the application has sent them again | counts once the node has signed it again |
+| [Knowledge](../features/knowledge-layer.md#after-a-rotation-and-after-a-start) it signed | records dated up to the replacement count; its stream heads count once the application has sent them again | counts once the node has signed it again |
 | You give | nothing | **the time**: the last moment the key was certainly safe |
 | `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 

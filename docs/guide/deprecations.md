@@ -2652,7 +2652,7 @@ restart, which a bulk fetch refuses once the old key is revoked).
   holds up to this much per in-flight fetch, and keeps it while the handler runs; while `max_concurrent_bulk_handlers`
   (64) is non-zero that bounds the total, and at `0` (unlimited) nothing does.
 - A `BulkError::Timeout` can now be permanent: a responder that refuses the fetch sends nothing back. Do not retry it
-  blindly; read the responder's `bulk_fetches_refused` and its log (`docs/guide/error-handling.md`).
+  blindly; read the responder's `bulk_fetches_refused` and its log (`docs/develop/building-on-it.md`).
 - Code that matches `BulkError` exhaustively: it is `#[non_exhaustive]`, so a `_` arm already covers
   `PayloadTooLarge`. Code that builds a `GatewayTlsConfig` with an exhaustive struct literal: add
   `bulk_ca_pem_path` or `..Default::default()`. `GossipConfig` gained `max_bulk_payload_bytes` and `SystemStats`
@@ -13527,13 +13527,13 @@ and one key in two fleets, what was signed in the one counted in the other.
   stolen, its owner had no way back for a record a reader held. The new signature now takes the place of one that no longer counts.
 - **A record under a stolen key counts for nothing, whatever its date**
   ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)): [what an honest node does
-  then](23-knowledge.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
+  then](../features/knowledge-layer.md#after-a-key-is-stolen), **its withdrawals and replacements first**. Until then support it had
   withdrawn stays out at readers that held the withdrawal before (`Exclusion::WithdrawnUnderStolenKey`).
 - **A checkpoint a thief moved gives way** to a head under the present key, as `HeadVerdict::ReplacedAfterTheft`, counted. The reader keeps what it
   held, and [tenure rules](21-mandates.md) decide nothing from such a stream until its heads pass that one again.
 - **A key the member replaced counts for what it said until then.** A record dated later is refused as `after_key_ended`. A head and a cohort
   declaration say how things are now and need the present key. After a rotation or a start, send
-  [`own_knowledge_heads()`](23-knowledge.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
+  [`own_knowledge_heads()`](../features/knowledge-layer.md#after-a-rotation-and-after-a-start) again; until then readers refuse the old copies by name.
 - **A node holds the newest head it signed on each stream**, in `{base_path}/{node}/knowledge/own-heads.journal` under `[persistence]`, and signs none that does not
   continue it. After a loss of that file, or an older backup, take the last head from your own records, never from the shared store.
 - **A rights ledger whose last change is in doubt changes nothing more** until it is opened again (`LedgerRefusal::Unsettled`,

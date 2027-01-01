@@ -66,7 +66,7 @@ Within one gossip interval (~5 s) the orchestrator sees two providers for
 ## What it demonstrates
 
 The concept — skills as capabilities and skill-to-skill composition — is
-covered in the guide: [`docs/guide/05-skills.md`](../../docs/guide/05-skills.md).
+covered in the guide: [`docs/develop/tools-and-agents.md`](../../docs/develop/tools-and-agents.md).
 The mechanism lives in the SkillRunner binary
 ([`src/bin/skillrunner/runner.rs`](../../src/bin/skillrunner/runner.rs) —
 `resolve_tools` and the `rpc_call` dispatch).
@@ -212,5 +212,5 @@ For better reliability use `llama3.1:8b` as the orchestrator model.
   and AutoGen agents auto-discover these skills via `/.well-known/agent.json`
 - **MCP tool discovery** — [`examples/chat/`](../chat/README.md): the simpler
   alternative where tools are functions, not LLM agents
-- **Full guide** — [`docs/guide/05-skills.md`](../../docs/guide/05-skills.md)
+- **Full guide** — [`docs/develop/tools-and-agents.md`](../../docs/develop/tools-and-agents.md)
 - **Skill manifest reference** — [`docs/reference/skillrunner.html`](../../docs/reference/skillrunner.html)

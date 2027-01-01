@@ -86,11 +86,13 @@ async fn main() {
     // ── (3) Wedges ① + ②: routed calls with a trace. ──
     let trace = TraceRecorder::new(Arc::clone(&coord), "surplus-run-1").expect("one bounded segment");
     trace.resume("fable-mini", 400, &providers);
+    // ANCHOR: route
     let router = InferenceRouter::new(
         Arc::clone(&coord),
         { let mut router_cfg = RouterConfig::default(); router_cfg.call_timeout = Duration::from_secs(3); router_cfg },
     );
     let q = ModelQuery::new("fable-mini");
+    // ANCHOR_END: route
     let inputs = [
         "match 40kg apples from orchard-7 to pantries",
         "match 12 bread crates from bakery-3 to pantries",

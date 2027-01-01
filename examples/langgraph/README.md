@@ -12,7 +12,7 @@ it across node death (6). The mesh is the durable substrate: checkpoints gossip 
 KV index rows with payloads in the content-addressed blob tier, inference is
 capability-routed with failover, and a run's reasoning is a replayable,
 gossip-replicated trace. Concept: [guide chapter 15 · Reasoning &
-LangGraph](../../docs/guide/15-reasoning-and-langgraph.md). Mechanism: the
+LangGraph](../../docs/develop/sdks-and-frameworks.md). Mechanism: the
 checkpointer [`saver.py`](../../langgraph-checkpoint-mycelium/src/langgraph_checkpoint_mycelium/saver.py),
 the router [`route.rs`](../../mycelium-reason/src/route.rs), the trace
 [`trace.rs`](../../mycelium-reason/src/trace.rs). Design + rationale:
@@ -136,7 +136,7 @@ require_model → mesh blob fetch → `serve_model` bridge → routed resume sea
 **Forthcoming (later PRs):** the rung-6 **Ollama-manual** variant (real GGUF
 weights via `model_deploy`'s `BlobRuntime`, excluded from CI like `model_deploy`),
 and the teaching write-up in guide chapter 15
-(`docs/guide/15-reasoning-and-langgraph.md`).
+(`docs/develop/sdks-and-frameworks.md`).
 
 ## Dev notes
 

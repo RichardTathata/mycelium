@@ -84,10 +84,12 @@ fn main() {
     println!("3. two independent labs ASSESS it — judgements, with authors\n");
 
     // ---- 4. A reader resolves, with its own policy.
+    // ANCHOR: judge
     let mut policy = ReaderPolicy::default();
     policy.min_supporting = 2;
     policy.min_independent = 2;
     let verdict = classify(&store, &release, &provider, &policy, 1_300);
+    // ANCHOR_END: judge
     println!("== A reader resolves ==");
     println!("policy: 2 supporting, 2 independent");
     println!("verdict: {verdict:?}");
@@ -107,6 +109,7 @@ fn main() {
     println!("nothing about the RECORDS changed — independence is the READER's judgement\n");
 
     // ---- 6. A challenge arrives. Fifty supporters would not bury it; one is plenty to show why.
+    // ANCHOR: challenge
     store.put(record(
         "waveney-growers",
         RecordKind::Assessment,
@@ -119,6 +122,7 @@ fn main() {
         }],
     ));
     let verdict = classify(&store, &release, &provider, &policy, 1_500);
+    // ANCHOR_END: challenge
     println!("== A challenge arrives ==");
     println!("verdict: {verdict:?}");
     match verdict {

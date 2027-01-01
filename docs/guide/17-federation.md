@@ -414,7 +414,7 @@ the drift v2.4.1 and v2.4.2 were spent removing.
 
 - [00 · Concepts](00-concepts.md#why-a2a--mcp--agentfacts-are-not-the-same-thing) — the A2A vs MCP
   vs AgentFacts distinction (native mesh call vs external tool call vs cross-domain discovery).
-- [08 · A2A interop](08-a2a-interop.md) — the *call-me* side (LangChain / AutoGen on the mesh).
+- [give agents tools, and let agents call each other](../develop/tools-and-agents.md) — the *call-me* side (LangChain / AutoGen on the mesh).
 - [09 · Security](09-security.md) — the Ed25519 node identity that does the self-certifying.
 - Operators: [watching the fleet](../operate/watching-the-fleet.md#show-the-outside-what-a-node-is).
 

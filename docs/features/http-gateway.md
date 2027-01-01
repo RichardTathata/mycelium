@@ -133,9 +133,70 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger's
   [companion RPC kind row](../operations/what-is-proven.md#companion-s-rpc-kind-needs-family).
 
+### What the routes answer, and what they do not
+
+A raw-HTTP client (or an SDK reader checking what a verb really does) needs the routes and their
+shapes; the SDK READMEs carry the receipt narrative, this table carries the wire (`src/agent/http/`, one file per route family):
+
+| Route | Body → answer | What it proves |
+|---|---|---|
+| `GET /gateway/kv?key=K` | → `{"found": true, "value_b64": "…"}` or `{"found": false}`; **403** `{"ok": false, "error": "protected_key", "message"}` for a key in a namespace the substrate or a companion owns, the message naming the route that reads it | a local read of an application key |
+| `POST /gateway/kv` | `{"key", "value_b64"}` → `{"ok": true, "operation_id", "local_durability", "local_durability_error"?}` | the write's **receipt**: rung 1, and rung 2 as `local_durability` (`on_disk` · `buffered` · `not_configured` · `failed`, the SDKs' vocabulary) |
+| `POST /gateway/kv/quorum` | `{"key", "value_b64", "min_acks", "timeout_secs"}` → `{"ok", "acks_received"}` or `{"ok": false, "error": "timeout", "acks_received", "unknown_peers"}` | rung 3: `unknown_peers` is *silence*, not refusal — `DeliveryUnknown` in the receipt vocabulary |
+| consensus commits (`/gateway/overlay/consistent/set`, …) | → `{"ok": true, "local_durability", "local_durability_error"?}` | rung 2 for the commit: `on_disk`, `not_configured` (nothing was promised) or `failed` (committed, not established on that node's disk; the error says why). Not committed: **409** `{"ok": false, "error": "superseded"}` (`SupersededError` in both SDKs) (the slot was decided for another value — the normal answer to a concurrent loser), 409 `topology_unsatisfied` (and `electorate_unavailable` from lock and elect), **504** on a timeout |
+| `GET /gateway/signal/sse/{kind}` | SSE; event name = the kind; data `{"kind", "sender", "payload_b64", "nonce"}` | delivered to **this** subscriber. The node holds at most 256 undelivered signals per subscription and drops past that, logging `Signal handler channel full; signal dropped` — signals are best-effort |
+| `GET /signals/{kind}` | the same event; data `{"kind", "sender", "payload_b64", "nonce", "payload"}` — `payload` is the same base64 as `payload_b64`, kept for readers of the older shape | as above |
+
+Scopes: `kv:read` for the GET, `kv:write` for both POSTs; `mesh:read` for the two signal streams
+([rbac.md §2](../operations/rbac.md)).
+
+**What an SDK raises on a 403 refusal.** `protected_kind` raises `ProtectedKindError` in both SDKs, from every verb
+that names a kind — `emit`, `rpc_call` / `rpcCall`, `deliver_event` / `deliverEvent`, `emit_reliable` /
+`emitReliable`, `rpc_serve` / `rpcServe`, `on_signal` / `onSignal` and `mailbox`. The gateway answers it for protected work
+(`mcp.invoke`, `skill.invoke`, `llm.invoke`, `protected_rpc_kinds`), for **the substrate's own kinds** — the four
+`consensus.*` kinds, `sys.explain`, `sys.replica-sync.v1`, `sys.call-cancel.v1`, `invoke.bulk` and anything starting `consensus.` or
+`sys.` — at every one of those doors, for the reply kinds `rpc.result` and `bulk.result` (answer a served request
+with `rpc_respond` / `rpcRespond`), and for a hosted capability's `cap.invoke/…` on the signal and mailbox
+streams and the send verbs (call a component as a tool through `/mcp`). No scope opens them. These cases are stub-tested in both SDKs; no
+live suite exercises them.
+`protected_key` raises `ProtectedKeyError` (`.key`) and `protected_stream` `ProtectedStreamError` (`.stream`),
+each carrying the gateway's message. The read verbs raise the same two:
+`ProtectedKeyError` from the raw KV reads and `ProtectedStreamError` from `scan_log` / `scanLog`, `subscribe_log` /
+`subscribeLog` and `subscribe_log_group` / `subscribeLogGroup`, the subscriptions before any entry. No scope fixes either refusal: use the route the message names. `cross_group_propose` / `crossGroupPropose` raise a third,
+`ProtectedSlotError`, for a slot in a family a component or one of the substrate's own verbs proposes in — a
+commitment's award, a lock, a leader, a consistent write (same SDK versions).
+
+**A dropped stream is not resumed — not built: the gateway has no resume point.** No SSE route
+(`/gateway/signal/sse/{kind}`, `/signals/{kind}`, `/gateway/rpc/serve/{kind}`, `/gateway/mailbox/{kind}`,
+`/gateway/overlay/log/subscribe`, `/gateway/overlay/log/group/subscribe`) sends an event `id:` or reads
+`Last-Event-ID`, so neither SDK reconnects: the stream ends, or raises the transport's error, when the
+connection drops. A client re-opens it in a loop, and what it misses in the gap depends on the stream:
+
+| Stream | On re-open |
+|---|---|
+| signals (`on_signal` / `onSignal`, `/signals/{kind}`) | nothing emitted in the gap is delivered later — signals are best-effort |
+| `rpc_serve` / `rpcServe` | a request that arrived in the gap reached no server; its caller timed out, which is *unknown*, not *not done* |
+| `mailbox` | the gateway deletes each event as its stream **hands it to the HTTP connection** (`src/agent/http/mesh.rs`, `open_mailbox_acked`), so the re-opened stream delivers everything still queued at the drop; two streams of one kind never hand out the same event (one in-flight set per kind), and what one dropped holding goes to the other. A connected but stalled stream holds the events it has claimed from its siblings until it reads them or its connection drops. What the connection had accepted — written to the socket, in the kernel's buffers, not yet read — is gone: handed to the connection is not received. An event that must not be lost needs an application-level acknowledgement, or a log or tuple space instead |
+| `subscribe_log` / `subscribeLog` | resume with `since` = the highest `hlc` handled (not the most recent, which can be lower), and expect that stamp's entries again — `since` is an inclusive floor, not a resume token, and `hlc + 1` skips a sibling at that stamp that arrives later. An entry stamped below `since` that arrived in the gap, or arrives after, is not delivered: a lossless resume reads the gap with `scan_log` and drops what it has handled |
+| `subscribe_log_group` / `subscribeLogGroup` | ends without an error when the consumer's lease does, so re-open it in a loop; contends for the group's claim again and resumes from the group's recorded position — the last entry's `(hlc, key)` — which moves when the stream **hands the entry to the HTTP connection**, not when the client finishes it: entries still queued at the drop are sent again, one the connection had accepted is not |
+
+**Timeouts and path segments.** The routes that read `timeout_secs`, `lease_secs`, `interval_secs` or `ttl_secs` as an integer
+(`rpc/call`, `scatter`, `overlay/emit_reliable`, `wiki/ingest`, the tuple `take`s, `capability/advertise`,
+`units/declare`, `overlay/lock/acquire`) get whole seconds from both SDKs, a fraction rounded up (the tuple `take` keeps `0`, its poll); a negative, non-finite or past-`u64`
+value is refused by name before any request. `capability/advertise` and `units/declare` hold `interval_secs` and
+`lease_secs` to `1..=3600` (both SDKs refuse `0` and a larger value locally) and answer **400 `timer_out_of_range`** naming the field otherwise — a value that is
+not a whole number included. Both answer **400** to a
+capability or requirement whose `ns` or `name` is empty or holds a `/`, or is `locality`/`self` (the node's own
+locality entry); `capability/advertise` names it `invalid_capability_name`, and `units/declare` refuses the file,
+which also refuses a group name holding a `/`. `/gateway/kv/quorum` reads `timeout_secs` as a float and is sent as
+given. A caller-supplied value that becomes one path segment — a kind, a prompt's `ns`/`name`, a run or blob id,
+a domain, a handle or guard id — is percent-encoded, and a value that cannot be one segment (`.`, `..`, empty, a
+lone surrogate) is refused before any request. `scatter_gather` / `scatterGather` wait for **one** reply unless told otherwise
+(`min_ok` / `minOk`), the gateway's own default.
+
 ## Go deeper
 
-- **Guide:** [09, security](../guide/09-security.md) and [15, reasoning and LangGraph](../guide/15-reasoning-and-langgraph.md)
+- **Guide:** [09, security](../guide/09-security.md) and [use Python, TypeScript or an agent framework](../develop/sdks-and-frameworks.md)
   for the SDK clients.
 - **Runbook:** [rbac](../operations/rbac.md) (build, the scope vocabulary, verification, failure modes) and
   [production readiness](../operations/production-readiness.md).

@@ -16,8 +16,8 @@ flowchart LR
 
 ## What it is
 
-Components that [stems](../develop/a-fleet-that-grows.md) install live in a library. Each has a line there that says what it
-offers, signed by its publisher. This page is the life of such a component: publish it, try it, accept it, watch it, renew it,
+Components that [stems](../develop/a-fleet-that-grows.md) install live in a library: a directory with the files, and a list. Each
+component has one line in the list, which says what it offers and is signed by its publisher. This page is the life of such a component: publish it, try it, accept it, watch it, renew it,
 and take it out.
 
 ## Why it matters
@@ -63,8 +63,10 @@ Call the shadow by its full name, give it questions you know the answer to, and 
 
 ### Accept it
 
-Only a reviewer can make it live: a key that the hosts name in `trusted_reviewers`. The command is
-`mycelium-artifact accept <library> <ns/name> --key reviewer.key`. It accepts for the fleet the key was made for.
+Only a reviewer can make it live: a key that the hosts name in `trusted_reviewers`. Make it once, for your fleet:
+`mycelium-artifact keygen --out reviewer.key --fleet-ca ca-cert.pem`. To accept, run
+`mycelium-artifact accept <library> <ns/name> --key reviewer.key`. A key that was made without `--fleet-ca` must name the
+fleet each time, with `--for <ca-cert.pem>`.
 
 <!-- snippet: examples/coop/src/bin/provisioning.rs#accept -->
 ```rust title="examples/coop/src/bin/provisioning.rs"
@@ -81,13 +83,18 @@ it earlier, take the reviewer or the publisher out of the unit file on each host
 ### Put it in the place of the old one
 
 A host keeps what runs. To publish a new line does not stop the old version. Take the old line out of the library, and then stop
-or restart the hosts that run the old version, one after another. The next host that fills the gap installs the new one.
+or restart the hosts that run the old version, one after another. The next host that fills the gap installs the new one. With a
+floor of two or more, and one host at a time, somebody serves all the while.
+
+Any member that kept the old line can offer it again until it expires, and then a host may install the old version. If that must
+not happen, take its publisher's key out of the unit files.
 
 ### Watch it
 
 - `mycelium_artifact_*` in [the metrics](../operations/metrics.md#artifact-library): installs, failures, and lines that will
   expire.
-- Start a stem with `--trace-dir <dir>`. When it stops, it writes down for each round why it did or did not install.
+- Start a stem with `--trace-dir <dir>`. When it stops in order, it writes down for each round why it did or did not
+  install. One that is killed writes nothing.
   `mycelium explain <dir>/decisions.jsonl` shows it in words.
 - Above a ceiling, the surplus hosts leave by a fixed order, so that not all of them leave at once
   ([which one goes](../features/presence-bands.md#which-host-withdraws-above-a-ceiling)).
@@ -101,7 +108,8 @@ week. A proposal that was accepted must be accepted again after a renewal.
 ### Take it out
 
 Remove the line from the library. New installs end at once, and what runs goes on. Then stop it where it runs. Needs that are
-left without a provider show up in [`/gateway/diagnose`](diagnosing.md#a-service-is-not-found).
+left without a provider show up in [`/gateway/diagnose`](diagnosing.md#a-service-is-not-found). A component that only a floor
+kept there leaves no need behind, and its absence does not show.
 
 An installed component does not go away because nobody needs it any longer.
 
