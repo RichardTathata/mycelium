@@ -847,8 +847,8 @@ fn asks_for_the_last_yes() -> (One, Played, crate::RpcRequest) {
     let mut mirror = Played::start(holds, &[]);
     mirror.advertise();
     let a = One::start(&id(), Start::new(Part::Primary, &[&mirror.id]).disk(&disk.after_a_kill()).config(|c| c.look = RARE));
-    let first = mirror.is_asked("whether its pass is over");
-    mirror.answer(&first);
+    // as a mirror does, this one learns from the advertisement that the store fills
+    wait("it fills", || a.sees(&a.id).is_some_and(|c| c.stand == Stand::Filling));
     (mirror.claim.follows, mirror.claim.ended) = (Some(a.id.clone()), Some(a.store().read(|_, ids| ids.term())));
     mirror.advertise();
     wait("it is seen", || a.sees(&mirror.id).is_some_and(|c| c.ended.is_some()));
