@@ -204,6 +204,8 @@ If one rule fails, you get an error and no half-changed data. Each such failure 
 
 ## Examples that show this
 
+- [Keep one log that everybody writes into](../examples/harvest-log.md): one order for everybody, readers that take
+  turns, an entry in a new form, and old entries dropped.
 - [Six food pickups](../examples/redistribution-cn.md#step-2): the offers for one pickup are a log, and
   [step 7](../examples/redistribution-cn.md#step-7) appends a false one.
 - [`tests/develop_pages.rs`](../../tests/develop_pages.rs): the code on this page, as tests you can run with

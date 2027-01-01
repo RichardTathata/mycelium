@@ -97,9 +97,30 @@ in the memory of that process. The "evening" comes every two seconds.
 
 <a class="flow-step" id="step-1" href="#bikes-flow" data-flow-step="1">▶ Show this step</a>
 
-A unit file says what one node offers and which work it may take. The one of the
-[depot in the north](../../examples/units/bike_depots/north.toml) has two parts: `[[capability]]` says that there is a
-depot with twelve places, and `[[schedule]]` declares the evening round and says that any depot may hold it.
+A unit file says what one node offers and which work it may take. This is the depot in the north. `[[capability]]` says
+that there is a depot with twelve places, and `[[schedule]]` declares the evening round and says that any depot may hold
+it:
+
+<!-- snippet: examples/units/bike_depots/north.toml#unit -->
+```toml title="examples/units/bike_depots/north.toml"
+principal = "north"
+
+[[capability]]
+ns = "bikes"
+name = "depot"
+ttl_secs = 5
+  [capability.attrs]
+  depot = "north"
+  places = 12
+
+[[schedule]]
+id = "evening-round"
+period_secs = 2
+on_missed = "skip"
+  [schedule.holders]
+  ns = "bikes"
+  name = "depot"
+```
 
 `check` reads all files together. It needs no network, and no node has to run.
 

@@ -1,4 +1,5 @@
 # The depot "north": it has room for 12 bikes, and it can take the evening round.
+# ANCHOR: unit
 principal = "north"
 
 [[capability]]
@@ -16,3 +17,4 @@ on_missed = "skip"
   [schedule.holders]
   ns = "bikes"
   name = "depot"
+# ANCHOR_END: unit
