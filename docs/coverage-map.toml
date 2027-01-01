@@ -18,7 +18,7 @@
 "docs/README.md" = { state = "old", fate = "kept" }
 "docs/audit/README.md" = { state = "refreshed", fate = "new" }
 "docs/brand/README.md" = { state = "old", fate = "kept" }
-"docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/features/README.md", "examples/README.md"] }
+"docs/capabilities.md" = { state = "old", fate = "replaced", into = ["docs/reference/capabilities.md"] }
 "docs/develop/README.md" = { state = "refreshed", fate = "new" }
 "docs/examples/first-stem-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/examples/microgrid.md" = { state = "old", fate = "new" }
@@ -184,6 +184,7 @@
 "docs/positioning.md" = { state = "old", fate = "kept" }
 "docs/publications/research-guide.md" = { state = "old", fate = "kept" }
 "docs/reference/agent-skills/fleet.md" = { state = "old", fate = "kept" }
+"docs/reference/capabilities.md" = { state = "refreshed", fate = "new" }
 "docs/reference/cli-json.md" = { state = "old", fate = "kept" }
 "docs/reference/configuration.md" = { state = "old", fate = "kept" }
 "docs/reference/oid-arcs.md" = { state = "old", fate = "kept" }

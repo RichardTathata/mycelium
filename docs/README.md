@@ -1,7 +1,8 @@
 # Mycelium documentation
 
 Start with your task, then use the reference areas below. The [capability map](capabilities.md)
-connects what Mycelium can do to explanations, runnable examples, operating guidance and limits.
+connects what Mycelium can do to explanations, runnable examples, operating guidance and limits;
+[every capability](reference/capabilities.md) is the full list, one line each.
 
 **New developer?** With no toolchain, start with [the first hour](guide/tutorials/07-the-first-hour.md) — the
 published node, a scaffold in your language, a refused call, a grant, a lost acknowledgement recovered, a readiness

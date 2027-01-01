@@ -39,9 +39,9 @@ the gates and `/adversarial-review`.
 
 `make check` is green on the audited commit, and so are CI's `test-coverage` job and `make doc-check`. Those cover
 links in scoped files, front doors, positioning, feature-page structure, the example matrix, the KV-namespace
-restatement, signed dispatch, sim seams and the test inventory. When they have landed, `check-no-history.py`,
-`check-links.py`, `check-coverage-map.py`, `check-capabilities.py`, `check-example-pages.py` and
-`sync-snippets.py --check` are green too. A gate not yet landed is named in the report as unchecked mechanics; this
+restatement, signed dispatch, sim seams and the test inventory; the links and anchors of every page on the site
+(`build-docs-site.py --stage-only`), `check-no-history.py`, `check-coverage-map.py`, `check-capabilities.py`,
+`check-example-pages.py` and `sync-snippets.py --check`. Links elsewhere wait for `check-links.py`. A gate not yet landed is named in the report as unchecked mechanics; this
 skill does not redo it by hand. Human effort goes to three questions: is the prose true, does the example demonstrate
 its feature, and does a fresh reader understand it.
 
@@ -65,14 +65,13 @@ entry and stop, except at a release: Steps 6 and 7 always run there.
 ## Step 1 — The inventory
 
 The rows are the capability map, `docs/examples/capabilities.toml`, kept complete against the code by
-`scripts/check-capabilities.py`. Until those land, the rows are the feature registry's entries
-(`grep -nE '^name = ' docs/features/registry.toml`), the concept rows below, and every surface the derivations below
-find that no entry holds. Run the derivations every time; a hand-kept list is what went stale before:
+`scripts/check-capabilities.py`, which finds the subcommands, programs, routes and SDK methods itself. Run the
+derivations below every time as well; a hand-kept list is what went stale before:
 
 - **Concept rows** no registry entry or derivation holds, kept because readers get them wrong: the three layers; the
   scopes `Cluster · Group · Individual`, shared by signals and consensus; membership, with the cluster emerging from
   reachability and certificate admission and `cluster_name` only a label; groups (the three kinds, governed and
-  ungoverned); legible emergence. When the capability map lands, each is a row of it or a finding.
+  ungoverned); legible emergence. Each is a row of the map or a finding.
 - **Handles**, by return type, across the whole crate, so a handle in any `impl GossipAgent` block, behind `Option`,
   `Result` or `&`, is found: `grep -rnE 'pub fn [a-z_]+\(&self\) -> [^{]*Handle\b' src/` (`kv`, `mesh`, `schemas`,
   `consensus`, `service`, `capabilities`, `mcp`, `llm`).

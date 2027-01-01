@@ -2,7 +2,8 @@
 """An example page and a theme page have their template's shape (docs/templates/), and say true things about the run.
 
 An example page is every docs/examples/*.md but the ones in NOT_EXAMPLES. It fails when:
-  * the front matter lacks a key, or names a source, scene, theme, feature page or pattern that does not exist, or a
+  * the front matter lacks a key, or names a source, scene, theme or pattern that does not exist, a
+    capability that docs/examples/capabilities.toml does not have or does not give to this page's programs, or a
     `ci` cell other than the one of its source's row in examples/README.md;
   * a section of the template is missing, extra or out of order;
   * between "In brief" and "Run it" there is no player that names the page's scene, followed by a Mermaid figure with
@@ -22,6 +23,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 BASELINE = 'scripts/example-pages-baseline.txt'
@@ -32,7 +34,7 @@ EXAMPLE_SECTIONS = ['In brief', 'Run it', 'What this run shows, and what it does
                     'What to try next', 'Where this matters', 'Tested by']
 THEME_SECTIONS = ['What it is', 'Why it matters', 'When to use it, and when not', 'How', 'Limitations',
                   'Examples that show this', 'Reference']
-REQUIRED = ['source', 'chapter', 'themes', 'features', 'patterns', 'ci']
+REQUIRED = ['source', 'chapter', 'themes', 'capabilities', 'patterns', 'ci']
 OPTIONAL = ['scene', 'members', 'spine', 'recorded_from']
 NUMERALS = '①②③④⑤⑥⑦⑧⑨'
 
@@ -81,7 +83,7 @@ def limits(body, fail):
             fail(f'a limitation links nothing: {" ".join(item.split())[:60]}…')
 
 
-def check_example(root, page, text, cells):
+def check_example(root, page, text, cells, capabilities):
     problems = []
     fail = problems.append
     fm = front_matter(text)
@@ -101,9 +103,15 @@ def check_example(root, page, text, cells):
     for theme in fm.get('themes', []):
         if theme not in THEMES:
             fail(f'theme {theme} is not one of {", ".join(THEMES)}')
-    for feature in fm.get('features', []):
-        if not (root / f'docs/features/{feature}.md').is_file():
-            fail(f'feature {feature} has no page in docs/features/')
+    programs = {Path(p).stem for p in [fm.get('source', ''), *fm.get('members', [])]}
+    for c in fm.get('capabilities', []):
+        if c not in capabilities:
+            fail(f'capability {c} is not in docs/examples/capabilities.toml')
+        elif not programs & set(capabilities[c].get('examples', [])):
+            fail(f'docs/examples/capabilities.toml does not give {c} to {", ".join(sorted(programs))}')
+    for c, row in capabilities.items():
+        if programs & set(row.get('examples', [])) and c not in fm.get('capabilities', []):
+            fail(f'docs/examples/capabilities.toml gives it {c}; the front matter does not name it')
     for p in fm.get('patterns', []):
         if not re.fullmatch(r'P([1-9]|1\d|2[0-3])', p):
             fail(f'pattern {p} is not P1 to P23')
@@ -172,11 +180,12 @@ def check_theme(page, text, examples):
 
 def check(root):
     found, examples, carried, cells = [], {}, {}, ci_cells(root)
+    capabilities = tomllib.loads((root / 'docs/examples/capabilities.toml').read_text(encoding='utf-8'))['capability']
     for p in sorted((root / 'docs/examples').glob('*.md')):
         page = p.relative_to(root).as_posix()
         if page in NOT_EXAMPLES:
             continue
-        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells)
+        problems, fm = check_example(root, page, p.read_text(encoding='utf-8'), cells, capabilities)
         examples[page] = fm
         for src in [fm.get('source', ''), *fm.get('members', [])]:
             if src in carried:

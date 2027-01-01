@@ -173,6 +173,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docs/coverage-map.toml` holds one row for each reader page. The diagrams' renderer draws its whole vocabulary, with a
   page that explains it, and writes the static figure from the same scene. First page in this form: `redistribution_cn`,
   six food pickups shared out with no dispatcher.
+- **Every capability in one list**, `docs/reference/capabilities.md`: 130, each with its feature page and the example
+  that shows it. A gate holds it against the features, the subcommands, the programs, the gateway's routes and both SDKs.
 
 ### Changed
 

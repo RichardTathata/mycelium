@@ -167,6 +167,7 @@ nav:
       - Research guide: docs/publications/research-guide.md
       - Papers and decks: docs/publications/README.md
   - Reference:
+      - Every capability: docs/reference/capabilities.md
       - Glossary: docs/guide/00-concepts.md
       - Configuration: docs/reference/configuration.md
       - Unit files: docs/reference/unit-file.md

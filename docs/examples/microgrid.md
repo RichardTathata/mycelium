@@ -3,7 +3,7 @@ source: mycelium-blackboard/examples/microgrid.rs
 recorded_from: mycelium-blackboard/examples/microgrid_viz.rs
 chapter: 10
 themes: [develop, operate, secure, audit]
-features: [blackboard]
+capabilities: [EX2]
 patterns: [P20]
 ci: "✓"
 ---

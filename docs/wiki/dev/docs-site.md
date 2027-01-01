@@ -15,6 +15,7 @@ builds and the browser are in [`docs-site.yml`](../../../.github/workflows/docs-
 | Every link and anchor of a site page resolves | `build-docs-site.py --stage-only` |
 | Code on a page is a marked region (`ANCHOR:`) of a program CI runs | `sync-snippets.py` |
 | An example page or theme page has its template's shape ([templates](../../templates/)) | `check-example-pages.py`; its baseline only shrinks |
+| Everything a reader can reach (features, subcommands, programs, routes, SDK methods) is a row of [`docs/examples/capabilities.toml`](../../examples/capabilities.toml), with the examples that show it | `check-capabilities.py`, which also makes `docs/reference/capabilities.md` |
 | Every reader page has one row with its destination and state | `check-coverage-map.py` over [`docs/coverage-map.toml`](../../coverage-map.toml) |
 | A `refreshed` page has no history, over the whole file | the same, with `check-no-history.py`'s rules and its scope (`kind()`) |
 | Every name a diagram shows is in the code | `check-scene-names.py` |

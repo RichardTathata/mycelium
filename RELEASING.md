@@ -223,12 +223,9 @@ the per-PR checks (`make check` and CI).
 5. **A story check:** the journey still reads in order with the release's new and changed examples in their chapters;
    the chapter pages, Start here and the four hubs name them; nothing new is reachable only from Features A–Z.
 
-**Not built yet, each added by the docs refresh:** the journey chapters, Start here, the four hubs and Features A–Z (items
-1 and 5); release-candidate support for a minor (the run's commit); `scripts/check-capabilities.py` and the example-page
-gate, `scripts/check-example-pages.py` (item 2); the coverage map, `docs/coverage-map.toml` with
-`scripts/check-coverage-map.py` (item 3: until it lands the sweep covers `kind()` in the script, which does not read
-library rustdoc); and the screenshot pass (item 4). Until each lands, its item runs by hand against the current pages,
-and the release notes say which items ran by hand.
+**Not built yet, each added by the docs refresh:** the ten chapter pages of the journey and Features A–Z (items 1 and 5);
+release-candidate support for a minor (the run's commit); library rustdoc in the history sweep (item 3). Until each lands,
+its item runs by hand against the current pages, and the release notes say which items ran by hand.
 
 ## 7. Commit, tag, push
 
