@@ -97,7 +97,7 @@ local replica, in a browser.
 
 - **Guide:** [share state between nodes](../develop/sharing-state.md).
 - **Runbook:** [deployment § Seeds and bootstrapping](../operations/deployment.md#seeds--bootstrapping) and
-  [tuning](../operations/tuning.md).
+  [tuning and scaling](../operate/tuning-and-scaling.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md); the HLC's design and limits
   are the module doc of [`mycelium-core/src/hlc.rs`](../../mycelium-core/src/hlc.rs).
 - **Code:** [`mycelium-core/src/store.rs`](../../mycelium-core/src/store.rs) (LWW, the tombstone sweep),

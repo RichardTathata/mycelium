@@ -21,8 +21,9 @@ Every node holds a full copy of one key-value store. You write to the copy in yo
 change on to each other until all of them have it; this is called gossip. You read from your own copy, so a read asks
 nobody and works while the network is down.
 
-When two nodes write one key, the later write wins. "Later" is decided by a clock that also counts what a node has
-already seen, so a write you make after you read a value is always later than that value.
+When two nodes write one key, the later write wins. Each write carries a stamp, and the stamp decides which is later. It is
+the time of the writer, moved on past every stamp the writer has seen. So a write you make after you read a value is later
+than that value, unless that value's stamp lies more than five minutes in the future.
 
 ## Why it matters
 
@@ -70,7 +71,8 @@ full, the value is in your own copy and the peers get it at a later repair. The 
 the value, or that it is on disk. To ask for that, see
 [what an answer proves](../guide/18-contracts-and-receipts.md).
 
-`set_async` and `delete_async` wait for room in the queue.
+`set_async` and `delete_async` wait for room in the queue. Their `true` is no receipt either. To know that a value is on this
+node's disk, use `set_with_receipt`, or `set_requiring_sync`, which refuses if it cannot be.
 
 ### Follow changes
 
@@ -111,7 +113,8 @@ change is passed on.
 ### Keep it over a restart
 
 The store is in memory unless you set [`persistence`](../features/persistence.md). Without it, a node that restarts gets
-the state back from its peers, and a fleet that stops as a whole loses it.
+the state back from its peers, and a fleet that stops as a whole loses it. With it, a node writes to the disk a moment later
+(`sync_mode = "Async"`), so a power failure can still cost the last writes.
 
 ### Take only this layer
 

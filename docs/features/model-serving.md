@@ -62,6 +62,6 @@ a credential binding is `a_served_skill_sends_its_binding_value_which_the_stem_n
 ## Go deeper
 
 - **Guide:** [15, reasoning and LangGraph](../guide/15-reasoning-and-langgraph.md).
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md) §1, on keeping keys out of unit files.
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md) §1, on keeping keys out of unit files.
 - **Design:** decision D22 in [`plans/design-time-tooling.md`](../plans/design-time-tooling.md).
 - **Code:** [`mycelium-wasm-host/src/serve.rs`](../../mycelium-wasm-host/src/serve.rs).

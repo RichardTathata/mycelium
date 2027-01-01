@@ -123,7 +123,7 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
 ## Go deeper
 
 - **Guide:** [call a service by what it does](../develop/service-calls.md).
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md).
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md).
 - **Design:** no design record; the capability model is the module doc of [`src/capability.rs`](../../src/capability.rs).
 - **Code:** [`src/capability.rs`](../../src/capability.rs) (the capability, the filter, freshness) and
   [`src/agent/capability_handle.rs`](../../src/agent/capability_handle.rs).

@@ -67,8 +67,8 @@ base_path = "/var/lib/mycelium"
 The name of a node is the address the others use to reach it. Give it one that stays the same after a restart. Do not put a
 load balancer before `bind_port`: nodes must reach each other, not just any node.
 
-Each setting can also be an environment variable, such as `GOSSIP_BIND_PORT`. The environment wins over the file.
-[All settings](../reference/configuration.md) are in the reference.
+Most settings can also be an environment variable, such as `GOSSIP_BIND_PORT`. The environment wins over the file.
+[The reference](../reference/configuration.md) has all settings, and says which have no variable.
 
 ### Ask before you start
 
@@ -77,17 +77,21 @@ would start, which settings came from where, and which keys it does not know, su
 
 ### Start it
 
-With the program: `mycelium -c node.toml`. With the image:
+With the program: `mycelium -c node.toml`. With the image, on a Linux machine with the address 10.0.0.12:
 
 ```sh
-docker run -p 7946:7946/tcp -p 7946:7946/udp -v mycelium-data:/var/lib/mycelium \
+docker run --network host -e GOSSIP_BIND_ADDRESS=10.0.0.12 -v mycelium-data:/var/lib/mycelium \
   -v "$PWD/node.toml:/etc/mycelium/node.toml:ro" \
   ghcr.io/richardtathata/mycelium:<version> -c /etc/mycelium/node.toml
 ```
 
-Two things differ in the image. It listens for other nodes on every address, whatever `bind_address` in the file says; set
-`GOSSIP_BIND_ADDRESS` to change that. And it runs as a user without rights, whose directory is `/var/lib/mycelium`: point
-`base_path` there and keep that directory on a volume.
+**Always set `GOSSIP_BIND_ADDRESS` with the image.** The program takes its name from the address it listens on. The image
+sets that to `0.0.0.0`, whatever your file says, and a node with that name cannot be reached by it. Set the address that the
+other nodes use. It must be one that the container itself has: the machine's own with `--network host`, or the container's on
+a network that all nodes share. An address that exists only outside, behind published ports, does not work.
+
+The image runs as a user without rights, whose directory is `/var/lib/mycelium`. Point `base_path` there, and keep that
+directory on a volume.
 
 In your own program, set the same fields, then make the node and start it. This is one of three nodes of an example:
 
@@ -113,7 +117,8 @@ Give `bind_port` and the port in the node's name the same value. The environment
 
 The gateway listens on the machine itself (`127.0.0.1`) unless you set `http_addr`. On any other address it does not start
 without a way to check who calls, such as `gateway_auth_token`. Put [HTTPS](../operations/gateway-tls.md) on it too, since a
-token that travels in the clear is not a secret.
+token that travels in the clear is not a secret. In a container without `--network host`, the gateway must listen on an address of the container, and you
+publish its port with `-p 8300:8300`.
 
 ### Let only your own nodes in
 

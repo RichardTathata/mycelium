@@ -332,7 +332,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
 - **Limits to plan for.** A streamed A2A task waits for a grant at most 120 s, whatever `grant_window` says. Records
   under `grant/` are never reclaimed — watch KV growth. The counters and the pending gauge, with alert readings, are in
   [metrics.md](metrics.md) (`mycelium_grants_*`). `mycelium test --faults grant` drives the declaration's own grant on
-  an in-process fleet before it carries work ([diagnostics](diagnostics.md#before-the-fleet-carries-anything-mycelium-test---faults)).
+  an in-process fleet before it carries work ([fault classes](../features/test-faults.md)).
 
 ## 3. Advertise & verify roles
 

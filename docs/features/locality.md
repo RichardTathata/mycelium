@@ -105,7 +105,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
 
 - The guide: [call a service by what it does](../develop/service-calls.md#prefer-somebody-near) and the Hard
   topology note in [agree where only one answer may stand](../develop/agreeing.md#ask-for-a-spread); the operator's runbook for a refused commit,
-  [diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied).
+  [diagnosing](../operate/diagnosing.md#consensus-refused--topology_unsatisfied).
 - The withdrawal's plan row: [external-engineering-review-2026-11-26](../plans/external-engineering-review-2026-11-26.md)
   (ER38, R11-05). No design record; the code is the record.
 - Code: [`locality.rs`](../../mycelium-core/src/locality.rs), the cache in

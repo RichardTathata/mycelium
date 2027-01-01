@@ -66,7 +66,9 @@ let _offer = agent.capabilities().advertise_capability(
 
 The last argument of `advertise_capability` is how often the offer is renewed. A reader ignores an offer that is older
 than three times that. So when a provider crashes, it disappears from view after at most 90 seconds here. A node that
-stops in order takes its offers back at once.
+stops in order takes its offers back at once. For helpers that come and go quickly, renew every 5 to 10 seconds.
+
+An offer with a stamp too far in the future is ignored in the same way, so a node whose clock is wrong is not found.
 
 An offer made through [the HTTP gateway](../features/http-gateway.md) is renewed by the node, also after your own program
 has crashed. Give it a lease with `lease_secs` and renew that, so that the offer ends with your program
@@ -88,19 +90,21 @@ match answer {
 }
 ```
 
-A filter may ask for values: equal, not equal, more, less. Number types matter: `Integer` is never equal to `Float`. It
+A filter may ask for values: equal, not equal, more, less. The type matters. If the offer has a
+`Float` and you ask with an `Integer`, the offer does not match, whatever the question, even "not equal". It
 may also name [a schema version](logs-and-schemas.md#say-which-version-a-service-speaks), an order of preference, or, with
 `max_age`, a stricter limit for the age of an offer.
 
 `watch_capabilities` tells you when a provider comes or goes.
 
-### Read the three endings
+### Read how it ended
 
 | You get | What it means | What to do |
 |---|---|---|
 | an answer | the provider answered. A refusal is an answer as well: read it | |
 | `NotSent` | nothing left this node, so nothing ran | try again |
 | `Timeout` | nobody knows. It may have run | try again only if a repeat does no harm |
+| `ContextTooLarge` | the call carried [a mandate](../guide/21-mandates.md) and became too large. Nothing was sent | send less |
 
 ### Ask many at once
 
@@ -131,7 +135,7 @@ does not look at the path.
 ### Send something large
 
 A call travels inside one message. For a large payload use `bulk_call`, and `bulk_serve` on the other side: the caller
-holds the data, sends a ticket, and the provider fetches the data over HTTP. The caller needs an
+keeps the data and sends only a short note that says where it is. The provider fetches it over HTTP. The caller needs an
 [`http_port`](../reference/configuration.md#http_port). The limit is
 [`max_bulk_payload_bytes`](../reference/configuration.md#max_bulk_payload_bytes), 64 MiB unless you change it.
 

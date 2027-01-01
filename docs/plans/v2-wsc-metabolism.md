@@ -26,7 +26,7 @@ varying size."* WS-B produced exactly that signal in-house:
 - The Stage-4 SWIM divergence root cause was a **config bug** — the demo never applied
   `GOSSIP_*`, so SWIM was silently off. A self-deriving config removes the whole class
   of "forgot to set the env var for this size" failure.
-- We had to **hand-write** [`docs/operations/tuning.md`](../operations/tuning.md) (a
+- We had to **hand-write** [`docs/operations/tuning.md`](../operate/tuning-and-scaling.md) (a
   quick-ref table, 5 hard invariants, and per-size scaling guidance) precisely because
   none of it is automatic. M8 turns that guide into closed-form derivation.
 - The 100-node `make test-scale` formation is sensitive to fan-out / health-check /

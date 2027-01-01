@@ -42,8 +42,8 @@ Read this page when you choose first contacts, when a fleet grows past about twe
 
 ### Choose first contacts
 
-`bootstrap_peers` is a short list of addresses. A node reads it when it starts. It tries them until one answers, and learns
-the other nodes from that one. Once the fleet knows itself, a first contact is a node like any other.
+`bootstrap_peers` is a short list of addresses. A node reads it when it starts. It contacts all of them. One that answers
+is enough: the node learns the others from it. Once the fleet knows itself, a first contact is a node like any other.
 
 | Your fleet | First contacts |
 |---|---|
@@ -64,10 +64,12 @@ seconds ([`reconnect_backoff_secs`](../reference/configuration.md#reconnect_back
 Up to nine nodes, each is connected to every other. In a larger fleet, a node passes news on to only some of the others, and
 a change reaches everybody in a few steps. The number grows slowly: about 14 in a fleet of 100.
 
-You may set a ceiling with [`max_active_connections`](../reference/configuration.md#max_active_connections). Do so, with 12
-to 20, before you reach about fifty nodes on one Docker network. The usual Docker network slows down with the number of
-connections, and at some point new ones fail without a clear error. Some connections do not count under this ceiling, such as
-an answer to a node that has just called.
+What you must avoid in a large fleet is that every node is connected to every other. That happens if you set
+[`gossip_fanout`](../reference/configuration.md#gossip_fanout) to a high number. A ceiling protects you from it:
+[`max_active_connections`](../reference/configuration.md#max_active_connections). Set it to 12 to 20 before you reach
+about fifty nodes on one Docker network. The usual Docker network slows down with the number of connections, and at some
+point new ones fail without a clear error. Some connections do not count under this ceiling, such as an answer to a node
+that has just called.
 
 | Nodes | First contacts | `max_active_connections` | [`writer_channel_depth`](../reference/configuration.md#writer_channel_depth) |
 |---|---|---|---|
@@ -76,7 +78,8 @@ an answer to a node that has just called.
 | 101 to 500 | 3 | 15 to 20 | 2048 |
 | more | 3 to 5 | 20 | 4096 |
 
-Then look at `dropped_frames` in [`/stats`](../operations/metrics.md#reading-stats). If it keeps rising, the queues
+These depths are for ordinary traffic. If one node writes thousands of keys at once, set `writer_channel_depth` to 4096 or
+more in a fleet of any size. Then look at `dropped_frames` in [`/stats`](../operations/metrics.md#reading-stats). If it keeps rising, the queues
 are too short for your traffic.
 
 ### How a dead node is noticed
@@ -92,7 +95,9 @@ Its offers run out by themselves, and a node that stops in order takes them back
 Both sides go on with what they have. When the line is back, they compare and repair, usually within half a minute. If both
 changed the same key, the later change stays. You do not have to do anything.
 
-What needs [an agreement](../develop/agreeing.md) goes on only on the side that has more than half of the group.
+What needs [an agreement](../develop/agreeing.md) goes on only on the side that has more than half of the voters, if
+the voters [are fixed](../develop/agreeing.md#fix-who-may-vote). Without a fixed list, each side counts the nodes it still
+sees, and both can decide.
 
 ### Say where a node is
 
@@ -138,6 +143,6 @@ back.
 ## Reference
 
 - [Configuration](../reference/configuration.md): `bootstrap_peers`, `gossip_fanout`, `max_active_connections` and the rest.
-- [Tuning](../operations/tuning.md): larger fleets, and two nodes that call each other all the time.
+- [Tuning](tuning-and-scaling.md): larger fleets, and two nodes that call each other all the time.
 - [Failure detector](../features/failure-detector.md), [mesh TLS](../features/mesh-mtls.md),
   [governed membership](../features/governed-membership.md), [locality](../features/locality.md).

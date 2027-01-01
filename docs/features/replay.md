@@ -72,10 +72,78 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
 - **Evidence:** the ledger rows [a recorded node replays without divergence](../operations/what-is-proven.md#replays-without-divergence)
   and [a live node's recording replays decision for decision](../operations/what-is-proven.md#live-node-s-recording-replays-decision).
 
+### Capture a run of a node, and read it
+
+A bundle is a directory with a fixed layout:
+
+```text
+bundle/
+  build.json        # crate versions, commit, features, target, rustc
+  config.json       # every config field per node, SECRETS REPLACED BY PLACEHOLDERS
+  initial/          # disk images per node, or the fixture ids they came from
+  inputs/           # every external input, in arrival order, REDACTED
+  choices.trace     # the ordered choice log — the reproduction itself
+  decisions.jsonl   # the decision trace: one record per decision the node took, by rule id
+  coverage.json     # which rules were traced, and `trace_unavailable` where the sink was absent
+  decisions.stats.json  # the sink's bounds and what it dropped (newest first, counted)
+  witness.json      # the assertion that failed, and the toggle that makes it fail again
+```
+
+A bundle **without** `decisions.jsonl` + `coverage.json` means *trace unavailable*, never *no decisions*
+(no sink was attached). Read one with
+`mycelium explain <bundle>/decisions.jsonl --catalogue docs/reference/rule-catalogue.json`; the rule ids
+are the generated [rule catalogue](../reference/rule-catalogue.md).
+
+**Two operational rules, and neither is optional.**
+
+**A bundle travels.** It goes to whoever is debugging, which may be outside the team that captured
+it. `config.json` carries every field with bearer credentials and keys replaced by stable
+placeholders, and `inputs/` is redacted — tokens, key sets, and model or tool responses. The threat
+model's §6 governs what may not be redacted at all, which is a **protected-artefact class**: if a
+reproduction genuinely needs it, the bundle does not leave the boundary that holds it.
+
+> A bundle carrying a signing key is an incident, not an artefact.
+
+**Check the witness before you trust a green replay.** `can_prove_its_failure()` is the call. A
+bundle with no witness replays a run in which nothing went wrong, and reproducing that proves only
+that the harness works. In the witness, a `null` toggle means *the failure needs no toggle* — it does
+**not** mean nobody checked.
+
+**Capture is not on by default and does not ship enabled — it is a build, then a variable.** The
+seam routes through the kernel only under the `sim` feature, off in every shipped build. The node
+binary built with `--features cli,sim` and started with **`GOSSIP_RECORD_BUNDLE_DIR=<dir>`** runs on
+a current-thread runtime under the seams and writes the bundle there at shutdown (`SIGTERM`/`^C`;
+`GOSSIP_RECORD_SEED` fixes the seed). The bundle carries **no witness** — it reproduces the run's
+timing; whoever debugs it adds the assertion that failed — and its `config.json` is **empty**: the
+node writes `build.json`, `choices.trace` and the three trace files, and the redacted config (secrets replaced, as above) is
+attached by hand before the bundle travels. An *embedded* agent (your own binary)
+records the way guide [19 § Recording a node](../guide/19-replay-and-simulation.md) shows; nothing
+starts a recording on a node built without `sim`, and no route starts one at runtime.
+
+### Reading what a node decided — the trace, the catalogue, `mycelium explain`
+
+A node can keep a bounded **decision trace**: for each catalogued decision point
+what it read, how it ended and the typed reason. The decision points are the generated
+[rule catalogue](../reference/rule-catalogue.md) — an `instrumented` entry records, a `catalogue only`
+entry does not, and `coverage.json` beside a trace says which. The trace is off unless attached, changes
+no decision and never waits (a saturated sink drops the newest record and counts it). A stem writes it
+with `mycelium-stem … --trace-dir <dir>` when it shuts down, on SIGINT or SIGTERM; the node
+binary built `--features cli,sim` and started with `GOSSIP_RECORD_BUNDLE_DIR=<dir>` writes
+`decisions.jsonl`, `coverage.json` and `decisions.stats.json` into the bundle beside `build.json` and
+`choices.trace`. Read either with:
+
+```bash
+mycelium explain <dir>/decisions.jsonl --catalogue docs/reference/rule-catalogue.json [--target <capability-or-group>]
+mycelium rules [--format md|json]     # the decision points *this binary* registers; the stem host's are in the reference
+```
+
+A bundle **without** `decisions.jsonl` means the trace was unavailable, never that nothing was decided.
+Records the sink dropped are counted in `decisions.stats.json`, not shown.
+
 ## Go deeper
 
 - **Guide:** [19, replay and simulation](../guide/19-replay-and-simulation.md).
-- **Runbook:** [diagnostics § Capturing a replay bundle from production](../operations/diagnostics.md#capturing-a-replay-bundle-from-production).
+- **Runbook:** [diagnostics § Capturing a replay bundle from production](#capture-a-run-of-a-node-and-read-it).
 - **Design:** [`replay-nondeterminism-inventory.md`](../design/replay-nondeterminism-inventory.md).
 - **Code:** [`mycelium-sim/src/`](../../mycelium-sim/src/lib.rs) (the kernel, the trace, the bundle) and
   [`mycelium-core/src/sim_seam.rs`](../../mycelium-core/src/sim_seam.rs) (the seams).

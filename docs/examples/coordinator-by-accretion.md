@@ -107,7 +107,7 @@ winner: each says which rules it knows, and the newest one that all of them know
 
 - **Limitation:** other names and other numbers of nodes. The spread is likely and not certain: with three jobs and
   three nodes, one node still gets all three about one time in nine
-  ([how to notice it](../operations/diagnostics.md#a-coordinator-by-accretion-p10)).
+  ([how to notice it](../operate/diagnosing.md#one-node-does-everything)).
 - **Limitation:** a holder that stops, and the jobs that move. This run has no nodes that could stop
   ([the tuple space: what it guarantees, and what it does not](../features/tuple-space.md#what-it-guarantees-and-what-it-does-not)).
 - **Limitation:** nodes that see different lists for a moment. Until the lists agree, two nodes can each believe that
@@ -191,7 +191,7 @@ assert!(b_pct < a_pct, "concentration must fall");
 - [Developer](../develop/README.md): a rule that everybody can work out needs no one to hand out the jobs.
 - [Operations](../operate/README.md): a node that holds most of the jobs is worth knowing about before it stops. The
   share is the metric
-  [`mycelium_emergent_role_concentration_pct`](../operations/diagnostics.md#a-coordinator-by-accretion-p10).
+  [`mycelium_emergent_role_concentration_pct`](../operate/diagnosing.md#one-node-does-everything).
 - Go deeper: [patterns and pitfalls](../guide/14-patterns-and-pitfalls.md).
 - Another way to give out work: [six food pickups](redistribution-cn.md), where nodes offer and one is chosen.
 

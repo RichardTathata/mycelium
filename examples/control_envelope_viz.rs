@@ -29,7 +29,7 @@
 //! The rungs are each tested. What a test cannot show is the *shape over time*: the would-hold
 //! count climbing while nothing is refused, then the same load under enforcement producing holds
 //! instead — which is exactly the judgement an operator has to make before turning it on. The
-//! shadow-mode runbook (`docs/operations/control-profiles.md`) describes that judgement; this makes
+//! shadow-mode runbook (`docs/operate/stability-and-control.md`) describes that judgement; this makes
 //! it visible.
 //!
 //! # What it does not demonstrate

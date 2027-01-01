@@ -95,7 +95,7 @@ words), `the_effective_configuration_names_each_fields_source`,
 `every_top_level_field_is_in_the_configuration_reference_table`, `every_core_guarantee_names_its_matrix_row` and
 `doctor_names_each_guarantees_matrix_row` (each line names its matrix row), and
 `the_doctor_over_an_attached_node_reads_its_attachments_and_starts_refusal` (the doctor over a program's attachments). The command itself is documented in
-[diagnostics § Before you start](../operations/diagnostics.md#before-you-start-mycelium-doctor).
+[get a node and start it](../operate/get-and-start-a-node.md#ask-before-you-start).
 
 ## What it guarantees, and what it does not
 
@@ -116,7 +116,7 @@ words), `the_effective_configuration_names_each_fields_source`,
 
 ## Go deeper
 
-- Runbook: [diagnostics § Before you start](../operations/diagnostics.md#before-you-start-mycelium-doctor) and the
+- Runbook: [get a node and start it](../operate/get-and-start-a-node.md#ask-before-you-start) and the
   [production-readiness checklist](../operations/production-readiness.md), whose node-level items `doctor` answers.
 - Reference: [the configuration reference](../reference/configuration.md) (the fields and their sources) and the
   [guarantee catalogue](../reference/guarantee-catalogue.md).

@@ -71,10 +71,47 @@ provider goes is `the_stem_fleet_fills_a_presence_floor_and_reheals`, in
 - **Evidence:** the ledger row
   [every artifact-shaped co-op demo reaches the same outcome as stem nodes](../operations/what-is-proven.md#coop-demos-same-outcome-as-stems).
 
+### Which host withdraws above a ceiling
+
+Above a band's `max_providers`
+([`[[presence]]`](../reference/unit-file.md)), the hosts ranked beyond `max` by the band's rendezvous order
+withdraw (`mycelium::election::rank`, rule `prov.shed` rev 2) — every host with the same view agrees
+which, so exactly the surplus leaves. Only providers that will act are ranked: a stem advertises a `prov-shed/{ns}:{name}:{hash}` capability
+for each band it supervises with a ceiling (visible under `GET /gateway/kv/keys?prefix=cap/`); a provider that
+does not — registered in code, a stem without the band — keeps its place once seen unmarked for two advertise
+intervals. What to expect and do:
+
+- **Bound.** A view with *k* wrong entries (a crashed provider still advertised, a mark not yet arrived) can
+  leave the band at `max − k` for a round, and it never cascades. The floor refills only below `min`: between
+  `min` and `max` the band stays where the round left it until demand or a new install moves it. A stem drops its
+  `prov-shed` mark while it serves the band without an install it could withdraw (`marks_band`), so it then
+  counts as fixed.
+- **See a wrong departure:** when a band that was above its ceiling falls below it and the providers that left
+  had no `prov-shed` mark (and had been unmarked for two advertise intervals), a stem counts `mycelium_artifact_presence_unranked_departures_total` and logs a
+  warning naming the band and the providers (a crash, or a stem that withdrew in rank
+  before its mark reached this node, within the *Bound* above; the two look the same from here). Each
+  stem counts what **it** saw, and only when its last round above the ceiling was within 20 s (four advertise
+  intervals) of the dip: a stem whose rounds are further apart (a long `--tick-ms`, a stalled round) counts nothing,
+  so read the counter per stem and correlate by band, provider and time.
+- **Overlapping bands** (say one unattributed, one attribute-restricted, over the same capability, at least one with
+  a ceiling) can trade a provider back and forth — the capped one sheds against its ceiling while the other's floor
+  or ceiling brings one back. `mycelium wire-check` names the pair (`presence bands overlap`, a warning) unless they
+  are disjoint (an `eq` on one attribute to different values, or different `schema_id`s), are one band however
+  spelled, or are a floor and a ceiling over one population with the floor at or below the ceiling; give them
+  room, drop a ceiling, or make the filters disjoint.
+- **Seeing who withdrew.** `mycelium_artifact_presence_sheds_total` counts this node's withdrawals; for the band
+  and the rank, run the stem with `--trace-dir` and read the `prov.shed` decisions with `mycelium explain`
+  ([reading a trace](rule-catalogue-and-decision-trace.md)): `above_ceiling` is a withdrawal,
+  `ranked_within_ceiling` a host that stayed, with its rank in the inputs. **The stem writes the trace when it
+  shuts down**, on SIGINT or SIGTERM.
+- **A runnable ceiling.** `cargo run -p mycelium-wasm-host --example first_stem_fleet` (run in CI) declares a
+  band of exactly two over three stems that all self-elect; the run settles to two, the surplus host withdrawing
+  by rank.
+
 ## Go deeper
 
 - **Guide:** [tutorial 1, your first stem fleet](../guide/tutorials/01-first-stem-fleet.md).
-- **Runbook:** [capability lifecycle](../operations/capability-lifecycle.md).
+- **Runbook:** [capability lifecycle](../operate/capability-lifecycle.md).
 - **Design:** [`design/artifact-library.md`](../design/artifact-library.md) and plan D17 in
   [`plans/design-time-tooling.md`](../plans/design-time-tooling.md).
 - **Code:** `provision_round` and the supervision policy in

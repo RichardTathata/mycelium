@@ -55,7 +55,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 | Control | Who | Mycelium provides | You own |
 |---|---|---|---|
 | Security tripwires | **M** | `sys_namespace_violations`, `cap_authz_violations`, `cap_authz_unsigned_policies`, `commit_conflicts`, `schema_mismatch` on `/stats` (feature-free); `commit_conflicts` and `schema_mismatch` also on Prometheus (`mycelium_consensus_commit_conflicts`, `mycelium_schema_mismatch`), the others `/stats` only; `governance_unaudited` on `/stats` (governance changes at the gateway that left no audit record) | Alert on them (esp. namespace-violation > 0, and `governance_unaudited` > 0 where the audit trail is a control) |
-| Metrics / observability | **M** | Prometheus `/metrics` (`metrics`); emergent-pathology + view-health gauges | Scrape; Grafana; alert recipes → [diagnostics](diagnostics.md) |
+| Metrics / observability | **M** | Prometheus `/metrics` (`metrics`); emergent-pathology + view-health gauges | Scrape; Grafana; alert recipes → [diagnosing](../operate/diagnosing.md) |
 | Coordinator-free diagnosis | **M** | `/gateway/{fleet,explain,diagnose}` — plain-English fleet findings | Consume in your ops flow |
 | Audit trail | **M** | Per-node hash-chained, Ed25519-signed records + verification API (`compliance`) | Requires `tls` to seal; **instrument application-level events yourself** |
 | Audit export | **S** | `AuditSink` streams every sealed record to your SIEM/WORM off the write path (WS-C ✅) | Implement the sink → your SIEM/WORM; chain stays authoritative on a slow sink. → [audit](audit.md) |

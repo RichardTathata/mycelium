@@ -74,7 +74,7 @@ the tests and where they run.
 - **Guide:** [09 § Credentials attached at egress](../guide/09-security.md#credentials-attached-at-egress).
 - **Runbook:** none for the proxy itself.
   [Crown-jewel § Credentials attached at egress](../operations/crown-jewel.md#credentials-attached-at-egress-post-360-plan-row-l-2350)
-  covers the bindings, and [capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)
+  covers the bindings, and [capability lifecycle § Running a stem](stem.md#building-and-starting-a-stem)
   covers building and starting the stem.
 - **Design:** no design record; the plan's rows L and M (above) are the record. Upgrade notes:
   [deprecations §51](../guide/deprecations.md#51-an-activation-egress-proxy-confinedecl-gained-two-fields-and-profile-one-refusal-a-variant-2360-post-360-plan-rows-l-and-m).

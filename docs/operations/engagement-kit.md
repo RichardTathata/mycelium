@@ -124,7 +124,7 @@ During rows 5–11, **interrupt the exporter and restart components**: the scrip
 ## 6 · Operations and handover
 
 What the customer operator receives, each with the page that backs it: dashboards and alerts
-([watching the fleet](../operate/watching-the-fleet.md), [metrics.md](metrics.md), [diagnostics.md](diagnostics.md));
+([watching the fleet](../operate/watching-the-fleet.md), [metrics.md](metrics.md), [diagnosing](../operate/diagnosing.md));
 backups ([deployment.md](deployment.md)); key rotation ([cert-rotation.md](cert-rotation.md));
 retention of the evidence journal and any outbox, with the disk envelope stated; upgrade and
 rollback ([deployment.md § Upgrades](deployment.md)); the **known limitations** in the customer's

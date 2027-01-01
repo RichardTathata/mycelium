@@ -1,0 +1,13 @@
+# ANCHOR: scales
+principal = "north-garden"
+
+# What this unit offers.
+[[capability]]
+ns        = "garden"
+name      = "weigh"
+schema_id = "garden/harvest/v1"
+ttl_secs  = 30                 # how often the offer is renewed
+
+[capability.attrs]
+max_kg = 200
+# ANCHOR_END: scales

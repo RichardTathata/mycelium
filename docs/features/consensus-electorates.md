@@ -69,7 +69,7 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   about 1.7× the group's scope in the design note's §8.10 (about 21 700 sends against 12 527; the scope arm on a mesh
   of its own, unpaired), and a full route set cost 1 646 sends a ballot against 1 585 (the Cap cell). There is
   no opt-out: make the proposer reachable from its voters
-  ([tuning § electorate routes](../operations/tuning.md#electorate-routes)). To give a plain group one-send
+  ([tuning § electorate routes](#electorate-routes)). To give a plain group one-send
   votes, declare it an electorate.
 - `a_safety_sensitive_proposal_is_decided_only_by_an_electorate_group`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a leadership outside an electorate is refused, then the group is joined, declared and decides.
@@ -137,7 +137,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   `max_clock_drift_ms`): a lower lease is **live** when `t + d < expiry`, which may confirm; **lapsed** when
   `t − d > expiry`, which is no split; and **otherwise undeterminable**, counted once, evidence kept, never confirmed.
   With the default 300 s bound, a plant over a 30 s leadership lease or a short lock is undeterminable. A carry conflict whose other value was only accepted, never
-  recorded, is on `commit_conflicts` alone ([diagnostics](../operations/diagnostics.md#consensus-split-decision);
+  recorded, is on `commit_conflicts` alone ([diagnostics](#two-live-decisions-for-one-slot);
   [upgrade note](../guide/deprecations.md#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-2450-1133)).
 
 - **Guarantee:** [`cons.safety_profile`](../reference/guarantee-catalogue.md#cons.safety_profile) — an exclusive
@@ -184,6 +184,280 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   [an exclusive outcome is decided only by an electorate group](../operations/what-is-proven.md#exclusive-outcome-decided-only-electorate-group),
   [an electorate's members change by a migration that terminates](../operations/what-is-proven.md#electorate-s-members-change-migration-terminates)
   and [a lock, a lease and a leadership end where every node can see it](../operations/what-is-proven.md#lock-lease-leadership-end-where-node).
+
+### When it does not decide
+
+- **Means:** proposals are timing out without committing — fewer than `⌊n/2⌋+1` voters of the
+  consensus group are contributing. Consensus is **CP**: the overlay *blocks* rather than lie — a
+  `propose` returns `ConsensusResult::Timeout` and a `consistent_get` serves the last committed
+  value; neither fabricates a commit. This is the common production failure (distinct from a
+  *commit conflict*, which is the opposite — two commits, not zero).
+- **Read:** counter `mycelium_consensus_timeouts_total` by `reason`, which counts what **other**
+  acceptors answered on the last attempt — `no_voters` ⇒ **none did**: a **partition**; `promise_short` ⇒ some promised,
+  too few (a partial partition); `contended` ⇒ another proposer holds
+  a higher ballot — contention, not failure; `blocked` ⇒ the slot's top acceptance is known only by digest; `quorum_short` ⇒ members heard but **quorum not met**
+  (overloaded members, or the quorum set is larger than live membership); `all_opaque` ⇒ every
+  member is shedding load (cross-check [fleet-opacity storm](../operate/diagnosing.md#many-nodes-are-too-busy));
+  `unrecorded` ⇒ this node could not make its own promise or vote durable before sending it (a persistence fault —
+  read `/health`'s `persistence` block), `ballot_exhausted` ⇒ the slot's decided floor sits at the ballot ceiling,
+  which no history reaches — a forged floor (`/stats` `consensus_decided_floor_anomalies`). Dev-side, the
+  returned `ConsensusResult::Timeout { ballots_tried, votes_last_ballot, quorum_required }` does **not**
+  carry the label: in a single-group proposal `votes_last_ballot` counts the votes of the latest attempt whose vote
+  phase ran out, the proposer's own included (`0` if none did), so a timeout whose last attempt ended earlier —
+  in the prepare phase (a partition, a promise shortfall) or refused — reads `0` or an earlier attempt's count. In a
+  cross-group proposal both are totals: `votes_last_ballot` sums each group's accepts and `quorum_required` each group's
+  quorum, so neither names the group that fell short. The
+  metric's `reason` is the per-cause signal.
+- **Do:** for `contended`, nothing is broken — other proposers kept taking the
+  higher ballot and none of them had a decision by the time this one stopped waiting for it: try again, or have fewer
+  concurrent proposers for the slot; for
+  `no_voters`, restore member reachability / heal the partition (membership is
+  peer-exchange + CA admission — check both); for `quorum_short`, add capacity or confirm the
+  quorum is `⌊n/2⌋+1` of the **consensus group**, not the whole cluster; for `all_opaque`, relieve
+  load. A **leased** commit self-heals on the next round once quorum returns — no manual repair.
+
+### Refused: `topology_unsatisfied`
+
+- **Means:** a Hard-topology group (`topology_policies`) had quorum by headcount, but its voters did not
+  span `spread_min_distinct` domains at `spread_depth`; nothing was committed. Seen as `ConsensusResult::TopologyUnsatisfied` from `group_propose`, `CommitError::TopologyUnsatisfied` from `group_propose_receipt`, `ConsistencyError::TopologyUnsatisfied` from `elect_leader` / `elect_leader_with`, and from `consistent_set` and `distributed_lock` when their `exclusive_propose` goes to an exclusive electorate group (`group_propose`) whose name has a policy; over HTTP, **409** `topology_unsatisfied` from `POST /gateway/overlay/elect`, and from `/overlay/lock/acquire` and `/overlay/consistent/set` in the same electorate case — the gateway reads the same `topology_policies[group]` (`overlay_make_engine`, `src/agent/http/overlay.rs`; [locality](../features/locality.md)).
+- **Read:** `GET /gateway/mesh/group?group=G` for the roster this node sees; `GET /gateway/govern`
+  (`govern:read`) for whether an override is in force — `topology_overrides` lists the groups whose override is
+  engaged on this node's view (the raw KV routes refuse `sys/`).
+  The override is an unsigned record any admitted member can write or tombstone, reported as the gate reads it: a
+  group listed here that no operator engaged (the audit trail has no `sys/topology-override/G` record) was
+  written by a member, not through the route.
+- **A log-group subscription that delivers nothing** (`GET /gateway/overlay/log/group/subscribe`) can be this
+  refusal with no error to show for it, when the fleet's exclusive electorate group has a `Hard` policy whose
+  domains are missing: the single-consumer claim is refused, each attempt taking `max_ballots × phase1_timeout`
+  (about 15 s), and the subscriber retries without end while its stream stays open and empty. A holder whose
+  renewals start being refused keeps delivering until its 30 s lease lapses (about 35 s in), then its stream ends.
+- **Do:** restore nodes in the missing domains. If the group must commit meanwhile, `POST
+  /gateway/govern/topology-override` with `{"group":"G","override":true}` (`govern:write`, `Content-Type:
+  application/json`). It does **not** lapse — unlike a governance intent it has no lease — so release it with
+  `"override": false` once the domains are back ([tuning and scaling](../operate/tuning-and-scaling.md) § Operator surface).
+
+### Refused: `electorate_unavailable`
+
+`POST /gateway/overlay/elect` answering **409 `electorate_unavailable`** means the node **did not
+decide**, deliberately. Two shapes, and the body tells you which:
+
+```json
+{"ok": false, "error": "electorate_unavailable", "observed_members": 0, "declared_min": 0}
+```
+
+- **`observed_members: 0`** — this node sees **no members** in the group. Either nobody has joined
+  it, or the group name is wrong. Join it and retry:
+
+  ```bash
+  curl -s -X POST -H 'content-type: application/json' \
+       -d '{"group":"G"}' localhost:PORT/gateway/mesh/group
+  curl -s 'localhost:PORT/gateway/mesh/group?group=G'   # roster + declared_min
+  ```
+
+- **`observed_members` below `declared_min`** — the group is governed (under a membership intent), so a node joins it
+  through `POST /gateway/govern/group` (`govern:write`) — `/gateway/mesh/group` refuses a governed group 403
+  `governed_group`. A fresh `MembershipIntent` (fresh = written within
+  the last **30 s**, `ELECTORATE_INTENT_TTL_MS`; the governor's own TTL on the same key is 5 min)
+  says the group should hold at least `declared_min` and this node sees fewer, so its **view is
+  partial**. Wait for the
+  roster to converge (check `GET /gateway/mesh/group` on each node), or investigate why members are
+  missing — a partition, or nodes that have not joined yet.
+
+**This is not a fault to route around.** If an empty roster counted as one member, every node would elect itself. A refusal
+is the honest answer to a question that has no answer yet.
+
+**An explicit one-member group elects normally** — what is refused is inferring authority from
+absence, never solo authority somebody actually established.
+
+### Refused: `not_a_member`
+
+`POST /gateway/overlay/elect` answering **403 `not_a_member`** means this node is **not in the group's roster**,
+so it did not propose: a proposer counts its own vote toward a quorum drawn from the roster, and from outside it
+that vote is one the electorate does not contain. The body names the group; join it and retry — `POST /gateway/mesh/group`, or
+`POST /gateway/govern/group` (`govern:write`) for a governed group.
+
+```json
+{"ok": false, "error": "not_a_member", "group": "G", "detail": "…"}
+```
+
+### Refused: `electorate_not_governed`, `electorate_mismatch` and the rest
+
+`POST /gateway/overlay/elect`, `/overlay/lock/acquire` or `/overlay/consistent/set` answering **403
+`electorate_not_governed`** means this node requires an **electorate group** for an exclusive outcome
+(`consensus_require_electorate`, required by `secure-single-domain` rev 4) and the scope was not one — `"group"` names
+an undeclared group, or is `null` for the whole cluster. Nothing was proposed. Declare the group
+(`POST /gateway/govern/electorate {"group":"G"}`, `govern:write`, from a member, every member running the consensus
+listener), and for the lock and consistent-write routes mark one group `"exclusive_default": true`; this node must be
+a member of it ([agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)).
+
+```json
+{"ok": false, "error": "electorate_not_governed", "group": null, "detail": "…"}
+```
+
+**409 `electorate_mismatch`** — the electorate and this node's view disagree; `detail` says how. Most often the group
+roster differs from the members (`GET /gateway/govern` lists each electorate's `members`;
+`GET /gateway/mesh/group?group=G` the roster): a node joined or left an electorate, whose membership is fixed at
+genesis — undo the move, or migrate the group (declare a successor naming it, `retire_to`, `complete`:
+[agree where only one answer may stand](../develop/agreeing.md#fix-who-may-vote)). `mycelium::electorate_roster_mismatches` counts
+these. During a migration `detail` names the step: *waiting for its predecessor …'s retirement* (the successor's
+members have not seen it — gossip, retry), *the carry is not complete here — complete the migration* (run
+`{"group": "G2", "complete": true}` on a member of the successor), *cannot retire: its predecessor …'s retirement to
+it is not visible / retired to …* (complete the carry, or `{"group": "G2", "drop_predecessor": "P"}` for one that
+will never retire), *is retired; its successor is …* (propose there),
+*is closing: this node promised its retirement* (a retirement attempt in flight or abandoned — `retire_to` again from
+any member completes it; `mycelium::electorate_retirements_undecided` counts the abandoned ones). An acceptor that
+refuses for the same reasons counts `mycelium::electorate_waiting_refusals`; `GET /gateway/govern` shows each
+electorate's `predecessors`, `retired_to` and `migration` (`waiting` · `closed` · `carrying` with `carried`/`total` ·
+`complete`); `mycelium::migration_slots_carried`, `migration_completions` and `migration_manifest_pages` count the
+carry. A completion whose `conflicts` is not zero names slots the carry found already decided to another value in the
+successor — two values chosen for one slot (a forced drop that raced a retirement, two merged
+defaults); each is counted on `commit_conflicts` (`SystemStats`) and `mycelium_electorate_carry_conflicts_total` and logged;
+the successor's value stands. The counter is a tripwire, the completion record the count: a completion run that is
+retried re-carries the slot and counts the conflict again, while the completion's `conflicts` stays exact. **409 `electorate_stale`** — a member holds a later electorate than this proposer (a superseded genesis);
+retry. **409 `membership_frozen`** from `/gateway/govern/electorate` — the roster differs from an adopted electorate.
+**409 `refused`** — a second default while one is held, or a door refusal. **409 `persistence_required`** — this
+node would be a member and has no `[persistence]`: configure it (an electorate member's promises must survive a
+restart; `mycelium::electorate_persistence_refused` counts every door's refusal). **409 `not_decided` on a genesis
+whose members all look live** — one of them may lack `[persistence]`: such a member answers nothing to a genesis and
+the declarer only times out; the refusal is on *that* member's log and its `electorate_persistence_refused` counter.
+A rising
+`mycelium_electorate_records_refused_total` means an electorate record arrived that did not come through consensus —
+a forgery, or a write by hand.
+
+**The acceptor's memory guard** (`GET /stats` → `electorate_persistence_refused`,
+`acceptor_memory_empty_for_electorate`, `acceptor_promises_forgotten`; `mycelium_acceptor_guard_total{event}`). The
+event `group_rewritten` (the metric only) counts a copy of this node's own acceptor record that named another
+electorate group for an acceptance the node holds — a record it did not write, since an acceptor record is unsigned
+and any member can overwrite it; the node writes its record back from memory and withholds nothing (on a slot already withheld it writes nothing:
+the record there is the repaired one). That write is last-writer-wins like any other, so a copy stamped ahead of this
+node's clock, within the drift bound, outlasts it until the clock catches up — watch
+`mycelium_kv_future_stamps_total` beside it. A
+non-zero `acceptor_memory_empty_for_electorate` means this node is a member of a decided electorate and holds no
+acceptor record for its genesis — it is running over an **empty or older** store than the fleet's record of it: stop
+it, restore `{persistence.base_path}/{node_id}/kv/` at its latest state, or retire it onto the removal ledger
+([agree where only one answer may stand](../develop/agreeing.md)). A non-zero `acceptor_promises_forgotten`
+means a peer's copy of this node's own acceptor record carried a promise or acceptance the node had forgotten; the
+named slot is **withheld** — no answer, no vote, no proposal from this node — until the next start, which reads the
+repaired record (the merged record is written to the node's own key at detection, so that start holds it). A peer
+writing a forged copy with a higher ballot trips the same wire (one slot, liveness; counted as a `sys/` namespace
+violation). A proposal on a withheld slot ends `Timeout` (`mycelium_consensus_timeouts_total{reason="acceptor_withheld"}`).
+
+### Two live decisions for one slot
+
+- **Means:** this node holds two live decided values for one `consensus/life/` slot. The node does not
+  say who lied. Read the kind and the cause hint first:
+  - `above_live`: a record of another value above a lower record that no release marker ends and that was live when
+    the higher one arrived here. Live means permanent, or a lease with more than `max_clock_drift_ms` left by this
+    node's clock. It is confirmed only after a grace, the anti-entropy resync window plus the drift bound and at least
+    60 s, so a marker in flight resolves it.
+  - `same_ballot` and `against_own_acceptance`: one ballot, two decisions, on an electorate's slot. No marker makes
+    these honest, so they confirm at once.
+  - `outside_safety_profile`: the same on a slot that is not an electorate's. A healed partition or two views of a
+    changing roster produce it with no member lying.
+- **The lease rule, stated plainly**, with `t` this node's arrival time of the higher record and `d` its
+  `max_clock_drift_ms`. A lower lease is:
+  - **live** when `t + d < expiry`, which may confirm;
+  - **lapsed** when `t − d > expiry`, which is no split;
+  - **otherwise undeterminable**, counted once, evidence kept, never confirmed.
+
+  In the undeterminable window an honest handoff and a plant look alike. With the default 300 s bound, that is every
+  plant over a 30 s leadership lease or a lock with under five minutes left. It is reported on
+  `consensus_split_undeterminable`, and is **not** on the split gauge or its alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
+  A smaller `max_clock_drift_ms` narrows the window.
+- **Expected trips that are not lies:**
+  - two merged defaults, and the carry gap with `consensus_record_acceptance_group` off, wherever
+    this node holds both records;
+  - a partition longer than the grace (the row notes the marker if it comes later; the count stands);
+  - this node's clock lagging its peers by more than `max_clock_drift_ms`. Each row carries the drift bound and this
+    node's `kv_future_stamps`.
+
+  A carry conflict whose other value was only accepted in the predecessor, never recorded (a forced drop racing a
+  retirement), leaves no second record: it shows on `commit_conflicts` and not here.
+- **Read:**
+  - `/stats` `consensus_split_decisions`, `consensus_split_decisions_by_kind` and `consensus_split_decisions_pending`;
+  - the gauge `mycelium_consensus_split_decisions{kind}`;
+  - the `warn!` naming the slot, both ballots, the door each record came through and the quorum basis;
+  - `consensus_split_undeterminable`, the rows this node could not judge (above; a replay of a record its own
+    collector already collected, and an acceptance known only by digest, count there too);
+  - `consensus_same_value_other_identity`, the same value under another proposer or lineage above a live record. It is
+    not a split and has its own gauge outside the alert, but the lower holder's release cannot end it;
+  - `consensus_split_evidence_dropped` and `_by_bound`, which mean a bound left detection incomplete. `deferred` is a
+    slot over 256 keys, judged by the collector's pass rather than on every arriving copy.
+- **What the doors in the `warn!` mean:**
+  - `Proposed`: this node committed it.
+  - `Committed`: a COMMIT this node verified, kept verbatim. It proves its signer committed that envelope once, not
+    that it lied.
+  - `SignedCopy`: the node that signed that gossip copy, which is the first holder seen and never the author.
+  - `AntiEntropy`: no writer.
+  - `Unsigned`: the sender a frame without `[tls]` claims.
+  - `Restored`: a local write or WAL replay, seen by the collector.
+
+  The evidence is in memory, bounded, and lost at a restart; the collector finds a split again while both records
+  survive. This release has no route to read it.
+- **Do:** compare across nodes. The counter is per node and partial: the collector tombstones the lower record within
+  a minute, so only a node that held both records, or accepted at that ballot, counts it. Check whether the slot's
+  roster changed or the cluster recently healed, check `kv_future_stamps` for clock skew, and confirm the work the
+  slot guards is fenced on its token. Do not quarantine a member on this count alone: this count does not say which
+  member wrote the record, and nothing here attributes it yet.
+
+### Electorate routes
+
+A node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
+proposal and for a verified electorate's `Group` proposal when a route can carry them — at most `k` members, or a
+proposer already a forwarding target or pinned (a plain group's stay at the group's scope, and so do those of an
+electorate larger than `k` at a voter with no direct route, [not shown cheaper](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)),
+so in a partial mesh they would pay the flood above. Its
+consensus listener therefore opens an **electorate route** to the proposer of each `Group(g)` proposal of a verified
+electorate it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
+its `peers`, and is neither a forwarding target nor pinned.
+No pinning is needed for consensus. A node holds at most `k` routes; they sit outside `max_active_connections`, and
+each proposer gains up to `g − 1` inbound connections per group it proposes in. `/stats` shows `electorate_routes`
+(the set's size) and `electorate_route_floods`; the metrics are `gossip_electorate_routes` and
+`gossip_electorate_route_floods_total` ([metrics.md](../operations/metrics.md)).
+
+A route is used only while its writer is **connected**. Otherwise the frame floods, is counted in both
+`individual_flood_fallbacks` and `electorate_route_floods`, and the writer is handed its copy so it connects or
+redials. A few route floods as each route warms are expected: the warm happens when the proposal is admitted, and the
+promise usually leaves while the dial is still in flight.
+
+**A rising `electorate_route_floods`** means the routes are not holding: this node keeps routes to proposers it cannot
+keep a connection to. Check:
+
+- **Undialable proposers.** The proposer is down, its address in `peers` is wrong, or the path is asymmetric (relays
+  reach it, this node does not). The writer's failed-connect warnings (`…; 1 frame dropped`, `Connect to X timed
+  out …`) name it. A route whose writer is backing off stays, and
+  redials about once per reconnect backoff while votes flow; its copies dropped in the backoff are counted in
+  `dropped_frames` and `peer_drop_counts`, which overstates loss — the relays carried the frame.
+- **Connection caps at the proposer.** Every voter of a group of `g` members opens one to it. A proposer near
+  `max_connections`, or behind one address with `max_connections_per_source` set, refuses some of them: read
+  `gossip_inbound_per_source_refused_total` there, and raise the cap or the per-source limit.
+- **A certificate refusal** on the proposer's side under `[tls]` (`gossip_mesh_handshakes_refused_total` there).
+
+**What it costs when routes do not hold.** Every vote floods. Measured (30 nodes, a group of 5): a proposer
+all four voters cannot dial cost about 21 700 sends over 12 ballots against 12 527 at the group's scope, **about
+1.7×**, the scope arm unpaired; a full route set (the Cap cell, cap forced to 2) cost 1 646 sends a ballot against
+1 585, about 4 % more. Those runs sent two frames a vote; a node
+sends one, so read the ratios, not the counts. No setting turns this off: fix the cause above, or move the proposing to
+a member the others can dial.
+
+**How it reads beside `individual_flood_fallbacks`.** With routes holding, `individual_flood_fallbacks`
+stays low for consensus traffic. Every route flood is also a fallback.
+`individual_flood_fallbacks − electorate_route_floods` counts the rest, which is more than the frames with no route:
+- frames with no direct route at all: votes in groups larger than `k` (the fleet-wide `consensus_electorate`
+  included), `Cluster` and `Groups` proposals, votes whose route was refused because the set was full
+  (`gossip_electorate_routes` held at `k`), and RPC between unpinned pairs;
+- frames to a forwarding target or a pin, not routed, whose writer is backing off (the same branch, `src/agent/tasks.rs`, counts these and route
+  floods);
+- frames sent while this node has **no forwarding targets at all**: each `Individual` frame is counted a fallback (with
+  no route flood, even to a routed peer) unless its target is pinned and that pin's writer is not backing off; it is
+  not flooded — it is handed to a pin's writer, or dropped (above).
+
+So a rising fallback count with route floods flat does not by itself say which: an undialable target or pin gives the
+same signature as a missing route. Read the `warn` lines, which name the target and say which branch counted it. They are sampled from the
+one shared count (the first and every 256th fallback overall, not per kind), so a rarer kind may not be logged; and the
+"direct route is in its reconnect backoff; flooding via relay" line covers both a target or pin backing off and a route
+whose writer is not yet connected. Both
+counters include frames this node **relays** to a peer it routes to, not only its own.
 
 ## Go deeper
 

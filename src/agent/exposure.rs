@@ -58,7 +58,7 @@
 //! — an exact bound would need a seat held until the effect *resolves*, which no lease of a fixed window expresses; a
 //! rule naming it is refused at load, by name.
 //!
-//! **Shadow first, under the profile ladder** (`docs/operations/control-profiles.md`). Under `legacy` the policy is
+//! **Shadow first, under the profile ladder** (`docs/operate/stability-and-control.md`). Under `legacy` the policy is
 //! neither read nor counted — the rung that touches nothing. Under `observe` it is decided and counted —
 //! [`ExposureCounts::would_hold`] — and holds nothing. Under `enforce-local` and `enforce-allocated` it holds. A request
 //! is counted only when the evaluator **permitted** it: a call policy refused is not one exposure held.

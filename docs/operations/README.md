@@ -13,7 +13,7 @@ what it cannot yet, is [what-is-proven.md](what-is-proven.md).
 1. Choose your [integration mode](../guide/installation.md) and follow [deployment](deployment.md).
 2. Complete the [production readiness checklist](production-readiness.md), including trust and persistence.
 3. [Observe the fleet](../operate/watching-the-fleet.md) and establish a baseline before changing it.
-4. [Diagnose faults](diagnostics.md), then use the [recovery procedure](deployment.md#backup--restore).
+4. [Diagnose faults](../operate/diagnosing.md), then use the [recovery procedure](deployment.md#backup--restore).
 5. Compare your acceptance results with [what is proven](what-is-proven.md); hand over using the [engagement kit](engagement-kit.md).
 
 For a mechanism-level explanation or example, use the [capability map](../capabilities.md).
@@ -27,7 +27,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
   [production-readiness.md](production-readiness.md) go-live checklist (the north star).
 - **Watching a live cluster?** → [watching the fleet](../operate/watching-the-fleet.md) (endpoints, `/stats`,
   scraping) + [metrics.md](metrics.md) (every emitted metric, what to alert on).
-- **Something's wrong?** → [diagnostics.md](diagnostics.md) — localize / explain / diagnose a
+- **Something's wrong?** → [diagnosing](../operate/diagnosing.md) — localize / explain / diagnose a
   coordinator-free fleet.
 - **Need to prove what happened?** → [audit.md](audit.md) — the tamper-evident trail,
   revocation transparency proofs, and proving a guardrail stopped an agent.
@@ -35,7 +35,7 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
   startup report (`GET /gateway/guarantees`), the `secure-single-domain` profile that refuses to start
   on an unmet guarantee, the generated [guarantee catalogue](../reference/guarantee-catalogue.md) and
   [rule catalogue](../reference/rule-catalogue.md), and `mycelium explain` over a decision trace
-  ([diagnostics.md](diagnostics.md) § replay bundles).
+  ([diagnosing](../operate/diagnosing.md) § replay bundles).
 
 | Doc | What it covers |
 |---|---|
@@ -45,17 +45,17 @@ declarations, shadow acceptance, authority boundaries, replay, and declared vers
 | [pilot-kit/](pilot-kit/README.md) | **the pilot kit** — the pilot's first day as a walk CI runs: the two-domain scaffold, `doctor` on every node, the fault classes against its declaration, and a report built from their output alone, one section per exercised guarantee |
 | [engagement-kit.md](engagement-kit.md) | **the consultancy kit** — one bounded customer integration end to end: qualification, pre-site and integration workbooks, the pinned pack, the acceptance script, handover, closeout; three roles named; its own acceptance test |
 | [deployment.md](deployment.md) | the library-embed model, ports, seeds, TLS/auto-CA, containers, restart behaviour, stopping a node (SIGTERM, the grace period, a second signal) |
-| [capability-lifecycle.md](capability-lifecycle.md) | **the two ways a capability arrives** — directly deployed or installed by a host from the catalogue — as one workflow: declare (unit files) · check (`mycelium wire-check`) · deploy · publish · watch · read back what actually bound |
+| [capability lifecycle](../operate/capability-lifecycle.md) | **the two ways a capability arrives** — directly deployed or installed by a host from the catalogue — as one workflow: declare (unit files) · check (`mycelium wire-check`) · deploy · publish · watch · read back what actually bound |
 | [watching the fleet](../operate/watching-the-fleet.md) | the public endpoints (`/health` `/ready` `/stats` `/metrics`), reading the tripwire counters, **viewing AgentFacts**, Prometheus, dashboards |
 | [metrics.md](metrics.md) | **the metrics reference** — every emitted Prometheus series (gossip · emergent · governor · artifact · guardrails · reason), by family, with what to watch for |
-| [diagnostics.md](diagnostics.md) | **diagnosing a coordinator-free fleet** — localize/explain/diagnose, one runbook entry per emergent pathology, Prometheus alert recipes |
-| [dynamic-scaling.md](dynamic-scaling.md) | elastic membership + capacity via `/gateway/govern`; **seeing scaling** live; live tuning |
+| [diagnosing](../operate/diagnosing.md) | **diagnosing a coordinator-free fleet** — localize/explain/diagnose, one runbook entry per emergent pathology, Prometheus alert recipes |
+| [tuning and scaling](../operate/tuning-and-scaling.md) | elastic membership + capacity via `/gateway/govern`; **seeing scaling** live; live tuning |
 | [artifacts.md](artifacts.md) | the cluster-wide **artifact catalogue** — where it lives, registering, authoring + publishing a deployable |
 | [companions.md](companions.md) | **operating the companions** (tuple-space · blackboard · wiki) — durability/WAL, capability-ring failover, the wiki's node-independent store, teardown invariants |
-| [admission-control.md](admission-control.md) | **admission at the companions' queues** (v3 item 4 PR 5) — the tuple space's watermark and `admission()` counts, the blackboard's `high_watermark`, what a rising `rejected` means, what these bounds are not |
-| [control-profiles.md](control-profiles.md) | **the shadow-mode rollout** (v3 item 4 §7) — `Legacy` → `Observe` → `EnforceLocal` → `EnforceAllocated`, what each step changes per governor, the tripwires to watch before stepping up, rollback |
+| [stability and control](../operate/stability-and-control.md) | **admission at the companions' queues** — the tuple space's watermark and `admission()` counts, the blackboard's `high_watermark`, what a rising `rejected` means, what these bounds are not |
+| [stability and control](../operate/stability-and-control.md) | **the shadow-mode rollout** (v3 item 4 §7) — `Legacy` → `Observe` → `EnforceLocal` → `EnforceAllocated`, what each step changes per governor, the tripwires to watch before stepping up, rollback |
 | [../reference/configuration.md](../reference/configuration.md) | **who owns each configuration field** — every `GossipConfig` field: the component that reads it, the feature that enforces it, where a bad value is refused (and where it is silently accepted), whether a change needs a restart, its default and env var |
-| [tuning.md](tuning.md) | the full config reference + env-var precedence, auto-derivation, hard invariants, per-size scaling profiles, RPC-heavy-pair pinning, performance baselines |
+| [tuning and scaling](../operate/tuning-and-scaling.md) | the full config reference + env-var precedence, auto-derivation, hard invariants, per-size scaling profiles, RPC-heavy-pair pinning, performance baselines |
 | [rbac.md](rbac.md) | signed role claims, capability authz, OAuth2 gateway ACLs |
 | [sso.md](sso.md) | generic-OIDC SSO at the gateway |
 | [gateway-tls.md](gateway-tls.md) | native HTTPS for the gateway (so tokens aren't cleartext) |

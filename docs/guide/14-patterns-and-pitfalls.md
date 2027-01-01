@@ -226,7 +226,7 @@ node and it answers. **But** honour the RT1/RT2 caveat the diagnosis carries: a 
 part of the fleet (`peers_heard < peers_known`) is reporting a partial view — it may be the
 partitioned one. Cross-check by asking a second node; at convergence the *findings* agree while each
 keeps its own `view_confidence`. Full runbook (one entry per pathology + Prometheus alert recipes):
-[operations/diagnostics.md](../operations/diagnostics.md).
+[diagnosing](../operate/diagnosing.md).
 
 ---
 

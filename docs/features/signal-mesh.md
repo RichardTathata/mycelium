@@ -228,7 +228,7 @@ does not depend on membership).
 ## Go deeper
 
 - **Guide:** [send an event to the nodes it concerns](../develop/events-and-scopes.md).
-- **Runbook:** [admission control](../operations/admission-control.md) and [watching the fleet](../operate/watching-the-fleet.md).
+- **Runbook:** [admission control](../operate/stability-and-control.md) and [watching the fleet](../operate/watching-the-fleet.md).
 - **Design:** the [runtime invariants](../wiki/dev/architecture/runtime-invariants.md): individual-scope forwarding is
   unconditional, and its two carve-outs.
 - **Code:** [`mycelium-core/src/signal.rs`](../../mycelium-core/src/signal.rs) (scopes, boundaries, suppression),

@@ -156,7 +156,7 @@
 "docs/guide/19-replay-and-simulation.md" = { state = "old", fate = "replaced", into = ["docs/audit/replaying-a-decision.md"] }
 "docs/guide/20-authorising-actions.md" = { state = "old", fate = "split", into = ["docs/secure/what-an-actor-may-do.md", "docs/secure/enforcing-where-work-runs.md", "docs/audit/one-run-across-nodes.md", "docs/audit/what-a-node-enforces.md"] }
 "docs/guide/21-mandates.md" = { state = "old", fate = "split", into = ["docs/secure/mandates-and-lapse.md", "docs/audit/endings-on-the-record.md"] }
-"docs/guide/22-stability-and-control.md" = { state = "old", fate = "replaced", into = ["docs/operate/stability-and-control.md"] }
+"docs/guide/22-stability-and-control.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/stability-and-control.md"] }
 "docs/guide/23-knowledge.md" = { state = "old", fate = "merged", into = ["docs/develop/meaning-and-knowledge.md"] }
 "docs/guide/24-commitments.md" = { state = "old", fate = "merged", into = ["docs/develop/coordinating-work.md"] }
 "docs/guide/README.md" = { state = "old", fate = "merged", into = ["docs/develop/README.md", "docs/journey/README.md"] }
@@ -167,8 +167,8 @@
 "docs/guide/faq.md" = { state = "old", fate = "kept" }
 "docs/guide/installation.md" = { state = "old", fate = "kept" }
 "docs/guide/tutorials/01-first-stem-fleet.md" = { state = "old", fate = "merged", into = ["docs/examples/first-stem-fleet.md"] }
-"docs/guide/tutorials/02-code-to-declarations.md" = { state = "old", fate = "merged", into = ["docs/operate/declaring-a-fleet.md"] }
-"docs/guide/tutorials/03-shadow-and-acceptance.md" = { state = "old", fate = "merged", into = ["docs/operate/capability-lifecycle.md"] }
+"docs/guide/tutorials/02-code-to-declarations.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/declaring-a-fleet.md"] }
+"docs/guide/tutorials/03-shadow-and-acceptance.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/capability-lifecycle.md"] }
 "docs/guide/tutorials/04-authority-boundaries.md" = { state = "old", fate = "merged", into = ["docs/secure/enforcing-where-work-runs.md"] }
 "docs/guide/tutorials/05-replay-a-decision.md" = { state = "old", fate = "merged", into = ["docs/audit/replaying-a-decision.md"] }
 "docs/guide/tutorials/06-declared-versus-observed.md" = { state = "old", fate = "merged", into = ["docs/audit/declared-versus-observed.md"] }
@@ -177,25 +177,30 @@
 "docs/index.md" = { state = "refreshed", fate = "new" }
 "docs/journey/README.md" = { state = "refreshed", fate = "new" }
 "docs/operate/README.md" = { state = "refreshed", fate = "new" }
+"docs/operate/capability-lifecycle.md" = { state = "refreshed", fate = "new" }
+"docs/operate/declaring-a-fleet.md" = { state = "refreshed", fate = "new" }
+"docs/operate/diagnosing.md" = { state = "refreshed", fate = "new" }
 "docs/operate/get-and-start-a-node.md" = { state = "refreshed", fate = "new" }
 "docs/operate/how-a-fleet-runs.md" = { state = "refreshed", fate = "new" }
 "docs/operate/membership-and-topology.md" = { state = "refreshed", fate = "new" }
+"docs/operate/stability-and-control.md" = { state = "refreshed", fate = "new" }
+"docs/operate/tuning-and-scaling.md" = { state = "refreshed", fate = "new" }
 "docs/operate/watching-the-fleet.md" = { state = "refreshed", fate = "new" }
 "docs/operations/README.md" = { state = "old", fate = "merged", into = ["docs/operate/README.md"] }
-"docs/operations/admission-control.md" = { state = "old", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
+"docs/operations/admission-control.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
 "docs/operations/artifacts.md" = { state = "old", fate = "split", into = ["docs/secure/installing-code-safely.md", "docs/operate/capability-lifecycle.md"] }
 "docs/operations/audit.md" = { state = "old", fate = "split", into = ["docs/audit/the-audit-trail.md", "docs/audit/export-retention-erasure.md", "docs/audit/decisions-and-evidence.md", "docs/audit/endings-on-the-record.md"] }
-"docs/operations/capability-lifecycle.md" = { state = "old", fate = "replaced", into = ["docs/operate/capability-lifecycle.md"] }
+"docs/operations/capability-lifecycle.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/capability-lifecycle.md"] }
 "docs/operations/cert-rotation.md" = { state = "old", fate = "merged", into = ["docs/secure/who-is-in.md"] }
 "docs/operations/companions.md" = { state = "old", fate = "split", into = ["docs/operate/persistence-and-recovery.md", "docs/develop/coordinating-work.md"] }
 "docs/operations/confined-fleet.md" = { state = "old", fate = "merged", into = ["docs/secure/confinement-and-egress.md"] }
-"docs/operations/control-profiles.md" = { state = "old", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
+"docs/operations/control-profiles.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/stability-and-control.md"] }
 "docs/operations/crown-jewel.md" = { state = "old", fate = "merged", into = ["docs/secure/confinement-and-egress.md"] }
 "docs/operations/customer-pilot.md" = { state = "old", fate = "kept" }
 "docs/operations/data-erasure.md" = { state = "old", fate = "merged", into = ["docs/audit/export-retention-erasure.md"] }
 "docs/operations/deployment.md" = { state = "old", fate = "split", into = ["docs/operate/get-and-start-a-node.md", "docs/operate/how-a-fleet-runs.md", "docs/operate/persistence-and-recovery.md", "docs/operate/upgrading.md"] }
-"docs/operations/diagnostics.md" = { state = "old", fate = "replaced", into = ["docs/operate/diagnosing.md"] }
-"docs/operations/dynamic-scaling.md" = { state = "old", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
+"docs/operations/diagnostics.md" = { state = "refreshed", fate = "replaced", into = ["docs/operate/diagnosing.md"] }
+"docs/operations/dynamic-scaling.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
 "docs/operations/engagement-kit.md" = { state = "old", fate = "kept" }
 "docs/operations/federation.md" = { state = "old", fate = "replaced", into = ["docs/operate/federation-in-operation.md"] }
 "docs/operations/gateway-tls.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
@@ -207,7 +212,7 @@
 "docs/operations/rbac.md" = { state = "old", fate = "split", into = ["docs/secure/securing-the-gateway.md", "docs/secure/grants-and-consent.md", "docs/secure/who-is-calling.md", "docs/secure/records-you-can-trust.md"] }
 "docs/operations/shared-responsibility-matrix.md" = { state = "old", fate = "kept" }
 "docs/operations/sso.md" = { state = "old", fate = "merged", into = ["docs/secure/securing-the-gateway.md"] }
-"docs/operations/tuning.md" = { state = "old", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
+"docs/operations/tuning.md" = { state = "refreshed", fate = "merged", into = ["docs/operate/tuning-and-scaling.md"] }
 "docs/philosophy.md" = { state = "old", fate = "kept" }
 "docs/positioning.md" = { state = "old", fate = "kept" }
 "docs/publications/research-guide.md" = { state = "old", fate = "kept" }
@@ -291,13 +296,8 @@
 "docs/develop/tools-and-agents.md" = "MCP, A2A, skills and agents"
 "docs/develop/what-an-answer-means.md" = "receipts, and what an answer proves"
 "docs/operate/before-go-live.md" = "the readiness checklist"
-"docs/operate/capability-lifecycle.md" = "shadow, accept, rotate, retire"
-"docs/operate/declaring-a-fleet.md" = "unit files and declare"
-"docs/operate/diagnosing.md" = "why something is missing"
 "docs/operate/federation-in-operation.md" = "running a link to another domain"
 "docs/operate/persistence-and-recovery.md" = "disk, backup, restore"
-"docs/operate/stability-and-control.md" = "budgets, governors and profiles"
-"docs/operate/tuning-and-scaling.md" = "settings that matter under load"
 "docs/operate/upgrading.md" = "from one release to the next"
 "docs/secure/confinement-and-egress.md" = "what work can reach"
 "docs/secure/enforcing-where-work-runs.md" = "the check at the provider"

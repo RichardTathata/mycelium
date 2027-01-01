@@ -203,7 +203,7 @@ let m3 = members(&candidates);
 - [Developer](../develop/README.md): say what you want and let each node work out what to do about it.
 - [Operations](../operate/README.md): change the size of a pool without naming machines.
 - Go deeper: [intents](../features/intents.md), [governed membership](../features/governed-membership.md) and
-  [stability and control](../guide/22-stability-and-control.md).
+  [stability and control](../operate/stability-and-control.md).
 - Before: [pass over a depot that is full](stigmergy.md). Next:
   [hand a question to one node](mailbox-llm.md).
 

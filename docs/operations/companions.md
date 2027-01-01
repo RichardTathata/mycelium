@@ -24,7 +24,7 @@ left blank. The obligations every companion owes are the
   (`hash(ring, node)`), so two rings do not hand the same node both jobs; a fleet whose candidates
   cannot all compute it stays on the older *lowest-node-id* rule until the upgrade completes, which
   is why a half-upgraded fleet can still look concentrated
-  ([diagnostics](diagnostics.md#a-coordinator-by-accretion-p10)).
+  ([diagnosing](../operate/diagnosing.md#one-node-does-everything)).
   Promotion latency ≈ the capability refresh/evaporation window (`cap_refresh`): failover is
   **seconds**, not instantaneous. *Why the ring and not the (CP) distributed lock — and how the
   eventual-single election is made safe rather than merely convergent:*
@@ -579,7 +579,7 @@ indirection and no kernel. A production node does not link it.
 
 What an operator *may* do is **capture a bundle** from a build that has the feature on — a deliberate
 act with a cost, not a flag left set. The redaction rules and the witness check are in
-[diagnostics.md §Capturing a replay bundle](diagnostics.md).
+[diagnosing](../operate/diagnosing.md).
 
 ## See also
 

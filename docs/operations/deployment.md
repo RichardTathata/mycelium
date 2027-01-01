@@ -51,7 +51,7 @@ mesh (a seed needs none). Everything else is optional.
 > what the declarations call for from the catalogue at runtime, and a fleet can be nothing but such
 > hosts. How a deployment is declared, checked before anything runs, deployed, published to, watched
 > and read back — for capabilities you deploy *and* for the ones the fleet installs — is one page:
-> [capability-lifecycle.md](capability-lifecycle.md). Before deploying anything, run
+> [capability lifecycle](../operate/capability-lifecycle.md). Before deploying anything, run
 > `mycelium wire-check <units-dir> --library <artifacts-dir> --schemas <schemas-dir>`: it applies the
 > mesh's own match rule to the declarations and exits 1 naming what could not bind, which is cheaper
 > than reading `sys/load/*/req/` after the fact. It says *would bind*, never *is bound*.
@@ -159,16 +159,16 @@ above plus [production-readiness.md](production-readiness.md)'s gates; and see
 per node with a stable address (Elastic IP / internal DNS) + a durable disk (EBS /
 PD) for `auto_cert_dir` + WAL; a sample systemd unit is just `ExecStart=mycelium`
 with the `GOSSIP_*` env in the unit's `Environment=`. Elastic membership (add/remove
-nodes) is then driven by [dynamic-scaling.md](dynamic-scaling.md) — the governors
+nodes) is then driven by [tuning and scaling](../operate/tuning-and-scaling.md) — the governors
 self-heal the count; the substrate needs no orchestrator hook.
 
 ## Sizing & tuning
 
 Most defaults auto-derive from cluster size (WS-C). For large clusters or
-constrained nodes, [tuning.md](tuning.md) covers `gossip_shards`,
+constrained nodes, [tuning and scaling](../operate/tuning-and-scaling.md) covers `gossip_shards`,
 `writer_channel_depth`, health/anti-entropy intervals, and
 `GOSSIP_MAX_ACTIVE_CONNECTIONS` (the partial-mesh cap that avoids the O(N²)
-connection ceiling). These can be set live — see [dynamic-scaling.md](dynamic-scaling.md).
+connection ceiling). These can be set live — see [tuning and scaling](../operate/tuning-and-scaling.md).
 
 ## Restart behaviour
 
@@ -239,7 +239,7 @@ bounded; the snapshot pass raises the node's opacity for its duration. Since v2.
 keeps the records it has taken and writes them when the disk is back. Set every client's and load balancer's timeout above it and
 [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) together, 7 s with the defaults, or the
 answer never arrives. A snapshot of a large store does the same on a healthy
-disk: [size the bound for the store](tuning.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.
+disk: [size the bound for the store](../operate/tuning-and-scaling.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.
 
 **A failed append stops the writer** (since 2026-10-09): after a write error (`ENOSPC`, `EIO`) the WAL
 writer refuses every later append — `Err` to a caller awaiting one, `local_durability: "failed"` on a
