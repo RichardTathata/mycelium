@@ -1118,7 +1118,7 @@ impl Blackboard {
             let resp = self
                 .agent
                 .service()
-                .rpc_call(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
+                .rpc_call_when_free(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
                 .await
                 .map_err(rpc_err)?;
             if self.apply_page(&mut sync, &resp)? {
@@ -1135,7 +1135,7 @@ impl Blackboard {
         let Ok(resp) = self
             .agent
             .service()
-            .rpc_call(primary, kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
+            .rpc_call_when_free(primary, kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
             .await
         else {
             return Probe::Unknown;
@@ -1275,7 +1275,7 @@ impl Blackboard {
                 for _ in 0..2 {
                     if agent
                         .service()
-                        .rpc_call(node.clone(), Arc::clone(&kind), body.clone(), Duration::from_secs(5))
+                        .rpc_call_when_free(node.clone(), Arc::clone(&kind), body.clone(), Duration::from_secs(5))
                         .await
                         .is_ok()
                     {

@@ -712,6 +712,13 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   receiver that bears work was full; a tap's copy is no work. A new place that drops a call for want of room calls `busy::refuse`, **before** anything of it
   has begun. The caller sends again on it, so under `[tls]` it is signed; never map an unsigned word, or a timeout, to it. A later copy of an
   envelope that ends in `busy` says nothing of the copies before (`gateway_caller::Copies`).
+  - *It names a frame, never a correlation nonce that a frame merely holds.* A call's frame has its correlation nonce as its own (`busy::correlation_nonce`), and a
+    process takes one frame of a nonce: what else comes under it is a duplicate. Before, a relay that knew a call's nonce had the callee sign that the running
+    call had not run. **A new way to send a call gives its frame that nonce**, or it is never told `busy`. Believed for `BELIEVED_FOR`, half the
+    seen-set's least memory (`seen::AT_LEAST_MS`, a floor under any flood and setting; asserted at compile time).
+  - *The seen-set's clock is monotonic and its own* (`seen::now_ms`). Marked with the HLC's last value, which stands still on a quiet node, and judged by the wall clock,
+    a nonce was old when it came: a tick or a flood had it forgotten at once, and a second frame of it ran the call again.
+  - *Where several servers are each given a call* (`bulk_serve`), one that has no room speaks only when all have read it and none took it.
 - **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
   `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
   - *The process was gone* — its port refused or reset the dial, it closed the connection, or it cut **one** TLS handshake off

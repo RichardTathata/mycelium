@@ -224,7 +224,7 @@ Blocking point-to-point RPC call. Throws an error named `TimeoutError` if no rep
 gateway answers an expired deadline with 504 (0.2.1; before it, a plain `Error` naming the 504). <!-- history-ok: which SDK version answers so -->
 If the target
 restarted meanwhile it is a `CalleeRestartedError`, of the same name. Either way the call may have run. A
-`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause.
+`CalleeBusyError` says that the target was full and did **not** run it: send it again after a pause, longer each time. The SDK has no call that does so by itself.
 
 ```typescript
 const result = await agent.rpcCall("127.0.0.1:57001", "echo", Buffer.from("hello"), {

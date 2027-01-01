@@ -1149,7 +1149,10 @@ pub struct SystemStats {
 /// The in-flight RPC/bulk correlation map: nonce → (the node the call was sent to, the waiting
 /// receiver, the registration id of the [`rpc::PendingReply`] or [`rpc::Replies`] that owns the entry). Only a reply
 /// from that node claims the entry; only its owner removes it.
-pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, (crate::node_id::NodeId, ReplyTo, u64)>>>;
+pub(crate) type RpcPending = Arc<std::sync::Mutex<std::collections::HashMap<u64, Pending>>>;
+
+/// Who is to answer a call, where the answer goes, the registration's id, and when it was made, in monotonic nanoseconds.
+pub(crate) type Pending = (crate::node_id::NodeId, ReplyTo, u64, u64);
 
 /// Where the reply to a registered call goes.
 pub(crate) enum ReplyTo {
@@ -2198,18 +2201,24 @@ impl GossipAgent {
                         {
                             names.answered(&sig.sender, sig.process, started);
                         }
+                        // Said of a call that began long ago it may be of a frame made up since the callee forgot this one (`busy`).
+                        if sig.kind.as_ref() == mycelium_core::busy::CALL_BUSY
+                            && pending.get(&call_nonce).is_some_and(|(.., at)| mycelium_core::sim_seam::mono_since(*at) >= mycelium_core::busy::BELIEVED_FOR)
+                        {
+                            return false;
+                        }
                         match pending.get(&call_nonce) {
-                            Some((expected, ReplyTo::Every(tx), _)) if *expected == sig.sender => {
+                            Some((expected, ReplyTo::Every(tx), ..)) if *expected == sig.sender => {
                                 let _ = tx.try_send(sig.clone());
                                 return true;
                             }
-                            Some((expected, _, _)) if *expected == sig.sender => {
-                                if let Some((_, ReplyTo::Once(tx), _)) = pending.remove(&call_nonce) {
+                            Some((expected, ..)) if *expected == sig.sender => {
+                                if let Some((_, ReplyTo::Once(tx), ..)) = pending.remove(&call_nonce) {
                                     let _ = tx.send(sig.clone());
                                 }
                                 return true;
                             }
-                            Some((expected, _, _)) => {
+                            Some((expected, ..)) => {
                                 tracing::warn!(
                                     nonce = call_nonce, from = %sig.sender, expected = %expected,
                                     "rpc reply for a pending call from a node it was not sent to; ignored"

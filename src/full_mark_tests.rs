@@ -43,14 +43,16 @@ async fn is_gone_after_its_stop(a: &GossipAgent, b: &GossipAgent, kind: &str) {
 }
 
 fn governor(b: &GossipAgent, kind: &str) -> OpacityHandle {
-    b.manage_opacity(kind, SignalScope::Cluster, OpacityHint { threshold: 0.5, ..OpacityHint::default() })
+    let mut hint = OpacityHint::default();
+    hint.threshold = 0.5;
+    b.manage_opacity(kind, SignalScope::Cluster, hint)
 }
 
 /// Fills the queue of a receiver of `kind` that reads nothing.
 fn fill(b: &GossipAgent, kind: &str) {
     for _ in 0..4_096 {
         if b.capabilities().opacity(kind) >= 1.0 { return; }
-        b.mesh().emit(kind, SignalScope::Individual(b.node_id().clone()), bytes::Bytes::new());
+        let _ = b.mesh().emit(kind, SignalScope::Individual(b.node_id().clone()), bytes::Bytes::new());
     }
     panic!("the receiver never filled");
 }

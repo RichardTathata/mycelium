@@ -5,6 +5,11 @@
 //! - **Said only of a call that no receiver took** ([`SignalHandlers::deliver`](crate::signal::SignalHandlers::deliver)). A call that waits
 //!   in a queue or has begun is never called busy. A later copy of a refused call is a duplicate to this process, and no other process runs
 //!   it ([`process`](crate::process)).
+//! - **The word names a frame, by the frame's own nonce**, and a call's frame carries its correlation nonce as that ([`call_nonce`]). A
+//!   process takes one frame of a nonce, whoever sends it: either the call's own came first, and another under its nonce is a duplicate that is
+//!   neither run nor refused, or the other was refused first, and then the call's own is the duplicate and never runs. So nobody, not a relay that knows
+//!   the nonce either, can have this node say of a call that runs that it did not. The seen-set remembers a nonce for a minute at the least
+//!   ([`AT_LEAST_MS`](crate::seen::AT_LEAST_MS)), and a caller believes the word for [`BELIEVED_FOR`] after it began.
 //! - **Cheap, or a flood is made worse by its refusals.** The refused calls are gathered for [`GATHER_MS`] and told in one frame for each
 //!   caller, signed once. At most [`CALLERS_AT_ONCE`] callers are told at a time, and [`WAITING_MAX`] calls wait to be told; what is past that is
 //!   counted ([`Busy::untold`]) and ends as a timeout.
@@ -31,6 +36,11 @@ const CALLERS_AT_ONCE: usize = 16;
 const WAITING_MAX: usize = 16_384;
 /// The most calls one frame names.
 const IN_ONE_FRAME: usize = 1_024;
+
+/// How long after a call began its caller believes that it was not run: well within the minute for which a callee's seen-set holds a nonce at the
+/// least. After it a made-up frame could be refused in the name of a call that runs.
+pub const BELIEVED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+const _: () = assert!(BELIEVED_FOR.as_millis() as u64 * 2 <= crate::seen::AT_LEAST_MS);
 
 /// The caller's process: the node and its name.
 type Caller = (NodeId, u64);
@@ -66,12 +76,19 @@ fn call_nonce(sig: &Signal) -> Option<u64> {
     if !matches!(sig.scope, SignalScope::Individual(_)) || crate::signal::never_shed(&sig.kind) || [RPC_RESULT, BULK_RESULT, CALL_BUSY].contains(&&*sig.kind) {
         return None;
     }
-    sig.payload.first_chunk::<8>().map(|b| u64::from_le_bytes(*b))
+    correlation_nonce(&sig.payload)
+}
+
+/// The correlation nonce a call's payload begins with; its frame has the same.
+pub(crate) fn correlation_nonce(payload: &[u8]) -> Option<u64> {
+    payload.first_chunk::<8>().map(|b| u64::from_le_bytes(*b)).filter(|n| *n != 0)
 }
 
 /// `sig` was taken by no receiver, as all were full: its caller is told, if it is a call.
 pub fn refuse(ctx: &Arc<CoreCtx>, sig: &Signal) {
     let Some(nonce) = call_nonce(sig) else { return };
+    // Under another nonce it is no call: a one-way signal, or somebody else's words about a call that may run.
+    if nonce != sig.nonce { return; }
     if sig.sender == ctx.node_id { return refuse_own(ctx, sig); }
     let caller = (sig.sender.clone(), sig.process);
     let start = {
@@ -97,7 +114,7 @@ pub fn refuse(ctx: &Arc<CoreCtx>, sig: &Signal) {
 
 /// [`refuse`] for a call this node sent to itself: the caller is here, and no frame is needed.
 pub(crate) fn refuse_own(ctx: &CoreCtx, sig: &Signal) {
-    let Some(nonce) = call_nonce(sig) else { return };
+    let Some(nonce) = call_nonce(sig).filter(|n| *n == sig.nonce) else { return };
     if sig.sender == ctx.node_id && claim(ctx, &ctx.node_id, sig.process, nonce) { ctx.busy.count(&ctx.busy.told, "told", 1); }
 }
 

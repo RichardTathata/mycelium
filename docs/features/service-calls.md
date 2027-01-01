@@ -26,6 +26,9 @@ verifying the caller's certificate — and replies on `bulk.result`. A serve loo
 
 This feature is turned on in code, through `agent.service()`.
 
+- [`rpc_call_when_free`](../../src/agent/service_handle.rs): `rpc_call`, sent again while the target answers `Busy`: after 100 ms, doubling to a second,
+  until `timeout`. It ends as `Busy`, not run, if the target was full every time; as `Timeout`, unknown, only if the last copy sent had no answer in
+  the time left. Rust only: neither SDK has it, and a client of the gateway waits and sends again itself.
 - [`rpc_call`](../../src/agent/service_handle.rs) and, on the provider, [`rpc_rx`](../../src/agent/service_handle.rs)
   with [`rpc_respond`](../../src/agent/service_handle.rs); [`rpc_call_with_mandate`](../../src/agent/service_handle.rs)
   carries a [mandate](mandates.md) the provider can verify, and returns `ContextTooLarge` when the envelope would not
@@ -130,17 +133,20 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
   (§181).
 - **`Busy`** — the target is full and did not run the call: the queue of each of its receivers for the kind was (256 calls each, unless
-  set), or a bulk call met its handler limit. The other negative: the call may be sent again and runs once; wait a moment first, and
-  longer each time, since the library does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP
-  **`503`**, `CalleeBusyError` in both SDKs; the evidence says that nothing ran, a grant's use is given back, and a minted call's term is revoked. The
+  set), or a bulk call met its handler limit at every server of its kind. The other negative: the call may be sent again and runs once; wait a moment
+  first, and longer each time, as [`rpc_call_when_free`](../../src/agent/service_handle.rs) does. `rpc_call` does not send it again. At the gateway's doors it is **`busy`**: JSON-RPC **`-32029`**, HTTP
+  **`503`**, `CalleeBusyError` in both SDKs (in Python from `rpc_call` alone); the evidence says that nothing ran, a grant's use is given back (under `[tls]`), and a minted call's term is revoked. The
   reliable emit answers `{"ack": "timeout"}`.
   - It is said only of a call that no receiver took: never of one that waits or has begun.
   - The refused calls are gathered for 5 ms and told in one frame for each caller. Of a flood past 16,384 waiting calls, or 16 callers in 5 ms for
     long, some are told late or not at all, and end as a timeout (`GET /stats` `busy_calls.untold`).
-  - Under `[tls]` the target signs it (`call/busy`), and one that does not verify is ignored: a made-up one would have a call sent again that ran. In
-    plaintext a member on the call's path can make one up, as it can any reply.
+  - Under `[tls]` the target signs it (`call/busy`), and one that does not verify is ignored: a made-up one would have a call sent again that ran. It names
+    the call's frame by its nonce, which the target takes once, so a member that knows the nonce cannot have the target say it of a call that runs. The caller
+    believes it for 30 s after the call began, and the target remembers a nonce for 60 s at the least, whatever floods it. A member that knows the nonce
+    and is faster than the call can keep it from running, as a relay can by dropping it; it never runs twice by that. In plaintext a member on the call's path can make one up, as it can any reply.
+  - The word to a caller the target has no link to goes by relays, as any answer does: to at most 16 callers in 5 ms.
   - Not covered: a kind the target does not serve, or suppresses, is answered by nobody, as before. A copy of a refused call that a relay holds for longer than the
-    target remembers it (20 minutes, one when that memory is full) would still run.
+    target remembers it (20 minutes at the defaults, one when that memory is full) would still run.
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **`CalleeRestarted`** — the target restarted while the call was under way, and its new process did not run it. The one the call was for may have:
   **unknown**, as a timeout, only known sooner. `504 callee_restarted` at the gateway, `CalleeRestartedError` in both SDKs (a timeout to a handler

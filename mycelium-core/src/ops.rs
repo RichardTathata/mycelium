@@ -170,7 +170,7 @@ pub fn emit_signal(
     payload: Bytes,
 ) -> bool {
     let hint = own_hint(ctx, &scope);
-    emit_signal_hinted(ctx, kind, scope, payload, hint, 0)
+    emit_signal_hinted(ctx, kind, scope, payload, hint, 0, None)
 }
 
 /// The hint of a signal this node emits: one to a single node names a process if it leaves by relays, and if none is known the node asks now.
@@ -189,7 +189,8 @@ fn own_hint(ctx: &CoreCtx, scope: &SignalScope) -> ForwardHint {
 pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64, name: CallName) -> bool {
     let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
     let hint = ForwardHint::Own(target.clone(), name, Some(until));
-    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, 0)
+    let nonce = crate::busy::correlation_nonce(&payload);
+    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint, 0, nonce)
 }
 
 /// [`emit_signal`] to one node, **for the process that sent what this answers**: a reply, a vote, a promise. Its next process, which
@@ -208,7 +209,7 @@ pub fn emit_answer(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId
             }
         }
     };
-    emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process)
+    emit_signal_hinted(ctx, kind, scope, payload, ForwardHint::Individual(target), process, None)
 }
 
 /// The name of `peer`'s process as far as this node knows: what it was told, or the peer's record. Under `[tls]` a record the peer did not sign is
@@ -267,7 +268,7 @@ pub fn seek_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId) {
 pub(crate) fn ask_process(ctx: &CoreCtx, peer: &crate::node_id::NodeId, waits: bool) {
     if !ctx.names.may_ask(peer, waits) { return; }
     ctx.names.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    emit_signal_hinted(ctx, Arc::from(crate::process::PROCESS_ASK), SignalScope::Individual(peer.clone()), Bytes::new(), ForwardHint::Individual(peer.clone()), 0);
+    emit_signal_hinted(ctx, Arc::from(crate::process::PROCESS_ASK), SignalScope::Individual(peer.clone()), Bytes::new(), ForwardHint::Individual(peer.clone()), 0, None);
 }
 
 /// Whether a call to `peer` can go straight at once: its data writer holds a connection.
@@ -298,9 +299,10 @@ pub async fn name_for_call(ctx: &CoreCtx, peer: &crate::node_id::NodeId, wait_ms
     }
 }
 
-/// `to`: the process it is for, on every road; 0 for a call, which the shard names if it leaves by relays (`hint`).
-fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint, to: u64) -> bool {
-    let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
+/// `to`: the process it is for, on every road; 0 for a call, which the shard names if it leaves by relays (`hint`). `nonce`: a call's, its correlation
+/// nonce ([`busy`](crate::busy)); any other frame draws one.
+fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint, to: u64, nonce: Option<u64>) -> bool {
+    let nonce = nonce.unwrap_or_else(|| crate::sim_seam::rng_u64_from(NONCE_STREAM, 1));
     let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     let sig = Signal {
@@ -348,8 +350,10 @@ pub fn emit_signal_control(
     payload:      Bytes,
     frame_of:     crate::control_lane::ControlFrame<'_>,
 ) -> crate::control_lane::ControlSend {
-    use crate::control_lane::{LaneVerdict, CONTROL_LANE_MAX_FRAME_BYTES};
-    let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
+    use crate::control_lane::{ControlFrame, LaneVerdict, CONTROL_LANE_MAX_FRAME_BYTES};
+    // A request's is the call's, as in [`emit_request`].
+    let nonce = Some(&payload).filter(|_| matches!(frame_of, ControlFrame::Request | ControlFrame::RequestFor(_))).and_then(|p| crate::busy::correlation_nonce(p))
+        .unwrap_or_else(|| crate::sim_seam::rng_u64_from(NONCE_STREAM, 1));
     let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     let scope = SignalScope::Individual(target.clone());
@@ -476,11 +480,14 @@ pub async fn emit_request(
 ) -> RequestSend {
     let scope = SignalScope::Individual(target.clone());
     if target == ctx.node_id {
-        // Delivered here, inside `emit_signal`: there is no queue to wait for.
-        emit_signal(ctx, kind, scope, payload);
+        // Delivered here, inside `emit_signal_hinted`: there is no queue to wait for. Under the call's nonce, as below, or another could be
+        // given this node under that.
+        let nonce = crate::busy::correlation_nonce(&payload);
+        emit_signal_hinted(ctx, kind, scope.clone(), payload, forward_hint(&scope), 0, nonce);
         return RequestSend::Local;
     }
-    let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
+    // The frame's nonce is the call's, so that a refusal names the one and no other ([`busy`](crate::busy)).
+    let nonce = crate::busy::correlation_nonce(&payload).unwrap_or_else(|| crate::sim_seam::rng_u64_from(NONCE_STREAM, 1));
     let ts = crate::seen::now_ms();
     ctx.seen.mark_and_check(nonce, ts);
     // What `emit_signal` does before its dispatch, unchanged: the interceptor, then local delivery (which, for a frame

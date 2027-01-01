@@ -770,6 +770,8 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
         // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
+        // With no `[tls]` any member can make up a provider's word that it was full, so there it gives nothing back.
+        Err(GatewayDispatchError::Busy) if ctx.tls.get().is_none() => return None,
         Err(e) if e.refused_before_sending() => e.reason().to_string(),
         Err(_) => return None,
     };

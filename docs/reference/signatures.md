@@ -339,8 +339,8 @@ verify under a key the reader trusts for the node its key names is read as absen
 
 ## What a node that is full signs
 
-`call/busy`: `text` the node ‖ `u64` its process ‖ `text` the caller ‖ `u64` the caller's process ‖ `u32` how many calls ‖ for each `u64` its correlation
-nonce. The signal `sys.call-busy.v1` carries the number, the nonces and the signature in base64. One that does not verify is ignored, and counted
+`call/busy`: `text` the node ‖ `u64` its process ‖ `text` the caller ‖ `u64` the caller's process ‖ `u32` how many calls ‖ for each the `u64` nonce of its frame,
+which is its correlation nonce. The signal `sys.call-busy.v1` carries the number, the nonces and the signature in base64. One that does not verify is ignored, and counted
 (`GET /stats` `busy_calls.refused`).
 
 ## What a node's own call and grant records sign

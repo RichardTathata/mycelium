@@ -214,3 +214,153 @@ fn a_signal_one_receiver_took_is_not_refused() {
     assert!(!h.deliver(&sig), "the second one took it");
     assert!(h.deliver(&sig));
 }
+
+/// Gives `to` a signal through `via` that says it is from `sender`'s process `from`, as a member on a call's path can write one.
+#[cfg(feature = "tls")]
+pub(crate) fn posing_as(sender: &NodeId, from: u64, via: &Arc<GossipAgent>, to: &Arc<GossipAgent>, kind: &str, nonce: u64, payload: Bytes) {
+    use crate::framing::{ForwardHint, WireMessage};
+    let word = WireMessage::Signal {
+        ttl: 3, nonce, from, to: to.task_ctx.names.mine(), sender: sender.clone(), scope: crate::signal::SignalScope::Individual(to.node_id().clone()),
+        kind: Arc::from(kind), payload, hlc_seq: None,
+    };
+    mycelium_core::framing::dispatch_gossip_try_send(&via.task_ctx.gossip_txs, word, via.node_id().id_hash(), ForwardHint::Individual(to.node_id().clone()), &via.task_ctx.kv_state.dropped_frames);
+}
+
+/// C, a member that knows the nonce of a call of `caller` that runs at `callee`, tries to have `callee` say that it did not run it: it fills the kind's
+/// queue there and sends the call's nonce in the caller's name, in a frame of its own and in one with the call's nonce. Returns once `callee` has read both.
+#[cfg(feature = "tls")]
+pub(crate) async fn has_a_running_call_refused(c: &Arc<GossipAgent>, caller: &Arc<GossipAgent>, callee: &Arc<GossipAgent>, kind: &'static str, call: u64) {
+    for i in 0..QUEUE { let _ = c.mesh().emit(kind, crate::signal::SignalScope::Individual(callee.node_id().clone()), Bytes::from(format!("{i:08}"))); }
+    let of = Arc::from(kind);
+    assert!(until(LONG, || callee.task_ctx.signal_handlers.fill_ratio(&of) >= 1.0).await, "precondition: the queue is full");
+    // Below the RPC layer, where a node with rules of its own may refuse it.
+    let mut seen = callee.mesh().signal_rx("t.behind");
+    for nonce in [777_001, call] { posing_as(caller.node_id(), caller.task_ctx.names.mine(), c, callee, kind, nonce, Bytes::copy_from_slice(&call.to_le_bytes())); }
+    // On the same connection, so it is read after them.
+    posing_as(c.node_id(), c.task_ctx.names.mine(), c, callee, "t.behind", 777_002, Bytes::from_static(b"x"));
+    assert!(tokio::time::timeout(LONG, seen.recv()).await.is_ok_and(|s| s.is_some()), "the frames arrived");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// **Nobody can have the callee itself say of a call that runs that it did not** (the review's B1). Believed, A would send it again.
+#[cfg(feature = "tls")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_cannot_have_a_running_call_refused() {
+    let (nodes, _) = fleet(3, crate::restarted_tls_tests::over(crate::restarted_tls_tests::tls_dir("oracle"))).await;
+    let (a, b, c) = (&nodes[0], &nodes[1], &nodes[2]);
+    let mut rx = b.service().rpc_rx(SLOW);
+    let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"pay"), LONG).await }) };
+    let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
+    // B's seen-set is filled far past its bound, and its tick comes, while the call runs.
+    let now = mycelium_core::seen::now_ms();
+    for n in 0..100_000u64 { b.task_ctx.seen.mark_and_check(n | 1 << 63, now); }
+    let over = b.task_ctx.seen.collect(mycelium_core::seen::now_ms() + mycelium_core::busy::BELIEVED_FOR.as_millis() as u64, 1_000, 0);
+    assert!(over, "precondition: the flood is past the bound");
+    has_a_running_call_refused(c, a, b, SLOW, req.nonce()).await;
+    let waits = !calling.is_finished();
+    b.service().rpc_respond(&req, b"paid".to_vec());
+    let answer = calling.await.unwrap();
+    let told = count(&b.task_ctx.busy.told);
+    for n in &nodes { n.shutdown().await; }
+    assert!(waits, "TWICE: the caller was told that a call which runs did not: {answer:?}");
+    assert_eq!((answer, told), (Ok(Bytes::from_static(b"paid")), 0));
+}
+
+/// **The word is believed for half a minute after the call began**, since the callee forgets a nonce after a minute at the earliest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn busy_is_not_believed_of_a_call_that_began_long_ago() {
+    let (nodes, _) = fleet(2, |_| {}).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let mut rx = b.service().rpc_rx(SLOW);
+    let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call(b, SLOW, Bytes::from_static(b"x"), LONG).await }) };
+    let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
+    let ago = mycelium_core::busy::BELIEVED_FOR.as_nanos() as u64;
+    for p in a.task_ctx.rpc_pending.lock().unwrap().values_mut() { p.3 = p.3.saturating_sub(ago); }
+    let word = || mycelium_core::busy::frame(&b.task_ctx, a.node_id(), a.task_ctx.names.mine(), &[req.nonce()]);
+    let say = || mycelium_core::ops::emit_answer(&b.task_ctx, Arc::from(mycelium_core::busy::CALL_BUSY), a.node_id().clone(), a.task_ctx.names.mine(), word());
+    let mut ends = b.service().rpc_rx("t.none");
+    say();
+    let _ = tokio::time::timeout(Duration::from_secs(1), ends.recv()).await;
+    let late = calling.is_finished();
+    for p in a.task_ctx.rpc_pending.lock().unwrap().values_mut() { p.3 = mycelium_core::sim_seam::mono_now_ns(); }
+    say();
+    let answer = tokio::time::timeout(LONG, calling).await.expect("in time it is believed").unwrap();
+    for n in &nodes { n.shutdown().await; }
+    assert!(!late, "believed of a call that began {:?} ago", mycelium_core::busy::BELIEVED_FOR);
+    assert_eq!(answer, Err(RpcError::Busy));
+}
+
+/// **A bulk call that one of two servers took is not called busy by the other** (the review's B2); one that none took is.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_call_is_busy_only_if_no_server_took_it() {
+    let (pa, pb, http) = (alloc_port(), alloc_port(), alloc_port());
+    let a = node(pa, &[id(pb)], |c| c.http_port = Some(http)).await;
+    let b = node(pb, &[id(pa)], |_| {}).await;
+    assert!(until(LONG, || a.peers().len() == 1 && b.peers().len() == 1).await);
+    b.set_max_concurrent_bulk_handlers(1);
+    let (ran, go) = (Arc::new(AtomicU64::new(0)), Arc::new(tokio::sync::Semaphore::new(0)));
+    let serve = || {
+        let (ran, go) = (Arc::clone(&ran), Arc::clone(&go));
+        b.service().bulk_serve("t.twin", move |_, what| { let (ran, go) = (Arc::clone(&ran), Arc::clone(&go)); async move { ran.fetch_add(1, Ordering::SeqCst); go.acquire().await.unwrap().forget(); what } })
+    };
+    let (_one, _two) = (serve(), serve());
+    let call = |what: &'static str| { let (a, b) = (Arc::clone(&a), b.node_id().clone()); tokio::spawn(async move { a.service().bulk_call(b, "t.twin", Bytes::from_static(what.as_bytes()), LONG).await }) };
+    let mut wrong = Vec::new();
+    for i in 0..5 {
+        let before = count(&ran);
+        let first = call("first");
+        assert!(until(LONG, || count(&ran) == before + 1).await, "one server took it");
+        // While it runs there is no room for another: neither server takes that one.
+        let second = tokio::time::timeout(LONG, call("second")).await.unwrap().unwrap();
+        go.add_permits(1);
+        let first = first.await.unwrap();
+        if first != Ok(Bytes::from_static(b"first")) || second != Err(crate::BulkError::Busy) || count(&ran) != before + 1 { wrong.push((i, first, second, count(&ran) - before)); }
+        assert!(until(LONG, || b.system_stats().active_bulk_handlers == 0).await);
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(wrong.is_empty(), "(round, the call that ran, the one with no room, handlers run): {wrong:?}");
+}
+
+/// **`rpc_call_when_free` waits for room and runs the call once**, for no longer than its time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_when_free_outlasts_a_full_queue() {
+    let (nodes, _) = fleet(2, |_| {}).await;
+    let (a, b) = (&nodes[0], &nodes[1]);
+    let mut rx = full(b, a).await;
+    let begun = std::time::Instant::now();
+    let never = a.service().rpc_call_when_free(b.node_id().clone(), SLOW, Bytes::from_static(b"no"), Duration::from_secs(2)).await;
+    let gave_up = begun.elapsed();
+    let calling = { let (a, b) = (Arc::clone(a), b.node_id().clone()); tokio::spawn(async move { a.service().rpc_call_when_free(b, SLOW, Bytes::from_static(b"yes"), LONG).await }) };
+    let before = count(&a.task_ctx.busy.heard);
+    assert!(until(LONG, || count(&a.task_ctx.busy.heard) > before).await, "told busy once more");
+    let mut ran = 0;
+    while let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+        if req.payload() == b"yes"[..] { ran += 1; }
+        b.service().rpc_respond(&req, req.payload());
+    }
+    let answer = calling.await.unwrap();
+    for n in &nodes { n.shutdown().await; }
+    assert_eq!(never, Err(RpcError::Busy));
+    assert!((Duration::from_millis(700)..Duration::from_secs(20)).contains(&gave_up), "{gave_up:?}");
+    assert_eq!((answer, ran), (Ok(Bytes::from_static(b"yes")), 1));
+}
+
+/// **Nor of a call that a node makes to itself**, which goes by no connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg(feature = "tls")]
+async fn a_member_cannot_have_a_nodes_call_to_itself_refused() {
+    let (nodes, _) = fleet(2, crate::restarted_tls_tests::over(crate::restarted_tls_tests::tls_dir("oracle-self"))).await;
+    let (b, c) = (&nodes[0], &nodes[1]);
+    let mut rx = b.service().rpc_rx(SLOW);
+    let calling = { let b = Arc::clone(b); tokio::spawn(async move { b.service().rpc_call(b.node_id().clone(), SLOW, Bytes::from_static(b"pay"), LONG).await }) };
+    let req = tokio::time::timeout(LONG, rx.recv()).await.unwrap().unwrap();
+    has_a_running_call_refused(c, b, b, SLOW, req.nonce()).await;
+    let waits = !calling.is_finished();
+    b.service().rpc_respond(&req, b"paid".to_vec());
+    let answer = calling.await.unwrap();
+    for n in &nodes { n.shutdown().await; }
+    assert!(waits, "TWICE: the caller was told that a call which runs did not: {answer:?}");
+    assert_eq!(answer, Ok(Bytes::from_static(b"paid")));
+}

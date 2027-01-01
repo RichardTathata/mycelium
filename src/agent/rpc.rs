@@ -498,13 +498,13 @@ fn enter_pending(ctx: &TaskCtx, target: &NodeId, to: super::ReplyTo, mut draw: i
             break nonce;
         }
     };
-    pending.insert(nonce, (target.clone(), to, registration));
+    pending.insert(nonce, (target.clone(), to, registration, mycelium_core::sim_seam::mono_now_ns()));
     (nonce, registration)
 }
 
 fn leave_pending(ctx: &TaskCtx, nonce: u64, registration: u64) {
     let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
-    if pending.get(&nonce).is_some_and(|(_, _, held)| *held == registration) {
+    if pending.get(&nonce).is_some_and(|(_, _, held, _)| *held == registration) {
         pending.remove(&nonce);
     }
 }

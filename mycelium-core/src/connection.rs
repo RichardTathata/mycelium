@@ -1288,9 +1288,7 @@ pub async fn handle_connection(
                             Some(claim) => claim(&sig),
                             None => false,
                         };
-                        if !nonce_claimed {
-                            if signal_handlers.deliver(&sig) { crate::busy::refuse(&task_ctx, &sig); }
-                        }
+                        if !nonce_claimed && signal_handlers.deliver(&sig) { crate::busy::refuse(&task_ctx, &sig); }
                         // Quorum evidence: write sys/quorum/{kind}/{sender} to Layer I — through the helpers the
                         // emit path's local delivery shares (`ops::apply_quorum_evidence`, ER38 R10-10), so the two
                         // cannot drift. Applied first; persisted only if the store applied it (ER43's review, S1(b)).
