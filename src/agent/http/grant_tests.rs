@@ -1898,6 +1898,7 @@ async fn an_answer_that_was_sent_is_not_taken_back() {
         b.shutdown().await;
         let _ = std::fs::remove_dir_all(&cert_dir);
         assert_eq!((status, body["error"].as_str()), (503, Some("superseded")), "{decision}: {body}");
+        assert!(!body["detail"].as_str().unwrap().contains("applied nothing"), "{decision}: {body}");
         assert_eq!((again.0, again.1["error"].as_str()), (409, Some("already_answered")), "{decision}");
         if decision == "issue" {
             assert_eq!((&row["grants"][0]["state"], revoked.0), (&"live".into(), 200), "{row}, {}", revoked.1);
@@ -1908,6 +1909,37 @@ async fn an_answer_that_was_sent_is_not_taken_back() {
         }
         assert_eq!(ran.load(Ordering::SeqCst), 0);
     }
+}
+
+/// **A grant that was never sent is not remembered after a restart** (the confirmation of J1, T2): a member holds the key of the grant's first
+/// checkpoint with the latest stamp there is, so the issue ends before the grant is written. Seen failing first: the node that restarted
+/// showed the grant as live and issued it to nobody.
+#[tokio::test]
+async fn a_grant_that_was_never_sent_is_not_remembered_after_a_restart() {
+    let http_port = alloc_port();
+    let port = alloc_port();
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+    let opts = Opts { gossip_port: Some(port), persist: true, ..Opts::default() };
+    let (a, ..) = node_with(http_port, opts.clone()).await;
+    let sm = a.agent_state_machine(policy(2_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let waiting = tokio::spawn(async move { sm.transition_invoking("deploy", &GrantedAcross::args()).await });
+    let prefix = format!("grant/{}/", crate::agent::gateway_caller::node_principal(a.node_id()));
+    let asked = || crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().map(|(k, _)| k.to_string()).next();
+    assert!(until(|| asked().is_some(), Duration::from_secs(10)).await);
+    let key = asked().unwrap();
+    crate::store::apply_and_notify(&a.task_ctx.kv_state, &crate::framing::make_gossip_update_stamped(&NodeId::new("127.0.0.1", 1).unwrap(), 1, Arc::from(format!("{key}/checkpoint")), bytes::Bytes::from_static(b"~"), false, u64::MAX));
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/{}", key.replacen("grant/", "grants/", 1)), Some(serde_json::json!({"decision": "issue", "ttl_secs": 600}))).await;
+    assert!(waiting.await.unwrap().is_err());
+    let held = |n: &GossipAgent| n.task_ctx.grant_decisions_spent.held(&key, n.task_ctx.hlc.decision_now_ms());
+    let before = held(&a);
+    GrantedAcross::stopped(a).await;
+    let (a, ..) = node_with(http_port, opts).await;
+    let after = held(&a);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("x3-grant-{port}")));
+    assert_eq!((status, body["error"].as_str()), (503, Some("superseded")), "{body}");
+    assert_eq!((before, after), (None, None));
 }
 
 /// **An agent stops for a refusal of a node it takes grants from, and for nothing else** (#1222). B takes grants of its own node alone. A,

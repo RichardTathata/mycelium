@@ -60,7 +60,7 @@ impl Refusal {
 /// anything else there is absent, and counted (`/stats` `grant_refusals_unverified`, in reads).
 pub(crate) fn at(ctx: &TaskCtx, base: &str) -> Option<Refusal> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{base}/refused"))?;
-    let read = Refusal::naming(base, &bytes).filter(|(r, node, sig)| verified(ctx, base, bytes.clone(), r, node, sig));
+    let read = Refusal::naming(base, &bytes).filter(|(r, node, sig)| verified(ctx, base, &bytes, r, node, sig));
     if read.is_none() {
         ctx.grant_refusals_unverified.fetch_add(1, Ordering::Relaxed);
     }
@@ -70,16 +70,18 @@ pub(crate) fn at(ctx: &TaskCtx, base: &str) -> Option<Refusal> {
 /// How many verdicts are remembered; past that the memory starts over.
 const VERDICTS_AT_MOST: usize = 16_384;
 
-/// What a verdict was given on, and the verdict: the record, and the keys of the node it names.
-pub(crate) type Verdict = (bytes::Bytes, Vec<sig::PublicKey>, bool);
+/// What a verdict was given on, and the verdict: the SHA-256 of the record, whose size a member chooses, and the keys of the node it names.
+pub(crate) type Verdict = ([u8; 32], Vec<sig::PublicKey>, bool);
 
 /// Whether `node` signed `r`, as the record `bytes` at `base` says, **verified once** for as long as the record and the node's keys stay as they
 /// are: the lists are read at every write under `grant/`, and any member can write refusals in numbers.
-fn verified(ctx: &TaskCtx, base: &str, bytes: bytes::Bytes, r: &Refusal, node: &crate::node_id::NodeId, carried: &str) -> bool {
+fn verified(ctx: &TaskCtx, base: &str, bytes: &[u8], r: &Refusal, node: &crate::node_id::NodeId, carried: &str) -> bool {
+    use sha2::Digest as _;
+    let record: [u8; 32] = sha2::Sha256::digest(bytes).into();
     let keys = gateway_caller::verifying_public_keys_for(ctx, node);
     let verdicts = ctx.grant_refusal_verdicts.pin();
     if let Some((on, under, verdict)) = verdicts.get(base)
-        && *on == bytes
+        && *on == record
         && *under == keys
     {
         return *verdict;
@@ -88,7 +90,7 @@ fn verified(ctx: &TaskCtx, base: &str, bytes: bytes::Bytes, r: &Refusal, node: &
     if verdicts.len() >= VERDICTS_AT_MOST {
         verdicts.clear();
     }
-    verdicts.insert(base.to_string(), (bytes, keys, verdict));
+    verdicts.insert(base.to_string(), (record, keys, verdict));
     verdict
 }
 

@@ -930,7 +930,7 @@ async fn decide_grant_checked(
                 // Sent, and written over: it is this node's answer all the same, and nothing of it is taken back.
                 Err(e) if is_superseded(&e) => {
                     set_pending_gauge(ctx, now_ms);
-                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal is signed and was sent, and another member keeps writing over its record: whoever read it in time goes by it, and this node answers so. Elsewhere the request may read as open until it expires: {e}")))
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal is signed and was sent, and another member keeps writing over its record: whoever read it in time goes by it, and this node answers so. Elsewhere the request may read as open until it expires: {}", why(&e))))
                 }
                 Err(e) => {
                     spent.withdraw(&key, crate::agent::grant_spent::Answer::Refused, now_ms, write_absent(&e)).await;
@@ -1015,9 +1015,10 @@ async fn decide_grant_checked(
             match serde_json::to_vec(&signed_checkpoint) {
                 Ok(cp) => {
                     if let Err(e) = write_record_durable(ctx, format!("{key}/checkpoint"), cp).await {
-                        spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
+                        // The grant itself was not written or sent, whatever became of its checkpoint: a restart is not to remember one.
+                        spent.withdraw(&key, issued, now_ms, write_absent(&e) || is_superseded(&e)).await;
                         ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::Failed).await;
-                        return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant's checkpoint was not recorded durably, so no grant is issued: {e}")));
+                        return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant's checkpoint was not recorded durably, so no grant is issued: {}", why(&e))));
                     }
                 }
                 Err(e) => {
@@ -1056,7 +1057,7 @@ async fn decide_grant_checked(
                 // issued again. So it stays this node's answer, with the grant, and the revoke route goes by that.
                 Err(e) if is_superseded(&e) => {
                     set_pending_gauge(ctx, now_ms);
-                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant is signed and was sent, and another member keeps writing over its record: its holder may have it, and it may be in force until {}. It is this node's answer to the request, which is not issued again. If the grant is not to stand, revoke it here; if the holder did not get it, have it ask again: {e}", grant.mandate.valid_until_ms)))
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant is signed and was sent, and another member keeps writing over its record: its holder may have it, and it may be in force until {}. It is this node's answer to the request, which is not issued again. If the grant is not to stand, revoke it here; if the holder did not get it, have it ask again: {}", grant.mandate.valid_until_ms, why(&e))))
                 }
                 Err(e) => {
                     spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
@@ -1301,7 +1302,7 @@ pub(super) async fn gw_grant_request(
         }
         Err(e) => {
             tc.grant_decisions_spent.forget_minted(&key);
-            refused(not_written(&e).0, not_written(&e).1, format!("the request was not recorded durably: {e}"))
+            refused(not_written(&e).0, not_written(&e).1, format!("the request was not recorded durably: {}", why(&e)))
         }
     }
 }
@@ -1696,7 +1697,7 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
                 } else {
                     "Another node's door may still take the grant until then"
                 };
-                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, and writes the revocation again while the grant stands; for now {e}. {at_doors}")));
+                return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("this node has ended the grant and stopped work under it here, and writes the revocation again while the grant stands; for now {}. {at_doors}", why(&e))));
             }
             // The disk failed between the two records.
             if grant_revocations::revocation_of(ctx, &key, &ctx.node_id).is_some() {
@@ -1755,6 +1756,11 @@ const SUPERSEDED: &str = "another member keeps writing over the record";
 
 fn is_superseded(e: &ReceiptError) -> bool {
     matches!(e, ReceiptError::DurabilityNotEstablished { reason, .. } if reason == SUPERSEDED)
+}
+
+/// Why a write failed, for the answer: of one that was written over not that it "applied nothing", which the error says of the disk's failures.
+fn why(e: &ReceiptError) -> String {
+    if is_superseded(e) { SUPERSEDED.into() } else { e.to_string() }
 }
 
 /// What the evidence record says of an answer's write: one that was sent and written over may have taken effect.
