@@ -66,15 +66,15 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   contributors too), demand and the capability watch's re-reads go through one gate
   ([`AuthzRead`](../../src/agent/capability_ops.rs)); so do the A2A card, the membership governor's eligibility (this
   node's own included) and the coverage-gap detector. **Only a policy that a listed authority signed**
-  (`capability_authorities`; `mycelium authority capability-policy`) is applied, at all of them alike. Where one stands that none did and
-  no verified one is known, nobody qualifies; a node that lists no authority ignores every policy. Both are counted on
+  (`capability_authorities`; `mycelium authority capability-policy`) is applied, at all of them alike. What none of them signed is
+  read as absent, and counted on
   `cap_authz_unsigned_policies` ([who may provide a capability](../operations/rbac.md#who-may-provide-a-capability); guarantee [`cap.provider_policy`](../reference/guarantee-catalogue.md#cap.provider_policy)). A caller-facing read counts each refused
   advertiser once on `cap_authz_violations`; background re-evaluations count nothing. `/mcp` tools are outside
   capauthz: an MCP tool is not a `cap/` advertisement. Tests:
   `the_shared_resolver_routes_around_an_unauthorised_advertiser`, `wiring_routes_around_an_unauthorised_advertiser_and_contributor`,
   `demand_counts_no_unauthorised_provider`, `a_capability_watch_reread_routes_around_an_unauthorised_advertiser`,
   `a_refused_advertiser_is_not_eligible_for_a_governed_group`, `a_requirement_served_only_by_a_refused_advertiser_is_a_coverage_gap`,
-  `a_policy_signed_by_a_configured_authority_is_applied_at_every_door`, `a_policy_that_no_listed_authority_signed_closes_the_capability`,
+  `a_policy_signed_by_a_configured_authority_is_applied_at_every_door`, `what_no_listed_authority_signed_is_as_none_and_is_counted`,
   `a_node_that_lists_no_authority_ignores_every_policy`,
   `the_last_verified_policy_stands_whatever_is_written_over_it`,
   `a_leader_suggestion_counts_a_refused_advertiser_once`,

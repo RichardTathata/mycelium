@@ -46,9 +46,28 @@ impl<V: Copy> RecordMemory<V> {
     }
 
     /// How many of `node`'s records it knows.
+    #[cfg(test)]
     pub(crate) fn held(&self, node: &NodeId) -> usize {
         self.0.pin().get(node).map_or(0, |found| found.len())
     }
+}
+
+/// **Who has a turn, when more wait than a pass checks**: brings to the front of `waiting` the `most` records that are next, which are those
+/// from a place drawn at random on, and from the first again after the last. Each record has the same chance at every pass, `most` in
+/// `waiting.len()`, wherever it sorts.
+///
+/// The place comes from the operating system's random source (`getrandom` or its like), so nobody can work it out from what this node
+/// has sent. It is drawn only when more wait, and a recorded run keeps it. Should the system refuse to give one, the pass begins at the front.
+pub(crate) fn turns<T>(waiting: &mut [T], most: usize) {
+    if waiting.len() > most {
+        let drawn = mycelium_core::sim_seam::input("reader/begins-at", "os_random_u64", || mycelium_core::sim_seam::os_random_u64().map(|n| n.to_string()).unwrap_or_default());
+        waiting.rotate_left(place(drawn.parse().unwrap_or(0), waiting.len()));
+    }
+}
+
+/// One of `of` places, each for as many of the values of `drawn` as any other, give or take one.
+fn place(drawn: u64, of: usize) -> usize {
+    ((u128::from(drawn) * of as u128) >> 64) as usize
 }
 
 /// One pass over a node's records. Dropped, it keeps what it learnt beside what was known; [`finish`](Self::finish)ed, it
@@ -108,6 +127,28 @@ impl<V: Copy> Drop for Pass<'_, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every place is drawn as often as any other, the first and the last too; and from each, every record has its turn as often.
+    #[test]
+    fn every_record_has_the_same_chance_of_a_turn() {
+        for of in [3usize, 10, 64] {
+            let (mut places, mut turns) = (vec![0u32; of], vec![0u32; of]);
+            let (draws, most) = (of as u64 * 1_000, of / 3);
+            for n in 0..draws {
+                let at = place((u64::MAX / draws) * n + 1, of);
+                places[at] += 1;
+                let mut waiting: Vec<usize> = (0..of).collect();
+                waiting.rotate_left(at);
+                waiting[..most].iter().for_each(|i| turns[*i] += 1);
+            }
+            assert!(places.iter().all(|n| (999..=1_001).contains(n)), "{of}: {places:?}");
+            assert!(turns.iter().all(|n| (n / most as u32).abs_diff(1_000) <= 1), "{of}: {turns:?}");
+        }
+        assert_eq!((place(0, 10), place(u64::MAX, 10)), (0, 9));
+        let mut few = [1, 2, 3];
+        turns(&mut few, 3);
+        assert_eq!(few, [1, 2, 3], "nothing is drawn, and the order stays, when all have a turn");
+    }
 
     const fn d(i: u8) -> [u8; 32] {
         [i; 32]

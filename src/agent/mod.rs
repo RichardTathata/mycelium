@@ -953,9 +953,8 @@ pub struct SystemStats {
     pub cap_authz_violations: u64,
 
     /// Cumulative count of `sys/capauthz/{ns}/{name}/…` records met by a caller-facing read that **no authority on this node's
-    /// list signed** (`GossipConfig::capability_authorities`). Where no verified policy is known for the capability, such a
-    /// record closes it: nobody qualifies. On a node that lists no authority it is ignored. Counted once for each capability in
-    /// a read. The log names each record and why it does not count.
+    /// list signed** (`GossipConfig::capability_authorities`). Such a record is read as absent. Counted once for each capability in
+    /// a read, and also where a policy lapsed with its key. The log names records, and why they do not count.
     pub cap_authz_unsigned_policies: u64,
 
     /// Cumulative count of this node's **own locality withdrawn** (ER38 R11-05's follow-up): with no `locality_path`

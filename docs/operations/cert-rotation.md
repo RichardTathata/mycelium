@@ -478,7 +478,8 @@ deletes it in a way that cannot be undone, a node that knows writes a copy besid
 A node that **was away** when a member was removed learns of it as it learns everything, from the first member it reaches: until then,
 usually a second or so, it would still speak with the removed one.
 
-So run with `[persistence]`, and hand the file to a new node's gateway if you doubt it.
+So run with `[persistence]`, keep the files, and carry each one to every node you add, at its own gateway (`mycelium authority carry <file>
+--gateway <its url>`), before anything relies on it.
 
 **The authority's own key**
 
@@ -497,10 +498,15 @@ short a time as possible:
 2. On every node, put the new key **in the old one's place** on the lists: one edit.
 3. Restart the nodes. All the old key signed falls with it. This is the one way a removal is undone.
 4. Carry every file to **the first node that is up**, at once, and look at every node as above.
-5. A capability for which **only the thief** made a policy stays closed: the store still holds his. Sign one of your own for it, with
-   `--open` if anybody may provide it. `cap_authz_unsigned_policies` on `GET /stats` rises while one is met, and the log names it.
+5. **Policies:** a node that had counted one of the old key keeps that capability closed until the new key has spoken of it. So sign one
+   also for a capability of which only the thief had spoken, with `--open` if anybody may provide it. **With two authorities on the
+   lists**, look at what the other one had said too: once the stolen key is gone, its older policy is in force again, and an old
+   `--open` opens the capability. Sign again for those as well.
 
-**A gap is left**: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
+**A newcomer without the journal is open in that gap**: a node that joins, or lost its journal, lets anybody provide a capability until it
+has read the new key's policy for it.
+
+**A gap is left** for members you had removed: from a node's restart until it has the new records, it takes a member you had removed for one. The member needs a
 certificate that has not ended, and a key that no revocation names, so where you revoked its keys as well
 ([above](#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)) it stays out. If the thief has done nothing yet that hurts, go by *You want another key* instead: it leaves no
 gap, and the old key counts until you take it off.

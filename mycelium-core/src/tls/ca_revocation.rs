@@ -19,7 +19,7 @@ pub const CA_REVOCATION_PREFIX: &str = "sys/ca-revocation/";
 /// The PEM label of a record in a file.
 pub const CA_REVOCATION_LABEL: &str = "MYCELIUM KEY REVOCATION";
 /// The longest encoded record. A longer value is refused unread.
-const MAX_RECORD: usize = 8_192;
+pub const MAX_RECORD: usize = 8_192;
 
 /// What the CA signs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -163,8 +163,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`membership_authorities`, `capability_authorities`). Guarantees `id.removal_authority` and `cap.provider_policy`.
 - **Breaking: a CA's commitment to its successor is signed with both of its keys** (`deprecations.md` §294), for its fleet. What 2.x wrote is refused
   by name. **Source breaks:** `CaCommitment::sign` and its field `sig`.
-- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed closes its
-  capability. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
+- **Breaking: a node's own key is no authority over the fleet** (§290), and a policy that no listed authority signed is read
+  as absent and counted. `with_membership_authorities`, `offer_member_removal` and the `set_capability_authz` family are gone.
 - **A removal and a policy outlive a restart and a deletion from the shared store** (§290), at every node that has counted them.
 - **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
   the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
@@ -474,6 +474,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is, since when it stands and which key the node signs with now, and sends nothing for that one; without `--key` it lists the node's keys
   (`GET /gateway/identity/revoke`, new, scope `identity:write`). `tls issue --force` prints the key it replaces, and `tls revoke` asks before it
   notes the newest key on the CA's list for a node, which the node may sign with now (`--yes` in a script). JSON: `public_key` in `tls show`, `replaced_key` in `tls issue --force`, `node` in `identity revoke`.
+- **A revocation of an identity key is counted within a few passes, whatever else members write**: the CA's, and a node's own.
 - **A federated call that the partner does not know the end of is no longer recorded as failed** (#1226, `deprecations.md`
   §296). Every error a partner answered was `ClientError::Refused`: a provider that did not answer in time, or a call
   stopped while it ran, was recorded `failed` and answered `delivery: "refused"`, and a caller could send it again. It is
