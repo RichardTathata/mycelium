@@ -142,6 +142,20 @@ connection that carries no data closes after `writer_idle_timeout_secs` (30 s by
 cut off within about that time. As long as a session stays open, what the node sends over it without a signature is still taken: signals, and the entries it answers a state request with. Nothing it signed before is lost: its [audit records](audit.md) and its
 [knowledge records](../guide/23-knowledge.md#after-a-rotation-and-after-a-start) still count up to the end.
 
+#### When a node's clock ran ahead
+
+A clock a year ahead makes a good certificate read as ended, and that passes: once the clock is right the peers trust the node again within a minute,
+with no restart and no new certificate. **What the node wrote meanwhile does not pass.**
+
+- **The running node goes on stamping ahead** after the clock is right, because its stamps never go back. Each thing that it writes stands over what the
+  others write later. **Restart it once the clock is right**: its stamps are then at most `max_clock_drift_ms` ahead, with `[persistence]` or without.
+- **What it wrote before the restart stays** at every node, until the time it is stamped with. No write or deletion of that key wins before, the
+  node's own neither. Use other keys.
+- **The capabilities that it advertised are not found**, for the same reason: a record from the time to come counts as not fresh, and the node's next one
+  does not replace it. Start the node under another address or port, and give it a certificate for that name.
+
+`kv_future_stamps` on `GET /stats` of its peers counts the writes that came from too far ahead: alert on it, and the node is caught in minutes.
+
 #### Once a year
 
 A certificate lasts 365 days. Renew all of them together, on one day a year that has a name in your calendar, at least 60 days before the first one ends:

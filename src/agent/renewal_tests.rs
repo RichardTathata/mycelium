@@ -678,3 +678,56 @@ async fn an_issued_certificate_outlasts_a_clock_that_was_ahead() {
     assert!(kept && published, "CHANGED: {kept} {published}");
     assert!(trusted && wrote, "LOST after the clock came back: {trusted} {wrote}");
 }
+
+/// **After its clock ran a year ahead a node keeps stamping ahead; a restart ends that, with `[persistence]` too, and takes back nothing that it wrote.**
+/// Those records stand over every later write, the node's own included, here and at a peer whose clock was never wrong: so the capability that
+/// the node advertised is found by nobody. What `cert-rotation.md` tells an operator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_node_wrote_while_its_clock_was_ahead_outlasts_its_restart() {
+    let dir = fresh("stamps");
+    let (ca, own) = (dir.join("ca"), dir.join("n"));
+    let (peer_port, port) = (alloc_port(), alloc_port());
+    let (peer, first) = started(config(peer_port, beside(&ca), vec![], None)).await;
+    first.shutdown().await;
+    let node = NodeId::new("127.0.0.1", port).unwrap();
+    let cfg = config(port, issued(&ca, &own, &node, wall_now_ms() + 365 * DAY), vec![peer], Some(dir.join("data")));
+    let days_ahead = |a: &GossipAgent| (crate::hlc::physical_ms(a.task_ctx.hlc.current()).saturating_sub(wall_now_ms())) / DAY;
+    let at = |a: &GossipAgent, k: &str| a.kv().get(k).map(|v| String::from_utf8_lossy(&v).into_owned());
+    let set = |a: &GossipAgent, k: &str, v: &str| { let _ = a.kv().set(k.to_string(), v.as_bytes().to_vec()); };
+    let offer = |a: &GossipAgent| a.capabilities().advertise_capability(crate::Capability::new("p", "tool"), std::time::Duration::from_secs(1));
+    let found = |a: &GossipAgent| a.capabilities().resolve(&crate::CapFilter::new("p", "tool")).len();
+
+    let (_, n) = started(cfg.clone()).await;
+    let _offered = offer(&n);
+    let before = within(20, || found(&n) == 1).await;
+    step(366 * DAY as i64);
+    set(&n, "k/then", "ahead");
+    let cap = n.task_ctx.kv_state.store.pin().keys().find(|k| k.starts_with("cap/") && k.ends_with("/p/tool")).cloned().unwrap();
+    let year = wall_now_ms() - DAY;
+    let refreshed = within(20, || n.task_ctx.kv_state.store.pin().get(&cap).is_some_and(|e| crate::hlc::physical_ms(e.timestamp) > year)).await;
+    step(0);
+    // The peer's clock was never wrong: it starts now.
+    let (_, b) = started(config(peer_port, beside(&ca), vec![], None)).await;
+    let reached = within(60, || at(&b, "k/then").as_deref() == Some("ahead") && b.kv().get(&cap).is_some()).await;
+    let running = days_ahead(&n);
+    n.shutdown().await;
+
+    let (_, n) = started(cfg).await;
+    let restarted = days_ahead(&n);
+    let _offered = offer(&n);
+    set(&n, "k/then", "later");
+    set(&n, "k/new", "1");
+    let arrived = within(30, || at(&b, "k/new").is_some()).await;
+    set(&b, "k/new", "2");
+    let peers_write_wins = within(20, || at(&n, "k/new").as_deref() == Some("2")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let (then, caps) = ([at(&n, "k/then"), at(&b, "k/then")], [found(&n), found(&b)]);
+    n.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(before && refreshed && reached && arrived, "setup: {before} {refreshed} {reached} {arrived}");
+    assert!(running >= 364, "the running node stamps {running} days ahead");
+    assert_eq!((restarted, peers_write_wins), (0, true), "a restart ends it");
+    assert_eq!(then, [Some("ahead".to_string()), Some("ahead".to_string())], "what it wrote then stands");
+    assert_eq!(caps, [0, 0], "and its capability is not found");
+}
