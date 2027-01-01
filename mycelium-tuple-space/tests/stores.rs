@@ -250,6 +250,8 @@ async fn writes_while_a_mirror_fills_are_neither_lost_nor_undone() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(eventually(Duration::from_secs(15), || b.mirrored() == live.len()).await, "{} of {}", b.mirrored(), live.len());
+    // as many, and the last one posted may still be under way in the place of the last one finished
+    tokio::time::sleep(Duration::from_secs(1)).await;
     a.crash();
     assert!(eventually(Duration::from_secs(40), || b.ts.is_primary()).await, "the mirror takes over");
     assert_eq!(drain(&b).await, live, "with {during} writes");
